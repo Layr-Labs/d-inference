@@ -49,7 +49,7 @@ struct ToolCallHistoryNullCacheTests {
 
     @Test("a planned request whose call history carries a null is served without the prompt cache",
           arguments: ["gemma4", "qwen3_5", "qwen3_5_moe", "qwen4_exp", "nemotron_h", "gpt_oss",
-                      Inkling2ModelIdentity.modelType, "llama", nil] as [String?])
+                      "llama", nil] as [String?])
     func historyNullServesCold(modelType: String?) throws {
         let served = ToolCallHistoryNullCache.servingContext(
             Self.planned, for: try Self.request(arguments: Self.nullArguments),
@@ -102,12 +102,14 @@ struct ToolCallHistoryNullCacheTests {
         #expect(served.context == unplanned)
     }
 
-    /// GLM-5.3, MiMo, Flint and the managed Nemotron Super owner build their
-    /// own history and already rendered these nulls; their prompts are
-    /// unchanged, so they keep the plan.
+    /// GLM-5.3, MiMo, Flint, caller-argument families (Qwen4-35B-A3B
+    /// `qwen4_moe` / `qwen4_moe_text`, Inkling 2) and the managed Nemotron
+    /// Super owner already render these nulls verbatim on both provider and
+    /// coordinator sidecar; their prompts are unchanged, so they keep the plan.
     @Test("families whose history rendering did not change keep the plan",
           arguments: [("glm5_next", false), ("glm5_next_mtp", false), ("mimo_v2", false), ("flint", false),
-                      ("nemotron_h", true)] as [(String, Bool)])
+                      ("nemotron_h", true), ("qwen4_moe", false), ("qwen4_moe_text", false),
+                      (" QWEN4_MOE ", false), (Inkling2ModelIdentity.modelType, false)] as [(String, Bool)])
     func unchangedFamiliesKeepThePlan(modelType: String, managedSuper: Bool) throws {
         let served = ToolCallHistoryNullCache.servingContext(
             Self.planned, for: try Self.request(arguments: Self.nullArguments),
@@ -138,8 +140,8 @@ struct ToolCallHistoryNullCacheTests {
     /// removed, array elements compacted). GLM-5.3, MiMo and Flint already
     /// kept them; they stay as guards.
     @Test("history call arguments keep their nulls in the template input",
-          arguments: ["gemma4", "qwen3_5", "qwen3_5_moe", "qwen4_exp", "nemotron_h", "gpt_oss",
-                      Inkling2ModelIdentity.modelType, "glm5_next", "mimo_v2", "flint"])
+          arguments: ["gemma4", "qwen3_5", "qwen3_5_moe", "qwen4_exp", "qwen4_moe", "qwen4_moe_text",
+                      "nemotron_h", "gpt_oss", Inkling2ModelIdentity.modelType, "glm5_next", "mimo_v2", "flint"])
     func templateInputKeepsHistoryNulls(modelType: String) throws {
         let rendered = try Self.renderedHistoryArguments(modelType: modelType)
         #expect(rendered.contains(#""deadline":null"#), "\(modelType): \(rendered)")

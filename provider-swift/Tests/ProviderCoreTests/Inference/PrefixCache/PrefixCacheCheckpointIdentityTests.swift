@@ -103,7 +103,10 @@ struct PrefixCacheCheckpointIdentityTests {
         #expect(identity(process: ["DARKBLOOM_QWEN_KERNEL": "1"])?.numericsFingerprint != base.numericsFingerprint)
     }
 
-    @Test("Model optimization changes separate persistent checkpoint namespaces", arguments: [
+    @Test("Model optimization changes separate persistent checkpoint namespaces", arguments: SDKWave4LaunchAgentSwitchesTests.keys + [
+        "DARKBLOOM_GEMMA4_IDLE_WAKE", "DARKBLOOM_GEMMA4_PARALLEL_ARGMAX",
+        "DARKBLOOM_GEMMA4_RECT_ATTENTION", "DARKBLOOM_GEMMA4_MTP_RECT_VERIFY",
+        "DARKBLOOM_GEMMA4_CB_OPS", "DARKBLOOM_QWEN35_DECODE_COMMAND_BUFFERS",
         "DARKBLOOM_GPTOSS_FUSED_GATE_UP",
         "DARKBLOOM_GPTOSS_COMPILED_EXPERTS",
         "DARKBLOOM_GPTOSS_PREFILL_OUTPUT",
@@ -113,6 +116,8 @@ struct PrefixCacheCheckpointIdentityTests {
         "DARKBLOOM_GEMMA4_PREFILL_TAIL_ROWS",
         "DARKBLOOM_DIFFUSION_KERNEL_PROFILE",
         "DARKBLOOM_QWEN_MTP_MAX_DRAFT",
+        "DARKBLOOM_QWEN36_DEMANDED_SHORT_CHECKPOINT",
+        "DARKBLOOM_QWEN36_DEMANDED_LATEST_CHECKPOINT",
         "DARKBLOOM_QWEN4_BF16_HIDDEN",
         "DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD",
         "DARKBLOOM_QWEN4_GATHER_QMM",
@@ -153,14 +158,41 @@ struct PrefixCacheCheckpointIdentityTests {
                     environment: processSetting ? [:] : [key: value],
                     process: processSetting ? [key: value] : [:]))
             }
+            let epoch = PrefixCachePolicy.attentionCheckpointEpoch(layout: "layout",
+                environment: processSetting ? [:] : [key: optimized],
+                processEnvironment: processSetting ? [key: optimized] : [:])
+            #expect(epoch != "layout")
             let enabled = try configured(optimized)
             let disabled = try configured(rollback)
             #expect(enabled.buildID == disabled.buildID && disabled.buildID == base.buildID)
             #expect(enabled.modelAggregateHash == disabled.modelAggregateHash)
             #expect(enabled.numericsFingerprint != disabled.numericsFingerprint)
             #expect(namespace(enabled) != namespace(disabled))
+            #expect(namespace(enabled) != namespace(base))
             #expect(namespace(base) != namespace(disabled))
             #expect(try configured(rollback) == disabled)
+        }
+    }
+
+    @Test("A kernel rollback cannot stage a checkpoint from the opted-in process")
+    func kernelRollbackRestart() async throws {
+        try await Device.withDefaultDevice(.cpu) {
+            let on = try #require(identity(process: ["DARKBLOOM_RESIDUAL_RMS_NORM_M4": "1"]))
+            let off = try #require(identity())
+            let fixture = try SSDHybridCheckpointTestFixture(tokenCount: 257, identity: on)
+            defer { fixture.remove() }
+            let writer = try fixture.makeStore()
+            #expect(try await fixture.donate(writer) == [256])
+            await writer.closeAndWait()
+            // Force the same directory and key, even though production also
+            // separates directories. Verify the positive control before rollback.
+            for (profile, expected) in [(on, true), (off, false)] {
+                let reader = try fixture.makeStore(identity: profile)
+                let result = await reader.stage(requestID: .init(7), request: fixture.request(),
+                    reserveReadScratch: fixture.reserveReadScratch, makeImportPlan: fixture.plan)
+                #expect(result.staged == expected)
+                await reader.closeAndWait()
+            }
         }
     }
 
@@ -173,6 +205,22 @@ struct PrefixCacheCheckpointIdentityTests {
         #expect(identity(environment: ["MLX_TEST_A": "bc"]) != identity(environment: ["MLX_TEST_Ab": "c"]))
         #expect(identity(environment: ["LOG_LEVEL": "debug", "UNRELATED_SECRET": "never-hashed"]) == identity())
         #expect(identity(process: ["HOME": "/different/home"]) == identity())
+    }
+
+    @Test("Terminal generated checkpoints bind their switch to identity without changing switch-off")
+    func terminalGeneratedCheckpointIdentity() throws {
+        let key = "DARKBLOOM_PREFIX_CHECKPOINT_GENERATED"
+        let base = try #require(identity())
+        let slotOn = try #require(identity(environment: [key: "1"]))
+        let processOn = try #require(identity(process: [key: "1"]))
+        #expect(base.numericsFingerprint != slotOn.numericsFingerprint)
+        #expect(base.numericsFingerprint != processOn.numericsFingerprint)
+        #expect(slotOn.numericsFingerprint == processOn.numericsFingerprint)
+        for off in ["0", "false", "off", "no", "bogus"] {
+            #expect(identity(environment: [key: off]) == base)
+            #expect(identity(process: [key: off]) == base)
+        }
+        #expect(identity() == base)
     }
 
     @Test("Media-preparation stream switches keep every checkpoint namespace", arguments: [

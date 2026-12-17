@@ -1,8 +1,16 @@
 import MLXLMCommon
+import ProviderCoreFoundation
 
 // MARK: - Bridge surfaces
 
 extension EngineV2Bridge {
+
+    static func dualTierEligible(modelID: String, gpu: String, environment: [String: String]) -> Bool {
+        let key = "DARKBLOOM_QWEN4_CHECKPOINT_DUAL_TIER"
+        return Qwen4ModelIdentity.build(for: modelID) == .qwen4MoE35BA3B
+            && ["Apple M5", "Apple M5 Pro", "Apple M5 Max", "Apple M5 Ultra"].contains(gpu)
+            && Qwen4KillSwitches.byKey[key]?.restores(environment[key] ?? "") == false
+    }
 
     /// `durable` false (a `memory_only` request) leaves out the SSD tier's
     /// sequencer: each of its messages takes a sequence number that the
@@ -11,26 +19,38 @@ extension EngineV2Bridge {
         requestID: String, nonce: String, send: SendHandle,
         readyBoundaryMode: String? = nil, durable: Bool = true
     ) -> PrefixCacheV2EvidenceCallbacks? {
-        let ssd = durable ? prefixCacheEvidenceSequencer?.callbacks(
+        Self.evidenceCallbacks(memory: residentPrefixCacheEvidenceSequencer,
+            durable: durable ? prefixCacheEvidenceSequencer : nil, requestID: requestID,
+            nonce: nonce, send: send, readyBoundaryMode: readyBoundaryMode)
+    }
+
+    static func evidenceCallbacks(
+        memory resident: PrefixCacheEvidenceSequencer?, durable: PrefixCacheEvidenceSequencer?,
+        requestID: String, nonce: String, send: SendHandle, readyBoundaryMode: String? = nil
+    ) -> PrefixCacheV2EvidenceCallbacks? {
+        let ssd = durable?.callbacks(
             requestID: requestID, nonce: nonce, send: send,
-            readyBoundaryMode: readyBoundaryMode) : nil
-        let memory = residentPrefixCacheEvidenceSequencer?.callbacks(
+            readyBoundaryMode: readyBoundaryMode)
+        // Chain only the terminal. Each drain processes its own lookup before
+        // passing the terminal on, including during shutdown or deallocation.
+        let memory = resident?.callbacks(
             requestID: requestID, nonce: nonce, send: send,
-            forwardTerminal: ssd == nil)
-        guard ssd != nil || memory != nil else { return nil }
+            terminalSend: ssd.map { SendHandle($0.terminal) })
+        guard let first = memory ?? ssd else { return nil }
         return PrefixCacheV2EvidenceCallbacks(
             lookup: { result in
-                ssd?.lookup(result)
-                memory?.lookup(result)
+                if result.tier == .ssd { ssd?.lookup(result) }
+                if result.tier == .memory { memory?.lookup(result) }
+                if let other = result.otherTier {
+                    if other.tier == .ssd { ssd?.lookup(other.lookup) }
+                    if other.tier == .memory { memory?.lookup(other.lookup) }
+                }
             },
             ready: { result in
                 ssd?.ready(result)
                 memory?.ready(result)
             },
-            terminal: { message in
-                memory?.terminal(message)
-                ssd?.terminal(message)
-            })
+            terminal: first.terminal)
     }
 
     nonisolated func prefixCacheModelStatus() -> PrefixCacheModelStatus {

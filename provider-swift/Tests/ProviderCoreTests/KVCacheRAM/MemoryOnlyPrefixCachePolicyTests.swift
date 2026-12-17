@@ -21,16 +21,17 @@ struct MemoryOnlyPrefixCachePolicyTests {
             fleetKVHeadroomBytes: 64 << 30, environment: [key: "off"]) == 0)
     }
 
-    @Test("the tier is attached by default, and never with a resident tier, when off, or for an excluded model")
-    func attachRules() {
-        #expect(MemoryOnlyPrefixCachePolicy.attachesTier(excludedModel: false, environment: [:]))
-        #expect(!MemoryOnlyPrefixCachePolicy.attachesTier(excludedModel: true, environment: [:]))
-        for environment in [
-            ["DARKBLOOM_PREFIX_CACHE_MEMORY": "1"], [MemoryOnlyPrefixCachePolicy.modeEnvironmentKey: "off"],
-            ["DARKBLOOM_PREFIX_CACHE": "0"],
-        ] {
-            #expect(!MemoryOnlyPrefixCachePolicy.attachesTier(excludedModel: false, environment: environment),
-                    "\(environment)")
+    @Test func isolatedTierFollowsResolvedBackend() {
+        for env in [[:], ["DARKBLOOM_PREFIX_CACHE_MEMORY": "1"], ["DARKBLOOM_PREFIX_CACHE_MEMORY": "0"]] {
+            for excluded in [true, false] {
+                for shared in [true, false] {
+                    #expect(MemoryOnlyPrefixCachePolicy.attachesTier(excludedModel: excluded,
+                        sharedResident: shared, environment: env) == (!excluded && !shared))
+                }
+            }
+        }
+        for env in [["DARKBLOOM_PREFIX_CACHE": "0"], [MemoryOnlyPrefixCachePolicy.modeEnvironmentKey: "off"]] {
+            #expect(!MemoryOnlyPrefixCachePolicy.attachesTier(excludedModel: false, sharedResident: false, environment: env))
         }
     }
 

@@ -225,6 +225,50 @@ struct LaunchAgentEnvironmentTests {
         #expect(PrefillDeadlineMode.resolve(environment: out) == .enforce)
     }
 
+    @Test func prefillStripePersistsReviewedWidthsAndDropsReviewedProfiles() throws {
+        let key = EngineV2Factory.qwen4A3BStripeKey
+        let global = EngineV2Factory.soloPrefillStripeKey
+        #expect(LaunchAgent.passthroughEnvironment(from: [global: "2048"])[global] == nil)
+        #expect(!WatchdogAgent.passthroughEnvKeys.contains(key))
+        for width in ["0", "2048", "4096", "8192"] {
+            let plist = LaunchAgent.makeServicePlist(
+                label: LaunchAgent.label, programArguments: ["/test/darkbloom", "start", "--foreground"],
+                logPath: "/test/provider.log", environment: [key: width])
+            let forwarded = plist["EnvironmentVariables"] as? [String: String] ?? [:]
+            #expect(forwarded == [key: width])
+            for type in ["qwen4_moe", "qwen4_moe_text"] {
+                #expect(!ServingPerformanceProfiles.runtimeOverridesAreAbsent(forwarded, modelType: type))
+            }
+            for type in ["qwen4_exp_text", "qwen3_5_text", "gpt_oss"] {
+                #expect(ServingPerformanceProfiles.runtimeOverridesAreAbsent(forwarded, modelType: type))
+            }
+        }
+        for invalid in ["", "off", "-1", "1", "512", "513", "1024", "16384", String(Int.max),
+                        "+2048", "02048", " 2048 ", "2048x", "9223372036854775808"] {
+            #expect(LaunchAgent.passthroughEnvironment(from: [key: invalid])[key] == nil, "\(invalid)")
+            #expect(EngineV2Factory.qwen4A3BStripeOverride(modelType: "qwen4_moe", environment: [key: invalid]) == nil)
+        }
+        let chunk = EngineV2Factory.prefillChunkKey
+        let shell = [key: "2048", chunk: "2048"]
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: path) }
+        func regenerate(_ environment: [String: String]) throws -> [String: String] {
+            let plist = LaunchAgent.makeServicePlist(label: LaunchAgent.label,
+                programArguments: ["/test/darkbloom"], logPath: "/test/provider.log", environment: environment)
+            try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: path)
+            try LaunchAgent.refreshTerminationAllowance(at: path)
+            let saved = try #require(PropertyListSerialization.propertyList(
+                from: Data(contentsOf: path), format: nil) as? [String: Any])
+            return saved["EnvironmentVariables"] as? [String: String] ?? [:]
+        }
+        let saved = try regenerate(shell)
+        #expect(saved == shell)
+        #expect(try regenerate([key: "4096"]) == [key: "4096"])
+        #expect(try regenerate([:])[key] == nil)
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: "2048"], injected: [key])[key] == nil)
+        #expect(LaunchAgent.passthroughEnvironment(from: [:])[key] == nil)
+    }
+
     @Test func forwardsPrefillGeometryRollbackToProviderJob() {
         // The wide mixed-step chunk is Gemma 4's default; its rollback (and
         // another family's opt-in) only works if it reaches the provider job.
@@ -465,6 +509,33 @@ struct LaunchAgentEnvironmentTests {
             environment: LaunchAgent.passthroughEnvironment(from: [:])))
     }
 
+    @Test func forwardsDuplicateIdentityCacheOptInToProviderJob() {
+        // The duplicate identity cache is off by default. launchd does not
+        // inherit the shell, so an installed provider reuses validated
+        // identities only if its plist carries the opt-in; the watchdog never
+        // writes the cache.
+        let key = SSDPrefixCachePolicy.duplicateIdentityCacheFlag
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
+        #expect(!WatchdogAgent.passthroughEnvKeys.contains(key))
+        for value: String? in [nil, "", "0", " OFF ", "false", "no", "1", "true", "yes", " ON ", "typo"] {
+            var foreground = ["UNRELATED_SECRET": "excluded"]
+            foreground[key] = value
+            let plist = LaunchAgent.makeServicePlist(
+                label: LaunchAgent.label, programArguments: ["/test/darkbloom", "start", "--foreground"],
+                logPath: "/test/provider.log", environment: foreground)
+            let launchd = plist["EnvironmentVariables"] as? [String: String] ?? [:]
+            #expect(launchd["UNRELATED_SECRET"] == nil)
+            #expect(SSDPrefixCachePolicy.duplicateIdentityCache(environment: launchd)
+                == SSDPrefixCachePolicy.duplicateIdentityCache(environment: foreground))
+        }
+        let optIn = LaunchAgent.passthroughEnvironment(from: [key: "1"])
+        #expect(optIn == [key: "1"])
+        #expect(SSDPrefixCachePolicy.duplicateIdentityCache(environment: optIn))
+        #expect(!SSDPrefixCachePolicy.duplicateIdentityCache(
+            environment: LaunchAgent.passthroughEnvironment(from: [:])))
+        #expect(!SSDPrefixCachePolicy.duplicateIdentityCache(environment: [key: "0"]))
+    }
+
     @Test func forwardsTerminalBeforePublicationOptInToProviderJob() {
         // The early terminal is off by default. launchd does not inherit the
         // shell, so an installed provider takes the opt-in only if its plist
@@ -490,16 +561,36 @@ struct LaunchAgentEnvironmentTests {
             environment: LaunchAgent.passthroughEnvironment(from: [:])))
     }
 
+    @Test func servicePlistPreservesBothReviewedMixedPrefillSettings() {
+        let key = "DARKBLOOM_QWEN4_MIXED_PREFILL_LAYERS"
+        #expect(!WatchdogAgent.passthroughEnvKeys.contains(key))
+        for value: String? in [nil, "0", "2", "39"] {
+            var environment: [String: String] = [:]
+            environment[key] = value
+            let plist = LaunchAgent.makeServicePlist(
+                label: LaunchAgent.label, programArguments: ["/test/darkbloom", "start", "--foreground"],
+                logPath: "/test/provider.log", environment: environment)
+            let forwarded = plist["EnvironmentVariables"] as? [String: String]
+            #expect(forwarded?[key] == (value == "0" || value == "2" ? value : nil))
+            if value == "0" || value == "2" {
+                for type in ["qwen4_moe", "qwen4_moe_text"] {
+                    #expect(ServingPerformanceProfiles.runtimeOverridesAreAbsent(environment, modelType: type))
+                    #expect(ServingPerformanceProfiles.runtimeOverridesAreAbsent(forwarded ?? [:], modelType: type))
+                }
+            }
+        }
+    }
+
     @Test func forwardsQwen4CohortCapRollbacksOnlyAtTargetDefaults() throws {
-        // SDK defaults are `4` for Qwen4-35B-A3B (`qwen4_moe`) and `5` for other Qwen4 targets
-        // (e.g. Flash-Next). On M5 Max/Ultra, unset injects `2`; only exact `4` and `5` survive
-        // into the service plist so operators can restore 0.10.25 without persisting `2` or tuning.
+        // SDK default is `5` for Qwen4-35B-A3B (`qwen4_moe`) and Flash-Next.
+        // Forward exact `2` (0.10.26 solo-only rollback), `4` (0.10.25 c4-off rollback),
+        // and `5` (explicit SDK default), while dropping parent-injected `=2` and tuning values.
         let key = "DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS"
         #expect(!WatchdogAgent.passthroughEnvKeys.contains(key))
-        for value: String? in [nil, "", "0", "1", "2", "3", "4", "5", "6", " 4 ", " 5 ", "off", "invalid"] {
+        for value: String? in [nil, "", "0", "1", "2", "3", "4", "5", "6", " 2 ", " 4 ", " 5 ", "off", "invalid"] {
             var environment = ["UNRELATED_SECRET": "excluded"]
             environment[key] = value
-            let expected: [String: String] = (value == "4" || value == "5") ? [key: value!] : [:]
+            let expected: [String: String] = (value == "2" || value == "4" || value == "5") ? [key: value!] : [:]
             #expect(LaunchAgent.passthroughEnvironment(from: environment, qwen4ResidencyProjected: false) == expected)
             let plist = LaunchAgent.makeServicePlist(
                 label: LaunchAgent.label,
@@ -510,6 +601,25 @@ struct LaunchAgentEnvironmentTests {
                 try PropertyListSerialization.propertyList(from: encoded, format: nil) as? [String: Any])
             let forwarded = decoded["EnvironmentVariables"] as? [String: String] ?? [:]
             #expect(forwarded == expected, "\(key)=\(String(describing: value))")
+        }
+        // A 0.10.26 parent's injected `=2` must never persist into the service plist.
+        let inheritedParent = [SDKFeatureDefaults.injectedMarkerKey: key, key: "2"]
+        #expect(LaunchAgent.passthroughEnvironment(from: inheritedParent, injected: [], qwen4ResidencyProjected: false)[key] == nil)
+    }
+
+    @Test func forwardsToolSchemaPassthroughExplicitValueIncludingEmpty() {
+        let key = ToolSchemaNormalization.passthroughEnvironmentKey
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
+        for value: String? in [nil, "", "0", "1", "off", " 1 "] {
+            var environment = ["UNRELATED_SECRET": "excluded"]
+            environment[key] = value
+            let expected = value.map { [key: $0] } ?? [:]
+            let forwarded = LaunchAgent.passthroughEnvironment(from: environment)
+            #expect(forwarded == expected, "\(String(describing: value))")
+            #expect(
+                ToolSchemaNormalization.isPassthroughEnabled(forwarded[key])
+                    == ToolSchemaNormalization.isPassthroughEnabled(value),
+                "\(String(describing: value))")
         }
     }
 

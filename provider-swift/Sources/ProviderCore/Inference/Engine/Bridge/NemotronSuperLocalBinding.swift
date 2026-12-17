@@ -217,7 +217,7 @@ actor NemotronSuperLocalBinding {
             // A constrained row has no exit (`GenerationLoopGuardPolicy`): its
             // continuation would be submitted without the grammar.
             if let loopGuard, let exit = loopGuard.exitThinking, tokenConstraint == nil,
-               !(await bridge.servesDistributedPair) {
+               !bridge.servesDistributedPair {
                 let continuationID = requestID + "-exit"
                 let spliced = LoopExitThinkingContinuation.splice(
                     first: stream,

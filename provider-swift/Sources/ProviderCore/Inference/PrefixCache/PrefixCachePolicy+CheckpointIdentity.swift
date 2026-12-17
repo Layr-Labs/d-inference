@@ -38,14 +38,43 @@ extension PrefixCachePolicy {
         ]
         if let storage { numerics.merge(storage.fingerprintFields) { _, actual in actual } }
         for (key, value) in additionalNumerics { numerics["native." + key] = value }
-        // Include both the actual process switches used by MLX/model kernels
-        // and slot overrides used by provider assembly. Extra invalidations are
-        // safe; missing a numerics switch could restore incompatible state.
+        bindCheckpointSettings(to: &numerics, environment: environment,
+            processEnvironment: processEnvironment, nativeModelType: nativeModelType)
+        // Terminal generated-token checkpoints stage decode-path state whose
+        // decode-vs-prefill parity is unqualified. Bind the switch to identity
+        // so a switch-off process never restores a terminal file written while
+        // it was on; an off or unset switch adds nothing, leaving parent
+        // identities byte-identical.
+        if SSDPrefixCachePolicy.terminalGeneratedCheckpoint(environment: processEnvironment)
+            || SSDPrefixCachePolicy.terminalGeneratedCheckpoint(environment: environment)
+        {
+            numerics["checkpoint.terminalGeneratedCheckpoint"] = "on"
+        }
+        return CBv2CompleteCheckpointIdentity(
+            modelAggregateHash: modelHash, promptContractID: promptHash,
+            buildID: buildID, numericsFingerprint: checkpointFingerprint(numerics))
+    }
+
+    // Fail closed for new forwarding entries. MiMo stays model-scoped, stream
+    // placement is non-numerical, and generated checkpoints use the normalized
+    // on-only binding above. Keep the legacy families for foreground-only flags.
+    private static let forwardedCheckpointKeys = Set(LaunchAgent.inferencePassthroughEnvKeys)
+        .union(Qwen4KillSwitches.byKey.keys)
+        .filter { !$0.hasPrefix("DARKBLOOM_MIMO_") }
+        .subtracting([EngineV2VisionPrefill.mediaPrepStreamEnvironmentKey,
+                      EngineV2VisionPrefill.gemmaMediaPrepStreamEnvironmentKey,
+                      SSDPrefixCachePolicy.terminalGeneratedCheckpointFlag])
+
+    private static func bindCheckpointSettings(
+        to numerics: inout [String: String], environment: [String: String],
+        processEnvironment: [String: String], nativeModelType: String?
+    ) {
         for (scope, values) in [("process", processEnvironment), ("slot", environment)] {
             for (key, value) in values where
-                key.hasPrefix("MLX_") || key.hasPrefix("DARKBLOOM_CBV2_")
+                forwardedCheckpointKeys.contains(key) || key.hasPrefix("MLX_") || key.hasPrefix("DARKBLOOM_CBV2_")
                     || key.hasPrefix("DARKBLOOM_QWEN_") || key.hasPrefix("DARKBLOOM_MTP_")
                     || key.hasPrefix("DARKBLOOM_QWEN4_")
+                    || key.hasPrefix("DARKBLOOM_QWEN36_DEMANDED_")
                     || key.hasPrefix("DARKBLOOM_NEMOTRON35_")
                     || key.hasPrefix("DARKBLOOM_GPTOSS_") || key.hasPrefix("DARKBLOOM_GEMMA4_")
                     || key.hasPrefix("DARKBLOOM_DIFFUSION_") {
@@ -57,9 +86,16 @@ extension PrefixCachePolicy {
                 }
             }
         }
-        return CBv2CompleteCheckpointIdentity(
-            modelAggregateHash: modelHash, promptContractID: promptHash,
-            buildID: buildID, numericsFingerprint: checkpointFingerprint(numerics))
+    }
+
+    // Attention-only blocks validate their layout epoch instead of a complete manifest.
+    static func attentionCheckpointEpoch(
+        layout: String, environment: [String: String], processEnvironment: [String: String]
+    ) -> String {
+        var settings: [String: String] = [:]
+        bindCheckpointSettings(to: &settings, environment: environment,
+            processEnvironment: processEnvironment, nativeModelType: nil)
+        return settings.isEmpty ? layout : layout + "|" + checkpointFingerprint(settings)
     }
 
     /// Attested identities use canonical SHA-256 hex, never a model name or

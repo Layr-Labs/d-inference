@@ -123,6 +123,28 @@ extension ProviderLoop {
         return true
     }
 
+    /// Provider readiness includes any hold, before sealing, queueing and transport.
+    internal static func firstContentTiming(
+        dispatchReceivedAt: ContinuousClock.Instant,
+        contentReadyAt: ContinuousClock.Instant,
+        firstWithheldOutputAt: ContinuousClock.Instant?
+    ) -> (readyElapsedMs: Double, withheldMs: Double) {
+        func durationMs(_ duration: Duration) -> Double {
+            max(
+                0,
+                Double(duration.components.seconds) * 1000.0
+                    + Double(duration.components.attoseconds) / 1e15)
+        }
+        let readyElapsedMs = durationMs(contentReadyAt - dispatchReceivedAt)
+        let withheldMs: Double
+        if let firstWithheldOutputAt, contentReadyAt > firstWithheldOutputAt {
+            withheldMs = durationMs(contentReadyAt - firstWithheldOutputAt)
+        } else {
+            withheldMs = 0
+        }
+        return (readyElapsedMs, withheldMs)
+    }
+
     /// Admission owns the model pin and cancellation registration until the
     /// streaming task takes over. Early exits unwind them in the same order.
     private func finishAcceptedRequestWithoutTask(requestId: String) async {
@@ -131,7 +153,7 @@ extension ProviderLoop {
             syncWarmModelState()
             await updateAggregateCapacity()
         }
-        await cancellationRegistry.finish(requestId: requestId)
+        cancellationRegistry.finish(requestId: requestId)
     }
 
     /// Local-endpoint admission: throws a 503-equivalent when new local work
@@ -410,9 +432,13 @@ extension ProviderLoop {
             ServingTripwire.stopServing(problem)
         }
 
+        // Compute the X25519 `beforenm` shared secret ONCE and reuse it for
+        // both inbound decryption and outbound response chunk sealing,
+        // eliminating the second Curve25519 scalar multiply per request.
         let decryptedData: Data
+        let precomputedSharedKey: Data
         do {
-            decryptedData = try keyPair.decrypt(
+            (decryptedData, precomputedSharedKey) = try keyPair.decryptAndPrecomputeSharedKey(
                 senderPublicKey: senderKey,
                 ciphertext: ciphertext
             )
@@ -466,7 +492,9 @@ extension ProviderLoop {
         // function-call repairs leave the body unchanged.
         let inbound: InboundChatRequest
         do {
-            inbound = try Self.decodeInboundChatRequest(decryptedData)
+            // `JSONNestingLimit.refuses(decryptedData)` already passed above;
+            // skip the duplicate full-body scan inside `decodeInboundChatRequest`.
+            inbound = try Self.decodeInboundChatRequest(decryptedData, nestingAlreadyChecked: true)
         } catch {
             // Privacy: reports collect this subsystem, so never log the raw decode
             // error, which on a malformed body can carry a fragment of the (now
@@ -769,10 +797,14 @@ extension ProviderLoop {
 
         // 6. Mark the request before loading so concurrent preloads cannot
         // evict the model this accepted request is waiting for.
+        // `ProviderLoop.serve()` already holds process-lifetime
+        // `ProcessInfo.beginActivity(.idleSystemSleepDisabled)` +
+        // `networkAssertion`, so avoid a synchronous per-request
+        // `IOPMAssertionCreateWithName` Mach IPC on the TTFT critical path.
         requestToModel[requestId] = modelId
-        powerAssertion.acquire()
+        powerAssertion.acquireCoveredByProcessActivity()
         syncWarmModelState()
-        let token = await cancellationRegistry.register(requestId: requestId)
+        let token = cancellationRegistry.register(requestId: requestId)
         if let afterTokenRegistered = afterTokenRegisteredForTesting { await afterTokenRegistered(requestId) }
         // Me first: a request that gave way to the owner (`giveWayToOwner`)
         // ends with this one terminal, before or after its stream started.
@@ -786,7 +818,7 @@ extension ProviderLoop {
                 send: send)
         }
         guard requestToModel[requestId] == modelId else {
-            await cancellationRegistry.finish(requestId: requestId)
+            cancellationRegistry.finish(requestId: requestId)
             logger.info("[\(requestId)] Request cancelled during admission")
             if token.gaveWay { sendGaveWayRefusal() }
             return
@@ -860,7 +892,7 @@ extension ProviderLoop {
         }
 
         guard requestToModel[requestId] == modelId else {
-            await cancellationRegistry.finish(requestId: requestId)
+            cancellationRegistry.finish(requestId: requestId)
             logger.info("[\(requestId)] Request cancelled during model load")
             if token.gaveWay { sendGaveWayRefusal() }
             return
@@ -883,7 +915,7 @@ extension ProviderLoop {
         syncWarmModelState()
 
         // 7. Capture values for the spawned task
-        let responsePublicKeyData: Data = senderKey
+        let sharedKey: Data = precomputedSharedKey
         let kp = self.keyPair
         let providerStats = self.stats
         let registry = self.cancellationRegistry
@@ -913,8 +945,10 @@ extension ProviderLoop {
             rejectInvalidRequest(refusal)
             return
         }
+        let compatiblePlan = templateControls.compatiblePlan(plannedCache, for: chatRequest, modelType: modelType,
+            maxCompletionTokens: inbound.extensions.maxCompletionTokens)
         let (historyNullContext, historyNullServedCold) = ToolCallHistoryNullCache.servingContext(
-            plannedCache, for: chatRequest, modelType: modelType,
+            compatiblePlan, for: chatRequest, modelType: modelType,
             managedSuper: slot.modelContainer.nemotronSuper != nil)
         if historyNullServedCold {
             stats.incrementPromptCacheSkippedToolCallNull()
@@ -1020,7 +1054,7 @@ extension ProviderLoop {
         // the task's registration below, so one that gives way later finds
         // the task to cancel, and the task ends with the same refusal.
         if token.gaveWay {
-            await cancellationRegistry.finish(requestId: requestId)
+            cancellationRegistry.finish(requestId: requestId)
             logger.info("[\(requestId)] Request gave way to the owner before its stream started")
             sendGaveWayRefusal()
             return
@@ -1038,6 +1072,7 @@ extension ProviderLoop {
         // chunk back from its JSON delta.
         let me = self
         let terminalMemory = terminalMemoryForTesting
+        let refreshOnCleanupOnly = coalesceTerminalCapacity && !isClusterMember
         #if DEBUG
         let usageSealFails = usageSealFailsForTesting
         let blindUsageSigningFails = blindUsageSigningFailsForTesting
@@ -1069,8 +1104,8 @@ extension ProviderLoop {
                 if let abortNs = profile.cancelSummary().abortNs {
                     providerStats.addCancelAbortNs(UInt64(abortNs))
                 }
+                registry.finish(requestId: requestId)
                 Task {
-                    await registry.finish(requestId: requestId)
                     await me.finishInflightRequest(requestId: requestId)
                 }
             }
@@ -1134,32 +1169,9 @@ extension ProviderLoop {
 
             if rejectExpiredDeadline() { return }
 
-            // Phase 3: precompute the DH shared secret once per request.
-            // This drops per-chunk encryption from ~150 us (full Curve25519
-            // scalar multiply + XSalsa20-Poly1305) to ~1-2 us (symmetric
-            // XSalsa20-Poly1305 only).  At ~1-2 us per chunk the synchronous
-            // approach does not measurably affect 80 TPS decode, making an
-            // async encryption queue unnecessary.
-            let sharedKey: Data
-            do {
-                sharedKey = try kp.precomputeSharedKey(
-                    recipientPublicKey: responsePublicKeyData
-                )
-            } catch {
-                log.error("[\(requestId)] response-key setup failed")
-                providerStats.incrementChunkEncryptionErrors()
-                finalizeProfile(0, 0, false, nil)
-                lookupReceiptFinalizer.sendTerminal(
-                    .inferenceError(
-                        requestId: requestId,
-                        failure: InferenceFailure(
-                            code: .encryptionFailure, statusCode: 502),
-                        profile: profile),
-                    fallbackFailure: .policy,
-                    send: send)
-                return
-            }
-            if rejectExpiredDeadline() { return }
+            // Reuses the single X25519 `beforenm` shared key computed during
+            // request decryption above, avoiding a redundant ~150 µs Curve25519
+            // scalar multiply before per-chunk XSalsa20-Poly1305 sealing (~1-2 µs).
             // Frames are padded only for a coordinator that asked to strip
             // the padding, and never for a blind request, whose frames the
             // client opens (`ResponseFramePadding`).
@@ -1170,8 +1182,10 @@ extension ProviderLoop {
             /// Encrypts and emits an SSE frame string. Returns `false` if
             /// encryption failed — callers must abort the inference task
             /// immediately.  Uses the precomputed DH shared key so each
-            /// call is ~1-2 us (symmetric-only), not ~150 us.
-            let emitSSE: @Sendable (String) -> Bool = { sseData in
+            /// call is ~1-2 us (symmetric-only), not ~150 us. Pass
+            /// `flushImmediately: true` for a request's first content frame so
+            /// Token-1 leaves immediately even under concurrent decode bursts.
+            let emitSSE: @Sendable (String, Bool) -> Bool = { sseData, flushImmediately in
                 let encryptedPayload: EncryptedPayload
                 do {
                     encryptedPayload = try responseSealer.sealFrame(sseData.utf8)
@@ -1201,7 +1215,7 @@ extension ProviderLoop {
                     requestId: requestId,
                     data: "",
                     encryptedData: encryptedPayload
-                ))
+                ), flushImmediately: flushImmediately)
                 return true
             }
 
@@ -1447,7 +1461,7 @@ extension ProviderLoop {
                 return
             }
 
-            await me.updateAggregateCapacity()
+            await me.refreshAdmittedCapacity()
             if rejectExpiredDeadline() { return }
 
             // The output the response hash covers. This and the two text
@@ -1474,11 +1488,9 @@ extension ProviderLoop {
             // fully refund). MLX streams ~1 token per frame, so this slightly
             // under-counts vs. true tokenization but never bills $0 for work.
             var contentFrameCount = 0
-            // End-to-end TTFT (dispatch-received → first content token),
-            // captured at the first content-bearing frame and committed to
-            // the tracker only on clean completion (routing v2 quotes must
-            // calibrate on completed real requests). Duration only.
+            // Record first content readiness only after clean completion.
             var firstContentElapsedMs: Double?
+            var firstContentWithheldMs: Double = 0
             // Accumulated `reasoning_content` deltas (gpt-oss analysis
             // channel, Qwen3/DeepSeek <think>, Gemma4 channels). Re-tokenized
             // at completion to report an accurate `reasoning_tokens` count —
@@ -1613,6 +1625,7 @@ extension ProviderLoop {
                     // - Reasoning withheld at the request's direction is never
                     //   framed, so the hash commits to exactly what is emitted.
                     var frameToEmit = frame
+                    var isFirstContentFrame = false
                     if let parsed = Self.parseStreamChunk(frame) {
                         if let reason = parsed.finishReason { streamedFinishReason = reason }
                         var frameHadContent = false
@@ -1666,15 +1679,16 @@ extension ProviderLoop {
                                     endAfterGivingWay(framesEmitted, bytesEmitted)
                                     return
                                 }
-                                // Withheld output was the first generated output.
-                                let firstOutputAt = v2UsageSignal.firstWithheldOutputAt ?? .now
-                                let elapsed = firstOutputAt - dispatchReceivedAt
-                                firstContentElapsedMs =
-                                    Double(elapsed.components.seconds) * 1000.0
-                                    + Double(elapsed.components.attoseconds) / 1e15
+                                let timing = Self.firstContentTiming(
+                                    dispatchReceivedAt: dispatchReceivedAt,
+                                    contentReadyAt: .now,
+                                    firstWithheldOutputAt: v2UsageSignal.firstWithheldOutputAt)
+                                firstContentElapsedMs = timing.readyElapsedMs
+                                firstContentWithheldMs = timing.withheldMs
                             }
                             contentFrameCount += 1
                             if contentFrameCount == 1 {
+                                isFirstContentFrame = true
                                 // First content-bearing frame seen by the
                                 // provider loop (once per request).
                                 profile.mark(.firstFrame)
@@ -1750,7 +1764,7 @@ extension ProviderLoop {
                             pendingLogprobs = []
                         }
                     }
-                    if !emitSSE(frameToEmit) { return }
+                    if !emitSSE(frameToEmit, isFirstContentFrame) { return }
                     framesEmitted += 1
                     bytesEmitted += frameToEmit.utf8.count
                 }
@@ -1973,21 +1987,36 @@ extension ProviderLoop {
                 providerStats.recordEndedEarly(endCause)
             }
 
+            if blindBounds == nil {
+                cacheResult = remoteCache.scope == nil ? nil : v2UsageSignal.lookupResult
+            }
+
             // Commit the TTFT sample (routing v2): completed real requests
             // only — a cancelled stream's first-token timing is still real,
             // but the plan calibrates quotes on clean completions so partial
             // settles cannot skew the distribution during incident churn.
+            // Partition by cache tier (cold vs RAM hit vs SSD hit) so warm hits
+            // and cold prefills never pollute each other's quantiles.
             if !cancelledMidStream, let ttftMs = firstContentElapsedMs {
+                let observedCachedTokens = cacheResult?.cachedTokens
+                    ?? max(0, v2UsageSignal.prefixCacheHitTokens ?? 0)
+                let cacheTier = TTFTQuantileTracker.cacheTier(
+                    for: cacheResult,
+                    fallbackCachedTokens: observedCachedTokens)
                 ttftTracker.record(
                     model: modelId,
                     warm: modelWasResidentAtDispatch,
                     promptTokens: promptTokens,
+                    cachedTokens: cacheResult?.prefillTokensSaved ?? v2UsageSignal.prefixCachePrefillTokensSaved ?? 0,
                     activeRequestsAtDispatch: activeRequestsAtDispatch,
+                    cacheTier: cacheTier,
                     ttftMs: ttftMs)
             }
 
-            // Update state
-            await me.updateAggregateCapacity()
+            // Cleanup refreshes again after removing this task, including on seal failure.
+            if !refreshOnCleanupOnly || cancelledMidStream {
+                await me.updateAggregateCapacity()
+            }
 
             // Send completion
             let seSignStart = SuspendingClock.now
@@ -1998,9 +2027,6 @@ extension ProviderLoop {
                 response: hashedOutput
             )
             let seSignDuration = SuspendingClock.now - seSignStart
-            if blindBounds == nil {
-                cacheResult = remoteCache.scope == nil ? nil : v2UsageSignal.lookupResult
-            }
             let usageInfo = UsageInfo(
                 promptTokens: UInt64(max(0, promptTokens)),
                 completionTokens: UInt64(max(0, completionTokens)),
@@ -2084,9 +2110,12 @@ extension ProviderLoop {
                 fallbackFailure: .policy,
                 send: send)
 
+            let withheldSummary = firstContentWithheldMs > 0
+                ? String(format: ", withheld=%.1fms", firstContentWithheldMs)
+                : ""
             log.info(
                 "[\(requestId)] Complete\(cancelledMidStream ? " (cancelled mid-stream, partial settle)" : ""): "
-                + "\(promptTokens) prompt + \(completionTokens) completion tokens")
+                + "\(promptTokens) prompt + \(completionTokens) completion tokens\(withheldSummary)")
         }
 
         inflightTasks[requestId] = task

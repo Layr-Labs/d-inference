@@ -68,28 +68,20 @@ public enum AuthTokenStore: Sendable {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    /// Save an auth token to disk with restricted permissions (owner read/write only).
+    /// Save an auth token to disk with restricted permissions (owner read/write only):
+    /// the sibling file is created 0600 and renamed over the target, so no reader can
+    /// see a looser mode or a partial token at any point of the write.
     public static func save(_ token: String, coordinatorURL: String? = nil) throws {
         let path = tokenPath()
-        let dir = path.deletingLastPathComponent()
-        try FileManager.default.createDirectory(
-            at: dir,
-            withIntermediateDirectories: true
-        )
-        let attributes: [FileAttributeKey: Any] = [
-            .posixPermissions: 0o600
-        ]
         let issuerFile = issuerPath()
         var written: [URL] = []
         do {
-            try token.write(to: path, atomically: true, encoding: .utf8)
+            try AtomicFile.write(Data(token.utf8), to: path, mode: 0o600)
             written.append(path)
-            try FileManager.default.setAttributes(attributes, ofItemAtPath: path.path)
             if let coordinatorURL {
                 let issuer = Issuer(tokenHash: tokenHash(token), coordinatorURL: coordinatorURL)
-                try JSONEncoder().encode(issuer).write(to: issuerFile, options: .atomic)
+                try AtomicFile.write(try JSONEncoder().encode(issuer), to: issuerFile, mode: 0o600)
                 written.append(issuerFile)
-                try FileManager.default.setAttributes(attributes, ofItemAtPath: issuerFile.path)
             } else if FileManager.default.fileExists(atPath: issuerFile.path) {
                 try FileManager.default.removeItem(at: issuerFile)
             }

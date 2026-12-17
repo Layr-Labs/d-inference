@@ -44,7 +44,7 @@ struct EngineV2MemoryConcurrencyTests {
         for configured in [4, 8] {
             let (engine, bridge) = fixture(grant: 2 * gib, configured: configured)
             #expect(engine.nativeShutdownExecutionContractID == nil)
-            #expect(await !bridge.tracksNativeShutdown)
+            #expect(!bridge.tracksNativeShutdown)
             #expect(engine.resolvedFixedBytesPerRequest == workspace)
             #expect(configured * workspace > engine.capacity().kvBytesCapacity)
 

@@ -67,12 +67,19 @@ public enum UpdateBanner: Sendable {
         let changelog: String?
     }
 
-    /// Return true if `lhs` is strictly newer than `rhs` under the rules:
-    ///   - both are split on '.', non-numeric pre-release tags compared
-    ///     lexicographically.
-    ///   - "0.5.0" > "0.4.10" (numeric comparison, not lexicographic).
+    /// Return true if `lhs` is strictly newer than `rhs` under the updater's
+    /// SemVer precedence (`SemanticVersion`) when both are complete versions:
+    /// prerelease identifiers participate and build metadata does not. Loose
+    /// forms (`0.5`, or a non-version label) keep the numeric-part fallback.
     /// Internal so we can unit-test without a network.
     static func isNewerSemver(_ lhs: String, than rhs: String) -> Bool {
+        if let newer = SemanticVersion(lhs), let current = SemanticVersion(rhs) {
+            return newer > current
+        }
+        return looseIsNewerSemver(lhs, than: rhs)
+    }
+
+    private static func looseIsNewerSemver(_ lhs: String, than rhs: String) -> Bool {
         let l = parts(lhs)
         let r = parts(rhs)
         let count = max(l.count, r.count)

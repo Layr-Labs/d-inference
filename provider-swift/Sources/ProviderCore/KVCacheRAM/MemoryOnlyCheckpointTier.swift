@@ -232,6 +232,7 @@ final class MemoryOnlyCheckpointTier: @unchecked Sendable {
             pool.recordLookup(.miss)
             return result(.missAbsent)
         }
+        defer { pool.endUse(entry) }
         // `closeAndWait` joins a restore still filling an engine import.
         let joined = lock.withLock { () -> Bool in
             guard !closed else { return false }

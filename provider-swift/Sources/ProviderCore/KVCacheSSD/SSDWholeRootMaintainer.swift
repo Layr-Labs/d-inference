@@ -61,6 +61,9 @@ final class SSDWholeRootMaintainer: @unchecked Sendable {
     // Heartbeat snapshots must not wait for filesystem traversal or epoch I/O.
     private let statsLock = NSLock()
     private var totals = Stats()
+    /// Bytes after the last pass per maintained root, for the auto disk budget.
+    private let bytesLock = NSLock()
+    private var lastKnownBytes: [String: Int] = [:]
 
     func statsSnapshot() -> Stats { statsLock.withLock { totals } }
     private let tasksLock = NSLock()
@@ -196,12 +199,27 @@ final class SSDWholeRootMaintainer: @unchecked Sendable {
                 }
             }
             result.bytesAfter = total
+            bytesLock.withLock { lastKnownBytes[root.standardizedFileURL.path] = total }
             statsLock.withLock {
                 totals.ttlExpired += result.ttlExpired
                 totals.budgetEvicted += result.budgetEvicted
                 totals.tempFilesRemoved += result.tempFilesRemoved
             }
             return result
+        }
+    }
+
+    /// Bytes last observed under `root` (or a maintained ancestor of it) by a
+    /// whole-root pass; zero before the first pass. Published block files and
+    /// live (non-stale) temp files are counted; a write not yet on disk is not.
+    func existingBytes(under root: URL) -> Int {
+        let key = root.standardizedFileURL.path
+        return bytesLock.withLock {
+            lastKnownBytes.reduce(0) { sum, entry in
+                let path = entry.key
+                let covers = key == path || key.hasPrefix(path.hasSuffix("/") ? path : path + "/")
+                return sum + (covers ? entry.value : 0)
+            }
         }
     }
 

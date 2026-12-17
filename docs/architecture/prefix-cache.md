@@ -1,6 +1,6 @@
 # KV cache layouts and prefix caching
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-16
 
 How the provider lays out a request's KV cache, how it decides whether a
 previously computed prefix can be reused, and where reusable state lives:
@@ -270,7 +270,7 @@ can predict which provider holds a prefix — see
 
 A contract names its renderer. Every family uses the shared swift-jinja
 renderer (`PromptContractIdentity.rendererVersion`) except Qwen4-35B-A3B
-(`qwen4_moe`, `qwen4_moe_text`), whose prompts the sidecar does not render.
+(`qwen4_moe`, `qwen4_moe_text`).
 The native encoder prints tool JSON as Transformers does and tokenizes each
 segment on its own; with `DARKBLOOM_QWEN4_NATIVE_ENCODER=0` the template still
 renders with Transformers' filters. A plan from the shared renderer would
@@ -278,13 +278,11 @@ therefore contradict the receipts of its tool requests (`prompt_anchor_mismatch`
 which fences the provider's cache routing). Its contract names
 `qwen4-native-encoder-v1`, or `qwen4-moe-template-transformers-json-v1` with
 the encoder off (`PromptContractIdentity.renderer(modelType:environment:)`,
-read from the hashed `config.json`), so no sidecar or verified artifact
-matches it: nothing plans its prompts, and no exact prompt-work count
-qualifies for it. There is no switch back, since the shared contract would
-re-open those receipt failures. Before the model is listed for cache
-planning, the platform must render it the same way: mirror `encoding_qwen4.py`
-and its segment tokenization, with a cross-repo parity test on the encoder's
-golden cases and on tool fixtures, and compute the same contract.
+read from the hashed `config.json`). Only the native version matches the
+[RC planner](https://github.com/Layr-Labs/darkbloom-platform/blob/f59d4ea12124b97275eec2e7e875aaa660e739ab/coordinator/promptsidecar/src/planner.rs)
+when its Qwen4 contract is enabled and the artifacts match. Rust `qwen4`
+and Swift `Qwen4NativeChatEncoding` independently encode the segments.
+The renderer version is one input to the artifact-specific contract ID.
 `Qwen4PromptContractIdentityTests` pins the new contracts and every other
 family's unchanged one.
 
@@ -464,6 +462,16 @@ hits report the memory tier locally but do not yet publish coordinator holder
 anchors. Resident and durable SSD routing evidence remain separate; see
 [cache-aware-routing.md](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/docs/architecture/cache-aware-routing.md).
 
+Only with `DARKBLOOM_PAIR_CACHE_ADVERTISEMENT=1` does a cluster pair member publish its pair slot's prefix-cache snapshot from
+capacity refreshes (`provider-swift/Sources/ProviderCore/ProviderLoop+ClusterPairSlot.swift`
+`refreshClusterPairCapacity`, `provider-swift/Sources/ProviderCore/ProviderLoop+Capacity.swift`
+`publishPrefixCacheSnapshot`): the pair model's resident memory evidence,
+statuses and runtime-identity availability are advertised at protocol v2, and
+retiring the slot clears them back to protocol v1. Only the pair slot is
+included. This requires the paired coordinator-side registration validation for
+cluster member cache eligibility; without it, member registration strips the
+advertised capabilities.
+
 ### RAM-only tier for `memory_only` requests
 
 A request whose sealed cache metadata carries `cache_policy: memory_only`
@@ -515,6 +523,17 @@ flowchart LR
     When free system memory, not the cap, bounds the ledger's headroom, an
     entry's wired pages also lower that free memory, so it can cost up to twice
     its size in admission headroom until it is released.
+  - Making room moves least recently used entries out of the lookup map as
+    pending victims while keeping their regions wired, their ledger charges
+    attached and their bytes counted in the pool's usage (`bytesInUse`) and the
+    `darkbloom_zdr_prefix_ram_bytes` gauge until the admission settles: a
+    refused headroom check leaves every entry, charge and LRU order untouched,
+    a commit frees the victims, and a cancelled or failed store restores them
+    unless a force release, removal, duplicate or TTL expiry took their place
+    meanwhile. Concurrent admissions
+    hold at most twice the pool budget in committed, pending and reserved
+    bytes, and the ledger's headroom check counts pending victims as live
+    rather than free until they are released.
   - The tier takes nothing from any slot's KV grant.
   - With a budget of 0 the tier is not offered: a `memory_only` request runs
     with its prefix cache off. An export larger than the budget is refused
@@ -529,6 +548,13 @@ flowchart LR
   - at shutdown, before the wait for native owners (`ProviderLoop+StartupShutdown.swift`,
     `StandaloneServer.finishShutdown`).
 
+  A lookup pins its entry until the restore finishes (`MemoryOnlyCheckpointPool.endUse`);
+  TTL, least-recently-used and shortfall eviction skip pinned entries, so a
+  restore in flight cannot be released and zeroed mid-copy. An expired pinned
+  entry stays until its last pin ends, and a shortfall that pinned entries
+  prevent covering returns false without a retry. Shortfall and forced
+  releases also free pending admission victims, so they cannot linger past a
+  release point.
   A refused memory charge that the tier's entries can cover releases the least
   recently used ones until the shortfall is covered, and the charge is retried
   once, so the request is admitted on its first call
@@ -726,7 +752,21 @@ the earlier uniform-chunk rule and the small-chunk engine fixtures valid), at
 or above the store's 1,024-token floor, so a donor prefilled in 512-token
 chunks retains 1,024 first. The durable path skips the prompt end itself
 because export needs a token after the checkpoint; the resident
-bank keeps that endpoint, since a longer next turn restores it. The rule rests on the
+bank keeps that endpoint, since a longer next turn restores it. With
+`DARKBLOOM_PREFIX_CHECKPOINT_GENERATED` on (default off), a plain decode step
+ending on a 256-token boundary past the prompt stages a terminal checkpoint
+beside the prompt-retained captures, and a natural `stop`/`length` donation
+publishes the request's full confirmed token vector including the last sampled
+token, so the terminal position is below `tokens.count` and its block is in the
+chain hash. The provider extends the request's ready-receipt proof chain when
+that vector's chain is longer and starts with the prompt chain, and advertises
+only anchors at or below the prompt until the coordinator protocol can verify
+generated-prefix anchors; the terminal file still resolves provider-locally
+when the next turn re-renders the reply verbatim. The switch is part of the
+complete-checkpoint numerics identity, so a switch-off process cannot restore a
+terminal checkpoint written while it was on. MTP decode steps, decode-vs-
+prefill parity and verbatim-render adoption remain qualification gates before
+enabling it. The rule rests on the
 [native-checkpoint chunk-partition parity measurement](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/docs/reports/2026-09-27-qwen-chunk-partition-parity.md):
 on dense Qwen3.5-9B the recurrent state at a boundary is bit-identical under
 every partition tried and a restore continues token-exactly under any
@@ -903,6 +943,15 @@ any partition, as the parity rule above records. The partition is
 `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/Prefix/DemandedShortCheckpointRange.swift`;
 scheduling and the first-token projection share it through
 `demandedCheckpointRange`.
+
+For Qwen4-35B-A3B (`qwen4_moe`, `qwen4_moe_text`) with a paged complete store
+in an accepted layout, the same near-prompt-end cut is default-off behind
+`DARKBLOOM_QWEN4_NEAR_END_CHECKPOINT` (affirmative `1`, `true`, `yes` or `on`,
+trimmed and case-insensitive). The cut changes the fixed prefill partition, and
+Qwen4 MoE output depends on that partition, so cold-versus-warm token parity
+with and without MTP is a pending hardware qualification gate before enabling
+it. Dense Qwen keeps its existing cut; Flash-Next (`qwen4_exp`, `qwen4_exp_text`)
+and other stores keep their previous behavior when the switch is unset or off.
 
 GLM-5.3-Flash captures its KDA state under the same range-end rule, but it has
 no solo stripe and its prefill chunk shares one 2,048-token step budget with
@@ -1085,6 +1134,15 @@ With the memory opt-in, the bridge compares useful resident and SSD candidates;
 capacity and exactness gates still decide whether adoption can proceed
 (`EngineV2Bridge+SSDPrefixCache.swift`, `SSDPrefixCache+StagePlan.swift`).
 
+When both checkpoint tiers participate, `EngineV2RequestUsageSignal.record`
+assigns usage only to the adopted tier. The other tier may publish a
+proof-bound miss or skip, including when the bridge skipped staging on an
+L1 tie. Each tier can then report its own committed checkpoints independently.
+`EngineV2Bridge.evidenceCallbacks` routes the terminal through the memory
+drain and then the SSD drain, so neither lookup can follow completion.
+Ready may arrive later. `PrefixCacheEvidenceSequencer` floors only measured,
+nonnegative SSD checkpoint hit and ready timings to one millisecond.
+
 Coordinator receipt negotiation and local Go tests are recorded in
 [cache-aware-routing.md](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/docs/architecture/cache-aware-routing.md). The initial complete SSD
 implementation passed [121 native tests](../reports/evidence/ssd-prefix-2026-09-05/native-initial/manifest.json)
@@ -1136,7 +1194,10 @@ rules applied to these signals.
    SSD remains restricted to exact resolved paged backends —
    `PrefixCachePolicy.swift`, `EngineV2SlotFactory+CompletePrefixCache.swift`.
 2. Complete SSD identity binds verified model/template and loaded build/numerics;
-   missing identity disables reuse — `PrefixCachePolicy+CheckpointIdentity.swift`.
+   missing identity disables reuse. Both complete and attention-only SSD caches
+   bind process and slot overrides separately. The inference forwarding inventory
+   is conservative: a new control can cause a cold start even when the model
+   does not use it — `PrefixCachePolicy+CheckpointIdentity.swift`.
 3. Attention-only snapshots cannot restore recurrent state. Only an accepted
    typed complete codec can do so — `EngineV2.swift`,
    `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/Prefix/CompleteCheckpointCodec.swift`.
@@ -1185,6 +1246,8 @@ rules applied to these signals.
     (`darkbloom_zdr_prefix_ram_unmarked_refusals_total` stays 0), and the SSD
     store forwards a memory-only receipt to it before any SSD path —
     `MemoryOnlyCheckpointTier.swift` (`donate`, `stage`), `LockedHostRegion.swift`.
+    A lookup pins the entry until its restore ends (`MemoryOnlyCheckpointPool.endUse`),
+    so eviction and TTL sweeps leave in-flight restores intact.
 
 ## Failure modes
 

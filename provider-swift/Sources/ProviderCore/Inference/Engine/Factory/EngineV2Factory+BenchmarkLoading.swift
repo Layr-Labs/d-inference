@@ -4,6 +4,15 @@ import MLXLMCommon
 import ProviderCoreFoundation
 
 extension EngineV2Factory {
+    /// Reserves the benchmark's post-load probe must carve: the same activation
+    /// reserve and operator config reserve its KV budget uses.
+    static func benchmarkHeadroomProbeReserves(
+        activationReserveBytes: UInt64,
+        budget: GlobalKVCacheBudget
+    ) -> (activation: UInt64, config: UInt64) {
+        (activationReserveBytes, budget.configReserveBytes)
+    }
+
     /// Offline GLM baseline through the real managed loader and ordinary slot
     /// factory. Caller-supplied pinned metadata does not register a public model.
     /// Deliberately target-only and cache-free: a baseline, never a serving profile.
@@ -58,7 +67,11 @@ extension EngineV2Factory {
                 auxiliaryWeightBytes: loadedSizing.auxiliaryWeightBytes,
                 fp16KVBytesPerToken: loadedSizing.fp16KVBytesPerToken,
                 maxContextLength: context, defaultMaxTokens: min(loadedSizing.defaultMaxTokens, context))
-            guard KVHeadroomProbe.hasServeableKVHeadroom(activationReserveBytes: reserve) else {
+            let probeReserves = benchmarkHeadroomProbeReserves(
+                activationReserveBytes: reserve, budget: budget)
+            guard KVHeadroomProbe.hasServeableKVHeadroom(
+                activationReserveBytes: probeReserves.activation,
+                configReserveBytes: probeReserves.config) else {
                 throw EngineV2BenchmarkSession.Failure.invalidCapacity
             }
             let grant = try benchmarkProductionGrant(modelId: catalog.id, sizing: sizing,

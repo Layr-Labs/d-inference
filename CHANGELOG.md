@@ -8,6 +8,133 @@ or console deployment, feature activation, model promotion or hardware
 qualification. Sections marked historical retain the original candidate's
 qualification, opt-in and deployment limits rather than claiming activation.
 
+## v0.10.27 — candidate (unpublished)
+
+Prepared on 2026-12-16, updated on 2026-12-17; tagging and publication are separate steps.
+
+### Upgrade and rollout notes
+
+- Qwen4-35B-A3B can draft across four replies again. Set `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS=2` and restart to return to solo drafting. The scheduler declines uncertain first-token estimates rather than promising a deadline it cannot substantiate.
+- Expect cold fills after the upgrade. Cache restores check layout and device settings; memory accounting includes pending evictions. See [operator controls](docs/releases/provider-v0.10.27.md) for hardware defaults and opt-ins.
+- The SDK checks completed structured responses and can report incompatible JSON as HTTP 422. A streamed Chat answer cut off by the token limit keeps its generated text, `finish_reason: "length"` and requested usage instead of failing final validation. It also fixes single-batch position shapes and loads affine biases.
+- Nemotron Super extends larger Metal command buffers to single-token depth-zero target-only rounds. The SDK reuses a per-thread JSON encoder for server-sent events.
+
+### First-token estimates and generated-token checkpoints
+
+- Cap the forecast of future decoding work at the number of peers that could still generate tokens. This reduces unnecessary refusals without raising the concurrency limit or relaxing the deadline.
+- With `DARKBLOOM_PREFIX_CHECKPOINT_GENERATED=1`, chained decode steps now carry each request's planned prefill chunk limit into checkpoint capture, just like the first step. The switch stays off by default.
+
+### App Attest provider flow hardening
+
+- Provider App Attest registration serial parsing now applies one bounded, ASCII-alphanumeric validator to `ioreg`, text and JSON `system_profiler` outputs; malformed or localised serial text is omitted from the signed attestation blob.
+- Retry enrollment transcripts require canonical base64 session text, the App Attest worker rejects response-only diagnostic fields and non-canonical sealed challenge ciphertexts, the client requires the exact canonical custody answer nonce, and the host refuses peer socket paths that are symlinks or outside a private owned directory.
+- The supervised worker's code-signing entitlement check also refuses `com.apple.security.cs.debugger` and `com.apple.security.cs.disable-executable-page-protection`.
+- No live Apple attestation or Secure Enclave key call is added; the supervised worker remains default-off.
+
+### Teacher-forced KV quantization quality gate
+
+- `darkbloom benchmark --kv-quality-gate-reference <native.json> --kv-quality-gate-candidate <quantized.json>` evaluates a native and a quantized teacher-forced report pair without loading a model, config or weights. It binds matching model aggregate, input hash, executable, metallib, paged backend, checkpoint precision, KV capacity, Gemma settings, forward activity and per-position forced contexts, rechecks report controls, and evaluates mean and worst-position NLL drift, top-1 agreement, first divergence, and forced-token/matched-argmax logit, log-sum-exp and top-two-margin errors against strict quality-neutral thresholds.
+- Exit status is 0 only for PASS, 1 for a threshold FAIL, and 2 for INCONCLUSIVE or invalid input. The gate is evaluation tooling only: live KV precision stays native by default and per-model quantized profiles are not enabled by this change.
+
+### Provider security hardening
+
+- The saved provider auth token and its issuer metadata are written through owner-only `0600` sibling files renamed into place (`AtomicFile.write`); the token is never observable with default `0644` permissions between write and chmod.
+- `verifyBundleSignature` verifies Darkbloom's designated requirement (`--verify --strict -R=...`) instead of structural validity alone, so an app bundle re-signed ad-hoc or with another certificate fails the release serving gate.
+- Hardened-runtime detection parses the `flags=0x...(...)` field of the `CodeDirectory` line from `codesign --display --verbose` instead of matching the substring `runtime` anywhere in its output, so an executable path containing `runtime` (or `flags=(runtime)`) no longer reports hardened runtime enabled.
+- The App Attest shadow client requires canonical standard base64 for the 32-byte session and endpoint key and a lowercase-hex 64-character account scope, matching the App Attest worker's validation.
+
+### Provider update recovery, start-check rollback and update-banner SemVer
+
+- Finish interrupted rollbacks with the same install-generation accounting whichever recovery path restores the predecessor: when the journaled rollback's staged copy is missing, the rebuild from the retained predecessor now advances `install_generation` once (with overflow refusal) as the staged-copy and already-live recovery paths do.
+- Reconcile the update record with the installed app before a cluster start-check failure rolls the pending release back (`ClusterCandidateRecovery.recordFailedStartCheck`), matching launches and counted failed starts: a release installed outside the updater is recorded and left in place instead of being overwritten by a rollback of the stale pending record.
+- Compare startup update-banner versions with the updater's `SemanticVersion` precedence when both are complete versions: a stable release now shows against its prerelease (`0.10.27` over `0.10.27-dev.1`), a leading `v` is accepted, and build metadata no longer produces a spurious banner; loose partial versions keep the previous numeric-part fallback.
+
+### Strict canonical base64url in request-signature JWS verification
+
+- `CoordinatorRequestJWS` now requires both base64url segments (payload and signature) to use the canonical RFC 4648 section 3.5 spelling: non-zero unused trailing bits are refused as `malformed_jws` before signature verification, matching the Go reference verifier and test vectors. The lenient Foundation decoder previously accepted all 16 spellings of the same 64-byte signature (15 noncanonical).
+- The shared vectors add `noncanonical_signature_base64url`; a test covers all 15 alternate trailing-bit signature spellings plus direct canonical decoding, and the canonical minimal frame still verifies.
+
+### Optional single-Mac capacity refresh coalescing
+
+Single-Mac providers can opt into `DARKBLOOM_COALESCE_TERMINAL_CAPACITY=1` to send completion without waiting for a duplicate capacity refresh.
+
+### Forward wave-4 SDK opt-in and rollback switches to installed services
+
+- Forward the wave-4 `mlx-swift-lm` switches at the operator's exact value through `LaunchAgent.inferencePassthroughEnvKeys`: `DARKBLOOM_QWEN35_A3B_ROW_OWNED_ROUTER`, `DARKBLOOM_QWEN4_MOE_NAX_GATEUP_BM128`, `DARKBLOOM_QWEN3VL_FUSED_SDPA_72`, `DARKBLOOM_GLM5NEXT_ABSORBED_VALUE_BF16`, `DARKBLOOM_DEEPSEEK_V4_SPARSE_GATHER_1D`, `DARKBLOOM_DEEPSEEK_INDEXER_NAX`, `DARKBLOOM_RESIDUAL_RMS_NORM_M4`, `DARKBLOOM_GEMMA4_MTP_BATCHED_ATTENTION`, and the shared paged MTP rollback keys `DARKBLOOM_NEMOTRON35_MTP_BATCHED_ATTENTION` and `DARKBLOOM_PAGED_MTP_MULTI_QUERY`. The provider injects no default for any of them; unset keeps the SDK's default, and off words restore the parent path where the SDK defines them. `DARKBLOOM_QWEN4_MOE_NAX_GATEUP_BM128` drops reviewed serving profiles when set under the existing `DARKBLOOM_QWEN4_*` rule. The new partition, DC32 and masked-tile tuning switches require exact `1`. `DARKBLOOM_QWEN4_DECODE_TEXT_POSITIONS` retains the provider default `1`; set `0` to restore broadcast positions.
+- Changing or removing an inference kernel override now invalidates incompatible complete checkpoints and attention-only SSD blocks, including after a service restart.
+
+### Provider SSD duplicate identity reuse and RAM-only pending-victim accounting
+
+- Opt-in `DARKBLOOM_PREFIX_CACHE_SSD_DUPLICATE_IDENTITY_CACHE` (off by default; `1`, `true`, `yes` or `on` enables, forwarded by LaunchAgent) lets a repeated un-staged duplicate donation of an unchanged durable complete checkpoint reuse the metadata-only file identity recorded by a previous successful full duplicate validation instead of decrypting the file again. Off keeps full reauthentication for every duplicate. Staging reads, fresh writes and failed validations never populate the bounded cache; any device, inode, size, mtime, ctime or delta parent-chain change forces full revalidation, a delta is cached only with its non-nil parent chain and requires the same fresh chain at lookup, and removal, retirement, scan and close clear the cache while an epoch mismatch rejects a cached proof.
+- Memory-only checkpoint admissions tentatively move least recently used entries aside instead of releasing them before the ledger headroom check. Refused or cancelled admissions restore the victims with their original charges and LRU order; pending victims stay wired, charged and counted in `bytesInUse` and the process ledger until commit releases them, with concurrent admissions bounded at twice the pool budget in committed, pending and reserved bytes. Forced and shortfall releases also free pending victims.
+
+### Provider SSD checkpoint maintenance, memory-only restore pinning and cluster-pair prefix snapshot
+
+- Complete-checkpoint writes run whole-root maintenance at most once per 5 seconds per root across all stores in the process; per-write disk-budget enforcement, the periodic 60-second sweep and startup passes are unchanged.
+- Complete checkpoints on Macs with at least 128 GiB of memory can opt into a 16 GiB (`DARKBLOOM_PREFIX_CACHE_SSD_ELEVATED_STAGE=1`) stage byte cap under the existing 15-second cap; 48 GiB and above defaults to 7 GiB and smaller Macs keep the 1 GiB default. `DARKBLOOM_PREFIX_CACHE_SSD_MAX_STAGE_MB` and `_MS` still override both tiers. The 400K Qwen4 checkpoint fit is arithmetic only; hardware restore qualification is pending.
+- The automatic box-wide SSD disk budget is half of free space plus tracked existing cache bytes under the maintained root (published block files plus live non-stale temp files; a write not yet on disk is not counted). `DARKBLOOM_PREFIX_CACHE_DISK_GB` and the 20 GiB unknown-space fallback are unchanged.
+- Memory-only checkpoint lookups pin their entry until the restore finishes; TTL, least-recently-used and refused-charge eviction skip pinned entries, and an expired pinned entry stays until its last pin ends.
+- A settled donation skips re-reading and decrypting blocks when the store is closed, the request has no ready receipt, or the block-count bound already fits the highest ready token frontier; the donated outcome is unchanged.
+- With `DARKBLOOM_PAIR_CACHE_ADVERTISEMENT=1`, cluster pair members publish their pair slot's prefix-cache snapshot (resident memory evidence, statuses and runtime-identity availability) at protocol v2 on capacity refresh and clear it on retirement. This requires the paired coordinator-side registration validation for cluster member cache eligibility.
+
+### Provider headroom, vision budget, GPT-OSS scheduling, tool-schema and local request-path changes
+
+- Post-load KV headroom probes now receive the operator `memory_reserve_gb` config reserve (`KVHeadroomProbe.measuredLiveKVHeadroomBytes`, `hasServeableKVHeadroom`, `postBuildServeable` via `ProviderLoop.resolvedConfigReserveBytes`), matching the runtime `GlobalKVCacheBudget` cap and preventing loads from passing models the KV gate rejects (previously overstated by 0.4–2.0 GiB on 16–36 GiB Macs with the default 4 GiB reserve). The GLM5Next benchmark loader passes its budget's `operatorReserveBytes` to its probe too; standalone probes (whose budgets pass 0) are unchanged.
+- Vision towers with 72- or 96-dim attention heads (Qwen's 72-dim head padded to 80 by Qwen3VLVision, and 96-dim heads) are priced as fused (one N² attention plane instead of 16), admitting valid large Qwen images that previously returned a retriable 503 on smaller unified-memory ceilings. Requires the pinned MLX to retain fused 72/96 support.
+- GPT-OSS decode-only steps between prompt chunks are opt-in: `DARKBLOOM_GPTOSS_DECODE_STEPS_BETWEEN_CHUNKS` accepts `1`–`64`, while unset or `0` keeps a chunk in every step (the default); forwarded to installed services. Only GPT-OSS is affected; chunk geometry and tokens are unchanged, other families are unchanged, and the default stays off until GPT-OSS measurements exist.
+- Exact `DARKBLOOM_TOOL_SCHEMA_PASSTHROUGH=1` selects intrinsic schema rewrite tracking instead of structural comparison. Both paths keep the same numeric safeguards.
+- Local chat requests that do not ask for `logprobs: true` skip logprobs request-spec extraction and its extra JSON body parse; requests with `logprobs: true` follow the same path as before.
+
+### Re-enable concurrent Qwen4-35B-A3B speculative decoding on M5 Max and M5 Ultra
+
+- Pin `libs/mlx-swift-lm` to the concurrent Qwen4-35B-A3B MTP fix (`mlx-swift-lm` #596): batched cohort prefold (`prefoldVerifyWindows`), step-0 reuse, an all-copied draft shortcut, prefix-tiered multirow draft logits, exact-divisor `Qwen4ExpTileQMV` tiles through 16 rows, load-time MTP/multirow kernel pre-warming (`DARKBLOOM_QWEN4_PREPARE_MTP_KERNELS`), and `moeDefaultCohortMaximumRows = 5` (concurrent MTP through four decode rows).
+- Remove `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS=2` from `SDKFeatureDefaults.chipScopedOnByDefault` for M5 Max and M5 Ultra while retaining rollback inheritance cleanup for children spawned by 0.10.26 parents.
+- Forward `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS=2` (0.10.26 solo-only rollback alongside `4` and `5`) and `DARKBLOOM_QWEN4_PREPARE_MTP_KERNELS=0` in `Qwen4KillSwitches` for installed services.
+- Forward `DARKBLOOM_QWEN4_MIXED_PREFILL_LAYERS=2` for opt-in A3B layer slicing. Unset or `0` uses whole chunks.
+
+### Qwen4-35B-A3B long-context prefill, decode, and MTP scaling (4K–200K+)
+
+- Installed services forward `DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE=2048` to restore the narrower A3B grid without changing other models. Explicit overrides drop A3B serving profiles.
+- Raise Qwen4-35B-A3B (`qwen4_moe`, `qwen4_moe_text`) default prefill stripe to 4,096 tokens (`EngineV2Factory.defaultQwen4MoESoloPrefillStripeTokens`) and raise `maxBatchedTokensPerStep` to at least `max(chunk, stripe)` in `EngineV2Factory.prefillGeometry` so both the 4,096 default and explicit `DARKBLOOM_CBV2_SOLO_PREFILL_STRIPE` overrides (e.g. `8192`) widen the company-invariant fixed prefill grid and step budget instead of clamping at 2,048; global defaults for Gemma 4, GPT-OSS, dense Qwen3.5/3.8, Nemotron, Flint, and Flash-Next are unchanged.
+- Forward `DARKBLOOM_QWEN4_QSA_NAX`, `DARKBLOOM_QWEN4_QSA_INDEXER_NAX`, and `DARKBLOOM_QWEN4_GDN_PIPELINED` in `Qwen4KillSwitches` at off words (`0`/`false`/`no`/`off`) and preserve reviewed serving profiles, matching the SDK's default-on M5 prefill NAX and pipelined GDN paths while keeping decode and MTP verification bit-exact.
+- Use 512 MiB paged KV segments only for unquantized A3B on M5 with a nominal context of at least 32,768 tokens and a pool grant of at least 512 MiB. Other pools retain 64 MiB. Installed services forward `DARKBLOOM_QWEN4_PAGED_SEGMENT_MIB=64` to restore smaller segments.
+- Pick up vectorized paged gathers, cached page tables, bounded prefill mirror and pooled-index growth, balanced score-tile splits and preserved capacity buffers across MTP rollback.
+- Installed services accept off words for `DARKBLOOM_QWEN4_QSA_SELECTOR_V2` and `DARKBLOOM_QWEN4_SPARSE_VERIFY_BATCH`. Selector V2 defaults on for eligible A3B runs on M5 Ultra and Max; multi-column sparse verification defaults on only on Max.
+- Installed services can independently roll back A3B score balancing on M5 (`DARKBLOOM_QWEN4_QSA_SCORE_BALANCE=0`) and vectorized gather, bounded mirror growth and pooled index changes on eligible chips (gather and mirror on M5 Ultra and Max, pooled index on Ultra only; `DARKBLOOM_QWEN4_QSA_GATHER_V2=0`, `DARKBLOOM_QWEN4_MIRROR_BOUNDED=0`, `DARKBLOOM_QWEN4_INDEX_CAPACITY_V2=0`).
+
+### Qwen4 prompt reuse, SSD delta checkpoints, and Qwen 3.6 opt-ins
+
+- Stop forcing Qwen4-35B-A3B (`qwen4_moe`, `qwen4_moe_text`, normalized trim/lowercase) and Inkling 2 multi-turn tool-call conversations cold when earlier tool arguments contain JSON `null` (`ToolCallHistoryNullCache.rendersThroughSharedSanitizer` now excludes `TemplateJSONOrder.rendersCallerArguments(modelType:)` families whose provider and coordinator sidecar both render caller JSON nulls verbatim), and narrow `GemmaToolUnionTypeCache` / `GPTOSSToolSchemaCache` bypasses to only tools actually rendered into the prompt.
+- Preserve Qwen4 MoE answer-first defaults for output limits of 1–1,024 tokens and `logprobs: true` on planned requests. Explicit controls take precedence. A local rollback that changes the prompt or effective output limit bypasses the plan.
+- Eligible A3B on M5 with active dual-tier lookup compares resident and durable candidates and reports the adopted tier. SSD staging may already be underway. `DARKBLOOM_QWEN4_CHECKPOINT_DUAL_TIER=0` restores durable-only lookup. Normal paged A3B serving has no hybrid RAM bank or extra demanded cuts. Eligible SSD restores use the fixed grid; build and codec changes require cold fills. Qualified A3B/M5 pools may retain up to one quarter of the initial grant for a 512 MiB segment, within the 2 GiB per-pool cap.
+- Single-Mac post-admit capacity sampling remains synchronous unless `DARKBLOOM_COALESCE_ADMIT_CAPACITY=1` opts into background refresh before the first SSE frame.
+- Extend SSD hybrid delta checkpoints (`SSDCheckpointDeltaLayout`) to Qwen4 QSA text indexer tensors (`indexKeys`, `indexPositions`, with `pooledIndexKeys` replaced whole in the leaf) and Gemma 4 native historical attention (`native-paged-historical-attention-v2`), fix full delta-chain liveness validation on checkpoint re-donation, enforce `fileCap` / `maxStageMillis` in `publishReady`, and eliminate double `openChain` / DEK unwrap / chunk-0 manifest decrypt on restores (`SSDHybridCheckpointStore+ReadAttempt.swift`) by reusing open cursors positioned at chunk 1 when `persistRecency` does not update the leaf file's mtime.
+- Upgrade `Qwen4SegmentTokenCache` to a digest-keyed LRU with sliding TTL (respecting `DARKBLOOM_PREFIX_CACHE=0`), bypass the 16 MiB `TemplateRenderStack.run` OS thread spawn for native non-Jinja `qwen4Segments`, deduplicate SHA-256 block-chain hashing per submission, store immutable `EngineV2Bridge` capabilities as `nonisolated let`, floor sub-millisecond SSD checkpoint-boundary receipt `stageMs` to `>= 1.0`, and splice `signal.prefixCacheHitTokens` into `usage.prompt_tokens_details.cached_tokens` on local HTTP SSE and JSON responses.
+- Add default-off Qwen 3.6 opt-in gates forwarded through `LaunchAgent`: `DARKBLOOM_QWEN36_MTP_STOP_STRINGS`, `DARKBLOOM_QWEN36_MTP_CONSTRAINT_SPANS`, `DARKBLOOM_QWEN36_MTP_GRAMMAR`, `DARKBLOOM_QWEN36_DEMANDED_SHORT_CHECKPOINT`, and `DARKBLOOM_QWEN36_DEMANDED_LATEST_CHECKPOINT`.
+  Grammar needs constraint spans; `DARKBLOOM_QWEN36_MTP_GRAMMAR=1` alone does not enable them.
+
+### Opt-in Qwen4 near-prompt-end checkpoints and Qwen MTP batched-attention forwarding
+
+- Add `DARKBLOOM_QWEN4_NEAR_END_CHECKPOINT` (default off; trimmed, case-insensitive `1`, `true`, `yes` or `on` enables) so Qwen4-35B-A3B (`qwen4_moe`, `qwen4_moe_text`) with a paged complete-checkpoint store in an accepted layout can use the near-prompt-end demanded checkpoint cut. The cut changes the Qwen4 prefill chunk partition, so cold-versus-warm token parity with and without MTP is a pending hardware qualification before enabling. Dense Qwen keeps its existing cut; Flash-Next (`qwen4_exp`), contiguous backends and other stores are unchanged. The LaunchAgent forwards the key at its exact value, and unset or an off value keeps the parent path.
+- Forward `DARKBLOOM_QWEN_MTP_BATCHED_ATTENTION` through the LaunchAgent inference passthrough list so installed services receive the operator's exact value. The provider sets no default and changes no runner behavior; the paired SDK opt-in for Qwen 3.5-family paged rectangular verify batched multi-query attention stays default-off pending Qwen 3.5 hardware parity qualification, and unset or an off value keeps the per-column decode dispatches.
+
+### Provider request latency and cache reporting
+
+- Reuse unchanged tool request bytes only when numeric literals are safe. Unscoped template rewrites default off to preserve prompt tokens. Render verified scoped Gemma and GPT-OSS loops on a bounded worker pool, and reuse immutable Gemma constraints within eligible cache scopes. Gemma auto grammar stays opt-in and the reasoning hold stays on.
+- Reuse the request-local shared key for replies, reduce cancellation and power-management overhead, and flush first content promptly. Gemma fused norms default on for M5 Ultra and Max; the full combination with early layer submission defaults on for Ultra only. Gemma rectangular verification and A3B layer slicing stay opt-in; Gemma command buffers retain the 100-operation default.
+- On M5 Max, request Qwen4 sparse row and selection batching, selector and gather V2, bounded mirror and sparse verify batching by default. Dispatch requires SDK support; set the individual switch to `0` and restart to roll back.
+- Selector V2 includes the wide singleton scorer on M5 Ultra and Max. Index capacity V2 defaults on only on Ultra. Wide batched selection is an Ultra-only foreground opt-in (`DARKBLOOM_QWEN4_SPARSE_SELECT_WIDE=1`) requiring selector V2 and batched selection. Installed services forward only off values for this key.
+- Gemma parallel argmax and rectangular attention are OFF at this pin; opt in via `DARKBLOOM_GEMMA4_PARALLEL_ARGMAX=1` and `DARKBLOOM_GEMMA4_RECT_ATTENTION=1` with the master unset. Rectangular attention requires eligible M5 Ultra hardware.
+- Keep shared RAM opt-in and preserve isolated memory-only reuse on eligible slots. Track first-content readiness separately by cache tier, refresh local SSD observations every 15 seconds, and allow a 150–2,000 ms capacity-event interval (default 500 ms).
+
+### Terminal generated-token checkpoint ready receipts and opt-in switch
+
+- Add `DARKBLOOM_PREFIX_CHECKPOINT_GENERATED` (default off; `1`, `true`, `yes` or `on`, trimmed, any case) to the provider LaunchAgent passthrough and the provider parser, matching the SDK switch. With it off, prompt checkpoint writes and ready receipts are unchanged.
+- The switch is part of the complete-checkpoint numerics identity: an on value changes `numericsFingerprint`, so a switch-off process cannot restore terminal checkpoints written while it was on; unset or off adds nothing and keeps parent identities byte-identical.
+- Complete-checkpoint ready receipts can extend their hash and tag chain to a terminal generated-token donation's confirmed token vector: the vector must be longer than the prompt-only chain and start with it, and the write guard still requires `manifest.position < tokens.count`, so the terminal 256-token block resolves in `publishReady`.
+- The explicit complete-checkpoint evidence receipt now advertises only anchors at or below the lookup prompt anchor and recalculates `expectedPrefillTokensSaved` from the advertised final anchor, so a terminal anchor past the prompt does not discard the prompt receipt. Terminal anchors stay provider-local until the coordinator protocol can verify generated-prefix anchors.
+- Qualification is pending before enabling the switch in serving: Qwen4 decode-vs-prefill parity, MTP assistant checkpoint continuity (MTP decode steps remain excluded) and verbatim-render adoption.
+
 ## v0.10.26 — candidate (unpublished)
 
 Prepared on 2026-12-12, updated on 2026-12-14; tagging and publication are separate steps.

@@ -54,6 +54,14 @@ public struct NodeKeyPair: Sendable {
     private let secretKeyBytes: Data
     /// Raw 32-byte X25519 public key.
     private let publicKeyData: Data
+    /// Cached base64-encoded public key (standard encoding, no padding
+    /// stripping). Stored once at initialization so per-chunk sealing never
+    /// re-encodes on the hot path.
+    public let publicKeyBase64: String
+
+    #if DEBUG
+    @TaskLocal static var failedOpenWipeObserver: (@Sendable (Bool) -> Void)?
+    #endif
 
     // MARK: - Initialization
 
@@ -78,21 +86,19 @@ public struct NodeKeyPair: Sendable {
             throw CryptoError.keyFileCorrupted(path: "<raw>", got: rawSecret.count)
         }
         let privKey = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: rawSecret)
+        let publicKeyData = Data(privKey.publicKey.rawRepresentation)
         self.secretKeyBytes = rawSecret
-        self.publicKeyData = Data(privKey.publicKey.rawRepresentation)
+        self.publicKeyData = publicKeyData
+        self.publicKeyBase64 = publicKeyData.base64EncodedString()
     }
 
     private init(secretKeyBytes: Data, publicKeyData: Data) {
         self.secretKeyBytes = secretKeyBytes
         self.publicKeyData = publicKeyData
+        self.publicKeyBase64 = publicKeyData.base64EncodedString()
     }
 
     // MARK: - Public key accessors
-
-    /// Base64-encoded public key (standard encoding, no padding stripping).
-    public var publicKeyBase64: String {
-        publicKeyData.base64EncodedString()
-    }
 
     /// Raw 32-byte public key.
     public var publicKeyBytes: Data {
@@ -117,18 +123,68 @@ public struct NodeKeyPair: Sendable {
             throw CryptoError.invalidPublicKeyLength(got: senderPublicKey.count)
         }
 
-        // swift-sodium's open(nonceAndAuthenticatedCipherText:...) expects
-        // the combined format: nonce (24) || tag (16) || encrypted_data,
-        // which is exactly the wire format we receive.
+        // Pass nonce and authenticated ciphertext slices directly to
+        // swift-sodium's split overload to avoid a redundant full-ciphertext
+        // buffer copy inside `open(nonceAndAuthenticatedCipherText:...)`.
+        let nonce = Bytes(ciphertext.prefix(naclNonceSize))
+        let authenticatedCipherText = Bytes(ciphertext.dropFirst(naclNonceSize))
         guard let plaintext = withZeroedCopy(of: secretKeyBytes, { secretKey in
             sodium.box.open(
-                nonceAndAuthenticatedCipherText: Bytes(ciphertext),
+                authenticatedCipherText: authenticatedCipherText,
                 senderPublicKey: Bytes(senderPublicKey),
-                recipientSecretKey: secretKey)
+                recipientSecretKey: secretKey,
+                nonce: nonce)
         }) else {
             throw CryptoError.decryptionFailed
         }
         return Data(zeroingOnRelease: plaintext)
+    }
+
+    /// Decrypt a NaCl box message and return BOTH the plaintext and the
+    /// precomputed X25519 `beforenm` shared secret key.
+    ///
+    /// Reusing the single `beforenm` key across inbound decryption and
+    /// outbound response chunk sealing eliminates the second X25519 scalar
+    /// multiply per request (~150 µs) while keeping identical wire format and
+    /// zero-on-release memory hygiene for both buffers.
+    public func decryptAndPrecomputeSharedKey(
+        senderPublicKey: Data,
+        ciphertext: Data
+    ) throws -> (plaintext: Data, sharedKey: Data) {
+        guard ciphertext.count >= naclNonceSize else {
+            throw CryptoError.ciphertextTooShort(got: ciphertext.count, minimum: naclNonceSize)
+        }
+        guard senderPublicKey.count == 32 else {
+            throw CryptoError.invalidPublicKeyLength(got: senderPublicKey.count)
+        }
+
+        guard var sharedKeyBytes = withZeroedCopy(of: secretKeyBytes, { secretKey -> Bytes? in
+            sodium.box.beforenm(
+                recipientPublicKey: Bytes(senderPublicKey),
+                senderSecretKey: secretKey)
+        }) else {
+            throw CryptoError.decryptionFailed
+        }
+
+        let nonce = Bytes(ciphertext.prefix(naclNonceSize))
+        let authenticatedCipherText = Bytes(ciphertext.dropFirst(naclNonceSize))
+        guard let plaintext = sodium.box.open(
+            authenticatedCipherText: authenticatedCipherText,
+            beforenm: sharedKeyBytes,
+            nonce: nonce
+        ) else {
+            // Zero `sharedKeyBytes` directly in place (refcount == 1) so no COW
+            // copy leaves the original shared key unzeroed on failure.
+            sharedKeyBytes.withUnsafeMutableBytes { secureZero($0) }
+            #if DEBUG
+            Self.failedOpenWipeObserver?(sharedKeyBytes.count == 32 && sharedKeyBytes.allSatisfy { $0 == 0 })
+            #endif
+            throw CryptoError.decryptionFailed
+        }
+        return (
+            plaintext: Data(zeroingOnRelease: plaintext),
+            sharedKey: Data(zeroingOnRelease: sharedKeyBytes)
+        )
     }
 
     // MARK: - Encrypt
@@ -227,9 +283,12 @@ public struct NodeKeyPair: Sendable {
             }
         }
         guard let sealed else { throw CryptoError.encryptionFailed }
+        var combined = Data(capacity: naclNonceSize + sealed.count)
+        combined.append(contentsOf: nonce)
+        combined.append(contentsOf: sealed)
         return EncryptedPayload(
             ephemeralPublicKey: publicKeyBase64,
-            ciphertext: Data(nonce + sealed).base64EncodedString()
+            ciphertext: combined.base64EncodedString()
         )
     }
 
@@ -296,7 +355,8 @@ private extension Data {
 }
 
 /// The storage behind a `Data(zeroingOnRelease:)` and the array it was
-/// copied from, zeroed and freed together.
+/// copied from, zeroed and freed together using a stable raw heap allocation
+/// (never escaping an `Array.withUnsafeMutableBytes` pointer past its scope).
 private final class ReleasedBuffer: @unchecked Sendable {
     let storage: UnsafeMutableRawPointer
     let count: Int

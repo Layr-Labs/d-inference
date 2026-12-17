@@ -117,9 +117,10 @@ public enum ServingPerformanceProfiles {
         environment: [String: String] = [:],
         mtp: ServingMTPConfiguration? = nil,
         providerVersion: String = ProviderCore.version,
-        profiles: [ServingPerformanceProfile] = reviewed
+        profiles: [ServingPerformanceProfile] = reviewed,
+        modelType: String? = nil
     ) -> ServingPerformanceProfile? {
-        guard runtimeOverridesAreAbsent(environment),
+        guard runtimeOverridesAreAbsent(environment, modelType: modelType),
             let hash = artifactSHA256, let hardware, let contextTokens,
             contextTokens > 0
         else { return nil }
@@ -149,8 +150,11 @@ public enum ServingPerformanceProfiles {
     /// Qwen4 kernel or fusion kill switch at its restoring value or default is
     /// not tuning (`Qwen4KillSwitches.keepsServingProfile`); a switch that
     /// changes how many rows batch or speculate still is.
-    static func runtimeOverridesAreAbsent(_ environment: [String: String]) -> Bool {
+    static func runtimeOverridesAreAbsent(_ environment: [String: String], modelType: String? = nil) -> Bool {
         !environment.keys.contains { key in
+            if key == EngineV2Factory.qwen4A3BStripeKey {
+                return EngineV2Factory.qwen4A3BStripeOverride(modelType: modelType, environment: environment) != nil
+            }
             if let value = environment[key], Qwen4KillSwitches.keepsServingProfile(key: key, value: value) {
                 return false
             }

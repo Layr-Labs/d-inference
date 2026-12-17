@@ -12,6 +12,7 @@ extension EngineV2Factory {
     /// complete process C before subsequent page allocation.
     static func makeSegmentedPagedBackend(
         admittedGrantBytes: Int,
+        modelType: String? = nil,
         layerKinds: [CBv2LayerKind],
         layerDTypes: [DType],
         schedulerConfig: CBv2SchedulerConfig,
@@ -23,32 +24,40 @@ extension EngineV2Factory {
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws -> PagedKVBackend {
         let retention = segmentRetentionEnabled(environment: environment)
+        let chunk = max(schedulerConfig.prefillChunkSize, schedulerConfig.soloPrefillStripeTokens ?? 0)
+        let length = max(1, maxContextLength ?? 8192)
+        var segmentBytes = PagedKVBackend.servingSegmentBytes
+        if !retention || modelType != nil {
+            // Only the SDK knows the model, device and storage gates. Its
+            // constructor does not yet accept the provider's retention policy.
+            // The validated pool is empty until admission; reuse it directly
+            // when no retention is requested, otherwise carry its target over.
+            let backend = try PagedKVBackend.segmented(
+                admittedGrantBytes: admittedGrantBytes, layerKinds: layerKinds, layerDTypes: layerDTypes,
+                maxPrefillChunk: chunk, nominalMaxSequenceLength: length, maxBufferLength: maxBufferLength,
+                quantization: quantization, nativeLayerIndices: nativeLayerIndices,
+                residentPrefixCache: residentPrefixCache, modelType: modelType)
+            if !retention { return backend }
+            segmentBytes = backend.pool.config.segmentSizeBytes ?? segmentBytes
+        }
         return try PagedKVBackend(
             layerKinds: layerKinds,
             config: PagedKVPoolConfig(
                 capacityBytes: admittedGrantBytes,
                 dtype: layerDTypes.first ?? .float16,
-                maxPrefillChunk: max(
-                    schedulerConfig.prefillChunkSize,
-                    schedulerConfig.soloPrefillStripeTokens ?? 0),
-                nominalMaxSequenceLength: max(1, maxContextLength ?? 8192),
+                maxPrefillChunk: chunk,
+                nominalMaxSequenceLength: length,
                 maxBufferLength: maxBufferLength,
-                segmentSizeBytes: PagedKVBackend.servingSegmentBytes,
+                segmentSizeBytes: segmentBytes,
                 layerDTypes: layerDTypes,
                 quantization: quantization,
                 nativeLayerIndices: nativeLayerIndices,
-                retainedFreeSegmentBytes: retention
-                    ? min(retainedFreeSegmentCapBytes, admittedGrantBytes / 8) : 0,
-                hostZeroedSegments: retention
-                    && environment[segmentHostZerosEnvironmentKey] != "0"),
+                retainedFreeSegmentBytes: PagedKVPoolConfig.retentionAllowance(
+                    admittedGrantBytes: admittedGrantBytes, segmentBytes: segmentBytes, modelType: modelType),
+                hostZeroedSegments: environment[segmentHostZerosEnvironmentKey] != "0"),
             slabCommitment: .atFirstAdmission,
             residentPrefixCache: residentPrefixCache)
     }
-
-    /// Free segment backing a pool may keep across requests, so admission
-    /// reuses evaluated KV segments instead of allocating, filling and fencing
-    /// new ones each time (bounded to an eighth of the slot grant).
-    static let retainedFreeSegmentCapBytes = 2 << 30
 
     /// `DARKBLOOM_TTFT_SEGMENT_RETENTION=0` restores release-time segment
     /// retirement and the per-segment device zero fill plus stream fence;

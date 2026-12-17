@@ -703,6 +703,20 @@ struct SSDPrefixCacheModeTests {
         #expect(PrefixCachePolicy.ssdDiskBudgetBytes(environment: [:], freeBytes: nil) == 20 * gib)
         #expect(PrefixCachePolicy.ssdDiskBudgetBytes(environment: [:], freeBytes: 0) == 1)
         #expect(PrefixCachePolicy.ssdDiskBudgetBytes(environment: [:], freeBytes: Int.max) == Int.max / 2)
+        // Existing cache bytes restore the volume baseline so the budget does not shrink as it fills.
+        #expect(
+            PrefixCachePolicy.ssdDiskBudgetBytes(
+                environment: [:], freeBytes: 100 * gib, existingCacheBytes: 50 * gib)
+                == 75 * gib)
+        #expect(
+            PrefixCachePolicy.ssdDiskBudgetBytes(
+                environment: ["DARKBLOOM_PREFIX_CACHE_DISK_GB": "5"], freeBytes: 100 * gib,
+                existingCacheBytes: 50 * gib)
+                == 5 * gib)
+        #expect(
+            PrefixCachePolicy.ssdDiskBudgetBytes(
+                environment: [:], freeBytes: 100 * gib, existingCacheBytes: -50 * gib)
+                == 50 * gib)
         // Malformed env degrades to the default (never crashes, never 0).
         #expect(
             PrefixCachePolicy.ssdDiskBudgetBytes(

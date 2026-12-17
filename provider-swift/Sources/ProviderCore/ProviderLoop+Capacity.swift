@@ -17,6 +17,9 @@ import os
 extension ProviderLoop {
     // MARK: - Capacity Refresh
 
+    static let coalesceTerminalCapacityKey = "DARKBLOOM_COALESCE_TERMINAL_CAPACITY"
+    static let coalesceAdmitCapacityKey = "DARKBLOOM_COALESCE_ADMIT_CAPACITY"
+
     internal func startCapacityRefreshMonitor() {
         capacityRefreshTask?.cancel()
         startServiceAllowanceRefreshMonitor()
@@ -95,13 +98,79 @@ extension ProviderLoop {
         runningRequests = runningRequestTracker.update(samples, now: now)
     }
 
+    /// Optional post-admit background sampling. Cluster members always wait.
+    func refreshAdmittedCapacity() async {
+        if coalesceAdmitCapacity && !isClusterMember { scheduleAggregateCapacityUpdate() }
+        else { await updateAggregateCapacity() }
+    }
+
+    internal func scheduleAggregateCapacityUpdate() {
+        guard !isShuttingDown, !state.refusingNewWork else { return }
+        coalescedCapacityUpdatePending = true
+        guard coalescedCapacityUpdateTask == nil else { return }
+        coalescedCapacityUpdateGeneration &+= 1
+        let generation = coalescedCapacityUpdateGeneration
+        let me = self
+        coalescedCapacityUpdateTask = Task {
+            await me.drainCoalescedAggregateCapacityUpdates(generation: generation)
+        }
+    }
+
+    private func drainCoalescedAggregateCapacityUpdates(generation: UInt64) async {
+        while coalescedCapacityUpdatePending && !Task.isCancelled && !isShuttingDown && !state.refusingNewWork
+            && coalescedCapacityUpdateGeneration == generation
+        {
+            coalescedCapacityUpdatePending = false
+            await updateAggregateCapacity()
+        }
+        if coalescedCapacityUpdateGeneration == generation {
+            coalescedCapacityUpdateTask = nil
+        }
+    }
+
+    func invalidateCapacityRefreshes() {
+        capacitySnapshotTicket &+= 1
+        coalescedCapacityUpdateGeneration &+= 1
+        coalescedCapacityUpdateTask?.cancel()
+        coalescedCapacityUpdateTask = nil
+        coalescedCapacityUpdatePending = false
+        trailingHeartbeatTask?.cancel()
+        trailingHeartbeatTask = nil
+    }
+
+    func ownsCapacitySnapshot(_ ticket: UInt64) -> Bool {
+        ticket == capacitySnapshotTicket && !isShuttingDown
+    }
+
+    /// Publish the loaded slots' prefix-cache capabilities, statuses and
+    /// memory-tier evidence to the coordinator state. Solo capacity passes
+    /// every advertised slot; a cluster member passes its pair slot only.
+    func publishPrefixCacheSnapshot(_ loadedSlots: [(String, EngineV2Bridge)]) {
+        state.setPrefixCacheSnapshot(
+            sources: Dictionary(uniqueKeysWithValues: loadedSlots.compactMap { modelId, bridge in
+                bridge.durablePrefixCacheEvidenceSource.map { (modelId, $0) }
+            }),
+            memorySources: Dictionary(uniqueKeysWithValues: loadedSlots.compactMap { modelId, bridge in
+                bridge.residentPrefixCacheEvidence.map { (modelId, $0) }
+            }),
+            statuses: loadedSlots.map { _, bridge in bridge.prefixCacheModelStatus() },
+            runtimeIdentityAvailable: binaryHash?.isEmpty == false)
+    }
+
     /// `attempt`: internal retry counter for the stale-snapshot guard below;
     /// callers use the default.
     internal func updateAggregateCapacity(attempt: Int = 0) async {
         // A member's capacity is its pair slot or nothing; it samples no
         // local memory (the pair's memory is on its owners).
         if isClusterMember { await refreshClusterPairCapacity(); return }
-        if let rebuild = capacityRebuildForTesting { await rebuild(); return }
+        guard !isShuttingDown else { return }
+        capacitySnapshotTicket &+= 1
+        let ticket = capacitySnapshotTicket
+        if let rebuild = capacityRebuildForTesting {
+            await rebuild()
+            if ownsCapacitySnapshot(ticket) { capacityPublishedTicketForTesting = ticket }
+            return
+        }
         // Reserve epoch at entry: the hops below (engine summary, KV
         // outstanding) are actor suspensions, and a reserve push landing
         // across them (a verified prefetch raising the floor, a retirement
@@ -163,6 +232,7 @@ extension ProviderLoop {
                         forGiB: loopConfig.config.provider.memoryReserveGB),
                     physicalBytes: engineV2SlotHooks?.physicalMemoryBytes
                         ?? ProcessInfo.processInfo.physicalMemory))
+            guard ownsCapacitySnapshot(ticket) else { return }
             allSlots.append(contentsOf: engineV2.slots)
             totalActive += engineV2.activeRequests
         }
@@ -323,15 +393,7 @@ extension ProviderLoop {
             guard advertisedModels[modelId] != nil else { return nil }
             return (modelId, slot.engineV2)
         }
-        state.setPrefixCacheSnapshot(
-            sources: Dictionary(uniqueKeysWithValues: loadedSlots.compactMap { modelId, bridge in
-                bridge.durablePrefixCacheEvidenceSource.map { (modelId, $0) }
-            }),
-            memorySources: Dictionary(uniqueKeysWithValues: loadedSlots.compactMap { modelId, bridge in
-                bridge.residentPrefixCacheEvidence.map { (modelId, $0) }
-            }),
-            statuses: loadedSlots.map { _, bridge in bridge.prefixCacheModelStatus() },
-            runtimeIdentityAvailable: binaryHash?.isEmpty == false)
+        publishPrefixCacheSnapshot(loadedSlots)
 
         // Per-slot KV-backend + MTP posture for the diagnostics state file
         // (`darkbloom status` / `doctor`). Sampled HERE, on the existing
@@ -353,6 +415,7 @@ extension ProviderLoop {
         for (_, slot) in modelSlots {
             let bridge = slot.engineV2
             postures.append(bridge.slotPosture(await bridge.mtpStatusSnapshot()))
+            guard ownsCapacitySnapshot(ticket) else { return }
         }
         lastLiveSlotPostures = postures
 
@@ -405,7 +468,7 @@ extension ProviderLoop {
     /// timer), and rebuilding here would re-enter the materiality check.
     internal func fireTrailingEventHeartbeat() async {
         trailingHeartbeatTask = nil
-        guard capacityHeartbeatThrottle.takeScheduledSend(now: .now) else { return }
+        guard !isShuttingDown, capacityHeartbeatThrottle.takeScheduledSend(now: .now) else { return }
         await coordinatorClient?.sendEventHeartbeat()
     }
 

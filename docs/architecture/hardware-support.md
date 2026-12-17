@@ -1,6 +1,6 @@
 # Hardware support and the provider memory model
 
-> Last updated: 2026-11-24
+> Last updated: 2026-12-16
 
 What hardware the provider runs on and how it decides, in bytes, whether a
 model may load and how much KV cache each resident model may use. Read this to
@@ -286,8 +286,14 @@ requests takes nothing from any grant. Each entry is charged to the process
 ledger instead (`reserveHostBuffers`), and is admitted only while a whole
 budget of headroom remains beside it. When free system memory bounds the
 headroom, an entry's wired pages lower it too, so an entry can cost up to twice
-its size in admission headroom. A refused charge that the tier covers releases
-its least recently used entries and is retried once
+its size in admission headroom. A lookup pins its entry until the restore
+finishes (`MemoryOnlyCheckpointPool.endUse`); TTL, least-recently-used and
+refused-charge eviction skip pinned entries, and an expired pinned entry stays
+until its last pin ends. A pinned entry can therefore keep pool bytes above a
+reduced budget until the next eviction, sweep or release, and a shortfall that
+pinned entries prevent covering leaves the refused charge unretried. A refused
+charge that the tier covers releases its least recently used unpinned entries
+and is retried once
 (`GlobalKVCacheBudget.yieldMemoryOnlyTier`); the tier is also released on
 memory pressure, before the Mac sleeps, and before a model load, which counts
 it as reclaimable
@@ -528,7 +534,10 @@ flowchart TD
     A[load_model / preload] --> B[requiredGb = requiredToLoadGb · available = freeForLoadGb with loadReserveBytes]
     B --> C{available ≥ requiredGb?}
     C -- no, idle slots exist --> D{evictionCanReach?}
-    D -- no --> R1[refuse: modelLoadFailed]
+    D -- no --> K{Untried retained KV release candidate?}
+    K -- yes --> L[Request release once and resample]
+    L --> B
+    K -- no --> R1[refuse: modelLoadFailed]
     D -- yes --> E[first pass: release retained KV segments, drop reclaimable cache, re-check without retained credit; then evict idle slot, re-check]
     C -- no, nothing evictable --> F[release retained KV segments, drop reclaimable cache, re-measure once]
     F --> C
@@ -649,6 +658,14 @@ through the measured free memory.
   buffer cache) must satisfy `loadIsServeable` (≥ `minimumLoadKVBytes`) or the model is
   unloaded and the load rejected
   (`provider-swift/Sources/ProviderCore/Inference/Memory/KVHeadroomProbe.swift`).
+  Daemon probes receive both `resolvedActivationReserveBytes` and the operator
+  config reserve (`ProviderLoop.resolvedConfigReserveBytes`, from
+  `provider.memory_reserve_gb`, default `4` GiB), so the probe's effective cap
+  matches `GlobalKVCacheBudget`'s. The GLM5Next benchmark loader derives its
+  post-load probe reserves from its `GlobalKVCacheBudget` via
+  `EngineV2Factory.benchmarkHeadroomProbeReserves`, so its probe carves the same
+  `operatorReserveBytes` as its budget. Standalone probes remain at `0` because
+  their budgets pass `configReserveBytes: 0`.
 - `EngineV2KVSizing` and `EngineV2Reslice` assign the admitted
   [KV slot grants](#kv-slot-grants). A paged build must also expose a backend
   ceiling at least `minimumLoadKVBytes`; empty segmented storage can satisfy
@@ -689,7 +706,7 @@ through the measured free memory.
   commitment debt and usage already inside the reserve; MiMo's extra OS
   reserve narrows only the system side, not the cap
   (`provider-swift/Sources/ProviderCore/Inference/Memory/ProcessMemoryLedger.swift`,
-  `ProcessMemoryLedger.capacityShortfall`). Retained segments
+  `ProcessMemoryLedger.capacityShortfall`). Parked segments
   (`CBv2RetainedKVSegments.retainedBytes`) are allocator-active memory that
   only a release request returns, at each engine's next step. The load gates
   (`ProviderLoop.evictUntilAvailable`,
@@ -698,9 +715,11 @@ through the measured free memory.
   buffer cache once (`releaseReclaimableMemoryForLoad`, which waits up to
   250 ms) before they evict or refuse, and `StartupPreloader` does the same
   before it skips a candidate (`reclaimBeforeSkip`). Eviction feasibility
-  counts them only to decide whether that release could make room (when not
-  even they and every idle model could, the gate refuses without releasing);
-  after it, only the memory sample shows what returned, and segments still
+  counts parked bytes only. `CBv2RetainedKVSegments.hasReleaseCandidates`
+  also covers committed idle indexed prefixes. Ordinary and Super provider
+  gates request one bounded release before refusing even if idle weights
+  plus parked bytes fall short. An engine can re-adopt a prefix before it
+  acknowledges the release. Only the memory sample shows what returned; segments still
   parked (a step that outlasted the wait, or segments parked since) are no
   eviction credit (`ProviderLoop.reclaimableMemoryBytes`). Pre-accept
   (`ProviderLoop.fastAdmissionReject`,
@@ -1148,7 +1167,11 @@ grant or reported capacity field changes, so
 5. A load passes only if `weights × memoryOverheadFactor + activations +
    minimumLoadKVBytes ≤ freeForLoadGb` and, after loading, measured live KV
    headroom is ≥ `minimumLoadKVBytes` — `canLoad`, `loadIsServeable`,
-   `KVHeadroomProbe.hasServeableKVHeadroom`. The managed Nemotron Super load
+   `KVHeadroomProbe.hasServeableKVHeadroom`, with the daemon probes and the
+   GLM5Next benchmark loader applying the same operator `memory_reserve_gb`
+   config reserve as their budgets (`ProviderLoop.resolvedConfigReserveBytes`,
+   `EngineV2Factory.benchmarkHeadroomProbeReserves`); standalone budgets pass no
+   config reserve. The managed Nemotron Super load
    replaces the first term with its own claim's ledger room, which keeps no
    load reserve — `ProviderLoop.evictUntilNemotronSuperFits`,
    `nemotronSuperLoadIsCertainToFail`.

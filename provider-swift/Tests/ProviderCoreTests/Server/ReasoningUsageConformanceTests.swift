@@ -86,6 +86,51 @@ import Testing
         #expect(try tokens("one", counter: nil) == nil)
     }
 
+    @Test func localStreamedAndCollectedResponsesCarryCachedTokens() async throws {
+        let hitSignal = EngineV2RequestUsageSignal()
+        hitSignal.record(prefixCacheHitTokens: 2)
+        let streamedHit = try await Self.decorated([Self.usageFrame], countTokens: Self.words, usage: hitSignal)
+        let streamedUsage = Decoration.payload(streamedHit[0])?["usage"] as? [String: Any]
+        #expect((streamedUsage?["prompt_tokens_details"] as? [String: Any])?["cached_tokens"] as? Int == 2)
+
+        // Clamped to prompt_tokens on overflow.
+        let clampedSignal = EngineV2RequestUsageSignal()
+        clampedSignal.record(prefixCacheHitTokens: 99)
+        let streamedClamped = try await Self.decorated([Self.usageFrame], countTokens: Self.words, usage: clampedSignal)
+        let clampedUsage = Decoration.payload(streamedClamped[0])?["usage"] as? [String: Any]
+        #expect((clampedUsage?["prompt_tokens_details"] as? [String: Any])?["cached_tokens"] as? Int == 3)
+
+        // Zero hits omit prompt_tokens_details.
+        let missSignal = EngineV2RequestUsageSignal()
+        missSignal.record(prefixCacheHitTokens: 0)
+        let streamedMiss = try await Self.decorated([Self.usageFrame], countTokens: Self.words, usage: missSignal)
+        let missUsage = Decoration.payload(streamedMiss[0])?["usage"] as? [String: Any]
+        #expect(missUsage?["prompt_tokens_details"] == nil)
+
+        // Collected JSON path matches SSE behavior.
+        let completion = OpenAIChatCompletionResponse(id: "chatcmpl-cache", model: "m", choices: [
+            .init(index: 0, message: .init(role: .assistant, content: .text("Hi"), reasoningContent: nil),
+                  finishReason: "stop")], usage: .init(promptTokens: 10, completionTokens: 4))
+        let jsonSignal = EngineV2RequestUsageSignal()
+        jsonSignal.record(prefixCacheHitTokens: 8)
+        let hitBytes = try #require(try Responder.decoratedJSON(completion, countTokens: Self.words, usage: jsonSignal))
+        let hitObj = try #require(try JSONSerialization.jsonObject(with: hitBytes) as? [String: Any])
+        let hitUsage = hitObj["usage"] as? [String: Any]
+        #expect((hitUsage?["prompt_tokens_details"] as? [String: Any])?["cached_tokens"] as? Int == 8)
+
+        let missBytes = try #require(try Responder.decoratedJSON(completion, countTokens: Self.words, usage: missSignal))
+        let missObj = try #require(try JSONSerialization.jsonObject(with: missBytes) as? [String: Any])
+        #expect((missObj["usage"] as? [String: Any])?["prompt_tokens_details"] == nil)
+
+        // Zero prompt tokens clamps cached_tokens to 0 and omits prompt_tokens_details (matching SSE).
+        let zeroPrompt = OpenAIChatCompletionResponse(id: "chatcmpl-zero", model: "m", choices: [
+            .init(index: 0, message: .init(role: .assistant, content: .text("Hi"), reasoningContent: nil),
+                  finishReason: "stop")], usage: .init(promptTokens: 0, completionTokens: 4))
+        let zeroPromptBytes = try #require(try Responder.decoratedJSON(zeroPrompt, countTokens: Self.words, usage: jsonSignal))
+        let zeroPromptObj = try #require(try JSONSerialization.jsonObject(with: zeroPromptBytes) as? [String: Any])
+        #expect((zeroPromptObj["usage"] as? [String: Any])?["prompt_tokens_details"] == nil)
+    }
+
     /// The decline withholds reasoning on the families that do not read it
     /// themselves; Flint, GLM-5.3 and Inkling 2 keep their own rules.
     @Test func aDeclineWithholdsTheReasoning() throws {

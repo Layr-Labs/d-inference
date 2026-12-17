@@ -530,6 +530,7 @@ extension ProviderLoop {
         clearConnectionAuthorization()
         logger.info(.coordinatorEventStreamEnded)
         isShuttingDown = true
+        invalidateCapacityRefreshes()
         if isClusterMember {
             // No grant or key is retained across a control connection boundary.
             memberConnectionID = nil
@@ -565,8 +566,6 @@ extension ProviderLoop {
         capacityRefreshTask?.cancel()
         await stopServiceAllowanceRefreshMonitor()
         await stopPerformanceRefreshMonitor()
-        trailingHeartbeatTask?.cancel()
-        trailingHeartbeatTask = nil
         capacityRefreshTask = nil
         autoUpdateTask?.cancel()
         autoUpdateTask = nil

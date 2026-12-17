@@ -548,7 +548,7 @@ struct QwenVLMTargetExtractionTests {
         #expect(prepared.modelCapabilities.requiresNativePagedKV)
         let (backend, _) = try prepared.consume(model: target, maxConcurrentRequests: 2)
         let paged = try #require(backend as? PagedKVBackend)
-        #expect(paged.pool.config.segmentSizeBytes == 64 << 20)
+        #expect(paged.pool.config.segmentSizeBytes == PagedKVBackend.servingSegmentBytes)
         #expect(paged.pool.config.layerDTypes == [.float32])
         #expect(EngineV2.backendCapabilityViolation(
             capabilities: prepared.modelCapabilities, backend: backend) == nil)
@@ -883,9 +883,7 @@ struct QwenVLMTargetExtractionTests {
             let hasResidentBank = cacheEnabled && memoryEnabled
             #expect(engine.capacity().kvBytesCapacity == slotBytes - (hasResidentBank ? residentBytes : 0))
             #expect((engine.hybridPrefixCache != nil) == hasResidentBank)
-            // The bank can exist for the explicit opt-in, but the actual engine
-            // selector only adopts complete SSD. It must have no resident wire
-            // producer even if durable readiness temporarily disappears.
+            // Qwen 3.5 with a complete store uses durable-only lookup.
             #expect(bridge.residentPrefixCacheEvidence == nil)
             #expect(bridge.residentPrefixCacheEvidenceSequencer == nil)
             if cacheEnabled {

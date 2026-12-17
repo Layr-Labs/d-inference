@@ -316,7 +316,9 @@ extension ProviderLoop {
         let sizing = await container.sizing(modelPath: directory, defaultMaxTokens: Self.schedulerDefaultMaxTokens)
         try requireNativeMiMoPublication(modelID: modelID, load: load)
         clearCacheAfterConfirmedNativeOwnership()
-        guard KVHeadroomProbe.hasServeableKVHeadroom(activationReserveBytes: resolvedActivationReserveBytes) else {
+        guard KVHeadroomProbe.hasServeableKVHeadroom(
+            activationReserveBytes: resolvedActivationReserveBytes,
+            configReserveBytes: resolvedConfigReserveBytes) else {
             throw InferenceError.modelLoadFailed("Native MiMo slot has insufficient measured KV headroom")
         }
         let tokenizer = await container.tokenizerHandle(modelType: "mimo_v2", directory: directory)
@@ -338,7 +340,8 @@ extension ProviderLoop {
         let serveable = KVHeadroomProbe.postBuildServeable(
             kvBackendKind: build.bundle.bridge.kvBackendKind,
             pagedPoolBytes: await build.bundle.bridge.kvBackendPoolBytes(),
-            activationReserveBytes: resolvedActivationReserveBytes)
+            activationReserveBytes: resolvedActivationReserveBytes,
+            configReserveBytes: resolvedConfigReserveBytes)
         let actualMTP = await build.bundle.bridge.mtpStatusSnapshot().active
         let wantsMTP = preparation.status.configured && preparation.status.reason == nil
         guard serveable, !wantsMTP || (build.bundle.mtpStatus.active && actualMTP),

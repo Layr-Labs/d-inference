@@ -151,7 +151,13 @@ public enum CapacityHeartbeatMateriality {
 /// tests drive it with a synthetic clock and zero sleeps.
 public struct CapacityHeartbeatThrottle: Sendable {
     /// 2 events/second per connection (plan Phase 1).
-    public static let minInterval: Duration = .milliseconds(500)
+    static let environmentKey = "DARKBLOOM_CAPACITY_HEARTBEAT_MS"
+    static func overrideMillis(_ raw: String?) -> Int? {
+        guard let raw, let value = Int(raw), String(value) == raw, (150...2000).contains(value) else { return nil }
+        return value
+    }
+    public static let minInterval: Duration = .milliseconds(
+        overrideMillis(ProcessInfo.processInfo.environment[environmentKey]) ?? 500)
 
     public enum Verdict: Equatable, Sendable {
         /// Send an event heartbeat immediately.

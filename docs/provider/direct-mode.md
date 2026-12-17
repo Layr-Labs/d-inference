@@ -1,6 +1,6 @@
 # The local API: an OpenAI-compatible server on your Mac
 
-> Last updated: 2026-12-01
+> Last updated: 2026-12-15
 
 Your Mac's models as an OpenAI-compatible HTTP server for your own tools,
 served two ways: **Both**, the default (`darkbloom start`: beside the Darkbloom
@@ -17,7 +17,9 @@ yourself, first](./local-first.md)); `darkbloom --opencode` also sets OpenCode u
 
 Chat completions accept `stop` as a string or string array and pass explicit
 `min_p` to the engine. JSON and SSE responses include requested captured
-logprobs and reasoning-token usage when available, using the same HTTP wiring
+logprobs, reasoning-token usage (`completion_tokens_details.reasoning_tokens`),
+and prefix-cache hit counts (`prompt_tokens_details.cached_tokens` when
+`prefixCacheHitTokens > 0`) when available, using the same HTTP wiring
 as a pair's local API. Capture still depends on the selected native
 runtime: an unsupported cluster mode returns `logprob_capture_unsupported`
 before reservation. Shared API tests do not establish native feature support.
@@ -815,7 +817,7 @@ settings, an answer stopped inside its reasoning can end with reasoning and no a
 | `chat_template_kwargs.force_nonempty_content` | Unterminated reasoning becomes `content`: moved in a complete response; a stream sends it as reasoning, then repeats it as `content` at the end |
 | `tools`, `tool_choice`, `parallel_tool_calls` (text, image or video) | `<tool_call>` frames become validated `tool_calls` (with `parallel_tool_calls: false`, the first one only); violations return 422, or end a stream with an error event |
 | `response_format` `json_object`/`json_schema` (text, image or video) | Content is withheld and validated; invalid JSON returns 422, or ends a stream with an error event. With `tools`, calls return as `tool_calls` and only an answer without calls must be JSON |
-| `logprobs: true`, `top_logprobs` 0 to 20 (text, image or video) | `choices[0].logprobs.content`, streamed and complete: one entry per generated token in generation order, covering reasoning, answer and tool-call tokens (as vLLM and SGLang return them), each with at least one alternative. Joined, the entry tokens spell the reasoning, the `</think>` marker and then the answer, not the answer alone. Reasoning chunks carry their tokens' entries, and a response that ends while reasoning still carries them. A complete response carries the stream's entries. Tool-call tokens lack entries only in the rare case that nothing follows the call. The request does not speculate; others keep speculating ([logprob rows](../architecture/inference.md#nemotron-super-logprobs)) |
+| `logprobs: true`, `top_logprobs` 0 to 20 (text, image or video) | `choices[0].logprobs.content`, streamed and complete: one entry per generated token in generation order, covering reasoning, answer and tool-call tokens (as vLLM and SGLang return them), each with at least one alternative. Joined, the entry tokens spell the reasoning, the `</think>` marker and then the answer, not the answer alone. Reasoning chunks carry their tokens' entries, and a response that ends while reasoning still carries them. A complete response carries the stream's entries. Tool-call tokens lack entries only in the rare case that nothing follows the call. The provider reads the logprobs request specification only when `logprobs: true` is a JSON boolean. The request does not speculate; others keep speculating ([logprob rows](../architecture/inference.md#nemotron-super-logprobs)) |
 | Contradictory controls, `top_logprobs` outside 0 to 20, `logit_bias`, `min_p` other than 0, `n > 1`, `prompt_cache_key` (text, image or video) | 400 `Invalid inference request.` before generation |
 | No owner slot or compatible media row is available | 429 before prompt rendering or any response starts, unless admission opens during an allowed wait. The managed slot serves up to 8 requests at once (fewer where its memory fit halves that, or as `engine_v2_max_concurrent` sets); this hook serves one unless `DARKBLOOM_NEMOTRON_SUPER_MAX_CONCURRENT` raises it. By default either serves two media rows at once when the owner serves at least three requests (`DARKBLOOM_NEMOTRON_SUPER_CONCURRENT_IMAGES`; an off word restores one image or video at a time). An image request or a request whose only media is one video takes one row (`DARKBLOOM_NEMOTRON_SUPER_CONCURRENT_VIDEO`; an off word makes video exclusive with other media). Frame decoding and vision encoding are serial; answer decoding can overlap. A request can wait up to 1 s for cleanup once the answers ahead of it have ended (`NemotronSuperServingPolicy.finishingWait`). A media request can also wait up to 3 s behind streaming media while a slot remains available for text (`NemotronSuperServingPolicy.stackedMediaWait`). One request waits at a time for admission without reserving memory. Text does not wait behind an answer still being generated |
 | An admitted media row waits for the preparation lane behind a cancelled video's outstanding frame read | 429 before native preparation if that read keeps the lane past `NemotronSuperServingPolicy.videoReaderDrainWait`. Unlike an admission waiter, the admitted row reserves its full charge before waiting for the lane and, if it proceeds, holds it through native settlement. The refused row's reservations are released; the cancelled video keeps the lane and its charges until its queued reads return ([managed slot](../architecture/inference.md#managed-nemotron-super-slot)) |

@@ -369,6 +369,8 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_CBV2_PREFILL_CHUNK` / `DARKBLOOM_CBV2_STEP_TOKENS`: `512` and
     /// `2048` roll Gemma 4 back to the SDK prompt geometry; `2048` and `4096`
     /// opt another family into the wide one.
+    /// `DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE`: `2048` restores the narrower
+    /// Qwen4-35B-A3B grid. A step budget alone cannot lower its stripe.
     /// `DARKBLOOM_PREFILL_DEADLINE_MODE`: the operator's `off` / `enforce`
     /// admission-mode control. All must persist in the provider job because
     /// launchd restarts (including watchdog recovery) reuse this plist.
@@ -406,6 +408,10 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_PREFIX_CACHE_PARALLEL_STAGE`: checkpoint restores read
     /// and authenticate chunks ahead of the copy by default; the rollback to
     /// the sequential stage must reach the job.
+    /// `DARKBLOOM_PREFIX_CACHE_SSD_DUPLICATE_IDENTITY_CACHE`: off by default;
+    /// an affirmative value lets a repeated un-staged durable duplicate reuse a
+    /// previous validation's metadata-only identity proof, and the opt-in must
+    /// reach the job to apply to an installed provider.
     /// `DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION`: a donor's
     /// terminal follows its complete-checkpoint write by default; the opt-in
     /// to answer first must reach the job to apply to an installed provider.
@@ -498,6 +504,8 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS`: GLM, the Super owner,
     /// Gemma 4 and Qwen4-35B-A3B run decode-only steps between prompt chunks by
     /// default; `0` is each rollback.
+    /// `DARKBLOOM_GPTOSS_DECODE_STEPS_BETWEEN_CHUNKS`: opt-in (`1`...`64`) for
+    /// GPT-OSS; unset or `0` keeps a chunk in every step.
     /// `DARKBLOOM_TTFT_TRACE` (diagnostic) and `DARKBLOOM_LOCAL_HEAD_HOLD_WAKE`:
     /// off by default; an on word logs each streamed local request's first-token
     /// path, and releases a held local response head at its first token.
@@ -532,6 +540,8 @@ public enum LaunchAgent: Sendable {
     /// (SDK-read, once per process): Gemma 4's MTP rounds commit by operation
     /// count and its feed-forward (QAT-lattice experts included) runs as a
     /// compiled trace, by default; `0` restores each one's previous path.
+    /// `DARKBLOOM_GEMMA4_MTP_RECT_VERIFY` takes precedence over the three
+    /// diagnostics below. Each defaults off; the SDK accepts exact `1`.
     /// `DARKBLOOM_GEMMA4_CB_OPS` (SDK-read, once per process): operations per
     /// command buffer for Gemma 4's decode steps and short MTP rounds (100 by
     /// default; `0` keeps MLX's defaults).
@@ -550,6 +560,12 @@ public enum LaunchAgent: Sendable {
     /// decode rows that may speculate together, 1 to 8 (unset = 1, today's
     /// path). `DARKBLOOM_QWEN_MTP_ROW_WIDTHS`, `DARKBLOOM_QWEN_MTP_COHORT_DRAFTS`
     /// and `DARKBLOOM_QWEN_MTP_VERIFY_SORT_MIN`: its rollbacks.
+    /// `DARKBLOOM_QWEN_MTP_BATCHED_ATTENTION` (SDK-read, once per process):
+    /// opt-in for the Qwen 3.5-family paged rectangular verify to read each
+    /// row's window with one multi-query pass; unset or `0`, `false`, `no` or
+    /// `off` keeps the per-column decode dispatches. The paired SDK opt-in is
+    /// staged separately and stays default-off until Qwen 3.5 hardware parity
+    /// qualification completes.
     /// `DARKBLOOM_QWEN35_DECODE_COMMAND_BUFFERS` (SDK-read, once per process):
     /// the Qwen 3.5 family's plain decode steps commit by operation count by
     /// default; `0`, `off`, `false` or `no` restores MLX's command buffers.
@@ -573,9 +589,17 @@ public enum LaunchAgent: Sendable {
     /// default; `1` turns it on, `0` off); tokens are unaffected.
     /// `DARKBLOOM_GEMMA4_MTP_COUPLED`: Gemma 4's coupled drafting (off by
     /// default; `1` turns it on, `0` off); tokens are unaffected.
+    /// `DARKBLOOM_QWEN36_MTP_STOP_STRINGS`, `DARKBLOOM_QWEN36_MTP_CONSTRAINT_SPANS`,
+    /// `DARKBLOOM_QWEN36_MTP_GRAMMAR`: Qwen 3.6 (`qwen3.6-35b-a3b-vl-mtp-mxfp8`)
+    /// per-build MTP opt-in gates (default off pending M5 GPU qualification;
+    /// global `DARKBLOOM_MTP_STOP_STRING_ROWS=0`, `DARKBLOOM_CONSTRAINT_SPANS=0`,
+    /// `DARKBLOOM_CBV2_MTP_GRAMMAR=0` kill switches still win).
+    /// `DARKBLOOM_QWEN36_DEMANDED_SHORT_CHECKPOINT`,
+    /// `DARKBLOOM_QWEN36_DEMANDED_LATEST_CHECKPOINT`: `Qwen35MoEModel` opt-in
+    /// gates for demanded short and end-of-prompt SSD checkpoints
+    /// (`EngineV2Factory`, default off pending M5 GPU qualification).
     /// `DARKBLOOM_GEMMA_LAYER_SUBMIT`: early layer submission for the Gemma 4
-    /// 26B QAT engine on an M5 Ultra only (`GemmaLayerSubmission`), off by
-    /// default; an on word sets that engine's stride to 1, `0` is the kill
+    /// 26B QAT engine, default on M5 Ultra, opt-in on M5 Max and Pro; an on word sets that engine's stride to 1, `0` is the kill
     /// switch. Tokens are unaffected.
     /// `DARKBLOOM_GRAMMAR_ONLY_TOOL_PARSING` (SDK-read, `GrammarOnlyToolParsing`):
     /// the GLM, Gemma and MiMo parsers return calls that break only their
@@ -646,9 +670,8 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_TOOL_SCHEMA_TYPELESS_NULL`: off unless exactly `1`; then a
     /// typeless `enum` / `const` holding null compiles for a forced tool
     /// choice as the type its values share (`TypelessNullToolSchemas`).
-    /// `DARKBLOOM_TOOL_SCHEMA_PASSTHROUGH`: off unless exactly `1`; then a body
-    /// whose tool schemas the ingress repair leaves the same JSON keeps the
-    /// caller's bytes instead of a re-encode (`ToolSchemaNormalization`).
+    /// `DARKBLOOM_TOOL_SCHEMA_PASSTHROUGH`: guarded structural comparison by
+    /// default; exact `1` selects guarded intrinsic tracking. `0` disables.
     /// `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD`: a Gemma 4 `auto` request with tools
     /// holds its thought until the first byte past it by default
     /// (`InklingToolReasoningHold.Mode.gemmaThoughtText`); an off word streams
@@ -694,9 +717,8 @@ public enum LaunchAgent: Sendable {
     /// `0` keeps each image at the checkpoint's own size (the default).
     /// `DARKBLOOM_QWEN4_DECODE_TEXT_POSITIONS`: Qwen4-35B-A3B requests that
     /// carry positions pass them to their decode steps in the text form (SDK
-    /// `EngineLoopV2.qwen4DecodeTextPositions`, read once per process); on by
-    /// default (`SDKFeatureDefaults`), `0` turns it off. An operator's value is
-    /// forwarded at its value; the release's own `1` never is.
+    /// `EngineLoopV2.qwen4DecodeTextPositions`, read once per process); on
+    /// by provider default. Forward operator `0` to restore broadcast positions.
     /// The SDK's native Qwen4 kill switches (`Qwen4KillSwitches.all`) are
     /// forwarded by `passthroughEnvironment` only at a restoring value.
     /// `DARKBLOOM_LOCAL_MEMORY_WAIT_SECONDS`: a bound on how long the owner's
@@ -711,6 +733,35 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_DECODE_RATE_IDLE_MAX_AGE_SECONDS`: an idle slot stops publishing
     /// a decode rate older than this (1,800 s by default); `0`, `false`, `no` or
     /// `off` publishes the last rate however old, as 0.10.17 did.
+    /// The wave-4 SDK switches (mlx-swift-lm PRs #612-#618) are forwarded at
+    /// the operator's exact value; the provider injects no default for them.
+    /// `DARKBLOOM_QWEN35_A3B_ROW_OWNED_ROUTER`: opt-in outside the SDK's
+    /// decode/full benchmark profiles; `0` restores the stock finalizer.
+    /// `DARKBLOOM_QWEN4_MOE_NAX_GATEUP_BM128` (SDK-read, once per process): an
+    /// on word opts Qwen4 NAX gate/up prompt windows of at least 1,024 tokens
+    /// into 128-row tiles; unset or an off word keeps the 64-row schedule.
+    /// `DARKBLOOM_QWEN3VL_FUSED_SDPA_72` (SDK-read, once per process): an on
+    /// word dispatches Qwen3VL vision head dim 72 to fused SDPA; unset or an
+    /// off word keeps the zero-pad-to-80 path.
+    /// `DARKBLOOM_GLM5NEXT_ABSORBED_VALUE_BF16` (SDK-read, once per process):
+    /// an on word runs the GLM5Next absorbed value GEMM in the projection input
+    /// dtype when the dtypes match; unset or an off word keeps FP32.
+    /// `DARKBLOOM_DEEPSEEK_V4_SPARSE_GATHER_1D` (SDK-read, once per process):
+    /// an on word runs the flattened 1-D sparse pooled gather; unset or an off
+    /// word keeps the parent tiled `takeAlong`.
+    /// `DARKBLOOM_DEEPSEEK_INDEXER_NAX` (SDK-read, once per process): an on word
+    /// runs the M5 tensor-unit prefill indexer score kernel; unset or an off
+    /// word keeps the FP32 reference scores.
+    /// `DARKBLOOM_RESIDUAL_RMS_NORM_M4` (SDK-read, once per process): exact `1`
+    /// adds GPU family 16 to the measured residual RMSNorm families; unset or
+    /// any other value leaves M4 on the unfused ops.
+    /// `DARKBLOOM_GEMMA4_MTP_BATCHED_ATTENTION` (SDK-read, once per process): an
+    /// on word runs Gemma4 paged full-attention MTP verify in one multi-query
+    /// pass; unset or an off word keeps the per-column dispatches.
+    /// `DARKBLOOM_NEMOTRON35_MTP_BATCHED_ATTENTION` and
+    /// `DARKBLOOM_PAGED_MTP_MULTI_QUERY` (SDK-read, once per process): the
+    /// shared paged MTP batched-columns and multi-query paths default on for
+    /// every drafter that opts in; exact `0` restores the per-column rows.
     static let inferencePassthroughEnvKeys = [
         Qwen35TemplateFix.forcedThinkingEnvironmentKey,
         HarmonyFinalHeaderFilter.commentaryEnvironmentKey,
@@ -732,6 +783,7 @@ public enum LaunchAgent: Sendable {
         EngineV2Factory.maxPartialPrefillsKey,
         EngineV2Factory.prefillChunkKey,
         EngineV2Factory.stepTokenBudgetKey,
+        EngineV2Factory.qwen4A3BStripeKey,
         EngineV2Factory.qwen38PrefillChunkKey,
         PrefillDeadlineMode.environmentKey,
         DeadlineAdmissionFixes.environmentKey,
@@ -756,7 +808,10 @@ public enum LaunchAgent: Sendable {
         PrefixCachePolicy.mimoCompletePrefixEnvironmentFlag,
         SSDPrefixCachePolicy.incrementalCheckpointsFlag,
         SSDPrefixCachePolicy.parallelStageFlag,
+        SSDPrefixCachePolicy.duplicateIdentityCacheFlag,
         SSDPrefixCachePolicy.terminalBeforePublicationFlag,
+        ProviderLoop.coalesceTerminalCapacityKey,
+        ProviderLoop.coalesceAdmitCapacityKey,
         FollowUpCheckpointAdmission.environmentKey,
         SSDPrefixCachePolicy.ttlModeEnvironmentFlag,
         RequestCachePolicy.localServingEnvironmentKey,
@@ -777,6 +832,8 @@ public enum LaunchAgent: Sendable {
         QwenStrictToolGrammar.nemotronEnvironmentKey,
         NemotronSuperToolGrammar.environmentKey,
         ChatTemplateLoopRewrites.environmentKey,
+        ChatTemplateLoopRewrites.unscopedKey,
+        ToolConstraintFactory.cacheEnvironmentKey,
         Inkling2PromptContract.laterSystemEnvironmentKey,
         ToolSchemaRefPolicy.environmentKey,
         // SDK-read (`StreamingGemma4ReasoningParser.reopenedThoughtsEnabled`, once per
@@ -801,6 +858,7 @@ public enum LaunchAgent: Sendable {
         NemotronSuperLocalPrefill.decodeStepsKey,
         EngineV2Factory.gemma4DecodeStepsKey,
         EngineV2Factory.qwen4DecodeStepsKey,
+        EngineV2Factory.gptossDecodeStepsKey,
         LocalTTFTTrace.environmentKey,
         LocalHeadHoldWake.environmentKey,
         LifecycleStateWriteGate.environmentKey,
@@ -831,6 +889,9 @@ public enum LaunchAgent: Sendable {
         ReasoningPromptProbe.plainTailContentSeedEnvironmentKey,
         "DARKBLOOM_GEMMA4_NAX_ROW_MAP",
         "DARKBLOOM_GEMMA4_MTP_COMMAND_BUFFERS",
+        "DARKBLOOM_GEMMA4_IDLE_WAKE",
+        "DARKBLOOM_GEMMA4_PARALLEL_ARGMAX",
+        "DARKBLOOM_GEMMA4_RECT_ATTENTION",
         "DARKBLOOM_GEMMA4_CB_OPS",
         "DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD",
         "DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD_SORTED",
@@ -868,6 +929,13 @@ public enum LaunchAgent: Sendable {
         Inkling2MTPProfilePolicy.maxDraftKey,
         Inkling2MTPProfilePolicy.coupledKey,
         Gemma4MTPCoupledPolicy.coupledKey,
+        // Qwen 3.6 per-build MTP opt-ins (`SDKFeatureDefaults`, default off).
+        SDKFeatureDefaults.qwen36StopStringMTPKey,
+        SDKFeatureDefaults.qwen36ConstraintSpansKey,
+        SDKFeatureDefaults.qwen36GrammarMTPKey,
+        // Qwen 3.6 / Qwen35MoEModel demanded checkpoint opt-ins (`EngineV2Factory`, default off).
+        EngineV2Factory.qwen35MoEDemandedShortCheckpointKey,
+        EngineV2Factory.qwen35MoEDemandedLatestCheckpointKey,
         // SDK-read (`CBv2MTPConfig.envLogprobSpeculation`, once per process): rows
         // that request logprobs speculate on the builds that opt in; `0`, `false`,
         // `no` or `off` keeps them target-only.
@@ -887,6 +955,13 @@ public enum LaunchAgent: Sendable {
         // prefill chunk boundaries take a prefix checkpoint: `all` (the default),
         // `last` or a whole number n.
         "DARKBLOOM_PREFIX_CHECKPOINT_STRIDE",
+        SSDPrefixCachePolicy.elevatedStageFlag,
+        "DARKBLOOM_PAIR_CACHE_ADVERTISEMENT",
+        // SDK-read (`CBv2TerminalGeneratedCheckpoint.enabled`, once per process)
+        // and provider-read (store build and evidence sequencer): opt-in terminal
+        // generated-token complete checkpoints and their ready-receipt proof
+        // chain; `1`, `true`, `yes` or `on` (trimmed, any case) enable.
+        "DARKBLOOM_PREFIX_CHECKPOINT_GENERATED",
         // SDK-read (`LogitsPipelineV2.topKFirstEnabled`, once per process): a
         // sampled row whose top-k is at most 1,024 sorts only its top-k
         // candidates; on by default (`SDKFeatureDefaults`), `0` turns it off.
@@ -1106,7 +1181,37 @@ public enum LaunchAgent: Sendable {
         DecodeRateIdleAge.environmentKey,
         // The sub-floor rule's off switch (`EngineV2Bridge.subFloorRefusalKey`).
         EngineV2Bridge.subFloorRefusalKey,
-    ] + MiMoV26DecodeDefaults.environmentKeys + MiMoV26DecodeDefaults.verifyEnvironmentKeys
+    ] + exactInferenceOverrides + MiMoV26DecodeDefaults.environmentKeys + MiMoV26DecodeDefaults.verifyEnvironmentKeys
+
+    // Preserve even an explicit empty value: SDK parsing and serving profile
+    // selection must see the same environment as a foreground launch.
+    private static let exactInferenceOverrides: [String] = [
+        // Even an empty master vetoes the individual diagnostics.
+        "DARKBLOOM_GEMMA4_MTP_RECT_VERIFY",
+        "DARKBLOOM_QWEN_MTP_BATCHED_ATTENTION",
+        // Qwen4-35B-A3B's near-prompt-end demanded checkpoint cut under its
+        // fixed prefill grid (`EngineV2Factory.qwen4NearEndCheckpointKey`);
+        // off unless `1`, `true`, `yes` or `on`, until cold-vs-warm parity is
+        // qualified.
+        EngineV2Factory.qwen4NearEndCheckpointKey,
+        // Wave-4 SDK switches (mlx-swift-lm PRs #612-#618): the operator's exact
+        // value, no provider default. Default-on keys take their off words;
+        // default-off opt-ins take their on words.
+        "DARKBLOOM_QWEN35_A3B_ROW_OWNED_ROUTER",
+        "DARKBLOOM_QWEN4_MOE_NAX_GATEUP_BM128",
+        "DARKBLOOM_QWEN3VL_FUSED_SDPA_72",
+        "DARKBLOOM_GLM5NEXT_ABSORBED_VALUE_BF16",
+        "DARKBLOOM_DEEPSEEK_V4_SPARSE_GATHER_1D",
+        "DARKBLOOM_DEEPSEEK_INDEXER_NAX",
+        "DARKBLOOM_RESIDUAL_RMS_NORM_M4",
+        "DARKBLOOM_GEMMA4_MTP_BATCHED_ATTENTION",
+        "DARKBLOOM_NEMOTRON35_MTP_BATCHED_ATTENTION",
+        "DARKBLOOM_PAGED_MTP_MULTI_QUERY",
+        // Exact `1` opt-ins; their independent SDK master switches still win.
+        "DARKBLOOM_CBV2_PAGED_ROWS_SDPA_PARTITION",
+        "DARKBLOOM_QWEN4_QSA_DECODE_QK_DC32",
+        "DARKBLOOM_QWEN4_QSA_INDEXER_NAX_SKIP_MASKED",
+    ]
 
     static let passthroughEnvKeys = [
         "DARKBLOOM_DRAIN_TIMEOUT_SECONDS",
@@ -1157,16 +1262,31 @@ public enum LaunchAgent: Sendable {
         var out = GemmaOptimizationEnvironment.daemonDrainPassthrough(
             from: environment)
         for key in passthroughEnvKeys where !SDKFeatureDefaults.isInjected(key, in: environment, injected: injected) {
-            if let value = environment[key], !value.isEmpty {
+            if let value = environment[key], !value.isEmpty || exactInferenceOverrides.contains(key) {
                 out[key] = value
             }
+        }
+        let heartbeat = CapacityHeartbeatThrottle.environmentKey
+        if let ms = CapacityHeartbeatThrottle.overrideMillis(environment[heartbeat]) { out[heartbeat] = String(ms) }
+        let stats = PrefixCachePolicy.statsIntervalEnvironmentFlag
+        if let raw = environment[stats], let seconds = Int(raw), (0...86400).contains(seconds) {
+            out[stats] = String(seconds)
+        }
+        // Preserve an explicit width even at or below the plain chunk: the
+        // factory disarms that stripe, whereas omission selects the default.
+        let stripeKey = EngineV2Factory.qwen4A3BStripeKey
+        if let raw = out[stripeKey], !EngineV2Factory.reviewedPrefillStripes.contains(raw) {
+            out[stripeKey] = nil
         }
         if Qwen4NgramResidency.isInjected(in: environment, projectedHere: qwen4ResidencyProjected) {
             out[Qwen4NgramResidency.environmentKey] = nil
         }
-        // The reviewed native Qwen4 kill switches, only at a restoring value:
-        // never a diagnostic, an opt-in or a value that turns a path on.
-        out.merge(Qwen4KillSwitches.passthrough(from: environment)) { _, killSwitch in killSwitch }
+        // Reviewed restores and bounded storage overrides only. Do not persist
+        // a release default injected by this process or a parent.
+        let qwen4Kills = Qwen4KillSwitches.passthrough(from: environment).filter { key, _ in
+            !SDKFeatureDefaults.isInjected(key, in: environment, injected: injected)
+        }
+        out.merge(qwen4Kills) { _, killSwitch in killSwitch }
         // Qwen4's network policy switches only tighten (`Qwen4NetworkPolicy`): each is forwarded only at a
         // value its own parser accepts, never a rejected one.
         out.merge(Qwen4NetworkPolicy.passthrough(from: environment)) { _, policy in policy }
@@ -1175,6 +1295,12 @@ public enum LaunchAgent: Sendable {
         let rowMapKey = "DARKBLOOM_GEMMA4_NAX_ROW_MAP"
         if let value = environment[rowMapKey] {
             out[rowMapKey] = value
+        }
+        // Explicit empty selects the guarded structural path; preserve every
+        // supplied value so the installed service matches it.
+        let schemaPassthroughKey = ToolSchemaNormalization.passthroughEnvironmentKey
+        if let value = environment[schemaPassthroughKey] {
+            out[schemaPassthroughKey] = value
         }
         // Persist only the worker opt-in, never native diagnostic/fault flags.
         let workerKey = AppAttestWorkerSelection.qualificationEnvironment

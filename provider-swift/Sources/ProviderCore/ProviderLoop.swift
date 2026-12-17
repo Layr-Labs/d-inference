@@ -84,8 +84,8 @@ public final class SendHandle: @unchecked Sendable {
     /// NWConnection via the ChunkSender (no actor hop, no AsyncStream, no
     /// cooperative-pool scheduling gap). Falls back to the control path when no
     /// direct sender is wired (tests) or encoding fails.
-    public func sendChunk(_ message: OutboundMessage) {
-        if let chunkSender, chunkSender.sendChunk(message) {
+    public func sendChunk(_ message: OutboundMessage, flushImmediately: Bool = false) {
+        if let chunkSender, chunkSender.sendChunk(message, flushImmediately: flushImmediately) {
             return
         }
         fn(message)
@@ -571,6 +571,8 @@ public actor ProviderLoop {
     internal var meFirstResumeTimer: Task<Void, Never>?
     internal var meFirstTimerGeneration: UInt64 = 0
     internal var meFirstNowMs: @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) }
+    var coalesceTerminalCapacity = ProcessInfo.processInfo.environment[ProviderLoop.coalesceTerminalCapacityKey] == "1"
+    var coalesceAdmitCapacity = ProcessInfo.processInfo.environment[ProviderLoop.coalesceAdmitCapacityKey] == "1"
     /// Test seam, nil in production: replaces the capacity rebuild, which
     /// reads MLX's Metal allocator, so loop tests on a serving Mac never open
     /// the GPU.
@@ -860,6 +862,8 @@ public actor ProviderLoop {
     /// The pair slot this leader member serves (S09), at most one; nil on a
     /// follower and whenever the pair is not ready.
     internal var clusterPairSlot: ClusterPairSlotHandle?
+    // Pair-only models require a coordinator that validates the pair inventory.
+    var publishPairCache = ProcessInfo.processInfo.environment["DARKBLOOM_PAIR_CACHE_ADVERTISEMENT"] == "1"
     /// Keeps the member's published capacity current while a pair slot exists.
     internal var clusterPairCapacityTask: Task<Void, Never>?
     /// The last pair formation's warmup canary (S18), for the member heartbeat.
@@ -1104,6 +1108,16 @@ public actor ProviderLoop {
     /// reflect active/queued requests and adaptive batch-cap changes while
     /// long-running generations are still in flight.
     internal var capacityRefreshTask: Task<Void, Never>?
+    /// Single in-flight coalesced background capacity refresh triggered by
+    /// hot inference transitions (`scheduleAggregateCapacityUpdate`), plus a
+    /// dirty flag and generation token so shutdown/restart races cannot spawn
+    /// or clobber a task handle.
+    internal var coalescedCapacityUpdateTask: Task<Void, Never>?
+    internal var coalescedCapacityUpdatePending = false
+    internal var coalescedCapacityUpdateGeneration: UInt64 = 0
+    // All refreshes, including cleanup, tick and member snapshots, share this clock.
+    var capacitySnapshotTicket: UInt64 = 0
+    var capacityPublishedTicketForTesting: UInt64?
     /// Rebuild capacity on shared service acquisition/retirement, independently
     /// of slot counters and the periodic capacity monitor.
     internal var serviceAllowanceRefreshTask: Task<Void, Never>?

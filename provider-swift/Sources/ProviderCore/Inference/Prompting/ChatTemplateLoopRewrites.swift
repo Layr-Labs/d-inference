@@ -13,14 +13,25 @@
 // stops at the first non-tool message (later iterations only skip), and the
 // last final assistant message is located once.
 //
-// Only the prompt token cache renders through the rewritten template, and it
-// compares that render with the unchanged template at load and in sampled
-// background checks (`PromptTokenCache`). `DARKBLOOM_TTFT_TEMPLATE_LOOPS=0`
-// keeps the template as served.
+// Both `PromptTokenCache` and unscoped/cold `LocalTokenizerLoader` renders use
+// the rewritten template when enabled; `PromptTokenCache` still compares its
+// render with the unchanged template at load and in sampled background checks.
+// `DARKBLOOM_TTFT_TEMPLATE_LOOPS=0` keeps the template as served.
 
 import Foundation
 
 enum ChatTemplateLoopRewrites {
+    static let unscopedKey = "DARKBLOOM_TTFT_UNSCOPED_TEMPLATE_LOOPS"
+    // Matching loop fragments cannot prove that an early break preserves the
+    // rest of the template. Keep unscoped rendering opt-in until whole template
+    // identities have byte and token parity for the served prompt contracts.
+    static let unscopedDefault = false
+    static func unscopedEnabled(environment: [String: String]) -> Bool {
+        guard isEnabled(environment: environment) else { return false }
+        guard let raw = environment[unscopedKey] else { return unscopedDefault }
+        return ["1", "true", "yes", "on"].contains(raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
+
     static let environmentKey = "DARKBLOOM_TTFT_TEMPLATE_LOOPS"
 
     static func isEnabled(environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
@@ -59,6 +70,16 @@ enum ChatTemplateLoopRewrites {
             applied.append(rewrite.name)
         }
         return (result, applied)
+    }
+
+    /// Returns the linear-time rewritten template when `DARKBLOOM_TTFT_TEMPLATE_LOOPS`
+    /// is enabled and any rewrite matches; otherwise returns `template` unchanged.
+    static func rewriteIfEnabled(
+        _ template: String,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> String {
+        guard isEnabled(environment: environment) else { return template }
+        return apply(to: template).template
     }
 
     static let all = [gemma4PreviousTurnRole, gemma4ToolResponseScan, gptOSSFutureFinalScan]

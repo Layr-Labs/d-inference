@@ -197,6 +197,34 @@ public struct ChatTemplateControls: Sendable, Equatable {
     var hasExplicitThinkingControl: Bool {
         enableThinking != nil || reasoningEffort != nil
     }
+
+    /// The native planner always applies both defaults. When a local rollback
+    /// changes the prompt, serve without the plan or its receipt identity.
+    func compatiblePlan(_ plan: RemotePrefixCacheContext, for request: OpenAIChatCompletionRequest,
+                        modelType: String?, maxCompletionTokens: Int? = nil) -> RemotePrefixCacheContext {
+        guard plan.cacheEnabled || plan.receiptNonce != nil, let modelType,
+              Qwen4SmallLimitThinkingDefault.modelTypes.contains(modelType) else { return plan }
+        // The RC always folds in the positive alias. Taking the minimum again
+        // is idempotent when decode already applied it, and recovers it on rollback.
+        let plannerLimit = MaxCompletionTokens.effectiveLimit(
+            maxTokens: request.maxTokens, maxCompletionTokens: maxCompletionTokens)
+        let cold = RemotePrefixCacheContext(cacheScope: nil, cacheReceiptNonce: nil)
+        guard plannerLimit == request.maxTokens else { return cold }
+        guard !usesProviderAnswerFirst(request, modelType: modelType),
+              usesProviderAnswerFirst(request, modelType: modelType, planner: true),
+              !MediaIngest.hasMedia(request) else { return plan }
+        return cold
+    }
+
+    func usesProviderAnswerFirst(_ request: OpenAIChatCompletionRequest, modelType: String?,
+                                 planner: Bool = false) -> Bool {
+        guard !hasExplicitThinkingControl, request.reasoning?.enabled == nil, request.reasoning?.effort == nil,
+              reasoningBudgetTokens == nil else { return false }
+        return (logprobsRequested && Qwen4LogprobsThinkingDefault.applies(modelType: modelType,
+            enabled: planner || Qwen4LogprobsThinkingDefault.enabledInProcess))
+            || Qwen4SmallLimitThinkingDefault.applies(modelType: modelType, maxTokens: request.maxTokens,
+                enabled: planner || Qwen4SmallLimitThinkingDefault.currentlyEnabled)
+    }
 }
 
 extension MultiModelBatchSchedulerEngine {
@@ -260,31 +288,8 @@ extension MultiModelBatchSchedulerEngine {
             // control or a reasoning budget. The coordinator prompt sidecar
             // mirrors this rule.
             context["enable_thinking"] = false
-        } else if controls.logprobsRequested
-            && Qwen4LogprobsThinkingDefault.applies(modelType: modelType)
-            && controls.enableThinking == nil && effort == nil
-            && controls.reasoningBudgetTokens == nil
-        {
-            // OpenAI logprobs cover the answer's tokens only, and Qwen4's
-            // default thinking can spend a small max_tokens before any answer:
-            // 64 tokens ended in reasoning with no logprob entries.
-            // A logprobs request with no thinking control therefore uses the
-            // no-thinking prompt. Any explicit control (enable_thinking or its
-            // kwargs alias, reasoning_effort, reasoning.enabled, reasoning.effort,
-            // reasoning.max_tokens) keeps its meaning. Qwen4 has no coordinator
-            // prompt contract, so no sidecar mirror is needed.
-            context["enable_thinking"] = false
-        } else if Qwen4SmallLimitThinkingDefault.applies(modelType: modelType, maxTokens: request.maxTokens)
-            && controls.enableThinking == nil && effort == nil
-            && controls.reasoningBudgetTokens == nil
-        {
-            // Qwen4's default thinking can spend a small output limit before
-            // any answer: the reply ends `length` with empty content. A
-            // request whose limit is at most the bound and that carries no
-            // thinking control uses the no-thinking prompt; any explicit
-            // control keeps its meaning, and
-            // `DARKBLOOM_QWEN4_SMALL_LIMIT_THINKING_OFF=0` keeps the model's
-            // default thinking (`Qwen4SmallLimitThinkingDefault`).
+        } else if controls.usesProviderAnswerFirst(request, modelType: modelType) {
+            // Keep the answer and its logprobs reachable within the output limit.
             context["enable_thinking"] = false
         }
         if let effort {

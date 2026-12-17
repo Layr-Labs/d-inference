@@ -109,6 +109,13 @@ struct PrefixCachePolicyTests {
 
     @Test("resident payloads require a shared explicit opt-in; the global disable wins")
     func memoryOptIn() {
+        for model in ["gemma-4-26b-qat-4bit", "gpt-oss-20b", "RecursiveSI/flint-int4", "unlisted"] {
+            let key = PrefixCachePolicy.memoryEnvironmentFlag
+            #expect(!PrefixCachePolicy.isMemoryEnabled(modelId: model, environment: [:]))
+            #expect(!PrefixCachePolicy.isMemoryEnabled(modelId: model, environment: ["DARKBLOOM_PREFIX_CACHE": "1"]))
+            #expect(PrefixCachePolicy.isMemoryEnabled(modelId: model, environment: [key: "1"]))
+            #expect(!PrefixCachePolicy.isMemoryEnabled(modelId: model, environment: [key: "0"]))
+        }
         for value in [nil, "", "0", "false", "junk"] as [String?] {
             let environment = value.map { [PrefixCachePolicy.memoryEnvironmentFlag: $0] } ?? [:]
             #expect(!PrefixCachePolicy.isMemoryEnabled(environment: environment))

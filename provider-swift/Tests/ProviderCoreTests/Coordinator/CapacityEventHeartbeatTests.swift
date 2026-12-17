@@ -235,6 +235,17 @@ private func capacity(_ slots: [BackendSlotCapacity]) -> BackendCapacity {
 
 // MARK: - Throttle (deterministic clock)
 
+@Test func throttleForwardsOnlyBoundedIntervals() {
+    let key = CapacityHeartbeatThrottle.environmentKey
+    #expect(CapacityHeartbeatThrottle.minInterval == .milliseconds(500))
+    for value in ["150", "500", "2000", "999"] {
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: value])[key] == value)
+    }
+    for value in ["149", "2001", "0", "-1", " 150", "0150", "off"] {
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: value])[key] == nil)
+    }
+}
+
 @Test func throttleSendsImmediatelyOutsideCapWindow() {
     var throttle = CapacityHeartbeatThrottle()
     let t0 = ContinuousClock.Instant.now

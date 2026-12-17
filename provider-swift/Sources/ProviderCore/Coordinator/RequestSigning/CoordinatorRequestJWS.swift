@@ -74,13 +74,15 @@ public enum CoordinatorRequestJWS {
         guard pin.expiresAtMs > nowMs else { return .failure(.expiredKey) }
 
         let signingInput = Data(jws.utf8.prefix(segments[0].utf8.count + 1 + segments[1].utf8.count))
-        guard let signature = decodeBase64URL(segments[2]), signature.count == 64,
+        guard let payloadBytes = decodeBase64URL(segments[1]), !payloadBytes.isEmpty,
+              let signature = decodeBase64URL(segments[2])
+        else { return .failure(.malformedJWS) }
+        guard signature.count == 64,
               isCanonicalScalar(signature.suffix(32)),
               pin.publicKey.isValidSignature(signature, for: signingInput)
         else { return .failure(.badSignature) }
 
-        guard let payloadBytes = decodeBase64URL(segments[1]),
-              let payload = try? JSONDecoder().decode(SignedInferenceRequest.self, from: payloadBytes)
+        guard let payload = try? JSONDecoder().decode(SignedInferenceRequest.self, from: payloadBytes)
         else { return .failure(.badPayload) }
         if nowMs - payload.issuedAtMs >= freshnessMs { return .failure(.stale) }
         if payload.issuedAtMs - nowMs >= freshnessMs { return .failure(.future) }
@@ -141,6 +143,11 @@ public enum CoordinatorRequestJWS {
             .replacingOccurrences(of: "=", with: "")
     }
 
+    /// Decodes unpadded base64url, requiring the canonical spelling of RFC 4648
+    /// section 3.5: unused trailing bits in the final character must be zero.
+    /// A lenient base64 decoder accepts alternate spellings of the same bytes
+    /// (for a 64-byte signature, 16 of them), which the Go verifier refuses
+    /// with its strict decoder.
     static func decodeBase64URL(_ segment: Substring) -> Data? {
         var text = segment.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         switch text.count % 4 {
@@ -149,7 +156,8 @@ public enum CoordinatorRequestJWS {
         case 3: text += "="
         default: return nil
         }
-        return Data(base64Encoded: text)
+        guard let data = Data(base64Encoded: text), base64URL(data) == String(segment) else { return nil }
+        return data
     }
 }
 

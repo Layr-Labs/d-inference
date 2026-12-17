@@ -10,10 +10,23 @@ import MLXVLM
 
 extension EngineV2Factory {
     public static let soloPrefillStripeKey = "DARKBLOOM_CBV2_SOLO_PREFILL_STRIPE"
+    static let qwen4A3BStripeKey = "DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE"
+    static let reviewedPrefillStripes: Set<String> = ["0", "2048", "4096", "8192"]
+
+    static func qwen4A3BStripeOverride(modelType: String?, environment: [String: String]) -> String? {
+        guard let raw = environment[qwen4A3BStripeKey], reviewedPrefillStripes.contains(raw),
+              let type = modelType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              qwen4DecodeStepsDefaultModelTypes.contains(type) else { return nil }
+        return raw
+    }
     /// Largest expert-tile-qualified stripe for the top-8 MoE route.
     public static let defaultSoloPrefillStripeTokens = 2048
     /// Dense recurrent prefill can use a larger stripe without MoE tile limits.
     public static let defaultDenseQwenSoloPrefillStripeTokens = 4096
+    /// Qwen4-35B-A3B (`qwen4_moe`, `qwen4_moe_text`) promotes its stripe to a
+    /// company-invariant fixed prefill chunk grid (`prefillPartitionIgnoresCompany`).
+    /// This controls both the text grid and the minimum step budget.
+    public static let defaultQwen4MoESoloPrefillStripeTokens = 4096
 
     public static let maxPartialPrefillsKey = "DARKBLOOM_CBV2_MAX_PARTIAL_PREFILLS"
     public static let defaultMaxConcurrentPartialPrefills: Int? = 1
@@ -45,7 +58,8 @@ extension EngineV2Factory {
         model: (any LanguageModel)? = nil,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Int? {
-        guard let raw = environment[soloPrefillStripeKey] else {
+        let scoped = qwen4A3BStripeOverride(modelType: qwen4ModelType(model), environment: environment)
+        guard let raw = scoped ?? environment[soloPrefillStripeKey] else {
             let defaultStripe = defaultSoloPrefillStripeTokens(for: model)
             return defaultStripe > plainChunk ? defaultStripe : nil
         }
@@ -56,7 +70,19 @@ extension EngineV2Factory {
     static func defaultSoloPrefillStripeTokens(
         for model: (any LanguageModel)?
     ) -> Int {
-        isDenseQwen35(model) ? defaultDenseQwenSoloPrefillStripeTokens : defaultSoloPrefillStripeTokens
+        if isDenseQwen35(model) { return defaultDenseQwenSoloPrefillStripeTokens }
+        if isQwen4MoE(model) { return defaultQwen4MoESoloPrefillStripeTokens }
+        return defaultSoloPrefillStripeTokens
+    }
+
+    /// Qwen4-35B-A3B (`qwen4_moe`, `qwen4_moe_text`), excluding Flash-Next
+    /// (`qwen4_exp`, `qwen4_exp_text`).
+    static func isQwen4MoE(_ model: (any LanguageModel)?) -> Bool {
+        guard let type = qwen4ModelType(model)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        else { return false }
+        return qwen4DecodeStepsDefaultModelTypes.contains(type)
     }
 
     /// MoE subclasses the dense target, so exclude it explicitly.
@@ -122,6 +148,16 @@ extension EngineV2Factory {
         if isGemma4(model) {
             budget = max(budget, gemma4MaximumMediaBlockTokens)
         }
+        // Qwen4-35B-A3B promotes `soloPrefillStripeTokens` to its company-invariant
+        // fixed prefill chunk grid (`prefillPartitionIgnoresCompany`,
+        // `disarmsSoloStripe`), so the scheduler no longer raises its step budget
+        // to the stripe at plan time. Keep `maxBatchedTokensPerStep` at least
+        // `max(chunk, stripe)` so the model default and explicit
+        // `DARKBLOOM_CBV2_SOLO_PREFILL_STRIPE` overrides (e.g. 8,192) widen the
+        // step budget instead of clamping at the 2,048-token SDK default.
+        if isQwen4MoE(model) {
+            budget = max(budget, max(chunk, stripe ?? 0))
+        }
         let sdkChunk = CBv2SchedulerConfig().prefillChunkSize
         return PrefillGeometry(
             prefillChunkTokens: chunk,
@@ -172,6 +208,10 @@ extension EngineV2Factory {
 
     static func isGemma4(_ model: (any LanguageModel)?) -> Bool {
         model is Gemma4Model || model is Gemma4TextModel || model is MLXVLM.Gemma4
+    }
+
+    static func isGPTOSS(_ model: (any LanguageModel)?) -> Bool {
+        model is GPTOSSModel
     }
 
     /// Decode-only steps after each Gemma 4 prompt chunk while other requests
@@ -272,6 +312,33 @@ extension EngineV2Factory {
         return steps
     }
 
+    /// Opt-in decode-only steps after each GPT-OSS prompt chunk while other
+    /// requests decode (`CBv2SchedulerConfig.decodeStepsBetweenPrefillChunks`).
+    /// GPT-OSS keeps the SDK's 512-token chunk beside decode rows; a chunk step
+    /// is longer than a decode step, so without held steps every decoding row
+    /// waits a whole chunk per prompt chunk. Chunk geometry is unchanged, and
+    /// a step without decode rows is never held, so a request served alone
+    /// prefills as before. Off by default (0) until GPT-OSS held-step and
+    /// deadline-admission measurements exist.
+    public static let gptossDecodeStepsKey = "DARKBLOOM_GPTOSS_DECODE_STEPS_BETWEEN_CHUNKS"
+    static let gptossDefaultDecodeStepsBetweenChunks = 0
+    static let gptossMaximumDecodeStepsBetweenChunks = 64
+
+    /// `gptossDecodeStepsKey`, `0`…`gptossMaximumDecodeStepsBetweenChunks`
+    /// (surrounding spaces ignored); unset, blank or `0` selects the default 0
+    /// (a chunk in every step); 1…64 opts in; any other value, an off word
+    /// included, also selects 0.
+    static func gptossDecodeStepsBetweenChunks(environment: [String: String]) -> Int {
+        guard let raw = environment[gptossDecodeStepsKey]?.trimmingCharacters(in: .whitespaces),
+            !raw.isEmpty
+        else {
+            return gptossDefaultDecodeStepsBetweenChunks
+        }
+        guard let steps = Int(raw), (0 ... gptossMaximumDecodeStepsBetweenChunks).contains(steps)
+        else { return 0 }
+        return steps
+    }
+
     /// Inkling 2's plain chunk, and so its prefill grid. With MLX's own prefill
     /// products (the SDK default) its prefill bits depend on the chunk
     /// partition, so the engine keeps a fixed chunk grid of the scheduler's
@@ -361,6 +428,9 @@ extension EngineV2Factory {
         if let qwen4Type = qwen4ModelType(model) {
             config.decodeStepsBetweenPrefillChunks = qwen4DecodeStepsBetweenChunks(
                 modelType: qwen4Type, environment: environment)
+        }
+        if isGPTOSS(model) {
+            config.decodeStepsBetweenPrefillChunks = gptossDecodeStepsBetweenChunks(environment: environment)
         }
         if let limit = calibratedPrefillTokenLimit(model: model) {
             // Calibrated W4A4/FP8 workspace is a hard execution bound, not a

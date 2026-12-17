@@ -95,6 +95,39 @@ extension RequestBufferWipeTests {
         var snapshot: [String] { lock.withLock { events } }
     }
 
+    @Test func combinedOpenWipesBothBuffersOnReleaseAndEarlyRefusal() throws {
+        let sender = NodeKeyPair.generate(), recipient = NodeKeyPair.generate()
+        let sealed = try sender.encrypt(recipientPublicKey: recipient.publicKeyBytes, plaintext: Data(count: 4093))
+        ReleasedBufferWipe.waitForPendingForTesting()
+        let log = EventLog()
+        ReleasedBufferWipe.observeForTesting { log.append(String($0)) }
+        defer { ReleasedBufferWipe.observeForTesting(nil) }
+        for useKey in [true, false] {
+            do {
+                let opened = try recipient.decryptAndPrecomputeSharedKey(
+                    senderPublicKey: sender.publicKeyBytes, ciphertext: sealed)
+                if useKey { _ = try recipient.encryptWithSharedKey(opened.sharedKey, plaintext: [1, 2]) }
+                withExtendedLifetime(opened) {
+                    ReleasedBufferWipe.waitForPendingForTesting()
+                    #expect(log.snapshot.count == (useKey ? 0 : 2))
+                }
+            }
+            ReleasedBufferWipe.waitForPendingForTesting()
+        }
+        #expect(log.snapshot.sorted() == ["32", "32", "4093", "4093"])
+        var corrupted = sealed
+        corrupted[corrupted.count - 1] ^= 1
+        let failed = EventLog()
+        NodeKeyPair.$failedOpenWipeObserver.withValue({ failed.append(String($0)) }) {
+            #expect(throws: CryptoError.self) {
+                _ = try recipient.decryptAndPrecomputeSharedKey(senderPublicKey: sender.publicKeyBytes, ciphertext: corrupted)
+            }
+        }
+        #expect(failed.snapshot == ["true"])
+        ReleasedBufferWipe.waitForPendingForTesting()
+        #expect(log.snapshot.count == 4) // Failed authentication never publishes release-managed buffers.
+    }
+
     /// The handler keeps a request's decrypted body until the request's last
     /// message has been sent; only then is it released and its zeroing queued.
     @Test func requestBodyIsZeroedAfterTheRequestsLastMessage() async throws {

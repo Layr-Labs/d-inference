@@ -1,6 +1,6 @@
 # Native block-generation adapter
 
-> Last updated: 2026-12-14
+> Last updated: 2026-12-16
 
 This page explains the native block engine and its provider bridge boundary.
 DiffusionGemma uses explicit native-container ownership through ordinary slot
@@ -222,6 +222,38 @@ I/O stays separately charged; no second global reservation is taken for native
 destinations already covered by engine admission. The consumed ticket's lease
 survives until the borrowing request drops its buffers, including during shutdown.
 Storage selection also binds the native checkpoint numerical fingerprint.
+`PrefixCachePolicy` includes forwarded inference settings from both the process
+and slot so rolling back a kernel cannot restore its unqualified KV bytes.
+Media stream placement is excluded, and MiMo switches remain model-scoped.
+
+The process ledger's memory-only tier release path follows the same ownership:
+`GlobalKVCacheBudget.yieldMemoryOnlyTier` returns whether unpinned eviction
+covered a refused charge's shortfall, and a memory-only restore pins its entry
+until the restore finishes (`MemoryOnlyCheckpointTier.stage`,
+`MemoryOnlyCheckpointPool.endUse`). A pinned entry stays charged and wired, so
+the ledger does not treat it as reclaimable during an in-flight restore; see
+[the RAM-only tier](prefix-cache.md#ram-only-tier-for-memory_only-requests).
+
+Qwen4-35B-A3B slots with a paged complete-checkpoint store can opt into the
+near-prompt-end demanded checkpoint cut with `DARKBLOOM_QWEN4_NEAR_END_CHECKPOINT`
+(`EngineV2Factory.qwen4NearEndCheckpointEnabled`; affirmative `1`, `true`, `yes`
+or `on`, trimmed and case-insensitive; default off).
+`EngineV2Factory.demandedLatestCheckpointMinimumTokens` receives the environment
+threaded through `EngineV2SlotFactory` and `EngineV2Factory+Production.swift`,
+and returns the store floor for `qwen4_moe` and `qwen4_moe_text` only on a paged
+store in an accepted layout; dense Qwen keeps its existing return and other
+models retain their independent gates. The LaunchAgent forwards the key at its
+exact value to installed services. The cut changes the Qwen4 prefill partition,
+so cold-versus-warm token parity with and without MTP is a pending hardware
+qualification before enabling; unset or an off value preserves the parent
+partition and checkpoint placement.
+
+`DARKBLOOM_PREFIX_CHECKPOINT_GENERATED=1` selects a separate complete-checkpoint
+numerics fingerprint. Unsetting it or setting `0` restores the original identity,
+so a restart cannot import generated state into a prompt-only engine. A terminal
+checkpoint can extend the local proof, but `PrefixCacheEvidenceSequencer` limits
+the advertised anchors and saved tokens to the lookup prompt. See the
+[SSD checkpoint contract](../reference/ssd-kv-cache.md).
 
 Explicit selection does not qualify the full rollout: native fused batching,
 media/long-context/resize matrices, signed restarts and actual transport still
@@ -298,21 +330,66 @@ integrity, load admission, post-load checks, reslice and failure-unwind ordering
 `EngineV2ServingPreparation` never invents an AR target or assistant for diffusion;
 ordinary MTP upgrade retains its existing target eligibility and object identity.
 
+The [Qwen 3.6 switches](../reference/configuration.md#qwen-36-mtp-and-demanded-checkpoints)
+control autoregressive drafting and paged SSD checkpoints. They do not change
+native block planning or resident prefix reuse. Even with constraint spans and
+grammar drafting enabled, the pinned SDK excludes constrained rows with a
+nonzero presence or frequency penalty (`EngineLoopV2.mtpPenaltiesEligible`).
+For Qwen 3.6, the card's default `presence_penalty` of `1.5` therefore keeps
+constrained rows target-only while unconstrained rows can still draft.
+
 The Qwen4 cohort threshold in `SDKFeatureDefaults` (`DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS`)
-controls autoregressive drafts, not native block width. The SDK defaults are `4`
-for Qwen4-35B-A3B (`qwen4_moe`) and `5` for other Qwen4 targets (such as
-Flash-Next). When unset or empty on M5 Max and M5 Ultra, `SDKFeatureDefaults`
-injects `2` so Qwen4 skips drafting when two or more rows decode together
-(measured on A3B; because the key is process-wide, it also applies to Flash-Next
-when unset; explicit service overrides `=4` for A3B and `=5` for Flash-Next
-restore the 0.10.25 thresholds). It does not disable the native block planner or
-limit how many native requests the bridge can admit.
+controls autoregressive drafts, not native block width. The SDK default is `5`
+for both Qwen4-35B-A3B (`qwen4_moe`) and other Qwen4 targets (such as
+Flash-Next). A3B can draft through four decode rows on all chips; Flash-Next
+still speculates on only one row. `SDKFeatureDefaults` no longer injects `2` on M5 Max and M5 Ultra
+and strips marked `=2` inherited from a 0.10.26 parent while preserving explicit
+operator overrides (`=2` for 0.10.26 solo-only rollback, `=4` for 0.10.25 c4-off
+rollback, `=5` for the explicit SDK default). It does not disable the native
+block planner or limit how many native requests the bridge can admit.
 
 The AR first-token forecast, including the optional fixed-grid finishing
 claim projection, does not estimate diffusion convergence.
+
+Autoregressive prefix-cache eligibility and SSD checkpoint layout are separate
+from native block planning. The tool-schema cache bypasses
+(`GemmaToolUnionTypeCache`, `GPTOSSToolSchemaCache`) inspect only the tools
+that are rendered into the prompt, so a `tool_choice` of `"none"` or a named
+tool no longer turns caching off because of an unrendered tool. The
+tool-history bypass (`ToolCallHistoryNullCache`) no longer applies to
+caller-argument families (`TemplateJSONOrder.rendersCallerArguments`:
+Qwen4-35B-A3B `qwen4_moe`, `qwen4_moe_text`, and Inkling 2), whose prompt
+contract preserves JSON `null` in history tool calls verbatim.
+`Qwen4SegmentTokenCache` keys tokenized segments by a scoped SHA-256 digest
+with least-recently-used eviction and a 30-minute sliding expiry, and is
+disabled by `DARKBLOOM_PREFIX_CACHE=0`. Delta checkpoint layouts are listed in
+the [SSD KV cache reference](../reference/ssd-kv-cache.md). None of these change
+native block planning, diffusion canvases or resident prefix reuse.
 `DiffusionGemmaProviderBridge.make` does not enable that forecast; existing
 absolute-expiry checks remain in place. Native first-block projections and fleet
 routing need separate qualification before serving activation.
+
+### Qwen4 serving boundaries
+
+With no thinking control or reasoning budget, Qwen4 MoE text requests with
+`logprobs: true` or an output limit of 1–1,024 default to answer-first even
+when planned. The native planner takes the smaller of `max_tokens` and a
+positive `max_completion_tokens`, or the sole supplied limit. With
+`DARKBLOOM_MAX_COMPLETION_TOKENS=0`, the provider ignores the alias for
+generation but still checks the planner's limit. `ChatTemplateControls.compatiblePlan`
+drops scope, receipt nonce and demand if the limits differ or a thinking
+rollback changes the prompt. Explicit controls, media and JSON defaults
+retain their earlier precedence.
+
+Normal paged A3B serving uses complete SSD checkpoints when eligible. It
+does not host the hybrid RAM bank: `PrefixCachePolicy.hybridConfig` leaves
+`permitsPagedStorage` false, including with memory caching enabled.
+`EngineV2Factory` also leaves the short and latest demanded minima unset for
+A3B. The SDK's authenticated fixed grid does not enable extra cuts. Enabling
+either feature needs provider memory and partition qualification first.
+Where both banks are active, the bridge compares saved work before staging;
+only engine adoption earns a hit. Independent tier proofs precede one terminal.
+Changing builds or assistant codecs cold-misses existing checkpoints.
 
 ## Native liveness and actual retirement
 

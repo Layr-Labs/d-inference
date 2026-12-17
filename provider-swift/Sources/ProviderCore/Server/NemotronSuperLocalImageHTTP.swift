@@ -204,7 +204,7 @@ private struct SuperHTTPEngine: MLXServerEngine {
             // `auto` calls sample under the call grammar, on text and media
             // alike (`NemotronSuperToolGrammar`); a declined request is served as before.
             let bridge = owner.bridge, body = self.body, toolGrammar = self.toolGrammar
-            let servesPair = await bridge.servesDistributedPair, nativeTracked = await bridge.tracksNativeShutdown
+            let servesPair = bridge.servesDistributedPair, nativeTracked = bridge.tracksNativeShutdown
             let runsTokenConstraints = !servesPair && !nativeTracked
             let toolConstraint: @Sendable ([Int]) -> (any CBv2TokenConstraint)? = { tokens in
                 // The engine refuses a constraint whose budget differs from its request's.

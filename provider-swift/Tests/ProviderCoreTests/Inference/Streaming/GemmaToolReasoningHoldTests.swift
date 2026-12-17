@@ -8,9 +8,9 @@ import Testing
 
 @testable import ProviderCore
 
-/// With `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD` on (the default), a Gemma 4
-/// `auto` tool request holds its thought, which reaches the stream as answer
-/// text, until the first byte past it (`InklingToolReasoningHold`,
+/// With `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD` on (the default), a
+/// Gemma 4 `auto` tool request holds its thought, which reaches the stream as
+/// answer text, until the first byte past it (`InklingToolReasoningHold`,
 /// `Mode.gemmaThoughtText`), so `GemmaAutoCallCheck` can still refuse a call
 /// that follows it and `GemmaAutoCallRetry` serve it once more.
 @Suite("Gemma auto tool request: thought held until the first byte past it")
@@ -33,8 +33,8 @@ struct GemmaToolReasoningHoldTests {
         }
         if ProcessInfo.processInfo.environment[Hold.gemmaEnvironmentKey] == nil { #expect(Hold.gemmaEnabled) }
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(Hold.gemmaEnvironmentKey))
-        #expect(LaunchAgent.passthroughEnvironment(from: [Hold.gemmaEnvironmentKey: "0"])[Hold.gemmaEnvironmentKey]
-            == "0")
+        #expect(LaunchAgent.passthroughEnvironment(from: [Hold.gemmaEnvironmentKey: "1"])[Hold.gemmaEnvironmentKey]
+            == "1")
         for modelType in ["gemma4", "gemma4_text"] {
             #expect(Hold.writesGemmaThoughtText(modelType: modelType), "\(modelType)")
         }
@@ -124,13 +124,14 @@ struct GemmaToolReasoningHoldTests {
 
     /// The forwarder over a scripted Gemma 4 output on the coordinator path
     /// (or not): what the client receives, in order, and the error that ended it.
-    static func serve(_ text: [String], coordinator: Bool, enabled: Bool = true) async throws
+    static func serve(_ text: [String], coordinator: Bool, enabled: Bool = Hold.gemmaEnabled) async throws
         -> (events: [String], error: (any Error)?)
     {
         let request = try GemmaAutoCallCheckTests.request()
         let prepared = try GemmaAutoCallCheckTests.prepared(request, checked: true)
         let handler = try ToolStreamPreparation.makeHandler(
-            request: request, prepared: prepared, modelType: "gemma4", streamToolCalls: true)
+            request: request, prepared: prepared, modelType: "gemma4", streamToolCalls: true,
+            gemmaAutoToolGrammar: false)
         let upstream = AsyncStream<GenerationEvent>.makeStream()
         for chunk in text { upstream.continuation.yield(.chunk(chunk)) }
         upstream.continuation.yield(.info(promptTokens: 9, completionTokens: 30, tokensPerSecond: 0,

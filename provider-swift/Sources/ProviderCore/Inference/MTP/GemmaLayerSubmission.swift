@@ -7,8 +7,7 @@ import MLXLMCommon
 ///
 /// The SDK's own switch, `DARKBLOOM_CBV2_LAYER_SUBMIT`, is process-wide: every
 /// CBv2 engine in the process reads it. This one sets the stride on the exact
-/// catalog Gemma 4 26B QAT build only, on an M5 Ultra only (the chip it was
-/// measured on), through that engine's own loop configuration. A co-resident
+/// catalog Gemma 4 26B QAT build only, on an M5 Ultra by default (M5 Max and Pro by opt-in), through that engine's own loop configuration. A co-resident
 /// Inkling 2 or Qwen engine keeps the SDK default, and nothing is written to
 /// the process environment.
 ///
@@ -42,8 +41,9 @@ enum GemmaLayerSubmission {
         guard modelID == MTPAcceptancePolicy.gemmaQATModelID else {
             return Decision(stride: nil, reason: "not the Gemma 4 26B QAT build")
         }
-        guard case (.m5, .ultra) = parseChipIdentity(MTPAutomaticVerificationPolicy.resolvedChipName(chipName)) else {
-            return Decision(stride: nil, reason: "not an M5 Ultra")
+        switch parseChipIdentity(MTPAutomaticVerificationPolicy.resolvedChipName(chipName)) {
+        case (.m5, .ultra), (.m5, .max), (.m5, .pro): break
+        default: return Decision(stride: nil, reason: "not an M5 Ultra, Max, or Pro")
         }
         if let raw = environment[sdkEnvironmentKey], !raw.isEmpty {
             return Decision(stride: nil, reason: "\(sdkEnvironmentKey) is set by the operator")

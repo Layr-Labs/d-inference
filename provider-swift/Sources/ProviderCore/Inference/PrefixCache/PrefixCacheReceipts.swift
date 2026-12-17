@@ -3,6 +3,26 @@ import Foundation
 /// Provider-side result used to build both the lookup receipt and terminal
 /// usage. A lookup is final only after the engine resolves adoption.
 public struct PrefixCacheLookupResult: Sendable, Equatable {
+    /// Routing only. The non-adopting tier cannot carry a match or any usage.
+    struct NonAdoption: Sendable, Equatable {
+        let tier: PrefixCacheTier
+        let outcome: PrefixCacheLookupOutcome
+        let prompt: PrefixCacheAnchor
+        let stageMs: Double?
+
+        init?(_ result: PrefixCacheLookupResult) {
+            guard result.outcome != .hit, let tier = result.tier, let prompt = result.promptAnchor else { return nil }
+            self.tier = tier
+            self.outcome = result.outcome
+            self.prompt = prompt
+            self.stageMs = result.stageMs
+        }
+
+        var lookup: PrefixCacheLookupResult {
+            .init(outcome: outcome, tier: tier, stageMs: stageMs, promptAnchor: prompt)
+        }
+    }
+    var otherTier: NonAdoption?
     public let outcome: PrefixCacheLookupOutcome
     public let tier: PrefixCacheTier?
     public let cachedTokens: Int
@@ -26,7 +46,7 @@ public struct PrefixCacheLookupResult: Sendable, Equatable {
         self.tier = tier
         self.cachedTokens = max(0, cachedTokens)
         self.prefillTokensSaved = max(0, prefillTokensSaved)
-        self.stageMs = stageMs.map { max(0, $0) }
+        self.stageMs = stageMs.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
         self.promptAnchor = promptAnchor
         self.matchedAnchor = matchedAnchor
         self.requiredRecomputeTokens = max(0, requiredRecomputeTokens)
@@ -57,8 +77,8 @@ public struct PrefixCacheReadyResult: Sendable, Equatable {
         self.requiredRecomputeTokens = max(0, requiredRecomputeTokens)
         self.expectedPrefillTokensSaved = max(0, expectedPrefillTokensSaved)
         self.tier = tier
-        if let stageMs, stageMs.isFinite {
-            self.stageMs = min(Self.maxStageMs, max(0, stageMs))
+        if let stageMs, stageMs.isFinite, stageMs >= 0 {
+            self.stageMs = min(Self.maxStageMs, stageMs)
         } else {
             self.stageMs = nil
         }

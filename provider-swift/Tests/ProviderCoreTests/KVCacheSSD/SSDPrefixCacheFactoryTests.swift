@@ -436,9 +436,9 @@ struct SSDPrefixCacheFactoryConstructionTests {
         #expect(cache.config.dedicatedRoot.path == wholeRoot.path)
         #expect(cache.config.adoptionBoundTokens == capability.conservativeReplayBoundTokens)
         #expect(cache.config.nominalFullKVBytesPerToken == capability.fullKVBytesPerToken)
-        #expect(
-            cache.config.layoutEpoch
-                == SSDBlockStore.layoutEpoch(blockSize: 256, layerKinds: fullLayers))
+        #expect(cache.config.layoutEpoch == PrefixCachePolicy.attentionCheckpointEpoch(
+            layout: SSDBlockStore.layoutEpoch(blockSize: 256, layerKinds: fullLayers),
+            environment: environment, processEnvironment: ProcessInfo.processInfo.environment))
         #expect(cache.config.ttlSeconds == 600)
         #expect(cache.config.maxStageBytes == 8 * 1_048_576)
         #expect(cache.config.maxStageMillis == 250)
@@ -513,9 +513,9 @@ struct SSDPrefixCacheFactoryConstructionTests {
         #expect(sidecar.layers.map(\.kvHeads) == [2])
         #expect(sidecar.layers.map(\.headDim) == [8])
         #expect(sidecar.layerCount == 2)
-        #expect(
-            cache.config.layoutEpoch
-                == SSDBlockStore.layoutEpoch(blockSize: 256, layerKinds: windowedLayers))
+        #expect(cache.config.layoutEpoch == PrefixCachePolicy.attentionCheckpointEpoch(
+            layout: SSDBlockStore.layoutEpoch(blockSize: 256, layerKinds: windowedLayers),
+            environment: environment, processEnvironment: ProcessInfo.processInfo.environment))
         await cache.closeAndWait()
     }
 

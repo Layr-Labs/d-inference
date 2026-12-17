@@ -78,12 +78,12 @@ struct Qwen4OwnedVLMRoutingTests {
         #expect(ModelScanner.scanAllModels(in: cache, environment: env).isEmpty)
     }
 
-    @Test func nativeD72TowerUsesSixteenPlanesAndPreservesBudgetRefusal() {
+    @Test func nativeD72TowerUsesOnePlaneAndPreservesBudgetRefusal() {
         let wrapper = BudgetOnlyQwen4VisionSeam()
-        #expect(EngineV2VisionPrefill.qwenAttentionHeadFactor(wrapper) == 16)
-        let limits = VisionTowerBudget.Limits(maxBufferBytes: 1 << 20,
+        #expect(EngineV2VisionPrefill.qwenAttentionHeadFactor(wrapper) == 1)
+        let limits = VisionTowerBudget.Limits(maxBufferBytes: 1 << 10,
             attentionElementBytes: 2, headFactor: EngineV2VisionPrefill.qwenAttentionHeadFactor(wrapper))
-        #expect(VisionTowerBudget.attentionBytes(patches: 256, bytesPerSquaredPatch: limits.bytesPerSquaredPatch) == 2 << 20)
+        #expect(VisionTowerBudget.attentionBytes(patches: 256, bytesPerSquaredPatch: limits.bytesPerSquaredPatch) == 2 << 16)
         if case .reject = VisionTowerBudget.admit(grids: [THW(1,16,16)], subject: "synthetic image", limits: limits) {}
         else { Issue.record("D72 tower must refuse before allocating the oversized attention plane") }
     }

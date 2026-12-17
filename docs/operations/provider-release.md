@@ -28,7 +28,13 @@ runs the SDK qualification with no secrets first; then the reusable
 staging and publication chain for one environment. To find the newest dev release, read
 `https://api.dev.darkbloom.dev/v1/releases/latest`.
 
-`ProviderCore.version` is prepared as `0.10.26` over `v0.10.25`. Review the
+`ProviderCore.version` is prepared as `0.10.27` over `v0.10.26`. Review the
+[changelog](../../CHANGELOG.md) and [release notes](../releases/provider-v0.10.27.md).
+Confirm the pinned SDK commit `ad33bde1328542b0f7804a5120a219c18676c9cb` is reachable
+from upstream `main`, keep that exact pin, and verify the tested provider merge tree
+and signed validation build on `master` before tagging. See the publication approvals below.
+
+`ProviderCore.version` was prepared as `0.10.26` over `v0.10.25`. Review the
 [`v0.10.26` changelog entry](../../CHANGELOG.md) and
 [provider release notes](../releases/provider-v0.10.26.md) for Gemma 4 tool-call checks and
 Qwen4-35B-A3B prompt scheduling, the M5 Max and M5 Ultra Qwen4 concurrent decode policy

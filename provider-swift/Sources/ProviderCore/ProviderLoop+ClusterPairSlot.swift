@@ -382,12 +382,21 @@ extension ProviderLoop {
     /// local memory sample: the pair's memory is on its owners, and a member
     /// refuses solo loads, so it offers no load headroom.
     func refreshClusterPairCapacity() async {
-        guard isClusterMember else { return }
+        guard isClusterMember, !isShuttingDown else { return }
+        capacitySnapshotTicket &+= 1
+        let ticket = capacitySnapshotTicket
         let summary = await engineV2Runtime.capacitySummary(fleetKV: nil)
+        guard ownsCapacitySnapshot(ticket) else { return }
         let slots = summary.slots.filter { slot in clusterPairSlot.map { slot.model == $0.modelID } ?? false }
         state.backendCapacity = BackendCapacity(slots: slots, gpuMemoryActiveGb: 0,
             gpuMemoryPeakGb: 0, gpuMemoryCacheGb: 0,
             totalMemoryGb: Double(loopConfig.hardware.memoryGb), freeForLoadGb: 0)
+        let pairModelID = publishPairCache ? clusterPairSlot?.modelID : nil
+        let prefixSlots = modelSlots.compactMap { modelId, slot -> (String, EngineV2Bridge)? in
+            guard modelId == pairModelID else { return nil }
+            return (modelId, slot.engineV2)
+        }
+        publishPrefixCacheSnapshot(prefixSlots)
         state.inferenceActive = summary.activeRequests > 0
         scheduleEventHeartbeatIfMaterial()
         writeDaemonState()

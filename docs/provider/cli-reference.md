@@ -1,6 +1,6 @@
 # Provider CLI reference
 
-> Last updated: 2026-12-12
+> Last updated: 2026-12-16
 
 Reference for the `darkbloom` command-line tool: every subcommand and flag, the
 files and identifiers it creates, the `provider.toml` keys it reads with their
@@ -155,7 +155,10 @@ upgrade warning. It is independent of `DARKBLOOM_NO_UPDATE_CHECK`.
 Before most subcommands run, `runUpdateBannerIfEnabled`
 (`provider-swift/Sources/darkbloom/Darkbloom.swift`) checks for a newer release
 with a 2 s hard timeout and prints a one-line banner; `DARKBLOOM_NO_UPDATE_CHECK`
-set to any value skips it. Logging goes to stderr so launchd captures it in
+set to any value skips it. It compares versions with the updater's SemVer
+precedence (`SemanticVersion`): a prerelease orders below its release and build
+metadata does not order versions; loose partial versions keep the numeric-part
+fallback. Logging goes to stderr so launchd captures it in
 `~/.darkbloom/provider.log`, which is owner-only (0600): the install creates it
 so, and every `start` makes the file behind its own stdout and stderr
 owner-only (`ProviderLogFile`). In a release build, a line from any logger
@@ -1798,6 +1801,7 @@ shutdown (`provider-swift/Sources/ProviderBenchmark/ThroughputSweep.swift`,
 | Runtime generation | `--runtime-generation`, optional `--runtime-prompt-file <utf8>`, `--runtime-prompt-date YYYY-MM-DD`, `--runtime-mtp`, `--runtime-assistant-directory <path>`, `--runtime-concurrency <sizes>`, `--runtime-prompt-list <path>`, `--runtime-stagger`; production slot output and memory as JSON, prefix cache off (`RuntimeGenerationBenchmark`; `provider-swift/Sources/ProviderBenchmark/RuntimeConcurrencyBenchmark.swift`, `RuntimeConcurrencyBenchmark`) |
 | Live KV precision | `--kv-quantization balanced\|k8v4\|k8v8\|native`; overrides live config/environment for production benchmark engines; default resolves to native. Use `--runtime-generation`, teacher forcing, sweep or scheduler modes to exercise serving KV. Ordinary scalar `MLX.generate` benchmarks do not measure this representation. MiMo stays native. |
 | Checkpoint KV precision | `--kv-checkpoint-quantization balanced\|k8v4\|k8v8\|native`; independently overrides checkpoint config/environment; default requests balanced (native for Nemotron 3.5 Lightning). Applies only to eligible complete stores and never forces the live backend. Cache-disabled modes do not measure checkpoint writes or restores. |
+| KV quality gate | `--kv-quality-gate-reference <json>`, `--kv-quality-gate-candidate <json>`; evaluates a native and quantized teacher-forced report pair without loading a model or config; mutually exclusive with other benchmark modes and rejects `--assistant-model`/`--output`; JSON on stdout, exit 0 PASS, 1 FAIL, 2 INCONCLUSIVE (`provider-swift/Sources/ProviderBenchmark/KVQuantizationQualityGate.swift`, `KVQuantizationQualityGate`) |
 | Scheduler prefill decision | `--scheduler-prefill-decision`, `--expected-model-aggregate-sha256`, `--expected-registered-binary-sha256`, `--expected-version`, `--source-sha`, `--decision-iterations` (`SchedulerPrefillDecisionReport.minimumLiveIterations`), `--output <path>` (`BenchmarkCommand+SchedulerPrefillDecision.swift`) |
 | Sweep | `--sweep`, `--prefill-lengths` (`"128,512,2048"`), `--max-batch` (`6`), `--batch-sizes` (`String?`), `--decode-tokens`, `--decode-prompt-tokens`, `--decode-iterations` (`ThroughputSweep` defaults), `--kv-backend` (`"auto"`) (`BenchmarkCommand+Sweep.swift`) |
 | Scheduler prefill | `--scheduler-prefill`, `--prefill-iterations` (`2`), `--prefill-fixed-prompt` (`false`; scheduler-prefill only) (`BenchmarkCommand.swift`, `BenchmarkCommand+Sweep.swift`) |
@@ -1996,7 +2000,11 @@ stopped provider, or one stopped while the prompt was open, is only swapped
 `provider-swift/Sources/ProviderCore/Update/SelfUpdater+Rollback.swift`,
 `rollbackPlan`, `rollBackToPredecessor`). The prompt runs without a lock, so
 the command decides every check again once it holds the update lease, before
-the drain, and again at the swap for what the drain could let change. Over the
+the drain, and again at the swap for what the drain could let change. A
+rollback interrupted after its journal was written is finished on the next
+recovery pass: it installs the staged copy when intact, otherwise rebuilds it
+from the retained predecessor, and records one install generation increase
+either way (`UpdateRecoveryStore.recoverInterruptedTransaction`). Over the
 swap it holds the cluster service lock, so no cluster service starts, and the
 provider instance lock (or leaves it with the drained service process), so no
 other provider starts. A pair's coordinated update holds the same lease from
@@ -3723,6 +3731,8 @@ darkbloom benchmark [--model <id>] [--prompt <text>] [--iterations <n>] [--max-t
 | `--runtime-bias-rows <n>` | With `--runtime-concurrency`: the first `n` rows of each batch carry a zero `logit_bias` on token 0, which changes no token. Without the logit-bias row opt-in (`DARKBLOOM_MTP_LOGIT_BIAS_ROWS`) such a row stays target-only. From 0 to 64 (default 0) |
 | `--kv-quantization <precision>` | Live `balanced`, `k8v4`, `k8v8` or `native`; overrides config/environment, otherwise the provider default is native |
 | `--kv-checkpoint-quantization <precision>` | Independent complete-checkpoint request with the same values; overrides config/environment, otherwise defaults to balanced (native for Nemotron 3.5 Lightning); does not enable a cache or change the live backend |
+| `--kv-quality-gate-reference <json>` | With `--kv-quality-gate-candidate`: reference native teacher-forced report JSON to evaluate. Requires no model, config, weights or GPU work; mutually exclusive with other benchmark modes and rejects `--output`/`--assistant-model` (`KVQuantizationQualityGate`, `BenchmarkCommand.swift`) |
+| `--kv-quality-gate-candidate <json>` | With `--kv-quality-gate-reference`: candidate quantized teacher-forced report JSON. Must bind the same model aggregate, input hash, executable, metallib, paged backend, checkpoint precision, KV capacity, Gemma settings and forward activity as the reference; profile is `balanced`, `k8v4` or `k8v8`. Prints the verdict JSON and exits 0 PASS, 1 FAIL, 2 INCONCLUSIVE |
 
 For paired live-cache comparisons, use the same artifact, public prompt and
 `--runtime-prompt-date` with `--runtime-generation --kv-backend paged`, once
@@ -3828,6 +3838,19 @@ evidence and exits 2. Neither status certifies free generation, model quality
 or speculative verification
 (`provider-swift/Sources/ProviderBenchmark/TeacherForcedBenchmark.swift`).
 See the [developer test procedure](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/docs/developer/test.md#ordinary-teacher-forced-score-diagnostics).
+
+`--kv-quality-gate-reference <native.json> --kv-quality-gate-candidate <quantized.json>`
+compares two observed reports from that command without loading a model. The
+gate requires matching model aggregate, input hash, executable, metallib, paged
+backend, checkpoint KV precision, KV capacity, Gemma optimization settings and
+forward activity; it rechecks report controls and scores mean and worst-position
+NLL drift, top-1 agreement, first divergence, and forced-token/matched-argmax
+logit, log-sum-exp and top-two-margin errors against the strict quality-neutral
+thresholds. Exit 0 is PASS only; 1 is a threshold FAIL; 2 is INCONCLUSIVE or an
+invalid/unreadable report. The thresholds, metric definitions and GPU
+qualification procedure are in
+[KV execution and checkpoint quantization](../architecture/kv-cache-quantization.md#live-kv-precision-quality-gate).
+The gate is evaluation-only and changes no serving default.
 
 ## `darkbloom update`
 
@@ -4455,6 +4478,13 @@ model's exact ID to `"typical"` in `[backend.mtp_acceptance_by_model]`, and
 restart the provider. Per-model entries take precedence over the global value.
 Removing both settings restores exact acceptance. The benchmark default `--mtp-acceptance exact`
 is unchanged; see the [benchmark-only environment rule](../reference/configuration.md#engine-and-scheduler).
+
+To try sending signed completion before the final capacity refresh on a
+single Mac, set `DARKBLOOM_COALESCE_TERMINAL_CAPACITY=1` when starting the
+provider. Independently, `DARKBLOOM_COALESCE_ADMIT_CAPACITY=1` schedules
+the post-admission refresh in the background. Both are off by default and
+forwarded to the LaunchAgent. See the
+[scheduler environment reference](../reference/configuration.md#engine-and-scheduler).
 
 For foreground/local mixed-prefill tuning, `DARKBLOOM_CBV2_MIXED_PREFILL_CAP`
 sets a process-wide token cap and `DARKBLOOM_CBV2_MIXED_PREFILL_CAP_BY_MODEL`

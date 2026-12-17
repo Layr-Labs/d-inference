@@ -781,10 +781,15 @@ extension ProviderLoop {
             // serveable model. Mirrors evictUntilAvailable / fastAdmissionReject's
             // clearCache-then-measure self-heal.
             clearCacheAfterConfirmedNativeOwnership()
-            if !KVHeadroomProbe.hasServeableKVHeadroom(activationReserveBytes: resolvedActivationReserveBytes) {
+            if !KVHeadroomProbe.hasServeableKVHeadroom(
+                activationReserveBytes: resolvedActivationReserveBytes,
+                configReserveBytes: resolvedConfigReserveBytes)
+            {
                 let headroomGb = String(
                     format: "%.1f",
-                    Double(KVHeadroomProbe.measuredLiveKVHeadroomBytes(activationReserveBytes: resolvedActivationReserveBytes)) / (1024.0 * 1024.0 * 1024.0))
+                    Double(KVHeadroomProbe.measuredLiveKVHeadroomBytes(
+                        activationReserveBytes: resolvedActivationReserveBytes,
+                        configReserveBytes: resolvedConfigReserveBytes)) / (1024.0 * 1024.0 * 1024.0))
                 let minGb = String(
                     format: "%.1f", Double(UnifiedMemoryCap.minimumLoadKVBytes) / (1024.0 * 1024.0 * 1024.0))
                 // Pre-shrink failure: no grants were mutated, so ordering is
@@ -920,7 +925,8 @@ extension ProviderLoop {
             var postBridgeServeable = KVHeadroomProbe.postBuildServeable(
                 kvBackendKind: engineV2Bridge.kvBackendKind,
                 pagedPoolBytes: await engineV2Bridge.kvBackendPoolBytes(),
-                activationReserveBytes: resolvedActivationReserveBytes)
+                activationReserveBytes: resolvedActivationReserveBytes,
+                configReserveBytes: resolvedConfigReserveBytes)
             let runtimeMTPActive = await engineV2Bridge.mtpStatusSnapshot().active
             // GLM has no target-only fallback: a failed guard unwinds below.
             if glmPlan == nil, engineBundle.mtpStatus.active,
@@ -965,12 +971,15 @@ extension ProviderLoop {
                 postBridgeServeable = KVHeadroomProbe.postBuildServeable(
                     kvBackendKind: engineV2Bridge.kvBackendKind,
                     pagedPoolBytes: await engineV2Bridge.kvBackendPoolBytes(),
-                    activationReserveBytes: resolvedActivationReserveBytes)
+                    activationReserveBytes: resolvedActivationReserveBytes,
+                    configReserveBytes: resolvedConfigReserveBytes)
             }
             if !postBridgeServeable {
                 let headroomGb = String(
                     format: "%.1f",
-                    Double(KVHeadroomProbe.measuredLiveKVHeadroomBytes(activationReserveBytes: resolvedActivationReserveBytes)) / (1024.0 * 1024.0 * 1024.0))
+                    Double(KVHeadroomProbe.measuredLiveKVHeadroomBytes(
+                        activationReserveBytes: resolvedActivationReserveBytes,
+                        configReserveBytes: resolvedConfigReserveBytes)) / (1024.0 * 1024.0 * 1024.0))
                 // Retire the bridge, release the newcomer's weights, THEN
                 // regrow survivors — in that order (Codex review): regrowing
                 // while the aborted newcomer's weights are still resident
@@ -1356,6 +1365,13 @@ extension ProviderLoop {
                 + Array(modelsLoading) + Array(pendingAdvertise) + Array(nativeMiMoLoads.keys))
     }
 
+    /// Operator reserve (`memory_reserve_gb`) the runtime KV budget carves;
+    /// forwarded to the headroom probes so the post-load guard and the KV gate
+    /// hold back the same memory.
+    var resolvedConfigReserveBytes: UInt64 {
+        Self.memoryReserveBytes(forGiB: loopConfig.config.provider.memoryReserveGB)
+    }
+
     /// Headroom (GB) reserved above the weights at load time. Must be at least
     /// the runtime activation reserve + a minimum serveable KV, or the gate would
     /// admit a near-cap model that GlobalKVCacheBudget then rejects every request
@@ -1471,7 +1487,8 @@ extension ProviderLoop {
         // retained free KV segments, so drop both once before unloading a
         // resident model for room. Retained segments are eviction credit
         // only until then (`reclaimableMemoryBytes`).
-        var poolDropped = !GlobalKVCacheBudget.busyEnginesKeepReclaimableMemory()
+        var releasedForLoad = false
+        let releaseBeforeEviction = GlobalKVCacheBudget.busyEnginesKeepReclaimableMemory()
         var tierReleased = false
         while true {
             try Task.checkCancellation()
@@ -1500,10 +1517,17 @@ extension ProviderLoop {
             // for a model I can't serve killed the one I could".
             if allowEviction, !evictable.isEmpty {
                 let reclaimableGb = reclaimableMemoryGb(
-                    from: evictable, countingRetainedKVSegments: !poolDropped)
+                    from: evictable, countingRetainedKVSegments: !releasedForLoad && releaseBeforeEviction)
                 if !ModelLoadAdmission.evictionCanReach(
                     availableGb: available, reclaimableGb: reclaimableGb, requiredGb: requiredGb)
                 {
+                    // Idle indexed backing counts against the physical floor,
+                    // never as speculative credit. Retry once on a fresh sample.
+                    if !releasedForLoad, CBv2RetainedKVSegments.hasReleaseCandidates {
+                        releasedForLoad = true
+                        await releaseReclaimableMemoryForLoad()
+                        continue
+                    }
                     let availableText = String(format: "%.1f", available)
                     let requiredText = String(format: "%.1f", requiredGb)
                     let reclaimableText = String(format: "%.1f", reclaimableGb)
@@ -1521,7 +1545,7 @@ extension ProviderLoop {
                 // Nothing idle to evict — drop the reclaimable pool and resample
                 // before failing, so a pool-inflated box isn't refused a load
                 // that fits. Same self-heal as fastAdmissionReject.
-                await releaseReclaimableMemoryForLoad()
+                if !releasedForLoad { await releaseReclaimableMemoryForLoad() }
                 let retried = await availableMemoryGb()
                 let retriedRequiredGb = ModelLoadAdmission.requiredToLoadGb(
                     weightsGb: weightsGb, headroomGb: loadHeadroomGb)
@@ -1534,8 +1558,8 @@ extension ProviderLoop {
                         : "Insufficient memory (\(available) GB free, need \(required) GB) to load without evicting resident models"
                 )
             }
-            if !poolDropped {
-                poolDropped = true
+            if !releasedForLoad && releaseBeforeEviction {
+                releasedForLoad = true
                 await releaseReclaimableMemoryForLoad()
                 continue
             }
@@ -1654,7 +1678,7 @@ extension ProviderLoop {
         // An idle slot with no in-flight work, unload, or MTP target retention
         // can be eviction credit; check the resulting headroom before rejecting.
         let evictable = evictableModelSlots()
-        let hasEvictable = !evictable.isEmpty
+        var hasEvictable = !evictable.isEmpty
         let mayStillReclaim = (Qwen4SupportPolicy.isQwen4ModelType(modelInfo.modelType)
             && qwen4MemoryRetirement?.nextDelay() != nil)
             || nemotronSuperMemoryRetirement?.nextDelay() != nil
@@ -1669,7 +1693,7 @@ extension ProviderLoop {
         if available < requiredGb, hasEvictable,
             !evictionCanReach(requiredGb, from: available, evicting: evictable, countingRetainedKVSegments: false)
         {
-            resampleAfterRelease = evictionCanReach(
+            resampleAfterRelease = CBv2RetainedKVSegments.hasReleaseCandidates || evictionCanReach(
                 requiredGb, from: available, evicting: evictable, countingRetainedKVSegments: true)
             if !resampleAfterRelease, !mayStillReclaim { return true }
         }
@@ -1693,9 +1717,11 @@ extension ProviderLoop {
                 return false
             }
             // What is still parked after the release is no credit.
+            let current = evictableModelSlots()
+            hasEvictable = !current.isEmpty
             let reachable = hasEvictable
                 ? evictionCanReach(
-                    requiredGb, from: retried, evicting: evictableModelSlots(), countingRetainedKVSegments: false)
+                    requiredGb, from: retried, evicting: current, countingRetainedKVSegments: false)
                 : retried >= requiredGb
             if !reachable && !mayStillReclaim {
                 return true

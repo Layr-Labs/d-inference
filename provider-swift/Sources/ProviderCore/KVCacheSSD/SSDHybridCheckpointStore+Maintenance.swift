@@ -34,6 +34,7 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
                     unusedSince: unusedSince)
             }
         }
+        if !result.removed.isEmpty { forgetAllValidatedDurableFiles() }
         if result.externalChange { reconcileExternalRemovals() }
         return result
     }
@@ -42,28 +43,34 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
         performIndexReconciliation {
             SSDOwnedEntryRetirement.reconcileMissingEntries(root: config.root, index: index)
         }
+        forgetAllValidatedDurableFiles()
     }
 
     /// Forget one entry whose file a reader found already gone. Index-only,
     /// and rechecked under the removal lock so a checkpoint rewritten at the
     /// same tag since the failed read keeps its entry.
     func forgetMissing(_ tag: Data) {
+        var missing = false
         performIndexReconciliation {
             let url = SSDBlockStore.fileURL(root: self.config.root, tag16Hex: tag.hexString)
             guard SSDBlockStore.indexedBlockFileStatus(at: url, under: self.config.root) != .regular
             else { return }
             _ = self.index.remove(tag16: tag)
+            missing = true
         }
+        if missing { forgetValidatedDurableFile(tag16: tag) }
     }
 
     func performExternalDestructiveChange(_ body: () -> Void) -> Bool {
         // Whole-root callers do not know this store's index. Reconcile before
         // the removal barrier lifts so a reader queued on a removed file sees
         // its index entry gone at the post-acquire recheck.
+        var missingTags: [Data] = []
         let completed: Void? = performIndexedRemoval {
             body()
-            self.dropIndexEntriesWithoutFiles()
+            missingTags = self.dropIndexEntriesWithoutFiles()
         }
+        if completed != nil { missingTags.forEach { forgetValidatedDurableFile(tag16: $0) } }
         return completed != nil
     }
 
@@ -97,13 +104,16 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
         removalLock.withLock(body)
     }
 
-    private func dropIndexEntriesWithoutFiles() {
+    private func dropIndexEntriesWithoutFiles() -> [Data] {
+        var missing: [Data] = []
         for tag in index.allTags() {
             let url = SSDBlockStore.fileURL(root: config.root, tag16Hex: tag.hexString)
             if SSDBlockStore.indexedBlockFileStatus(at: url, under: config.root) != .regular {
                 _ = index.remove(tag16: tag)
+                missing.append(tag)
             }
         }
+        return missing
     }
 
     func removeCorrupt(_ tag: Data) {
@@ -117,10 +127,12 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
             _ = SSDBlockStore.removeItemIfSafe(at: url, under: self.config.root)
             _ = self.index.remove(tag16: tag)
         }
+        forgetValidatedDurableFile(tag16: tag)
     }
 
     func scanOnDisk() {
         guard hasSafeRoot else { return }
+        forgetAllValidatedDurableFiles()
         SSDBlockStore.sweepStaleTempFiles(under: config.root)
         let manager = FileManager.default
         guard let fanouts = try? manager.contentsOfDirectory(
@@ -206,13 +218,35 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
 
     func registerReadyReceipt(
         requestID: CBv2RequestID, promptTokens: [Int], cacheScope: String,
+        precomputedChainHashes: [Data]? = nil,
         callback: @escaping @Sendable (PrefixCacheReadyResult) -> Void
     ) {
         guard !MemoryOnlyReceipt.refusesTierAccess(requestID) else { return }
-        let chain = hashes(tokens: promptTokens, scope: cacheScope)
+        let chain = precomputedChainHashes ?? hashes(tokens: promptTokens, scope: cacheScope)
         let tags = chain.map { lookupKeys.checkpointTag(chainHash: $0, cacheSalt: cacheScope) }
         let proof = ReadyReceipt(hashes: chain, tags: tags, epoch: config.epochStore?.current, callback: callback)
         lock.withLock { if !closed { readyReceipts[requestID] = proof } }
+    }
+
+    /// Extend a registered receipt's proof chain to the donation's confirmed
+    /// token vector, which includes the token after the deepest terminal
+    /// generated-token checkpoint. The terminal block hash is absent from the
+    /// prompt-only chain, so `publishReady` would skip it. Ignore a vector that
+    /// is not longer than the registered chain or does not extend its prompt
+    /// hashes.
+    func extendReadyReceipt(requestID: CBv2RequestID?, tokens: [Int], cacheScope: String) {
+        guard config.terminalGeneratedCheckpoint, let requestID else { return }
+        let chain = hashes(tokens: tokens, scope: cacheScope)
+        guard !chain.isEmpty else { return }
+        let tags = chain.map { lookupKeys.checkpointTag(chainHash: $0, cacheSalt: cacheScope) }
+        lock.withLock {
+            guard !closed, let proof = readyReceipts[requestID],
+                chain.count > proof.hashes.count,
+                chain.starts(with: proof.hashes)
+            else { return }
+            proof.hashes = chain
+            proof.tags = tags
+        }
     }
 
     func discardReadyReceipt(requestID: CBv2RequestID) {
@@ -233,6 +267,8 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
     func publishReady(requestID: CBv2RequestID, positions: [Int]) {
         guard !MemoryOnlyReceipt.refusesTierAccess(requestID) else { return }
         let now = config.nowSeconds()
+        let (fileCap, fileCapOverflow) = config.maxReadBytes.addingReportingOverflow(1 << 20)
+        guard !fileCapOverflow else { return }
         let delivery = lock.withLock { () -> (ReadyReceipt, PrefixCacheReadyResult)? in
             guard !closed, let proof = readyReceipts[requestID],
                 epochMatches(proof.epoch) else { return nil }
@@ -245,7 +281,9 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
                 let url = SSDBlockStore.fileURL(root: config.root, tag16Hex: tag.hexString)
                 // Only a chain every later stage would accept is advertised.
                 guard SSDBlockStore.indexedBlockFileStatus(at: url, under: config.root) == .regular,
-                    let size = index.chain(tag16: tag, now: now, ttlSeconds: config.ttlSeconds)?.bytes
+                    let size = index.chain(tag16: tag, now: now, ttlSeconds: config.ttlSeconds)?.bytes,
+                    size <= fileCap,
+                    SSDPrefixCachePolicy.estimatedStageMillis(bytes: size) <= config.maxStageMillis
                 else { continue }
                 maximumFileBytes = max(maximumFileBytes, size)
                 let anchor = PrefixCacheAnchor(chainHash: proof.hashes[offset].hexString, tokenCount: UInt64(position))

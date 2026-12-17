@@ -279,7 +279,7 @@ public actor AppAttestWorkerClient: AppAttestWorkerExchangeClient {
             try order.require(challenge)
             guard case .custodyChallenge(let encrypted) = challenge.body,
                   WorkerRequestValidation.canonical32(encrypted.ephemeralPublicKey),
-                  let ciphertext = Data(base64Encoded: encrypted.ciphertext), (40...512).contains(ciphertext.count) else {
+                  WorkerRequestValidation.canonicalCiphertext(encrypted.ciphertext) else {
                 throw AppAttestWorkerError.invalidMessage
             }
             return (Connection(process: child, socket: socket, identity: identity, peer: peer, order: order), encrypted)
@@ -287,7 +287,7 @@ public actor AppAttestWorkerClient: AppAttestWorkerExchangeClient {
         let handshakeDeadline = WorkerDeadline(seconds: min(5, deadline.remaining))
         let answer = try await proveCustody(AppAttestWorkerCustodyRequest(purpose: .workerBinding, generation: generation,
                                                                         session: "", encryptedChallenge: challenge), deadline: handshakeDeadline)
-        guard answer.hasPrefix("darkbloom.app-attest.worker-custody.v1:\(generation.uuidString):"), answer.utf8.count <= 160 else {
+        guard WorkerRequestValidation.canonicalCustodyAnswer(answer, generation: generation) else {
             throw AppAttestWorkerError.unauthenticatedPeer
         }
         try await Task.detached(priority: .utility) {

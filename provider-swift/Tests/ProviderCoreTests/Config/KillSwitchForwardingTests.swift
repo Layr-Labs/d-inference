@@ -167,6 +167,37 @@ struct KillSwitchForwardingTests {
         }
     }
 
+    @Test func sparseSelectionAndCacheRollbacksNeverPersistOptIns() {
+        for suffix in ["QSA_DECODE_SELECTOR", "QSA_SELECTOR_V2", "SPARSE_ROWS_BATCH",
+                       "QSA_SCORE_BALANCE", "QSA_GATHER_V2", "MIRROR_BOUNDED", "INDEX_CAPACITY_V2",
+                       "SPARSE_ROWS_SELECT_BATCH", "SPARSE_VERIFY_BATCH", "QSA_SCORE_TILE", "QSA_TOPK_COMPACT"] {
+            let key = "DARKBLOOM_QWEN4_\(suffix)"
+            for value in ["0", "false", "no", " OFF "] {
+                #expect(Self.forwarded(key, value) == value, "\(key)=\(value)")
+            }
+            for value in ["1", "true", "yes", "on", "invalid"] {
+                #expect(Self.forwarded(key, value) == nil, "\(key)=\(value)")
+            }
+        }
+    }
+
+    @Test func pagedSegmentsOnlyForwardTheSmallSegmentRollback() {
+        let key = "DARKBLOOM_QWEN4_PAGED_SEGMENT_MIB"
+        #expect(Self.forwarded(key, "64") == "64")
+        for value in ["", "0", "off", "064", " 64 ", "128", "512"] {
+            #expect(Self.forwarded(key, value) == nil)
+        }
+    }
+
+    @Test func mixedPrefillForwardsOnlyQualifiedStrides() {
+        let key = "DARKBLOOM_QWEN4_MIXED_PREFILL_LAYERS"
+        #expect(Self.forwarded(key, "0") == "0")
+        #expect(Self.forwarded(key, "2") == "2")
+        for value in ["", "off", " 0 ", "00", "-1", "02", "+2", " 2 ", "invalid"] + (1...40).filter({ $0 != 2 }).map(String.init) {
+            #expect(Self.forwarded(key, value) == nil, "\(key)=\(value)")
+        }
+    }
+
     @Test func eachQwen4KillOf20261207IsForwardedAtItsRestoringValueOnly() {
         #expect(Self.qwen4KillsOf20261207.count == 89)
         for (key, value) in Self.qwen4KillsOf20261207 {
@@ -180,9 +211,13 @@ struct KillSwitchForwardingTests {
             #expect(Self.forwarded(key, other) == nil, "\(key)=\(other)")
         }
         let cohortKey = "DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS"
-        #expect(Qwen4KillSwitches.byKey[cohortKey]?.restoringValues == ["4", "5"])
-        for rejected in ["", "0", "1", "2", "3", "6", " 4 ", " 5 ", "off", "invalid"] {
+        #expect(Qwen4KillSwitches.byKey[cohortKey]?.restoringValues == ["4", "5", "2"])
+        for rejected in ["", "0", "1", "3", "6", " 2 ", " 4 ", " 5 ", "off", "invalid"] {
             #expect(Self.forwarded(cohortKey, rejected) == nil, "\(cohortKey)=\(rejected)")
         }
+        let prepareKey = "DARKBLOOM_QWEN4_PREPARE_MTP_KERNELS"
+        #expect(Self.forwarded(prepareKey, "0") == "0")
+        #expect(Self.forwarded(prepareKey, "off") == "off")
+        #expect(Self.forwarded(prepareKey, "1") == nil)
     }
 }

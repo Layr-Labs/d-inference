@@ -235,6 +235,28 @@ struct ChunkSenderTests {
         #expect(delivered.get() == 0, "frames must be dropped after unbind (reconnect window)")
     }
 
+    @Test func replacementDropsPendingBurstBeforeDeferredFlush() {
+        let now = ContinuousClock.now
+        let batcher = ChunkBatcher(now: { now })
+        let old = NWConnection(host: "127.0.0.1", port: 9, using: .tcp)
+        let new = NWConnection(host: "127.0.0.1", port: 9, using: .tcp)
+        defer { old.cancel(); new.cancel() }
+        let recorder = BatchRecorder()
+        let queued = DispatchSemaphore(value: 0)
+        batcher.bind(connection: old) { _ in
+            // Queue all four operations before the burst can defer its flush.
+            batcher.enqueue(Data([2]))
+            batcher.bind(connection: new) { recorder.record($0) }
+            batcher.unbind(ifCurrent: old)
+            batcher.enqueue(Data([3]))
+            queued.signal()
+        }
+        batcher.enqueue(Data([1]))
+        #expect(queued.wait(timeout: .now() + 3) == .success)
+        batcher.flush()
+        #expect(recorder.batches() == [[Data([3])]])
+    }
+
     @Test("unbind(ifCurrent:) does not clobber a newer connection's binding")
     func unbindIgnoresStaleConnection() {
         let batcher = ChunkBatcher()
@@ -253,9 +275,90 @@ struct ChunkSenderTests {
 
         #expect(delivered.get() == 1, "newer binding must survive a stale unbind")
     }
+
+    // MARK: - First-chunk immediate flush vs burst coalescing
+
+    @Test("first chunk on an idle wire flushes immediately without a deferred turn")
+    func firstChunkOnIdleWireFlushesImmediately() {
+        let clock = TestClock()
+        let batcher = ChunkBatcher(now: { clock.now() })
+        let recorder = BatchRecorder()
+        let firstDelivered = DispatchSemaphore(value: 0)
+        batcher.installSinkForTesting { frames in
+            recorder.record(frames)
+            if frames.first == Data([0x01]) { firstDelivered.signal() }
+        }
+
+        // First content chunk arrives on an idle wire: must deliver right away
+        // without calling `flush()`.
+        batcher.enqueue(Data([0x01]))
+        #expect(firstDelivered.wait(timeout: .now() + .seconds(5)) == .success)
+
+        // Advance past the burst coalesce window: next solo chunk also flushes
+        // immediately as its own single-frame batch.
+        clock.advance(by: ChunkBatcher.burstCoalesceWindow + .milliseconds(1))
+        let secondDelivered = DispatchSemaphore(value: 0)
+        batcher.installSinkForTesting { frames in
+            recorder.record(frames)
+            if frames.first == Data([0x02]) { secondDelivered.signal() }
+        }
+        batcher.enqueue(Data([0x02]))
+        #expect(secondDelivered.wait(timeout: .now() + .seconds(5)) == .success)
+
+        let batches = recorder.batches()
+        #expect(batches == [[Data([0x01])], [Data([0x02])]])
+    }
+
+    @Test("explicit flushImmediately bypasses the burst coalesce window")
+    func explicitFlushImmediatelyBypassesCoalesceWindow() {
+        let clock = TestClock()
+        let batcher = ChunkBatcher(now: { clock.now() })
+        let recorder = BatchRecorder()
+        let sinkEntered = DispatchSemaphore(value: 0)
+        let gate = DispatchSemaphore(value: 0)
+        let primerSeen = TestFlag()
+
+        batcher.installSinkForTesting { frames in
+            recorder.record(frames)
+            if !primerSeen.get() {
+                primerSeen.set(true)
+                sinkEntered.signal()
+                gate.wait()
+            }
+        }
+
+        batcher.enqueue(Data([0]))
+        guard sinkEntered.wait(timeout: .now() + .seconds(5)) == .success else {
+            gate.signal()
+            Issue.record("sink did not enter for primer")
+            return
+        }
+
+        // Enqueue an urgent first-content frame while inside the burst window,
+        // followed by normal decode frames: the urgent frame flushes immediately
+        // instead of waiting for a deferred turn.
+        batcher.enqueue(Data([1]), flushImmediately: true)
+        batcher.enqueue(Data([2]))
+        batcher.enqueue(Data([3]))
+        gate.signal()
+        batcher.flush()
+
+        let batches = recorder.batches()
+        #expect(batches.count == 3, "expected primer + immediate + coalesced batch, got \(batches)")
+        #expect(batches[0] == [Data([0])])
+        #expect(batches[1] == [Data([1])])
+        #expect(batches[2] == [Data([2]), Data([3])])
+    }
 }
 
 // MARK: - Test helpers (file-private, thread-safe)
+
+private final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current = ContinuousClock.Instant.now
+    func now() -> ContinuousClock.Instant { lock.lock(); defer { lock.unlock() }; return current }
+    func advance(by duration: Duration) { lock.lock(); current = current.advanced(by: duration); lock.unlock() }
+}
 
 private final class TestCounter: @unchecked Sendable {
     private let lock = NSLock()

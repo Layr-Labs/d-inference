@@ -97,6 +97,49 @@ public enum SDKFeatureDefaults {
         return !qwen4StopStringMTPKilled(environment: environment, processEnvironment: processEnvironment)
     }
 
+    /// Exact catalog model id for Qwen 3.6 35B-A3B (`qwen3_5_moe` +
+    /// `Qwen35InlineMTPAssistant`).
+    static let qwen36CatalogModelID = "qwen3.6-35b-a3b-vl-mtp-mxfp8"
+
+    /// Opt-in (default OFF pending M5 GPU parity/throughput qualification)
+    /// per-build MTP gates for `qwen3.6-35b-a3b-vl-mtp-mxfp8`:
+    /// - `qwen36StopStringMTPKey`: sets `CBv2MTPConfig.stopStringSpeculation`
+    ///   (global `DARKBLOOM_MTP_STOP_STRING_ROWS=0` still wins in the SDK).
+    ///   Works alongside Qwen 3.6's card default `presence_penalty = 1.5` on
+    ///   unconstrained rows (`penaltyRowBuilds` already covers Qwen 3.6).
+    /// - `qwen36ConstraintSpansKey`: sets `CBv2MTPConfig.freeSpanSpeculation`
+    ///   unless global `DARKBLOOM_CONSTRAINT_SPANS` is set (`0` still wins).
+    /// - `qwen36GrammarMTPKey`: sets `CBv2MTPConfig.constrainedSpeculation`
+    ///   where `freeSpanSpeculation` is on and global `DARKBLOOM_CBV2_MTP_GRAMMAR`
+    ///   is unset (`0` still wins). Note: in the pinned SDK (`90b372e05`),
+    ///   `EngineLoopV2.mtpPenaltiesEligible` still excludes constrained rows
+    ///   carrying non-zero presence/frequency penalty, so constrained Qwen 3.6
+    ///   rows draft when `presence_penalty == 0` until the SDK lifts that gate.
+    static let qwen36StopStringMTPKey = "DARKBLOOM_QWEN36_MTP_STOP_STRINGS"
+    static let qwen36ConstraintSpansKey = "DARKBLOOM_QWEN36_MTP_CONSTRAINT_SPANS"
+    static let qwen36GrammarMTPKey = "DARKBLOOM_QWEN36_MTP_GRAMMAR"
+
+    private static let qwen36OptInOnWords: Set<String> = ["1", "true", "yes", "on"]
+
+    /// Whether an explicit Qwen 3.6 opt-in key is enabled for `modelId`.
+    /// Default OFF when unset or empty; only exact `qwen36CatalogModelID`
+    /// matches. Slot `environment` takes precedence over `processEnvironment`
+    /// when non-empty so an explicit slot-level `0`/`off` overrides a process
+    /// opt-in.
+    static func qwen36OptInEnabled(
+        _ key: String, modelId: String,
+        environment: [String: String], processEnvironment: [String: String]
+    ) -> Bool {
+        guard modelId == qwen36CatalogModelID else { return false }
+        for source in [environment, processEnvironment] {
+            if let raw = source[key]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+               !raw.isEmpty {
+                return qwen36OptInOnWords.contains(raw)
+            }
+        }
+        return false
+    }
+
     /// SDK #409 on a native page bank, which has no constraint spans:
     /// GLM-5.3-Flash, measured without them, under both of its ids (the
     /// coordinator's catalog id and the local opt-in's repository).
@@ -206,22 +249,22 @@ public enum SDKFeatureDefaults {
     /// once per process by the SDK: norm chains, the paged attention prologue,
     /// expert routing, GeGLU and the expert sum) together with early layer
     /// submission for the Gemma 4 26B QAT engine (`DARKBLOOM_GEMMA_LAYER_SUBMIT`,
-    /// which `GemmaLayerSubmission` already limits to that build on an M5 Ultra).
+    /// which `GemmaLayerSubmission` limits to that build on M5 Ultra, Max or Pro).
     /// Measured together on an M5 Ultra (the signed 0.10.21 release, drained,
     /// 3 interleaved starts each, a chat mix at 1, 2 and 4 streams): median
     /// decode 1.27x at one stream, 1.13x at two and 1.09x at four; time to
     /// first token no slower (1 to 3 % lower); greedy output identical, seeded sampled output
-    /// identical. On by default on an M5 Ultra only: not measured on other chips.
-    static let gemmaFusedDecode: [String] = ["DARKBLOOM_GEMMA4_FUSED_NORMS", "DARKBLOOM_GEMMA_LAYER_SUBMIT"]
+    /// identical. Max qualifies the fused kernels without early layer submission.
+    private static let gemmaFusedNorms = "DARKBLOOM_GEMMA4_FUSED_NORMS"
+    static let gemmaFusedDecode = [gemmaFusedNorms, "DARKBLOOM_GEMMA_LAYER_SUBMIT"]
 
-    /// The SDK stops drafting at this many decode rows, not at this many
-    /// admitted requests. Keep the solo drafter and the ordinary batch width.
-    /// SDK defaults are `4` for Qwen4-35B-A3B (`qwen4_moe`) and `5` for other
-    /// Qwen4 targets (e.g. Flash-Next). Two Qwen4 A3B streams on M5 Ultra
-    /// measured 138–139 vs 33–44 tok/s each with identical sampled output (and
-    /// M5 Max measured 99.58 vs 41.49 tok/s); because the SDK reads this key
-    /// process-wide once at startup, injecting `2` on M5 Max/Ultra also applies
-    /// to Flash-Next when unset (`=4` restores A3B, `=5` restores Flash-Next).
+    /// Retained in `injectableKeys` so a child spawned by a 0.10.26 parent
+    /// (which injected `=2` on M5 Max/Ultra) strips the inherited value while
+    /// preserving an operator's explicit override. With batched cohort prefold,
+    /// 16-row exact-divisor TileQMV, prefix draft logits, and load-time warmup
+    /// (`mlx-swift-lm` #596), concurrent Qwen4-35B-A3B MTP (`B=1...4`) beats
+    /// plain decode on M5 Max (+14.6% to +38.1% Dec 4; +14.6% to +41.6% Dec 7
+    /// oQ4e) with bit-identical tokens, so no chip caps it below the SDK default.
     static let qwen4CohortRowsKey = "DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS"
 
     static let m5UltraOnly: [String] = gemmaFusedDecode
@@ -230,11 +273,19 @@ public enum SDKFeatureDefaults {
         key == qwen4CohortRowsKey ? "2" : "1"
     }
 
-    /// Max and Ultra share the Qwen4 threshold, but only Ultra gets Gemma's decode switches.
+    // The SDK still owns architecture eligibility and per-kind sparse self-checks.
+    // In particular, Max qualification excludes index capacity and layer submission.
+    private static let m5MaxDefaults = [
+        gemmaFusedNorms,
+        "DARKBLOOM_QWEN4_SPARSE_ROWS_BATCH", "DARKBLOOM_QWEN4_SPARSE_ROWS_SELECT_BATCH",
+        "DARKBLOOM_QWEN4_QSA_SELECTOR_V2", "DARKBLOOM_QWEN4_QSA_GATHER_V2",
+        "DARKBLOOM_QWEN4_MIRROR_BOUNDED", "DARKBLOOM_QWEN4_SPARSE_VERIFY_BATCH",
+    ]
+
     static func chipScopedOnByDefault(chipName: String) -> [String] {
         switch parseChipIdentity(chipName) {
-        case (.m5, .ultra): return onByDefault + m5UltraOnly + [qwen4CohortRowsKey]
-        case (.m5, .max): return onByDefault + [qwen4CohortRowsKey]
+        case (.m5, .ultra): return onByDefault + m5UltraOnly
+        case (.m5, .max): return onByDefault + m5MaxDefaults
         default: return onByDefault
         }
     }
@@ -276,10 +327,11 @@ public enum SDKFeatureDefaults {
     static let injectableKeys: Set<String> = Set([
         "DARKBLOOM_GEMMA_SCHEMA_COERCION", NativeReasoningBudget.environmentKey, "DARKBLOOM_GEMMA_REOPENED_THOUGHTS",
         "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE", "DARKBLOOM_CBV2_TOPK_FIRST", "DARKBLOOM_QWEN4_DECODE_TEXT_POSITIONS",
+        // Still recognized when a parent running 0.10.26 (M5 Max/Ultra cohort cap=2)
+        // or a build with the M5 Ultra row-block default passes it marked.
         qwen4CohortRowsKey,
-        // Still recognized when a parent running a build with the M5 Ultra row-block default passes it marked.
         "DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS",
-    ]).union(m5UltraOnly)
+    ]).union(m5UltraOnly).union(m5MaxDefaults)
 
     /// The keys a parent `darkbloom` injected: named in `environment`'s marker,
     /// injectable, with the release value still present.
@@ -348,7 +400,11 @@ public enum SDKFeatureDefaults {
                || ToolArgumentGrammar.covers(modelType: modelType, setting: argumentGrammar)
                // Gemma 4's `auto` tool grammar (`GemmaAutoToolGrammar`, off by
                // default): its thoughts and answers draft, its calls do not.
-               || GemmaAutoToolGrammar.covers(modelType: modelType, enabled: gemmaGrammarSpans) {
+               || GemmaAutoToolGrammar.covers(modelType: modelType, enabled: gemmaGrammarSpans)
+               // Qwen 3.6 explicit opt-in (default OFF until M5 GPU qual).
+               || qwen36OptInEnabled(
+                   qwen36ConstraintSpansKey, modelId: modelId,
+                   environment: environment, processEnvironment: processEnvironment) {
             config.freeSpanSpeculation = true
             on.append(constraintSpansKey)
         }
@@ -358,8 +414,11 @@ public enum SDKFeatureDefaults {
             modelType: modelType, setting: .models(qwen4GrammarMTPModelTypes))
         let qwen4GrammarKilled = qwen4Grammar
             && qwen4GrammarMTPKilled(environment: environment, processEnvironment: processEnvironment)
+        let qwen36Grammar = qwen36OptInEnabled(
+            qwen36GrammarMTPKey, modelId: modelId,
+            environment: environment, processEnvironment: processEnvironment)
         if unset(grammarMTPKey), !qwen4GrammarKilled,
-           (config.freeSpanSpeculation && (matches(grammarBuilds, modelId: modelId) || qwen4Grammar))
+           (config.freeSpanSpeculation && (matches(grammarBuilds, modelId: modelId) || qwen4Grammar || qwen36Grammar))
                || matches(nativeGrammarBuilds, modelId: modelId) {
             config.constrainedSpeculation = true
             on.append(grammarMTPKey)
@@ -380,9 +439,13 @@ public enum SDKFeatureDefaults {
             }
         }
         // Same kill-switch-only shape (`CBv2MTPConfig.effectiveStopStringSpeculation`).
-        // Qwen4-35B-A3B by model type, under its own switch (`qwen4StopStringMTPKey`).
+        // Qwen4-35B-A3B by model type, under its own switch (`qwen4StopStringMTPKey`);
+        // Qwen 3.6 by explicit opt-in (`qwen36StopStringMTPKey`, default OFF).
         if stopStringBuilds.contains(modelId)
-            || qwen4StopStringMTPOn(modelType: modelType, environment: environment, processEnvironment: processEnvironment) {
+            || qwen4StopStringMTPOn(modelType: modelType, environment: environment, processEnvironment: processEnvironment)
+            || qwen36OptInEnabled(
+                qwen36StopStringMTPKey, modelId: modelId,
+                environment: environment, processEnvironment: processEnvironment) {
             config.stopStringSpeculation = true
             if CBv2MTPConfig.envStopStringSpeculation {
                 on.append(MTPStopStringRows.environmentKey)

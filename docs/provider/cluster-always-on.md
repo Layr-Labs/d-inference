@@ -1,6 +1,6 @@
 # Keep a cluster member always on
 
-> Last updated: 2026-11-20
+> Last updated: 2026-12-16
 
 `darkbloom cluster` on each Mac does all of this. Nothing below is needed: it
 explains what the onboarding sets up and how to check it.
@@ -249,11 +249,15 @@ The update record (`~/.darkbloom/recovery/state.json`, `UpdateRecoveryState`)
 names the installed release, a release installed but not yet promoted, and the
 release kept for rollback. Only the updater writes it: `install.sh` and a copied
 app replace `Darkbloom.app` and leave it naming releases that are gone. Before
-each start of the cluster service, and before an end of it counts toward a
-rollback, the supervisor checks the record against the installed app under the
-update lease (`ClusterCandidateRecovery`, `noteLaunch` and `recordFailedStart`;
+each start of the cluster service, before an end of it counts toward a
+rollback, and before a start-check failure rolls the pending release back, the
+supervisor checks the record against the installed app under the update lease
+(`ClusterCandidateRecovery`, `noteLaunch`, `recordFailedStart` and
+`recordFailedStartCheck`;
 `provider-swift/Sources/ProviderCore/Update/UpdateRecoveryStore.swift`,
-`reconcileWithInstalledApp`). A release's version is the one its signed
+`reconcileWithInstalledApp`). A release installed outside the updater after a
+start-check failure was recorded is therefore left in place rather than
+overwritten by a rollback of the stale pending record. A release's version is the one its signed
 `Info.plist` names (`CFBundleShortVersionString`); an app that names none counts
 as the release the supervisor runs.
 

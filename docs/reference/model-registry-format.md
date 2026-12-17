@@ -1,6 +1,6 @@
 # Model registry format
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-16
 
 Exact shapes for everything the model registry stores or accepts: the
 `manifest.json` a publisher uploads to R2, the registration and admin requests,
@@ -57,6 +57,12 @@ A `qwen4_moe` (Qwen4-35B-A3B) artifact must carry `tokenizer.json` and
 `chat_template.jinja` at its root: its upstream tokenizer is remote code, and
 discovery skips a snapshot without them
 (`provider-swift/Sources/ProviderCore/Inference/Prompting/Qwen4CompatTokenizer.swift`).
+For `qwen4_moe` and `qwen4_moe_text`, `PromptContractIdentity.renderer`
+in `provider-swift/Sources/ProviderCoreFoundation/PromptContractIdentity.swift`
+selects `qwen4-native-encoder-v1` by default. The encoder-off renderer is
+`qwen4-moe-template-transformers-json-v1`. Each renderer produces a distinct
+contract ID over the configuration, template and tokenizer artifacts; the
+renderer name alone is not a contract ID.
 Its scan quote follows the n-gram residency the SDK loads it with; only SSD
 rows report `ssd_offloaded_weight_bytes`
 ([Qwen4-35B-A3B support](qwen4-35b-a3b-support.md#n-gram-table-residency-and-memory)).

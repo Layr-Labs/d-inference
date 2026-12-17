@@ -19,11 +19,11 @@ final class GemmaToolCallTokenConstraint: CBv2TokenConstraint, @unchecked Sendab
     private var allowedCache: [Int: [Int]] = [:]
     /// `pureAllowedTokenIDs`'s memo, per state. Never interns a state.
     private var pureAllowedCache: [Int: [Int]] = [:]
-    private struct CompletionPlan {
+    fileprivate struct CompletionPlan: Sendable {
         let firstToken: Int
         let length: Int
     }
-    private struct ViabilityEnvelope {
+    fileprivate struct ViabilityEnvelope: Sendable {
         let tokens: [Int]
         let requiredRemaining: Int
     }
@@ -32,6 +32,133 @@ final class GemmaToolCallTokenConstraint: CBv2TokenConstraint, @unchecked Sendab
     private var viabilityEnvelopeCache: [Int: ViabilityEnvelope] = [:]
     /// `ToolConstraintMasks`, read when the request's constraint is built.
     private let masksEnabled: Bool
+
+    /// Immutable compiled NFA and state-0 seed tables for a tool-schema set and
+    /// vocabulary. Every field is a Swift value type, so `ToolConstraintFactory`
+    /// can cache `CompiledSeed` across requests while each request builds a
+    /// fresh, isolated `GemmaToolCallTokenConstraint` in O(1) via CoW with zero
+    /// cross-request lock contention, zero unbounded state accumulation, and
+    /// exact `minCompletionLength <= maxTokens` validation.
+    struct CompiledSeed: Sendable {
+        fileprivate let nfa: GemmaByteNFA
+        fileprivate let initialClosure: [Int]
+        fileprivate let initialStateKey: String
+        fileprivate let dfaStates: [[Int]]
+        fileprivate let dfaIndex: [String: Int]
+        fileprivate let transitionCache: [UInt64: Int]
+        fileprivate let invalidTransitions: Set<UInt64>
+        fileprivate let allowedCache: [Int: [Int]]
+        fileprivate let completionCache: [Int: CompletionPlan]
+        fileprivate let impossibleCompletionStates: Set<Int>
+        fileprivate let viabilityEnvelopeCache: [Int: ViabilityEnvelope]
+        fileprivate let masksPrepared: Bool
+        fileprivate let envelopeRequiredRemaining: Int
+        let minCompletionLength: Int
+
+        // Bound retained payload, not transient compilation. Charge dictionary
+        // entries separately from their variable-size buffers and strings.
+        var fitsCacheBudget: Bool {
+            var bytes = nfa.nodes.count * (MemoryLayout<GemmaByteNFA.Node>.stride + 16)
+            for node in nfa.nodes {
+                bytes += node.epsilon.count * 8 + node.edges.count * MemoryLayout<GemmaByteNFA.Edge>.stride
+            }
+            bytes += (transitionCache.count + invalidTransitions.count + completionCache.count
+                + impossibleCompletionStates.count + dfaIndex.count + allowedCache.count
+                + viabilityEnvelopeCache.count) * 64
+            for key in dfaIndex.keys { bytes += key.utf8.count }
+            for state in dfaStates { bytes += state.count * 8 + 24 }
+            for ids in allowedCache.values { bytes += ids.count * 8 }
+            for plan in viabilityEnvelopeCache.values { bytes += plan.tokens.count * 8 }
+            return bytes <= 1 << 20
+        }
+    }
+
+    /// Maximum completion-path budget used when building a reusable seed.
+    private static let seedBudgetFloor = 16_384
+
+    static func compileSeed(
+        tools: [CompiledToolSchema],
+        allowsParallel: Bool,
+        vocabulary: GemmaTokenVocabulary,
+        masksEnabled: Bool,
+        minimumBudget: Int = 1
+    ) throws -> CompiledSeed {
+        let seedBudget = max(seedBudgetFloor, minimumBudget)
+        let proto = try GemmaToolCallTokenConstraint(
+            mode: .required,
+            tools: tools,
+            allowsParallel: allowsParallel,
+            maxTokens: seedBudget,
+            vocabulary: vocabulary,
+            masksEnabled: masksEnabled)
+        let minLength = proto.completionCache[0]?.length ?? 1
+        let envelopeRequired = proto.viabilityEnvelopeCache[0]?.requiredRemaining ?? 0
+        let initialClosure = proto.dfaStates[0]
+        return CompiledSeed(
+            nfa: proto.nfa,
+            initialClosure: initialClosure,
+            initialStateKey: Self.stateKey(initialClosure),
+            dfaStates: proto.dfaStates,
+            dfaIndex: proto.dfaIndex,
+            transitionCache: proto.transitionCache,
+            invalidTransitions: proto.invalidTransitions,
+            allowedCache: proto.allowedCache,
+            completionCache: proto.completionCache,
+            impossibleCompletionStates: proto.impossibleCompletionStates,
+            viabilityEnvelopeCache: proto.viabilityEnvelopeCache,
+            masksPrepared: masksEnabled,
+            envelopeRequiredRemaining: envelopeRequired,
+            minCompletionLength: minLength)
+    }
+
+    init(
+        mode: ToolConstraintMode,
+        seed: CompiledSeed,
+        maxTokens: Int,
+        vocabulary: GemmaTokenVocabulary,
+        masksEnabled: Bool = ToolConstraintMasks.isEnabled
+    ) throws {
+        self.masksEnabled = masksEnabled
+        switch mode {
+        case .required:
+            self.mode = .required
+        case .named:
+            self.mode = .named
+        case .none, .auto:
+            throw ToolConstraintSchemaError.invalid(
+                "Gemma tool-call grammar requires required or named mode")
+        }
+        guard maxTokens > 0, seed.minCompletionLength <= maxTokens else {
+            throw ToolConstraintSchemaError.invalid(
+                "max_tokens is too small to complete the constrained tool envelope")
+        }
+        self.maxTokens = maxTokens
+        self.vocabulary = vocabulary
+        self.fallbackTokenID = vocabulary.fallbackTokenID
+        self.nfa = seed.nfa
+        self.initialState = 0
+        let canReusePreparedTables =
+            (!masksEnabled && !seed.masksPrepared)
+            || (masksEnabled && seed.masksPrepared && seed.envelopeRequiredRemaining <= maxTokens)
+        if canReusePreparedTables {
+            self.dfaStates = seed.dfaStates
+            self.dfaIndex = seed.dfaIndex
+            self.transitionCache = seed.transitionCache
+            self.invalidTransitions = seed.invalidTransitions
+            self.allowedCache = seed.allowedCache
+            self.completionCache = seed.completionCache
+            self.impossibleCompletionStates = seed.impossibleCompletionStates
+            self.viabilityEnvelopeCache = seed.viabilityEnvelopeCache
+        } else {
+            self.dfaStates = [seed.initialClosure]
+            self.dfaIndex = [seed.initialStateKey: 0]
+            guard let plan = completionPlanUnlocked(from: 0), plan.length <= maxTokens else {
+                throw ToolConstraintSchemaError.invalid(
+                    "max_tokens is too small to complete the constrained tool envelope")
+            }
+            if masksEnabled { prepareUnlocked(0) }
+        }
+    }
 
     init(
         mode: ToolConstraintMode,

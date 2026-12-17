@@ -1,6 +1,6 @@
 # Provider Encryption And Privacy
 
-> Last updated: 2026-12-03
+> Last updated: 2026-12-16
 
 This page describes the provider's plaintext boundary, encrypted network traffic
 and local cache storage. Backend cryptographic implementation and consumer
@@ -44,10 +44,17 @@ after inference. `NodeKeyPair` zeroes the buffers it creates with `secureZero`
 (`memset_s`, `provider-swift/Sources/ProviderCore/Security/SecurityHardening.swift`):
 the decrypted request body, which the inference handler releases only after
 the request's response has been sent, on every path including refusals,
-cancellation and errors, and which a background queue then zeroes and frees,
-off the request's path; the copy it makes of each response chunk to seal it,
-zeroed right after sealing; and its copies of the endpoint secret and of the
-request's shared key
+cancellation and errors, and which a background queue then zeroes and frees
+from a stable heap-allocated `ReleasedBuffer`, off the request's path; the copy
+it makes of each response chunk to seal it, zeroed right after sealing; and its
+copies of the endpoint secret and of the request's shared key. To avoid a
+redundant Curve25519 scalar multiply and per-chunk base64 work on the hot path,
+`NodeKeyPair` caches `publicKeyBase64` at initialization and exposes
+`decryptAndPrecomputeSharedKey(senderPublicKey:ciphertext:)`, which computes
+the X25519 `beforenm` shared key once for both inbound request decryption (via
+swift-sodium's split `(authenticatedCipherText:nonce:)` overload) and outbound
+SSE response sealing, zeroing `sharedKeyBytes` in place on decryption failure
+and releasing both buffers through `ReleasedBufferWipe` on completion
 (`provider-swift/Tests/ProviderCoreTests/Crypto/RequestBufferWipeTests.swift`
 reads the test process's memory after each step). The response text the
 inference handler gathers while it streams (the output the response hash covers,

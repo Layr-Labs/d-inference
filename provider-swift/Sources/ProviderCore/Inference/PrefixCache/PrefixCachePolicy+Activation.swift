@@ -89,11 +89,18 @@ extension PrefixCachePolicy {
         return requested && isEnabled(modelId: modelId, environment: environment)
     }
 
-    /// One explicit opt-in covers both resident tiers. A byte-budget override
-    /// alone cannot keep prompt state in RAM between requests.
+    /// Only paged attention models with measured benefit may enter this set.
+    /// Hybrid, Super and diffusion banks remain separately opt-in.
+    static let defaultPagedResidentModels: Set<String> = []
+
     static func isMemoryEnabled(environment: [String: String]) -> Bool {
         isGloballyEnabled(environment: environment)
             && environmentEnabled(environment[memoryEnvironmentFlag], defaultValue: false)
+    }
+
+    static func isMemoryEnabled(modelId: String, environment: [String: String]) -> Bool {
+        isGloballyEnabled(environment: environment)
+            && environmentEnabled(environment[memoryEnvironmentFlag], defaultValue: defaultPagedResidentModels.contains(modelId))
     }
 
     private static func environmentEnabled(_ value: String?, defaultValue: Bool) -> Bool {

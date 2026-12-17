@@ -101,11 +101,13 @@ public actor GlobalKVCacheBudget {
     /// so a load-time resample sees that memory. Host-zeroed backing returns
     /// to the OS when dropped; device-filled backing reaches the MLX cache.
     /// A cancelled caller stops waiting; the request itself still stands.
+    /// A cached-only candidate can become live again. Its acknowledgement
+    /// is not a byte refund: admission must resample actual memory.
     static func releaseRetainedKVSegments(timeout: Duration = .milliseconds(250)) async {
-        guard CBv2RetainedKVSegments.retainedBytes > 0 else { return }
+        guard CBv2RetainedKVSegments.hasReleaseCandidates else { return }
         CBv2RetainedKVSegments.requestRelease()
         let deadline = ContinuousClock.now + timeout
-        while CBv2RetainedKVSegments.retainedBytes > 0, ContinuousClock.now < deadline {
+        while CBv2RetainedKVSegments.hasReleaseCandidates, ContinuousClock.now < deadline {
             do { try await taskSleep(.milliseconds(2)) } catch { return }
         }
     }
@@ -416,9 +418,10 @@ public actor GlobalKVCacheBudget {
     private func yieldMemoryOnlyTier(for bytes: UInt64) -> Bool {
         let pool = memoryOnlyPool
         let available = processLedger.snapshot().remainingBytes
-        guard bytes > available, bytes - available <= pool.bytesInUse else { return false }
-        pool.release(bytes: bytes - available, reason: .shortfall)
-        return true
+        guard bytes > available else { return false }
+        let shortfall = bytes - available
+        guard shortfall <= pool.bytesInUse else { return false }
+        return pool.release(bytes: shortfall, reason: .shortfall)
     }
 
     func recordReservationRefusal(bytes: UInt64) {

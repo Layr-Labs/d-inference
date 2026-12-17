@@ -7,6 +7,7 @@
 
 import Foundation
 import MLXLMCommon
+import Metal
 import ProviderCoreFoundation
 
 /// Bridges one `CBv2Engine` (one loaded model) to the provider's
@@ -77,9 +78,15 @@ public actor EngineV2Bridge {
     var supportsNativeReasoningBudgets: Bool {
         !servesDistributedPair && ownedEngine?.supportsReasoningBudgets == true
     }
-    var tracksNativeShutdown: Bool {
-        (ownedEngine as? EngineV2)?.nativeShutdownExecutionContractID != nil
-    }
+    /// The slot serves through a cluster pair (`DistributedCBv2Engine`): the
+    /// pair-only request behavior keys on this, never on the request.
+    nonisolated let servesDistributedPair: Bool
+    /// Whether the slot's engine participates in tracked native shutdown.
+    nonisolated let tracksNativeShutdown: Bool
+    /// The slot's engine runs token constraints (`EngineV2.acceptsTokenConstraints`):
+    /// an untracked `EngineV2`, or a native-tracked one whose contract
+    /// qualifies them. False for every other engine, a cluster pair included.
+    nonisolated let acceptsTokenConstraints: Bool
     var engine: any CBv2Engine {
         guard let ownedEngine else {
             preconditionFailure("EngineV2Bridge engine accessed after shutdown")
@@ -585,6 +592,9 @@ public actor EngineV2Bridge {
         self.clusterQwenMediaIngress = clusterQwenMediaIngress
         self.clusterQwenMediaHostBudget = clusterQwenMediaHostBudget
         self.ownedEngine = engine
+        self.servesDistributedPair = engine is DistributedCBv2Engine
+        self.tracksNativeShutdown = (engine as? EngineV2)?.nativeShutdownExecutionContractID != nil
+        self.acceptsTokenConstraints = (engine as? EngineV2)?.acceptsTokenConstraints == true
         self.glm5NextNativeOwner = glm5NextNativeOwner
         self.modelId = modelId
         self.calibrationPosturePermitsWork = calibrationPosturePermitsWork
@@ -691,15 +701,15 @@ public actor EngineV2Bridge {
         self.prefixCacheEvidenceSequencer = durableSource.map {
             PrefixCacheEvidenceSequencer(source: $0)
         }
-        // Complete-checkpoint lookup always precedes the resident bank.
-        // Do not advertise a tier this engine cannot adopt, including while
-        // its durable capability is temporarily absent during a scan/epoch change.
+        // A configured bank may be dormant when the SDK selects durable-only
+        // lookup. Do not advertise that bank or let a peek suppress SSD staging.
+        let live = engine as? EngineV2
+        let activeBank = live?.hybridPrefixCache != nil && (live?.completePrefixCache == nil
+            || Self.dualTierEligible(modelID: modelId, gpu: MTLCreateSystemDefaultDevice()?.name ?? "",
+                environment: ProcessInfo.processInfo.environment))
         // A distributed engine's prefix caches live on its peers; it reports
         // the frontiers both hold, so it may advertise the memory tier too.
-        let residentEvidence = engine is DistributedCBv2Engine ? residentPrefixCacheEvidence
-            : (engine as? EngineV2)?.hybridPrefixCache == nil
-            || (engine as? EngineV2)?.completePrefixCache != nil
-            ? nil : residentPrefixCacheEvidence
+        let residentEvidence = engine is DistributedCBv2Engine || activeBank ? residentPrefixCacheEvidence : nil
         self.residentPrefixCacheEvidence = residentEvidence
         self.residentPrefixCacheEvidenceSequencer = residentEvidence.map { evidence in
             PrefixCacheEvidenceSequencer(tier: .memory, capabilityProvider: { [weak evidence] in

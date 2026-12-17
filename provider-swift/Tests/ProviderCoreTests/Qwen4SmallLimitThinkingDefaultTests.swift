@@ -55,6 +55,65 @@ struct Qwen4SmallLimitThinkingDefaultTests {
         }
     }
 
+    @Test(arguments: [true, false])
+    func plannedOutputLimitMatchesSidecar(aliasEnabled: Bool) throws {
+        let plan = RemotePrefixCacheContext(cacheScope: "account", cacheReceiptNonce: "attempt", repeatedPrefixTokens: 512)
+        let cold = RemotePrefixCacheContext(cacheScope: nil, cacheReceiptNonce: nil)
+        let cases: [(fields: String, planner: Int, rollback: Int?)] = [
+            (#""max_tokens":2048,"max_completion_tokens":128"#, 128, 2048),
+            (#""max_completion_tokens":128,"max_tokens":2048"#, 128, 2048),
+            (#""max_tokens":2048"#, 2048, 2048),
+            (#""max_completion_tokens":128"#, 128, nil),
+            (#""max_tokens":128,"max_completion_tokens":2048"#, 128, 128),
+            (#""max_tokens":512,"max_completion_tokens":128"#, 128, 512),
+            (#""max_tokens":2048,"max_completion_tokens":128,"enable_thinking":true"#, 128, 2048),
+            (#""max_tokens":2048,"max_completion_tokens":0"#, 2048, 2048),
+        ]
+        try MaxCompletionTokens.$override.withValue(aliasEnabled) {
+            for item in cases {
+                let body = #"{"model":"qwen4-35b-a3b","messages":[{"role":"user","content":"hi"}],\#(item.fields)}"#
+                let inbound = try ProviderLoop.decodeInboundChatRequest(Data(body.utf8))
+                let controls = inbound.extensions.templateControls.servingCoordinatorRequest(planned: true)
+                let provider = aliasEnabled ? item.planner : item.rollback
+                #expect(inbound.request.maxTokens == provider, "\(item.fields)")
+                for type in Self.qwen4Types {
+                    let result = controls.compatiblePlan(plan, for: inbound.request, modelType: type,
+                        maxCompletionTokens: inbound.extensions.maxCompletionTokens)
+                    #expect(result == (provider == item.planner ? plan : cold), "\(item.fields)")
+                }
+            }
+        }
+    }
+
+    @Test func coordinatorPlannedRequestsKeepAnswerFirst() {
+        Qwen4SmallLimitThinkingDefault.$testEnabled.withValue(true) {
+            for type in Self.qwen4Types {
+                let small = Self.request(maxTokens: 64)
+                let planned = Self.controls("{}").servingCoordinatorRequest(planned: true)
+                let plan = RemotePrefixCacheContext(cacheScope: "account", cacheReceiptNonce: "attempt", repeatedPrefixTokens: 512)
+                #expect(planned.compatiblePlan(plan, for: small, modelType: type) == plan)
+                Qwen4SmallLimitThinkingDefault.$testEnabled.withValue(false) {
+                    let cold = planned.compatiblePlan(plan, for: small, modelType: type)
+                    #expect(!cold.cacheEnabled && cold.receiptNonce == nil && cold.donationDemand == nil)
+                }
+                #expect(planned.compatiblePlan(plan, for: Self.request(maxTokens: 1025), modelType: type) == plan)
+                #expect(Self.controls(#"{"enable_thinking":true}"#).compatiblePlan(plan, for: small, modelType: type) == plan)
+                let unplanned = Self.controls("{}").servingCoordinatorRequest(planned: false)
+                let plannedThinking = MultiModelBatchSchedulerEngine.templateAdditionalContext(
+                    for: small, controls: planned, modelType: type)?["enable_thinking"] as? Bool
+                let unplannedThinking = MultiModelBatchSchedulerEngine.templateAdditionalContext(
+                    for: small, controls: unplanned, modelType: type)?["enable_thinking"] as? Bool
+                #expect(plannedThinking == false)
+                #expect(unplannedThinking == false, "\(type) unplanned keeps small-limit default")
+                // Explicit caller controls still take effect on planned requests.
+                let explicitOff = Self.controls(#"{"enable_thinking": false}"#).servingCoordinatorRequest(planned: true)
+                let explicitResult = MultiModelBatchSchedulerEngine.templateAdditionalContext(
+                    for: small, controls: explicitOff, modelType: type)?["enable_thinking"] as? Bool
+                #expect(explicitResult == false, "\(type) explicit false honored on planned")
+            }
+        }
+    }
+
     @Test func otherModelTypesAreUnchanged() {
         Qwen4SmallLimitThinkingDefault.$testEnabled.withValue(true) {
             for type in ["qwen4_exp", "qwen4_exp_text", "qwen3_5_moe", "gemma4", "glm5_next", "mimo_v2"] {

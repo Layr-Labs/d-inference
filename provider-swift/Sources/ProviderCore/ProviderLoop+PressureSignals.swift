@@ -213,10 +213,18 @@ extension ProviderLoop {
     /// Samples the kernel memory-pressure level so a return to normal clears
     /// the last warning/critical value the dispatch source cannot report.
     internal func pressureMemoryLevel() -> ProviderMemoryPressure {
-        if let kernel = MemoryPressureMonitor.currentKernelLevel() {
-            if kernel != lastMemoryPressureLevel.value {
-                lastMemoryPressureLevel.value = kernel
-            }
+        return refreshMemoryPressureLevel()
+    }
+
+    /// Probes the kernel level and updates the shared box. Called before the
+    /// capacity telemetry snapshot regardless of the pressure-signals switch:
+    /// with the default switch off nothing else polled recovery, so one
+    /// critical event latched `memory_pressure_level=critical` forever.
+    @discardableResult
+    internal func refreshMemoryPressureLevel() -> ProviderMemoryPressure {
+        let kernel = kernelMemoryPressureProbeForTesting?() ?? MemoryPressureMonitor.currentKernelLevel()
+        if let kernel, kernel != lastMemoryPressureLevel.value {
+            lastMemoryPressureLevel.value = kernel
         }
         return mapMemoryPressureForSignal(lastMemoryPressureLevel.value)
     }
@@ -339,6 +347,10 @@ extension ProviderLoop {
 
     internal func setPressureInputsForTesting(_ make: (() -> ProviderPressurePolicy.Inputs)?) {
         pressureInputsForTesting = make
+    }
+
+    internal func setKernelMemoryPressureProbeForTesting(_ probe: (() -> MemoryPressureLevel?)?) {
+        kernelMemoryPressureProbeForTesting = probe
     }
 
     internal func pressureSignalForTesting() -> ProviderPressureSignal? { state.pressure }

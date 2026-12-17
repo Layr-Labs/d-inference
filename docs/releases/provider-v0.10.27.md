@@ -1,0 +1,100 @@
+<!--
+> Last updated: 2026-12-16
+
+The GitHub release notes of provider v0.10.27 (scripts/provider_release_notes.py publishes this file).
+-->
+
+Qwen4-35B-A3B can once again draft tokens for up to four replies at once on M5 Max and M5 Ultra.
+Long prompts use larger chunks, and repeat requests can reuse more of the work already done.
+The first request after an upgrade may need to rebuild its cache.
+
+## What changed
+
+- **Concurrent replies.** Multi-token prediction (MTP) guesses several tokens and checks them
+  against the main model. Qwen4 now prepares the kernels when loading, batches draft and verification
+  work across replies, and reuses the first verification step. Fixes cover rejected drafts, history
+  after a cache restore, sparse index bounds and positions for a single text or media request.
+  The scheduler accounts for work already waiting, including partial batches. It can decline a request
+  when it cannot establish that the first token will arrive in time.
+- **Long prompts.** A3B processes 4,096 tokens per chunk by default. It reuses page maps, reads
+  cached data without extra copies where possible, and keeps reusable buffers when a draft is rejected.
+  Plain text needs less position processing. These changes do not raise the number of request slots.
+- **Repeat conversations.** Qwen4 and Inkling can reuse prompts with null tool arguments. The provider
+  reuses tokenized pieces, avoids a separate render thread for native Qwen4 segments, and hashes each
+  prefix once per submission. Qwen4 keeps answer-first defaults for short answers and log probabilities
+  even with a plan. Local streaming and ordinary responses report reused prompt tokens.
+- **Memory and disk.** Where both caches exist, the provider compares them before reading from disk.
+  Qwen4 and Gemma can save just the changed parts of more checkpoints. Restores reuse open files,
+  writes scan the cache less often, and completed writes skip unnecessary reads. The disk allowance
+  defaults to half the sum of free space and tracked cache bytes. Restores protect live entries from
+  eviction. Memory checks include the configured reserve and entries still being released. A different
+  kernel setting or incompatible checkpoint layout triggers a fresh computation.
+- **Tools and streaming.** Gemma briefly holds reasoning to check a possible tool call. Unchanged tool
+  schemas pass through only when numbers can be preserved safely. Scoped Gemma and GPT-OSS templates
+  use a bounded worker pool; Gemma reuses constraints in two 64-entry caches within the same scope.
+  Replies reuse the request's encryption key, skip unrequested log-probability parsing, and flush first
+  content promptly. Cancellation and power management do less work. Invalid structured output can
+  produce HTTP 422. Eligible images with 72- or 96-wide attention heads use a lower memory estimate.
+- **Cache visibility.** Isolated RAM for eligible memory-only requests stays automatic, separate from
+  shared RAM. Readiness is tracked by tier. SSD observations refresh every 15 seconds; capacity events
+  are spaced at least 500 ms apart by default (`DARKBLOOM_CAPACITY_HEARTBEAT_MS=150` to `2000`).
+
+## Which Macs get the faster paths?
+
+These are provider defaults for supported models and shapes. Hardware checks still apply. Network
+serving of Qwen4-35B-A3B remains limited to eligible M5 Max and Ultra Macs.
+
+| Mac | Qwen4-35B-A3B | Gemma 4 |
+| --- | --- | --- |
+| M5 Ultra | Sparse row and selection batching, selector and gather V2, bounded mirror growth, wide selection and pooled index capacity V2. Multi-column sparse verification stays **off**. | Full fused decode: fused norms and early layer submission. |
+| M5 Max | Sparse row and selection batching, selector and gather V2, bounded mirror growth and multi-column sparse verification **on**. No Ultra-only wide selection or index capacity V2. | Fused norms **on**. Add `DARKBLOOM_GEMMA_LAYER_SUBMIT=1` to opt into the full combination. |
+| M5 Pro and other M5 | Eligible M5 paths below, without the Max or Ultra additions. | On Pro, opt in with `DARKBLOOM_GEMMA4_FUSED_NORMS=1` and `DARKBLOOM_GEMMA_LAYER_SUBMIT=1`. |
+| Earlier chips | Common request, cache and scheduling improvements; no M5-specific kernels. | Reference path for these two features. |
+
+On eligible M5 Macs, A3B uses accelerated prompt attention and indexing, pipelined recurrent layers,
+balanced scoring, restored draft history and leaf-first eviction. Unquantized pools with at least
+32,768 tokens of context and a 512 MiB grant use 512 MiB segments instead of 64 MiB. They can retain
+up to a quarter of the initial grant, capped at 2 GiB per pool. Gemma keeps its 100-operation command
+buffers, compiled feed-forward path and MTP command buffers.
+
+## Operator controls
+
+Restart after changing settings. In the lists below, **prefix each short name with `DARKBLOOM_`**.
+Use only controls supported by the model and chip. Removing an override restores its default.
+
+- Restore solo drafting with `QWEN4_MTP_COHORT_MAX_ROWS=2` (process-wide); use
+  `QWEN4_PREPARE_MTP_KERNELS=0` for lazy compilation, `QWEN4_A3B_PREFILL_STRIPE=2048` for smaller
+  chunks or `QWEN4_PAGED_SEGMENT_MIB=64` for smaller segments.
+- To disable individual Qwen4 paths, set the corresponding name to `0`: `QWEN4_SPARSE_ROWS_BATCH`,
+  `QWEN4_SPARSE_ROWS_SELECT_BATCH`, `QWEN4_QSA_SELECTOR_V2`, `QWEN4_QSA_GATHER_V2`,
+  `QWEN4_MIRROR_BOUNDED`, `QWEN4_SPARSE_VERIFY_BATCH`, `QWEN4_INDEX_CAPACITY_V2`, `QWEN4_QSA_NAX`,
+  `QWEN4_QSA_INDEXER_NAX`, `QWEN4_GDN_PIPELINED`, `QWEN4_QSA_SCORE_BALANCE`, `QWEN4_MTP_RESTORE_HOST`,
+  `QWEN4_DECODE_TEXT_POSITIONS`, `QWEN4_PREFILL_GATHER_VIEWS`, `QWEN4_RETAIN_SEGMENT_MIB` or `CBV2_LEAF_FIRST`.
+- Set `GEMMA4_FUSED_NORMS`, `GEMMA_LAYER_SUBMIT`, `GEMMA_TOOL_REASONING_HOLD`, `GEMMA_CONSTRAINT_CACHE`,
+  `TOOL_SCHEMA_PASSTHROUGH`, `TTFT_TEMPLATE_LOOPS` or `ZDR_PREFIX_CACHE_RAM` to `0` to turn each off.
+  Exact `TOOL_SCHEMA_PASSTHROUGH=1` selects alternate change tracking with the same numeric check.
+
+## Off by default and pending decisions
+
+- **Prompt slicing:** `DARKBLOOM_QWEN4_MIXED_PREFILL_LAYERS=2` lets other replies run between pairs
+  of layers. Unset or `0` keeps whole chunks. Fixed-grid finishing is `CBV2_FINISHING_PROMPT_LANE_ON_GRID=1`.
+- **Tools and Gemma:** `GEMMA_AUTO_TOOL_GRAMMAR=1`, `TTFT_UNSCOPED_TEMPLATE_LOOPS=1` and
+  `GEMMA4_IDLE_WAKE=1` are opt-ins. **TBD (G10):** parallel token selection (`GEMMA4_PARALLEL_ARGMAX=1`)
+  and rectangular attention (`GEMMA4_RECT_ATTENTION=1`, eligible Ultra only) are off in this candidate.
+  Leave `GEMMA4_MTP_RECT_VERIFY` unset for individual controls; `1` requests all three Gemma engine
+  options including idle wake, `0` disables them. `GEMMA4_CB_OPS=400` selects larger command buffers.
+- **Caching:** shared RAM L1 `DARKBLOOM_PREFIX_CACHE_MEMORY=1`, near-end cuts `QWEN4_NEAR_END_CHECKPOINT=1`,
+  generated-token checkpoints `PREFIX_CHECKPOINT_GENERATED=1`, reuse of duplicate file checks
+  `PREFIX_CACHE_SSD_DUPLICATE_IDENTITY_CACHE=1`, and a 16 GiB staging limit on Macs with at least
+  128 GiB `PREFIX_CACHE_SSD_ELEVATED_STAGE=1`. Pair cache reporting `PAIR_CACHE_ADVERTISEMENT=1`
+  requires coordinator support. Generated tokens do not earn prompt-cache credit.
+- **Scheduling:** `COALESCE_ADMIT_CAPACITY=1` and `COALESCE_TERMINAL_CAPACITY=1` reduce waits for
+  capacity updates on one Mac. `GPTOSS_DECODE_STEPS_BETWEEN_CHUNKS=1` through `64` spaces prompt chunks.
+- **Qwen 3.6:** set individual names to `1` for `QWEN36_MTP_STOP_STRINGS`, `QWEN36_MTP_CONSTRAINT_SPANS`,
+  `QWEN36_MTP_GRAMMAR`, `QWEN36_DEMANDED_SHORT_CHECKPOINT` or `QWEN36_DEMANDED_LATEST_CHECKPOINT`.
+- **Optional SDK kernels:** set the relevant name to `1` for `QWEN35_A3B_ROW_OWNED_ROUTER`,
+  `QWEN4_MOE_NAX_GATEUP_BM128`, `QWEN3VL_FUSED_SDPA_72`, `GLM5NEXT_ABSORBED_VALUE_BF16`,
+  `DEEPSEEK_V4_SPARSE_GATHER_1D`, `DEEPSEEK_INDEXER_NAX`, `RESIDUAL_RMS_NORM_M4`,
+  `GEMMA4_MTP_BATCHED_ATTENTION`, `QWEN_MTP_BATCHED_ATTENTION`, `CBV2_PAGED_ROWS_SDPA_PARTITION`,
+  `QWEN4_QSA_DECODE_QK_DC32` or `QWEN4_QSA_INDEXER_NAX_SKIP_MASKED`. The last three require exact `1`
+  and their parent features. Installed services accept rollback values only for some SDK controls.

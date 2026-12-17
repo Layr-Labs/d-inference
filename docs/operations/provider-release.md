@@ -1,6 +1,6 @@
 # Release A Provider Version
 
-> Last updated: 2026-12-14
+> Last updated: 2026-12-16
 
 Build, sign, notarize and publish an explicitly authorized provider artifact.
 The pipeline registers its exact official identity through the external platform
@@ -28,7 +28,13 @@ runs the SDK qualification with no secrets first; then the reusable
 staging and publication chain for one environment. To find the newest dev release, read
 `https://api.dev.darkbloom.dev/v1/releases/latest`.
 
-`ProviderCore.version` is prepared as `0.10.26` over `v0.10.25`. Review the
+`ProviderCore.version` is prepared as `0.10.27` over `v0.10.26`. Review the
+[changelog](../../CHANGELOG.md) and [release notes](../releases/provider-v0.10.27.md).
+Confirm the pinned SDK commit `d252d83422984b0dca6bbacd319a6a2a62546d03` is reachable
+from upstream `main`, settle the pending Gemma defaults, and verify the tested merge tree
+and signed validation build on `master` before tagging. See the publication approvals below.
+
+`ProviderCore.version` was prepared as `0.10.26` over `v0.10.25`. Review the
 [`v0.10.26` changelog entry](../../CHANGELOG.md) and
 [provider release notes](../releases/provider-v0.10.26.md) for Gemma 4 tool-call checks and
 Qwen4-35B-A3B prompt scheduling, the M5 Max and M5 Ultra Qwen4 concurrent decode policy

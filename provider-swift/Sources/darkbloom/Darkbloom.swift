@@ -63,6 +63,7 @@ struct Darkbloom: AsyncParsableCommand {
             Report.self,
             AutoUpdate.self,
             Beta.self,
+            ConfigSchema.self,
             Idle.self,
             AvailabilitySchedule.self,
             Autopilot.self,

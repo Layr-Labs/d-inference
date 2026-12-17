@@ -1622,7 +1622,10 @@ fields the provider acts on, and the `blind` terms: `v`, `meta_sha256`,
 `client_public_key`. The header is compared byte for byte with a pinned key's,
 the signature is checked over the exact signed bytes (S below the group
 order), and only then is the payload decoded; `issued_at_ms` must be within
-300 s of the Mac's clock (`CoordinatorRequestJWS`,
+300 s of the Mac's clock. Both base64url segments must use the canonical
+spelling (RFC 4648 section 3.5: zero unused trailing bits), matching Go's
+strict decoder; another spelling of the same bytes is refused as
+`malformed_jws` before verification (`CoordinatorRequestJWS`,
 `provider-swift/Sources/ProviderCore/Coordinator/RequestSigning/CoordinatorRequestJWS.swift`;
 shared vectors:
 `provider-swift/Tests/ProviderCoreTests/Fixtures/request-signing-vectors.json`).

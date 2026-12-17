@@ -9,6 +9,11 @@ pipeline; unimplemented generation controls are rejected rather than discarded.
 
 ## Context
 
+Model slot admission and selection transitions are described in
+[the model load/unload/hot-swap architecture](model-hot-swap.md). That
+default-off planner changes no block-generation dispatch, numerics or resident
+block-session lifetime.
+
 Diffusion generation refines a whole canvas before committing output. An
 autoregressive iterator cannot represent that state transition: provisional
 tokens must not reach text streams, tool parsers, usage or prefix consumers.

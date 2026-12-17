@@ -321,6 +321,13 @@ extension ProviderLoop {
         engineV2SlotHooks = hooks
     }
 
+    /// Test seam: replace the rollback model-load call so the default-off
+    /// selection transaction can verify restoration order and eviction-disabled
+    /// identity without real weights.
+    func setHotSwapRestoreForTesting(_ handler: (@Sendable (String, Bool) async throws -> Void)?) {
+        hotSwapRestoreForTesting = handler
+    }
+
     /// Test seam: drive the re-slice + slot-build orchestration directly
     /// (production entry point is `ensureModelLoaded`, which needs real
     /// weights). Computes fair-share grants against the CURRENT installed

@@ -24,6 +24,14 @@ batch chaining, so the feature carries no throughput qualification.
 
 ## Context
 
+The optional [model load/unload/hot-swap architecture](model-hot-swap.md) uses
+the same `ModelLoadAdmission` free-memory and required-load arithmetic as the
+runtime load gate: it checks a target's physical ceiling and load headroom
+before naming a retirement, and it checks feasibility against every permitted
+idle eviction plus reclaimable cache before naming an eviction victim. Its switch
+(`DARKBLOOM_MODEL_HOTSWAP_ARCH`) defaults off and changes no other hardware
+eligibility or memory grant.
+
 Automatic local cluster batching prices each lane's full registered request
 state on each rank, verifies that quote covers the layout's complete layer
 state, and retains ordinary shared work, prefill transients, LOAD and headroom

@@ -74,6 +74,10 @@ extension ProviderLoop {
     /// advertised set changes only after resident survivors pass the same floor
     /// check used by prefetch. New slots still use ensureModelLoaded on demand.
     internal func applyModelSelection(_ selection: ProviderModelSwitchValidation.Result) async throws {
+        if ModelHotSwapSwitch.isEnabled() {
+            try await applyModelSelectionHotSwap(selection)
+            return
+        }
         let models = selection.models
         try checkModelSwitchOwnership()
         try validateModelSwitchSelfTests(models)

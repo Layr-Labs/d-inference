@@ -4521,6 +4521,12 @@ see the [scheduler environment reference](../reference/configuration.md#engine-a
 sets it (`0` turns budgets off for every family, `1` on); see [native reasoning budgets](../reference/configuration.md#native-reasoning-budgets)
 for its default, values and supported request behavior.
 
+The default-off [model hot-swap planner](../reference/configuration.md#model-loadunloadhot-swap-planner)
+switch `DARKBLOOM_MODEL_HOTSWAP_ARCH` is forwarded verbatim when non-empty by
+`LaunchAgent.inferencePassthroughEnvKeys`; an explicit empty value is dropped and
+still means off. Unset or an off word restores the parent selection path in
+foreground and launchd jobs.
+
 The SDK's [Gemma row-mapped NAX route](../reference/configuration.md#gemma-4-row-mapped-nax)
 is enabled by default within its hardware and model guards. The provider forwards
 `DARKBLOOM_GEMMA4_NAX_ROW_MAP` verbatim, including an explicit empty value, when

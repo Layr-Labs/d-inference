@@ -17,13 +17,18 @@ import ProviderCore
   let localOnly = CatalogModel(
     id: "org/local-only", s3Name: "local", displayName: "Local", sizeGb: 8,
     metadata: ["local_only": .bool(true)])
-  let glimmer = CatalogModel(
-    id: MuseGlimmerModelPolicy.eigenLabsModelID, s3Name: "muse", displayName: "Muse Glimmer", sizeGb: 25)
+  let glimmerLocal = CatalogModel(
+    id: MuseGlimmerModelPolicy.eigenLabsModelID, s3Name: "muse", displayName: "Muse Glimmer",
+    sizeGb: 25, metadata: ["local_only": .bool(true)])
+  let glimmerPromoted = CatalogModel(
+    id: MuseGlimmerModelPolicy.catalogModelID, s3Name: "muse", displayName: "Muse Glimmer", sizeGb: 25)
   #expect(DesktopBackend.isNetworkCatalogModel(network, id: network.id))
   #expect(!DesktopBackend.isNetworkCatalogModel(nil, id: "org/disk-only"))
   #expect(!DesktopBackend.isNetworkCatalogModel(localOnly, id: localOnly.id))
-  #expect(!DesktopBackend.isNetworkCatalogModel(glimmer, id: glimmer.id))
-  #expect(!DesktopBackend.isNetworkCatalogModel(
+  #expect(!DesktopBackend.isNetworkCatalogModel(glimmerLocal, id: glimmerLocal.id))
+  // Local-only status comes strictly from catalog metadata.local_only, never a hard-coded model ID.
+  #expect(DesktopBackend.isNetworkCatalogModel(glimmerPromoted, id: glimmerPromoted.id))
+  #expect(DesktopBackend.isNetworkCatalogModel(
     network, id: network.id, modelType: MuseGlimmerModelPolicy.modelType))
 }
 

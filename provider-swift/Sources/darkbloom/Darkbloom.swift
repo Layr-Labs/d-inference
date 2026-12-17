@@ -262,6 +262,7 @@ func advertisedModels(
     modelOverrides: [String] = [],
     includeDisabled: Bool = false,
     runtimeCapabilities: Set<ProviderRuntimeCapability>? = nil,
+    hardware: HardwareInfo? = nil,
     networkOnly: Bool = false,
     localOnlyModelIDs: Set<String> = []
 ) -> [ModelInfo] {
@@ -282,8 +283,8 @@ func advertisedModels(
                 modelID: $0.id, modelType: $0.modelType,
                 localOnlyModelIDs: localOnlyModelIDs, available: runtimeCapabilities)
         }
-        return ModelRuntimeRequirements.isEligible(
-            modelID: $0.id, modelType: $0.modelType, available: runtimeCapabilities)
+        return ModelRuntimeRequirements.isLocalEligible(
+            modelID: $0.id, modelType: $0.modelType, hardware: hardware, available: runtimeCapabilities)
     }
 }
 

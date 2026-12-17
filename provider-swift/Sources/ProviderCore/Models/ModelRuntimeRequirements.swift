@@ -38,8 +38,8 @@ public struct ProviderRuntimeCapability: RawRepresentable, Codable, Hashable, Se
     /// a `memory_only` request never uses the SSD tier. Every build carries it,
     /// in the registration and in the signed attestation alike.
     public static let cachePolicy = Self(rawValue: "cache_policy_v1")
-    /// This build runs Muse Glimmer 30B locally and the Mac passes
-    /// `MuseGlimmerHardwareRequirement` (Apple Silicon with at least 48 GiB).
+    /// This build serves Muse Glimmer 30B on the network and the Mac passes
+    /// `MuseGlimmerHardwareRequirement` (Apple M5 Ultra with at least 96 GiB).
     public static let museGlimmer = Self(rawValue: "muse_glimmer_v1")
 }
 
@@ -110,7 +110,8 @@ public enum ProviderRuntimeCapabilityDetector {
     static func detectPrepared(
         hardware: HardwareInfo,
         boundMetallibHash: String?,
-        naxAvailable: @Sendable () -> Bool
+        naxAvailable: @Sendable () -> Bool,
+        metalDeviceName: () -> String? = MuseGlimmerHardwareRequirement.liveMetalDeviceName
     ) -> Set<ProviderRuntimeCapability> {
         detect(
             chipFamily: hardware.chipFamily,
@@ -118,7 +119,8 @@ public enum ProviderRuntimeCapabilityDetector {
             liveMetallibHash: { boundMetallibHash }
         ).union([.modelRevisions, .cachePolicy])
             .union(GLM5NextHardwareRequirement.refusal(hardware: hardware) == nil ? [.glm5Next] : [])
-            .union(MuseGlimmerHardwareRequirement.refusal(hardware: hardware) == nil
+            .union(MuseGlimmerHardwareRequirement.refusal(
+                hardware: hardware, metalDeviceName: metalDeviceName) == nil
                 ? [.museGlimmer] : [])
     }
 }
@@ -144,7 +146,7 @@ public struct ModelRuntimeIneligibleError: Error, LocalizedError, Sendable, Equa
     public var errorDescription: String? {
         let missing = eligibility.missing.sorted().map(\.rawValue).joined(separator: ", ")
         let reason = eligibility.missing.contains(.museGlimmer)
-            ? " (it requires an Apple Silicon Mac with at least \(MuseGlimmerHardwareRequirement.minimumMemoryGiB) GB unified memory)" : ""
+            ? " (it requires an \(MuseGlimmerHardwareRequirement.metalDeviceName) with at least \(MuseGlimmerHardwareRequirement.minimumMemoryGiB) GB unified memory)" : ""
         return "Model '\(eligibility.modelID)' is \(Self.permanentFailureMarker): missing runtime capabilities [\(missing)]"
             + reason
     }
@@ -176,11 +178,11 @@ public enum ModelRuntimeRequirements {
     /// Muse Glimmer's catalog identity and local Hugging Face downloads: the
     /// engine runs no other (`MuseGlimmerModelPolicy.matches`).
     public static let museGlimmerModelIDs: Set<String> = MuseGlimmerModelPolicy.allModelIDs
-    /// Any Apple Silicon Mac with at least 48 GiB unified memory (`muse_glimmer_v1`)
-    /// may download and run Muse Glimmer locally; M5 NAX activates automatically
-    /// at runtime when available.
+    /// Network serving of Muse Glimmer requires Apple M5 + NAX + M5 Ultra >=96 GiB
+    /// (`muse_glimmer_v1`). Local-only execution uses the separate non-wire
+    /// `MuseGlimmerLocalHardwareRequirement` check (`isLocalEligible`).
     public static let museGlimmerRequiredCapabilities: Set<ProviderRuntimeCapability> = [
-        .museGlimmer,
+        .appleM5, .mlxNAX, .museGlimmer,
     ]
 
     public static func requiredCapabilities(
@@ -233,9 +235,81 @@ public enum ModelRuntimeRequirements {
         catalogEntry: CatalogModel? = nil,
         localOnlyModelIDs: Set<String> = []
     ) -> Bool {
-        catalogEntry?.isLocalOnly == true
+        _ = modelType
+        return catalogEntry?.isLocalOnly == true
             || localOnlyModelIDs.contains(modelID)
-            || MuseGlimmerModelPolicy.isLocalOnlyModel(modelID: modelID, modelType: modelType)
+    }
+
+    /// Separate local-only eligibility check (`--local` / Desktop Studio /
+    /// local-only downloads). For Muse Glimmer, applies the non-wire
+    /// `MuseGlimmerLocalHardwareRequirement` (Apple Silicon >=48 GiB) instead
+    /// of the network `muse_glimmer_v1` M5 Ultra attestation gate, while still
+    /// honoring any explicit catalog `requiredProviderCapabilities` so unknown
+    /// future capabilities fail closed.
+    public static func localEligibilityRefusal(
+        modelID: String,
+        modelType: String? = nil,
+        catalogRequirements: [ProviderRuntimeCapability]? = nil,
+        hardware: HardwareInfo? = nil,
+        available: Set<ProviderRuntimeCapability>
+    ) -> String? {
+        if museGlimmerModelIDs.contains(modelID) || MuseGlimmerModelPolicy.isModelType(modelType) {
+            let catalogRequired = Set(catalogRequirements ?? [])
+            let missingCatalog = catalogRequired.subtracting(available)
+            if !missingCatalog.isEmpty {
+                let eligibility = ModelRuntimeEligibility(
+                    modelID: modelID, required: catalogRequired, available: available)
+                return ModelRuntimeIneligibleError(eligibility: eligibility).localizedDescription
+            }
+            if let hardware {
+                return MuseGlimmerLocalHardwareRequirement.refusal(hardware: hardware)
+            }
+            if available.contains(.museGlimmer) {
+                return nil
+            }
+            return "Muse Glimmer 30B requires an Apple Silicon Mac with at least \(MuseGlimmerLocalHardwareRequirement.minimumMemoryGiB) GB unified memory"
+        }
+        let eligibility = evaluate(
+            modelID: modelID,
+            modelType: modelType,
+            catalogRequirements: catalogRequirements,
+            available: available)
+        return eligibility.isEligible
+            ? nil
+            : ModelRuntimeIneligibleError(eligibility: eligibility).localizedDescription
+    }
+
+    public static func isLocalEligible(
+        modelID: String,
+        modelType: String? = nil,
+        catalogRequirements: [ProviderRuntimeCapability]? = nil,
+        hardware: HardwareInfo? = nil,
+        available: Set<ProviderRuntimeCapability>
+    ) -> Bool {
+        localEligibilityRefusal(
+            modelID: modelID,
+            modelType: modelType,
+            catalogRequirements: catalogRequirements,
+            hardware: hardware,
+            available: available) == nil
+    }
+
+    public static func requireLocalEligible(
+        modelID: String,
+        modelType: String? = nil,
+        catalogRequirements: [ProviderRuntimeCapability]? = nil,
+        hardware: HardwareInfo? = nil,
+        available: Set<ProviderRuntimeCapability>
+    ) throws {
+        if let refusal = localEligibilityRefusal(
+            modelID: modelID,
+            modelType: modelType,
+            catalogRequirements: catalogRequirements,
+            hardware: hardware,
+            available: available)
+        {
+            throw ModelCatalogError.ineligible(refusal)
+        }
     }
 
     public static func isNetworkEligible(

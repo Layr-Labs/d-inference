@@ -99,16 +99,34 @@ struct MuseGlimmerPolicyTests {
         }
     }
 
-    @Test("automatic MTP names the exact target and its published drafter")
+    @Test("automatic MTP names the exact target on measured chip families (M4/M5) and defaults off on unmeasured chips")
     func automaticMTP() {
         for id in Self.ids {
-            #expect(MTPMode.auto.enablesMTP(forModelType: Self.type, embeddedArtifactDeclared: false, modelID: id))
-            #expect(MTPMode.auto.requiresCatalogPrewarm(forModelType: Self.type, modelID: id))
-            #expect(!MTPMode.off.enablesMTP(forModelType: Self.type, embeddedArtifactDeclared: false, modelID: id))
-            #expect(!MTPMode.auto.enablesMTP(forModelType: "gemma4", embeddedArtifactDeclared: false, modelID: id))
+            for allowed in [ChipFamily.m4, .m5] {
+                #expect(MTPMode.auto.enablesMTP(
+                    forModelType: Self.type, embeddedArtifactDeclared: false, modelID: id, chipFamily: allowed))
+                #expect(MTPMode.auto.requiresCatalogPrewarm(
+                    forModelType: Self.type, modelID: id, chipFamily: allowed))
+            }
+            for unmeasured: ChipFamily? in [.m1, .m2, .m3, .unknown, nil] {
+                #expect(!MTPMode.auto.enablesMTP(
+                    forModelType: Self.type, embeddedArtifactDeclared: false, modelID: id, chipFamily: unmeasured))
+                #expect(!MTPMode.auto.requiresCatalogPrewarm(
+                    forModelType: Self.type, modelID: id, chipFamily: unmeasured))
+                // Explicit `mtp_mode = "on"` still allows opting in on unmeasured chips.
+                #expect(MTPMode.on.enablesMTP(
+                    forModelType: Self.type, embeddedArtifactDeclared: false, modelID: id, chipFamily: unmeasured))
+                #expect(MTPMode.on.requiresCatalogPrewarm(
+                    forModelType: Self.type, modelID: id, chipFamily: unmeasured))
+            }
+            #expect(!MTPMode.off.enablesMTP(
+                forModelType: Self.type, embeddedArtifactDeclared: false, modelID: id, chipFamily: .m5))
+            #expect(!MTPMode.auto.enablesMTP(
+                forModelType: "gemma4", embeddedArtifactDeclared: false, modelID: id, chipFamily: .m5))
         }
         for id in Self.lookalikes {
-            #expect(!MTPMode.auto.enablesMTP(forModelType: Self.type, embeddedArtifactDeclared: false, modelID: id))
+            #expect(!MTPMode.auto.enablesMTP(
+                forModelType: Self.type, embeddedArtifactDeclared: false, modelID: id, chipFamily: .m5))
         }
     }
 

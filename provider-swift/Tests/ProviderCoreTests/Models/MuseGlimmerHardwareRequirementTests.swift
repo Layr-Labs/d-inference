@@ -1,5 +1,6 @@
 // Copyright © 2026 Eigen Labs.
 
+import CryptoKit
 import Foundation
 import Testing
 
@@ -23,22 +24,142 @@ private final class Reads: @unchecked Sendable {
     var total: Int { lock.withLock { count } }
 }
 
-/// Muse Glimmer 30B runs locally on any Apple Silicon Mac with at least 48 GiB
-/// unified memory (reporting `muse_glimmer_v1`) and is never advertised to the
-/// Darkbloom coordinator pool.
+private final class LocalOnlyMockURLProtocol: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var handlers: [String: @Sendable (URLRequest) -> (Int, Data)] = [:]
+    private nonisolated(unsafe) static var seenURLs: [String: [URL]] = [:]
+
+    static func register(host: String, handler: @escaping @Sendable (URLRequest) -> (Int, Data)) {
+        lock.withLock {
+            handlers[host] = handler
+            seenURLs[host] = []
+        }
+    }
+
+    static func unregister(host: String) {
+        lock.withLock {
+            handlers.removeValue(forKey: host)
+            seenURLs.removeValue(forKey: host)
+        }
+    }
+
+    static func requests(host: String) -> [URL] {
+        lock.withLock { seenURLs[host] ?? [] }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        guard let host = request.url?.host else { return false }
+        return lock.withLock { handlers[host] != nil }
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url, let host = url.host else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let handler = Self.lock.withLock { () -> (@Sendable (URLRequest) -> (Int, Data))? in
+            Self.seenURLs[host, default: []].append(url)
+            return Self.handlers[host]
+        }
+        guard let handler else {
+            client?.urlProtocol(self, didFailWithError: URLError(.cannotFindHost))
+            return
+        }
+        let (status, data) = handler(request)
+        let response = HTTPURLResponse(
+            url: url, statusCode: status, httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": "application/json"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+private func sha256Hex(_ data: Data) -> String {
+    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+}
+
+private func aggregateSHA256Hex(_ files: [(String, Data)]) -> String {
+    var hasher = SHA256()
+    for (_, data) in files.sorted(by: { $0.0 < $1.0 }) {
+        hasher.update(data: Data(SHA256.hash(data: data)))
+    }
+    return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+}
+
+/// Muse Glimmer 30B network serving (`muse_glimmer_v1`) stays strictly gated
+/// to Apple M5 Ultra >=96 GiB + matching Metal device so non-M5-Ultra Macs
+/// never fail coordinator attestation. Local-only execution uses the separate,
+/// non-wire `MuseGlimmerLocalHardwareRequirement` (>=48 GiB Apple Silicon).
 @Suite("Muse Glimmer hardware requirement")
 struct MuseGlimmerHardwareRequirementTests {
     private static let catalogID = MuseGlimmerModelPolicy.catalogModelID
 
-    private static func detect(_ hardware: HardwareInfo) -> Set<ProviderRuntimeCapability> {
+    private static func detect(
+        _ hardware: HardwareInfo,
+        metalDeviceName: @escaping () -> String? = { MuseGlimmerHardwareRequirement.metalDeviceName }
+    ) -> Set<ProviderRuntimeCapability> {
         ProviderRuntimeCapabilityDetector.detectPrepared(
-            hardware: hardware, boundMetallibHash: "abc", naxAvailable: { true })
+            hardware: hardware,
+            boundMetallibHash: "abc",
+            naxAvailable: { true },
+            metalDeviceName: metalDeviceName)
     }
 
-    @Test("the capability is reported on any Apple Silicon Mac with at least 48 GiB")
-    func capabilityOnAppleSilicon48GiB() {
+    @Test("negative attestation: muse_glimmer_v1 is reported strictly on Apple M5 Ultra >=96 GiB with matching Metal device")
+    func capabilityStrictlyM5UltraAttestation() {
         #expect(ProviderRuntimeCapability.museGlimmer.rawValue == "muse_glimmer_v1")
-        #expect(MuseGlimmerHardwareRequirement.minimumMemoryGiB == 48)
+        #expect(MuseGlimmerHardwareRequirement.minimumMemoryGiB == 96)
+        #expect(MuseGlimmerLocalHardwareRequirement.minimumMemoryGiB == 48)
+
+        // Qualifying M5 Ultra configs WITH matching Metal device name report muse_glimmer_v1.
+        for memory: UInt64 in [96, 128, 256, 512] {
+            #expect(Self.detect(hardware(.m5, .ultra, memoryGb: memory)).contains(.museGlimmer),
+                    "M5 Ultra \(memory) GiB should report muse_glimmer_v1")
+        }
+        #expect(Self.detect(hardware(.m5, .ultra, memoryGb: 512))
+            == [.appleM5, .mlxNAX, .modelRevisions, .cachePolicy, .glm5Next, .museGlimmer])
+
+        // Non-M5-Ultra Macs (including 128 GiB M4 Max, 128/256 GiB M5 Max, 256 GiB M3 Ultra)
+        // and M5 Ultra <96 GiB MUST NOT emit muse_glimmer_v1 on registration/attestation.
+        for (family, tier, memory) in [
+            (ChipFamily.m4, ChipTier.max, UInt64(128)),
+            (.m4, .max, 48),
+            (.m5, .max, 128),
+            (.m5, .max, 256),
+            (.m5, .pro, 64),
+            (.m3, .ultra, 256),
+            (.m2, .ultra, 192),
+            (.m1, .ultra, 128),
+            (.m5, .ultra, 64),
+            (.m5, .ultra, 95),
+            (.m6, .ultra, 512),
+            (.unknown, .unknown, 512),
+        ] {
+            let caps = Self.detect(hardware(family, tier, memoryGb: memory))
+            #expect(!caps.contains(.museGlimmer),
+                    "non-qualifying \(family) \(tier) \(memory) GiB must NOT claim muse_glimmer_v1")
+        }
+
+        // M5 Ultra >=96 GiB with a mismatched or unavailable Metal device MUST NOT report muse_glimmer_v1.
+        #expect(!Self.detect(hardware(.m5, .ultra, memoryGb: 128), metalDeviceName: { "Apple M5 Max" }).contains(.museGlimmer))
+        #expect(!Self.detect(hardware(.m5, .ultra, memoryGb: 128), metalDeviceName: { nil }).contains(.museGlimmer))
+
+        // Metal device is not probed when the hardware report already fails the M5 Ultra >=96 GiB check.
+        let reads = Reads()
+        let m4Refusal = MuseGlimmerHardwareRequirement.refusal(
+            hardware: hardware(.m4, .max, memoryGb: 128),
+            metalDeviceName: { reads.read(MuseGlimmerHardwareRequirement.metalDeviceName) })
+        #expect(m4Refusal != nil)
+        #expect(reads.total == 0)
+    }
+
+    @Test("separate local-only hardware requirement admits >=48 GiB Apple Silicon without emitting wire capabilities")
+    func localOnlyHardwareRequirement() {
         for (family, tier, memory) in [
             (ChipFamily.m1, ChipTier.max, UInt64(64)),
             (.m2, .ultra, 192),
@@ -46,55 +167,59 @@ struct MuseGlimmerHardwareRequirementTests {
             (.m4, .max, 48),
             (.m4, .max, 128),
             (.m5, .pro, 48),
-            (.m5, .max, 48),
+            (.m5, .max, 128),
             (.m5, .ultra, 512),
-            (.m6, .max, 64),
         ] {
-            #expect(Self.detect(hardware(family, tier, memoryGb: memory)).contains(.museGlimmer),
-                    "\(family) \(tier) \(memory) GiB")
+            #expect(MuseGlimmerLocalHardwareRequirement.refusal(hardware: hardware(family, tier, memoryGb: memory)) == nil,
+                    "\(family) \(tier) \(memory) GiB should pass local requirement")
         }
-        // Macs below the 48 GiB floor or with an unknown chip family fail closed.
-        for lowMemory in [16 as UInt64, 32, 36, 47] {
-            #expect(!Self.detect(hardware(.m4, .max, memoryGb: lowMemory)).contains(.museGlimmer), "\(lowMemory) GiB")
-            #expect(!Self.detect(hardware(.m5, .max, memoryGb: lowMemory)).contains(.museGlimmer), "\(lowMemory) GiB")
-        }
-        #expect(!Self.detect(hardware(.unknown, .unknown, memoryGb: 128)).contains(.museGlimmer))
-        // GLM's own gate is unchanged beside it.
-        #expect(Self.detect(hardware(.m5, .ultra, memoryGb: 512))
-            == [.appleM5, .mlxNAX, .modelRevisions, .cachePolicy, .glm5Next, .museGlimmer])
-        #expect(Self.detect(hardware(.m4, .max, memoryGb: 48))
-            == [.mlxNAX, .modelRevisions, .cachePolicy, .museGlimmer])
-    }
-
-    @Test("the refusal names the requirement, 48 GB floor, and this Mac")
-    func refusalReason() {
-        #expect(MuseGlimmerHardwareRequirement.refusal(hardware: hardware(.m4, .max, memoryGb: 48)) == nil)
-        #expect(MuseGlimmerHardwareRequirement.refusal(hardware: hardware(.m5, .max, memoryGb: 48)) == nil)
-        #expect(MuseGlimmerHardwareRequirement.refusal(hardware: hardware(.m4, .max, memoryGb: 32))
+        #expect(MuseGlimmerLocalHardwareRequirement.refusal(hardware: hardware(.m4, .max, memoryGb: 32))
             == "Muse Glimmer 30B requires an Apple Silicon Mac with at least 48 GB unified memory; this Mac is M4 Max with 32 GB")
-        #expect(MuseGlimmerHardwareRequirement.refusal(hardware: hardware(.m5, .base, memoryGb: 36))
+        #expect(MuseGlimmerLocalHardwareRequirement.refusal(hardware: hardware(.m5, .base, memoryGb: 36))
             == "Muse Glimmer 30B requires an Apple Silicon Mac with at least 48 GB unified memory; this Mac is M5 with 36 GB")
-        #expect(MuseGlimmerHardwareRequirement.refusal(hardware: hardware(.unknown, .unknown, memoryGb: 128))
+        #expect(MuseGlimmerLocalHardwareRequirement.refusal(hardware: hardware(.unknown, .unknown, memoryGb: 128))
             == "Muse Glimmer 30B requires an Apple Silicon Mac with at least 48 GB unified memory; this Mac is Unknown with 128 GB")
     }
 
-    @Test("all Muse identities require muse_glimmer_v1 locally and are excluded from network serving; lookalikes do not")
-    func embeddedRule() throws {
+    @Test("network gate stays strict M5 Ultra; local_only is driven solely by catalog metadata")
+    func networkGateAndCatalogDrivenLocalOnly() throws {
+        let m4Max128 = hardware(.m4, .max, memoryGb: 128)
+        let m4Max32 = hardware(.m4, .max, memoryGb: 32)
         for id in [
             MuseGlimmerModelPolicy.catalogModelID,
             MuseGlimmerModelPolicy.localModelID,
             MuseGlimmerModelPolicy.eigenLabsModelID,
         ] {
-            #expect(ModelRuntimeRequirements.requiredCapabilities(for: id) == [.museGlimmer])
-            // Below 48 GiB (no muse_glimmer_v1): ineligible even if M5 + NAX are present.
-            #expect(!ModelRuntimeRequirements.isEligible(
-                modelID: id, catalogRequirements: [], available: [.appleM5, .mlxNAX, .modelRevisions, .glm5Next]))
-            // Any Apple Silicon Mac >= 48 GiB (muse_glimmer_v1 without M5 or NAX) is eligible locally.
-            #expect(ModelRuntimeRequirements.isEligible(modelID: id, available: [.museGlimmer]))
-            // Local-only models are never eligible for coordinator/network serving even with all capabilities.
-            #expect(ModelRuntimeRequirements.isLocalOnly(modelID: id))
+            // Network required capabilities match #2902 strictly: [apple_m5, mlx_nax, muse_glimmer_v1].
+            #expect(ModelRuntimeRequirements.requiredCapabilities(for: id) == [.appleM5, .mlxNAX, .museGlimmer])
+            // Without metadata.local_only, Muse Glimmer is NOT hard-coded local-only:
+            #expect(!ModelRuntimeRequirements.isLocalOnly(modelID: id))
+            // Non-M5-Ultra Macs are blocked from network serving by the #2902 gate:
             #expect(!ModelRuntimeRequirements.isNetworkEligible(
-                modelID: id, available: [.appleM5, .mlxNAX, .modelRevisions, .cachePolicy, .museGlimmer]))
+                modelID: id, available: [.appleM5, .mlxNAX, .modelRevisions]))
+            // M5 Ultra with all three capabilities IS network-eligible if catalog promotes it (local_only absent/false):
+            #expect(ModelRuntimeRequirements.isNetworkEligible(
+                modelID: id, available: [.appleM5, .mlxNAX, .museGlimmer]))
+            // When catalog marks metadata.local_only == true, even M5 Ultra is blocked from network serving:
+            let localEntry = CatalogModel(
+                id: id, s3Name: "muse", displayName: "Muse", sizeGb: 25,
+                metadata: ["local_only": .bool(true)])
+            #expect(ModelRuntimeRequirements.isLocalOnly(modelID: id, catalogEntry: localEntry))
+            #expect(!ModelRuntimeRequirements.isNetworkEligible(
+                modelID: id, catalogEntry: localEntry, available: [.appleM5, .mlxNAX, .museGlimmer]))
+            #expect(!ModelRuntimeRequirements.isNetworkEligible(
+                modelID: id, localOnlyModelIDs: [id], available: [.appleM5, .mlxNAX, .museGlimmer]))
+            // Local eligibility uses MuseGlimmerLocalHardwareRequirement (>=48 GiB Apple Silicon)
+            // without requiring muse_glimmer_v1 / apple_m5 / mlx_nax:
+            #expect(ModelRuntimeRequirements.isLocalEligible(
+                modelID: id, hardware: m4Max128, available: [.modelRevisions]))
+            #expect(!ModelRuntimeRequirements.isLocalEligible(
+                modelID: id, hardware: m4Max32, available: [.modelRevisions]))
+            // Unknown future catalog capabilities still fail closed locally:
+            #expect(!ModelRuntimeRequirements.isLocalEligible(
+                modelID: id, catalogRequirements: [ProviderRuntimeCapability(rawValue: "future_cap_v9")],
+                hardware: m4Max128, available: [.modelRevisions]))
+
             do {
                 try ModelRuntimeRequirements.requireEligible(modelID: id, available: [.appleM5, .mlxNAX])
                 Issue.record("expected the typed ineligibility")
@@ -102,40 +227,25 @@ struct MuseGlimmerHardwareRequirementTests {
                 #expect(error.eligibility.missing == [.museGlimmer])
                 let message = try #require(error.errorDescription)
                 #expect(message.contains(ModelRuntimeIneligibleError.permanentFailureMarker))
-                #expect(message.hasSuffix("missing runtime capabilities [muse_glimmer_v1] (it requires an Apple Silicon Mac with at least 48 GB unified memory)"))
+                #expect(message.hasSuffix("missing runtime capabilities [muse_glimmer_v1] (it requires an Apple M5 Ultra with at least 96 GB unified memory)"))
             }
         }
-        // Catalog entries with metadata.local_only == true are also local-only and excluded from network serving.
-        let localOnlyEntry = CatalogModel(
-            id: "org/local-only-model", s3Name: "local-only", displayName: "Local Only",
-            sizeGb: 10, metadata: ["local_only": .bool(true)])
-        #expect(localOnlyEntry.isLocalOnly)
-        #expect(ModelRuntimeRequirements.isLocalOnly(modelID: localOnlyEntry.id, catalogEntry: localOnlyEntry))
-        #expect(ModelRuntimeRequirements.isEligible(modelID: localOnlyEntry.id, available: []))
-        #expect(!ModelRuntimeRequirements.isNetworkEligible(
-            modelID: localOnlyEntry.id, catalogEntry: localOnlyEntry, available: [.museGlimmer]))
 
-        for id in ["muse-glimmer-30b-r2", "Muse-Glimmer-30B", "nvidia/Muse-Glimmer-30B-NVFP4-r2"] {
-            #expect(ModelRuntimeRequirements.requiredCapabilities(for: id).isEmpty, "\(id)")
-            // Passing the muse_glimmer architecture type gates future/renamed model IDs on >= 48 GiB too.
-            #expect(ModelRuntimeRequirements.requiredCapabilities(
-                for: id, modelType: MuseGlimmerModelPolicy.modelType) == [.museGlimmer], "\(id)")
-            #expect(!ModelRuntimeRequirements.isEligible(
-                modelID: id, modelType: MuseGlimmerModelPolicy.modelType, available: [.appleM5, .mlxNAX]))
-            #expect(ModelRuntimeRequirements.isEligible(
-                modelID: id, modelType: MuseGlimmerModelPolicy.modelType, available: [.museGlimmer]))
-            #expect(!ModelRuntimeRequirements.isNetworkEligible(
-                modelID: id, modelType: MuseGlimmerModelPolicy.modelType, available: [.appleM5, .mlxNAX, .museGlimmer]))
-            #expect(ModelRuntimeRequirements.requiredCapabilities(for: id, modelType: "llama").isEmpty, "\(id)")
-        }
-        // Other models' messages are unchanged.
-        let qwen = ModelRuntimeIneligibleError(eligibility: ModelRuntimeRequirements.evaluate(
-            modelID: ModelRuntimeRequirements.qwen38ConcreteModelID, available: []))
-        #expect(qwen.errorDescription?.hasSuffix("[apple_m5, mlx_nax]") == true)
-        #expect(ProviderCapabilityLabels.label(for: .museGlimmer) == "Apple Silicon with 48 GB")
+        // Display labels distinguish network M5 Ultra requirement vs local-only 48 GiB requirement.
+        #expect(ProviderCapabilityLabels.label(for: .museGlimmer) == "Apple M5 Ultra with 96 GB")
         #expect(ModelRequirementLine.lines(modelID: Self.catalogID, catalogRequirements: nil, available: [.appleM5])
-            == ["requires: Apple Silicon with 48 GB",
-                "not eligible on this machine (missing: muse_glimmer_v1)"])
+            == ["requires: Apple M5, NAX runtime, Apple M5 Ultra with 96 GB",
+                "not eligible on this machine (missing: mlx_nax, muse_glimmer_v1)"])
+        #expect(ModelRequirementLine.lines(
+            modelID: Self.catalogID, catalogRequirements: [], available: [],
+            isLocalOnly: true, hardware: m4Max128)
+            == ["requires: Apple Silicon with 48 GB"])
+        let tooSmallLines = ModelRequirementLine.lines(
+            modelID: Self.catalogID, catalogRequirements: [], available: [],
+            isLocalOnly: true, hardware: m4Max32)
+        #expect(tooSmallLines.count == 2)
+        #expect(tooSmallLines[0] == "requires: Apple Silicon with 48 GB")
+        #expect(tooSmallLines[1].contains("not eligible on this machine"))
     }
 
     private static func model(_ id: String = catalogID) -> ModelInfo {
@@ -147,49 +257,68 @@ struct MuseGlimmerHardwareRequirementTests {
         backend: BackendSettings(idleTimeoutMins: 0, maxModelSlots: 1),
         coordinator: CoordinatorSettings(heartbeatIntervalSecs: 60))
 
-    @Test("standalone advertises Muse Glimmer on >= 48 GiB; provider loop and coordinator registration never advertise it")
+    @Test("standalone serves Muse Glimmer on >=48 GiB M4 Max without muse_glimmer_v1; network loop blocks local_only and non-M5-Ultra")
     func advertisement() async throws {
-        for (capabilities, standaloneAdvertised) in [
-            (Set<ProviderRuntimeCapability>([.appleM5, .mlxNAX, .modelRevisions]), false),
-            ([.modelRevisions, .museGlimmer], true),
-            ([.appleM5, .mlxNAX, .modelRevisions, .museGlimmer], true),
-        ] {
-            let loop = try ProviderLoop(
-                config: ProviderLoopConfig(
-                    coordinatorURL: "ws://127.0.0.1:0", hardware: hardware(.m4, .max, memoryGb: 48),
-                    models: [Self.model()], config: Self.config,
-                    runtimeCapabilities: capabilities, autopilotInventory: [Self.model()]),
-                attestationSigner: nil)
-            // ProviderLoop never advertises local-only Muse Glimmer to the coordinator pool.
-            #expect(await loop.isModelAdvertised(Self.catalogID) == false)
+        let m4Max128 = hardware(.m4, .max, memoryGb: 128)
+        let m4Max32 = hardware(.m4, .max, memoryGb: 32)
+        let m5Ultra512 = hardware(.m5, .ultra, memoryGb: 512)
 
-            let coordConfig = CoordinatorClientConfig(
-                url: "ws://127.0.0.1:0", hardware: hardware(.m4, .max, memoryGb: 48),
-                models: [Self.model()], backendName: "mlx-swift",
-                runtimeCapabilities: capabilities, autopilotInventory: [Self.model()])
-            guard case .register(let register) = CoordinatorClientCodec.registrationMessage(from: coordConfig) else {
-                Issue.record("expected register message")
-                return
-            }
-            #expect(register.models.isEmpty)
-            #expect(register.autopilotInventory?.isEmpty ?? true)
+        // StandaloneServer (--local) serves Muse Glimmer on M4 Max 128 GiB with NO muse_glimmer_v1 capability,
+        // and refuses it on M4 Max 32 GiB.
+        let standaloneM4 = StandaloneServer(
+            config: StandaloneServerConfig(runtimeCapabilities: [.modelRevisions], hardware: m4Max128),
+            models: [Self.model(), Self.model(MuseGlimmerModelPolicy.eigenLabsModelID)])
+        #expect(Set(await standaloneM4.advertisedModelIds())
+            == Set([Self.catalogID, MuseGlimmerModelPolicy.eigenLabsModelID]))
 
-            let standalone = StandaloneServer(
-                config: StandaloneServerConfig(runtimeCapabilities: capabilities),
-                models: [Self.model(), Self.model(MuseGlimmerModelPolicy.eigenLabsModelID)])
-            #expect(Set(await standalone.advertisedModelIds()) == (standaloneAdvertised
-                ? Set([Self.catalogID, MuseGlimmerModelPolicy.eigenLabsModelID])
-                : []))
+        let standaloneSmall = StandaloneServer(
+            config: StandaloneServerConfig(runtimeCapabilities: [.modelRevisions], hardware: m4Max32),
+            models: [Self.model()])
+        #expect(await standaloneSmall.advertisedModelIds().isEmpty)
+
+        // Network ProviderLoop & CoordinatorClientCodec exclude local_only Muse Glimmer even on M5 Ultra.
+        let localOnlyIDs: Set<String> = [Self.catalogID]
+        let m5Caps: Set<ProviderRuntimeCapability> = [.appleM5, .mlxNAX, .modelRevisions, .cachePolicy, .museGlimmer]
+        let localOnlyLoop = try ProviderLoop(
+            config: ProviderLoopConfig(
+                coordinatorURL: "ws://127.0.0.1:0", hardware: m5Ultra512,
+                models: [Self.model()], config: Self.config,
+                runtimeCapabilities: m5Caps, autopilotInventory: [Self.model()],
+                localOnlyModelIDs: localOnlyIDs),
+            attestationSigner: nil)
+        #expect(await localOnlyLoop.isModelAdvertised(Self.catalogID) == false)
+
+        let coordLocalOnly = CoordinatorClientConfig(
+            url: "ws://127.0.0.1:0", hardware: m5Ultra512,
+            models: [Self.model()], backendName: "mlx-swift",
+            runtimeCapabilities: m5Caps, autopilotInventory: [Self.model()],
+            localOnlyModelIDs: localOnlyIDs)
+        guard case .register(let registerLocal) = CoordinatorClientCodec.registrationMessage(from: coordLocalOnly) else {
+            Issue.record("expected register message")
+            return
         }
+        #expect(registerLocal.models.isEmpty)
+        #expect(registerLocal.autopilotInventory?.isEmpty ?? true)
+
+        // Even when local_only is unset, M4 Max 128 GiB (no muse_glimmer_v1) still cannot advertise Muse Glimmer.
+        let coordM4 = CoordinatorClientConfig(
+            url: "ws://127.0.0.1:0", hardware: m4Max128,
+            models: [Self.model()], backendName: "mlx-swift",
+            runtimeCapabilities: [.modelRevisions, .cachePolicy])
+        guard case .register(let registerM4) = CoordinatorClientCodec.registrationMessage(from: coordM4) else {
+            Issue.record("expected register message")
+            return
+        }
+        #expect(registerM4.models.isEmpty)
     }
 
-    @Test("without the capability or on the network loop a load is refused before any disk or loader work")
+    @Test("network loop refuses Muse Glimmer without M5 Ultra capabilities and refuses local_only before disk work")
     func loadRefusal() async throws {
         let config = Self.config
         let work = Reads()
         let loop = try ProviderLoop(
             config: ProviderLoopConfig(
-                coordinatorURL: "ws://127.0.0.1:0", hardware: hardware(.m4, .max, memoryGb: 32),
+                coordinatorURL: "ws://127.0.0.1:0", hardware: hardware(.m4, .max, memoryGb: 128),
                 models: [Self.model()], config: config, runtimeCapabilities: [.modelRevisions]),
             attestationSigner: nil,
             beforeModelLoad: { _ in _ = work.read(nil) })
@@ -197,15 +326,17 @@ struct MuseGlimmerHardwareRequirementTests {
             try await loop.ensureModelLoaded(modelId: Self.catalogID)
             Issue.record("expected the typed ineligibility")
         } catch let error as ModelRuntimeIneligibleError {
-            #expect(error.eligibility.missing == [.museGlimmer])
+            #expect(error.eligibility.missing == [.appleM5, .mlxNAX, .museGlimmer])
         }
         #expect(work.total == 0)
 
-        // Even with muse_glimmer_v1 on a 64 GiB Mac, ProviderLoop refuses loading a local-only model.
+        // Even on M5 Ultra with all capabilities, a local_only catalog model is refused on the network loop.
         let qualifiedLoop = try ProviderLoop(
             config: ProviderLoopConfig(
-                coordinatorURL: "ws://127.0.0.1:0", hardware: hardware(.m4, .max, memoryGb: 64),
-                models: [Self.model()], config: config, runtimeCapabilities: [.modelRevisions, .museGlimmer]),
+                coordinatorURL: "ws://127.0.0.1:0", hardware: hardware(.m5, .ultra, memoryGb: 512),
+                models: [Self.model()], config: config,
+                runtimeCapabilities: [.appleM5, .mlxNAX, .modelRevisions, .museGlimmer],
+                localOnlyModelIDs: [Self.catalogID]),
             attestationSigner: nil,
             beforeModelLoad: { _ in _ = work.read(nil) })
         do {
@@ -215,6 +346,157 @@ struct MuseGlimmerHardwareRequirementTests {
             #expect(reason == "model_local_only")
         }
         #expect(work.total == 0)
+    }
+
+    @Test("ModelCatalogClient opts into include_local_only=1 by default and can omit it explicitly")
+    func catalogClientIncludeLocalOnlyQueryParam() async throws {
+        let host = "catalog-local-only-\(UUID().uuidString.lowercased()).test"
+        LocalOnlyMockURLProtocol.register(host: host) { _ in
+            (200, Data(#"{"models":[]}"#.utf8))
+        }
+        defer { LocalOnlyMockURLProtocol.unregister(host: host) }
+
+        let sessionConfig = URLSessionConfiguration.ephemeral
+        sessionConfig.protocolClasses = [LocalOnlyMockURLProtocol.self]
+        let client = ModelCatalogClient(
+            coordinatorURL: "https://\(host)",
+            urlSession: URLSession(configuration: sessionConfig))
+
+        _ = try await client.fetchCatalog(typeFilter: "text")
+        _ = try await client.fetchCatalogSnapshot(typeFilter: nil, includeAliases: true, includeLocalOnly: false)
+
+        let urls = LocalOnlyMockURLProtocol.requests(host: host)
+        #expect(urls.count == 2)
+        let firstQuery = URLComponents(url: urls[0], resolvingAgainstBaseURL: false)?.queryItems ?? []
+        #expect(firstQuery.contains(URLQueryItem(name: "include_local_only", value: "1")))
+        let secondQuery = URLComponents(url: urls[1], resolvingAgainstBaseURL: false)?.queryItems ?? []
+        #expect(!secondQuery.contains { $0.name == "include_local_only" })
+        #expect(secondQuery.contains(URLQueryItem(name: "include_aliases", value: "1")))
+    }
+
+    @Test("single download fetches both local_only target and metadata.spec_dec drafter and handles partial drafter failure cleanly")
+    func singleDownloadIncludesSpecDecDrafterAndHandlesPartialFailure() async throws {
+        let host = "single-dl-\(UUID().uuidString.lowercased()).test"
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("single-dl-\(UUID().uuidString)", isDirectory: true)
+        let cacheRoot = tempRoot.appendingPathComponent("hf-cache", isDirectory: true)
+        let specDecRoot = tempRoot.appendingPathComponent("spec-dec", isDirectory: true)
+        try FileManager.default.createDirectory(at: cacheRoot, withIntermediateDirectories: true)
+        defer {
+            LocalOnlyMockURLProtocol.unregister(host: host)
+            ModelScanner.configureCacheDirectory(nil)
+            try? FileManager.default.removeItem(at: tempRoot)
+        }
+        ModelScanner.configureCacheDirectory(cacheRoot.path)
+
+        let targetBytes = Data("target-weights-payload".utf8)
+        let targetSHA = sha256Hex(targetBytes)
+        let targetPrefix = "v2/muse-glimmer-30b/v1"
+        let targetAgg = aggregateSHA256Hex([("config.json", targetBytes)])
+        let targetManifestJSON = """
+        {
+          "schema_version": 1,
+          "model_id": "muse-glimmer-30b",
+          "version": "v1",
+          "r2_prefix": "\(targetPrefix)",
+          "aggregate_sha256": "\(targetAgg)",
+          "total_size_bytes": \(targetBytes.count),
+          "file_count": 1,
+          "created_at": "2026-12-16T00:00:00Z",
+          "files": [{"path":"config.json","size_bytes":\(targetBytes.count),"sha256":"\(targetSHA)","role":"config"}]
+        }
+        """
+
+        let draftConfigBytes = Data(#"{"model_type":"muse_glimmer_dflash"}"#.utf8)
+        let draftConfigSHA = sha256Hex(draftConfigBytes)
+        let draftBytes = Data("drafter-weights-payload".utf8)
+        let draftSHA = sha256Hex(draftBytes)
+        let draftTotalBytes = draftConfigBytes.count + draftBytes.count
+        let draftPrefix = "v2/muse-glimmer-30b-dflash/v1"
+        let draftAgg = aggregateSHA256Hex([("config.json", draftConfigBytes), ("model.safetensors", draftBytes)])
+        let draftManifestData = Data("""
+        {
+          "schema_version": 1,
+          "model_id": "muse-glimmer-30b-dflash",
+          "version": "v1",
+          "r2_prefix": "\(draftPrefix)",
+          "aggregate_sha256": "\(draftAgg)",
+          "total_size_bytes": \(draftTotalBytes),
+          "file_count": 2,
+          "created_at": "2026-12-16T00:00:00Z",
+          "files": [
+            {"path":"config.json","size_bytes":\(draftConfigBytes.count),"sha256":"\(draftConfigSHA)","role":"config"},
+            {"path":"model.safetensors","size_bytes":\(draftBytes.count),"sha256":"\(draftSHA)","role":"weight"}
+          ]
+        }
+        """.utf8)
+        let draftManifestSHA = sha256Hex(draftManifestData)
+
+        let failDrafterLock = NSLock()
+        nonisolated(unsafe) var failDrafter = false
+
+        LocalOnlyMockURLProtocol.register(host: host) { req in
+            let path = req.url?.path ?? ""
+            if path == "/\(targetPrefix)/manifest.json" {
+                return (200, Data(targetManifestJSON.utf8))
+            }
+            if path == "/\(targetPrefix)/config.json" {
+                return (200, targetBytes)
+            }
+            if path.hasPrefix("/\(draftPrefix)/") {
+                let shouldFail = failDrafterLock.withLock { failDrafter }
+                if shouldFail { return (503, Data("drafter unavailable".utf8)) }
+                if path == "/\(draftPrefix)/manifest.json" { return (200, draftManifestData) }
+                if path == "/\(draftPrefix)/config.json" { return (200, draftConfigBytes) }
+                if path == "/\(draftPrefix)/model.safetensors" { return (200, draftBytes) }
+            }
+            return (404, Data())
+        }
+
+        let model = CatalogModel(
+            id: Self.catalogID,
+            s3Name: "muse-glimmer-30b",
+            displayName: "Muse Glimmer 30B",
+            sizeGb: 25,
+            minRamGb: 48,
+            r2Prefix: targetPrefix,
+            aggregateSHA256: targetAgg,
+            metadata: [
+                "local_only": .bool(true),
+                "spec_dec": .object([
+                    ("r2_prefix", .string(draftPrefix)),
+                    ("manifest_sha256", .string(draftManifestSHA)),
+                    ("config_sha256", .string(draftConfigSHA)),
+                    ("total_size_bytes", .int(Int64(draftTotalBytes))),
+                    ("file_count", .int(2)),
+                    ("max_file_count", .int(4)),
+                    ("allowed_file_types", .array([.string("config"), .string("weight")])),
+                    ("revision", .string("v1")),
+                ]),
+            ])
+
+        let sessionConfig = URLSessionConfiguration.ephemeral
+        sessionConfig.protocolClasses = [LocalOnlyMockURLProtocol.self]
+        let session = URLSession(configuration: sessionConfig)
+        let m4Max128 = hardware(.m4, .max, memoryGb: 128)
+        let downloader = ModelDownloader(
+            r2CDNURL: "https://\(host)",
+            urlSession: session,
+            runtimeCapabilities: [.modelRevisions],
+            hardware: m4Max128,
+            specDecStoreRoot: specDecRoot)
+
+        // 1. Partial failure (drafter 503): target downloads cleanly and spec-dec root has no corrupt publication.
+        failDrafterLock.withLock { failDrafter = true }
+        try await downloader.download(model: model)
+        #expect(ModelScanner.resolveLocalPath(modelID: Self.catalogID) != nil)
+        let draftDir = SpecDecStore.artifactDirectory(root: specDecRoot, r2Prefix: draftPrefix)
+        #expect(!FileManager.default.fileExists(atPath: draftDir.path))
+
+        // 2. Subsequent download (drafter healthy): reuses target and fetches + verifies drafter in one pass.
+        failDrafterLock.withLock { failDrafter = false }
+        try await downloader.download(model: model)
+        #expect(FileManager.default.fileExists(atPath: draftDir.appendingPathComponent("model.safetensors").path))
     }
 
     @Test("generic non-Muse metadata.local_only catalog model is blocked from network registration, switch, loading, and Autopilot")
@@ -242,7 +524,6 @@ struct MuseGlimmerHardwareRequirementTests {
             sizeGb: 2,
             minRamGb: 8)
 
-        // 1. LocalOnlyCatalogStore extracts and round-trips generic local_only IDs.
         let extracted = LocalOnlyCatalogStore.localOnlyModelIDs(from: [catalogEntry, networkEntry])
         #expect(extracted == [genericID])
 
@@ -253,7 +534,6 @@ struct MuseGlimmerHardwareRequirementTests {
         LocalOnlyCatalogStore.write(extracted, to: tempDir)
         #expect(LocalOnlyCatalogStore.read(from: tempDir) == [genericID])
 
-        // 2. ProviderLoop never advertises it and refuses ensureModelLoaded before any disk/loader work.
         let work = Reads()
         let loop = try ProviderLoop(
             config: ProviderLoopConfig(
@@ -275,7 +555,6 @@ struct MuseGlimmerHardwareRequirementTests {
         }
         #expect(work.total == 0)
 
-        // 3. CoordinatorClientCodec.registrationMessage excludes it from models and autopilotInventory.
         let coordConfig = CoordinatorClientConfig(
             url: "ws://127.0.0.1:0",
             hardware: hardware(.m4, .max, memoryGb: 64),
@@ -291,7 +570,6 @@ struct MuseGlimmerHardwareRequirementTests {
         #expect(register.models.isEmpty)
         #expect(register.autopilotInventory?.isEmpty ?? true)
 
-        // 4. ProviderModelSwitchValidation.scan refuses it before touching disk.
         #expect(throws: ModelSelectionFailure.self) {
             _ = try ProviderModelSwitchValidation.scan(
                 [genericID],
@@ -304,26 +582,26 @@ struct MuseGlimmerHardwareRequirementTests {
                 hashSnapshot: { _, _ in nil })
         }
 
-        // 5. AutopilotBuildEligibility and AutopilotStartInventory (online & offline cached) exclude it.
         #expect(!AutopilotBuildEligibility.catalogAllows(
             catalogEntry, memoryGb: 64, runtimeCapabilities: [.modelRevisions]))
-
-        let settings = ModelAutopilotSettings(enabled: true, selectedModels: [genericID])
-        let onlineInventory = AutopilotStartInventory(
-            settings: settings,
+        let autopilotSettings = ModelAutopilotSettings(
+            enabled: true, consentRecorded: true, selectedModels: [genericID], revision: "r1")
+        let startOnline = AutopilotStartInventory(
+            settings: autopilotSettings,
             catalog: [catalogEntry, networkEntry],
             recordedDownloads: [genericID: "sha256:generic-local-only"],
             memoryGb: 64,
-            runtimeCapabilities: [.modelRevisions])
-        #expect(!onlineInventory.isCandidate(genericInfo))
+            runtimeCapabilities: [.modelRevisions],
+            localOnlyModelIDs: extracted)
+        #expect(startOnline.inventory(from: [genericInfo]).isEmpty)
 
-        let offlineInventory = AutopilotStartInventory(
-            settings: settings,
+        let startOffline = AutopilotStartInventory(
+            settings: autopilotSettings,
             catalog: nil,
             recordedDownloads: [genericID: "sha256:generic-local-only"],
             memoryGb: 64,
             runtimeCapabilities: [.modelRevisions],
             localOnlyModelIDs: extracted)
-        #expect(!offlineInventory.isCandidate(genericInfo))
+        #expect(startOffline.inventory(from: [genericInfo]).isEmpty)
     }
 }

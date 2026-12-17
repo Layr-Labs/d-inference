@@ -49,9 +49,14 @@ struct AutopilotBuildEligibilityTests {
         #expect(AutopilotBuildEligibility.catalogAllows(Self.entry(active: nil), memoryGb: 64, runtimeCapabilities: []))
         #expect(!AutopilotBuildEligibility.catalogAllows(Self.entry(active: false), memoryGb: 64, runtimeCapabilities: []))
         #expect(!AutopilotBuildEligibility.catalogAllows(
-            Self.entry(metadata: ["local_only": .bool(true)]), memoryGb: 64, runtimeCapabilities: [.museGlimmer]))
+            Self.entry(metadata: ["local_only": .bool(true)]), memoryGb: 64, runtimeCapabilities: [.appleM5, .mlxNAX, .museGlimmer]))
+        // Non-local-only Muse Glimmer still requires full M5 Ultra capabilities ([apple_m5, mlx_nax, muse_glimmer_v1]).
         #expect(!AutopilotBuildEligibility.catalogAllows(
-            Self.entry(MuseGlimmerModelPolicy.catalogModelID), memoryGb: 64, runtimeCapabilities: [.museGlimmer]))
+            Self.entry(MuseGlimmerModelPolicy.catalogModelID), memoryGb: 64, runtimeCapabilities: [.appleM5, .mlxNAX]))
+        // Local-only Muse Glimmer is excluded even on M5 Ultra with all capabilities.
+        #expect(!AutopilotBuildEligibility.catalogAllows(
+            Self.entry(MuseGlimmerModelPolicy.catalogModelID, metadata: ["local_only": .bool(true)]),
+            memoryGb: 512, runtimeCapabilities: [.appleM5, .mlxNAX, .museGlimmer]))
         #expect(!AutopilotBuildEligibility.catalogAllows(Self.entry(minRamGb: 128), memoryGb: 64, runtimeCapabilities: []))
         let unmet = ProviderRuntimeCapability.appleM5
         #expect(!AutopilotBuildEligibility.catalogAllows(Self.entry(requires: [unmet]), memoryGb: 64,
@@ -76,7 +81,8 @@ struct AutopilotBuildEligibilityTests {
         #expect(!AutopilotBuildEligibility.allowsScannedBuild(Self.local(memoryGb: 200), memoryGb: 64))
         #expect(!AutopilotBuildEligibility.allowsScannedBuild(
             Self.local(MuseGlimmerModelPolicy.catalogModelID, type: MuseGlimmerModelPolicy.modelType, memoryGb: 20),
-            memoryGb: 64))
+            memoryGb: 64,
+            localOnlyModelIDs: [MuseGlimmerModelPolicy.catalogModelID]))
         #expect(AutopilotBuildEligibility.loadBudgetGiB(memoryGb: .nan) == 0)
     }
 
@@ -119,15 +125,15 @@ struct AutopilotStartInventoryTests {
 
     @Test func localOnlyModelsNeverJoinAutopilotStartInventory() {
         let localOnlyCatalog = E.entry("org/local-only", metadata: ["local_only": .bool(true)])
-        let glimmerCatalog = E.entry(MuseGlimmerModelPolicy.eigenLabsModelID)
+        let glimmerCatalog = E.entry(MuseGlimmerModelPolicy.eigenLabsModelID, metadata: ["local_only": .bool(true)])
         let settings = ModelAutopilotSettings(enabled: true, consentRecorded: true,
             selectedModels: ["saved/model", "org/local-only", MuseGlimmerModelPolicy.eigenLabsModelID], revision: "r1")
         let start = AutopilotStartInventory(
             settings: settings,
             catalog: [E.entry("saved/model"), localOnlyCatalog, glimmerCatalog],
             recordedDownloads: ["org/local-only": E.hash],
-            memoryGb: 64,
-            runtimeCapabilities: [.museGlimmer])
+            memoryGb: 512,
+            runtimeCapabilities: [.appleM5, .mlxNAX, .museGlimmer])
         let local = [
             E.local("saved/model", hash: E.hash),
             E.local("org/local-only", hash: E.hash),

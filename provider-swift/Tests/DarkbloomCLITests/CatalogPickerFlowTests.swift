@@ -159,6 +159,7 @@ struct CatalogPickerFlowTests {
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         #expect(query.contains(URLQueryItem(name: "type", value: "text")))
         #expect(query.contains(URLQueryItem(name: "include_aliases", value: "1")))
+        #expect(query.contains(URLQueryItem(name: "include_local_only", value: "1")))
     }
 
     @Test("a catalog fetch error stops start")
@@ -262,17 +263,19 @@ struct PickerCatalogRowTests {
         _ models: [CatalogModel],
         aliases: [CatalogAlias] = [],
         runtimeCapabilities: Set<ProviderRuntimeCapability> = [],
+        hardware: HardwareInfo? = nil,
         includeLocalOnly: Bool = false
     ) -> [Start.PickerCatalogRow] {
         Start.pickerCatalogRows(
             catalog: Start.evaluateEligiblePickerCatalog(
                 models: models, aliases: aliases,
                 runtimeCapabilities: runtimeCapabilities,
+                hardware: hardware,
                 includeLocalOnly: includeLocalOnly),
             includeLocalOnly: includeLocalOnly)
     }
 
-    @Test("local_only catalog entries are hidden from the network picker and shown in the --local picker")
+    @Test("local_only catalog entries are hidden from the network picker and shown in the --local picker on >=48 GiB Apple Silicon without muse_glimmer_v1")
     func localOnlyPickerFiltering() throws {
         let models = [
             catalogModel("org/network", displayName: "Network"),
@@ -283,15 +286,26 @@ struct PickerCatalogRowTests {
         let aliases = [
             try alias(displayName: "Local Alias", desired: "org/local-only"),
         ]
-        // Default / network picker hides local-only entries (both without and with aliases).
-        #expect(rows(models, runtimeCapabilities: [.museGlimmer]).map(\.model.id) == ["org/network"])
-        #expect(rows(models, aliases: aliases, runtimeCapabilities: [.museGlimmer]).map(\.model.id) == ["org/network"])
-        // --local picker shows eligible local-only entries and still gates Muse Glimmer on muse_glimmer_v1.
-        #expect(rows(models, runtimeCapabilities: [.museGlimmer], includeLocalOnly: true).map(\.model.id)
+        let m4Max128 = HardwareInfo(
+            machineModel: "Mac16,5", chipName: "Apple M4 Max",
+            chipFamily: .m4, chipTier: .max, memoryGb: 128, memoryAvailableGb: 120,
+            cpuCores: CpuCores(total: 16, performance: 12, efficiency: 4),
+            gpuCores: 40, memoryBandwidthGbs: 546)
+        let m4Max32 = HardwareInfo(
+            machineModel: "Mac16,5", chipName: "Apple M4 Max",
+            chipFamily: .m4, chipTier: .max, memoryGb: 32, memoryAvailableGb: 28,
+            cpuCores: CpuCores(total: 16, performance: 12, efficiency: 4),
+            gpuCores: 40, memoryBandwidthGbs: 546)
+        // Default / network picker hides local-only entries even on M5 Ultra.
+        #expect(rows(models, runtimeCapabilities: [.appleM5, .mlxNAX, .museGlimmer]).map(\.model.id) == ["org/network"])
+        #expect(rows(models, aliases: aliases, runtimeCapabilities: [.appleM5, .mlxNAX, .museGlimmer]).map(\.model.id) == ["org/network"])
+        // --local picker shows Muse Glimmer on M4 Max 128 GiB WITHOUT claiming muse_glimmer_v1,
+        // and rejects it on a 32 GiB Mac.
+        #expect(rows(models, runtimeCapabilities: [], hardware: m4Max128, includeLocalOnly: true).map(\.model.id)
             == ["org/network", "org/local-only", MuseGlimmerModelPolicy.eigenLabsModelID])
-        #expect(rows(models, runtimeCapabilities: [], includeLocalOnly: true).map(\.model.id)
+        #expect(rows(models, runtimeCapabilities: [], hardware: m4Max32, includeLocalOnly: true).map(\.model.id)
             == ["org/network", "org/local-only"])
-        #expect(rows(models, aliases: aliases, runtimeCapabilities: [.museGlimmer], includeLocalOnly: true).map(\.displayName)
+        #expect(rows(models, aliases: aliases, runtimeCapabilities: [], hardware: m4Max128, includeLocalOnly: true).map(\.displayName)
             == ["Network", "Local Alias", "Muse Glimmer 30B"])
     }
 

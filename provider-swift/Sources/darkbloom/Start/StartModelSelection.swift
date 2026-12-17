@@ -68,8 +68,9 @@ extension Start {
         }
         let isEligibleModel: (ModelInfo) -> Bool = { info in
             if localOnly {
-                return ModelRuntimeRequirements.isEligible(
-                    modelID: info.id, modelType: info.modelType, available: runtimeCapabilities)
+                return ModelRuntimeRequirements.isLocalEligible(
+                    modelID: info.id, modelType: info.modelType,
+                    hardware: snapshot.hardware, available: runtimeCapabilities)
             }
             return ModelRuntimeRequirements.isNetworkEligible(
                 modelID: info.id, modelType: info.modelType,

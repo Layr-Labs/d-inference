@@ -63,17 +63,21 @@ public enum AutopilotBuildEligibility {
 
     /// Gates that need only the scanned build: a supported engine family
     /// within the load budget.
-    public static func allowsScannedBuild(_ model: ModelInfo, memoryGb: Double) -> Bool {
-        !ModelRuntimeRequirements.isLocalOnly(modelID: model.id, modelType: model.modelType)
+    public static func allowsScannedBuild(
+        _ model: ModelInfo, memoryGb: Double, localOnlyModelIDs: Set<String> = []
+    ) -> Bool {
+        !ModelRuntimeRequirements.isLocalOnly(
+            modelID: model.id, modelType: model.modelType, localOnlyModelIDs: localOnlyModelIDs)
             && EngineV2SupportedModels.isSupported(model: model)
             && fitsLoadBudget(sizeGb: model.estimatedMemoryGb, memoryGb: memoryGb)
     }
 
     /// The catalog gates plus the scanned build's.
     public static func allowsCachedBuild(_ model: ModelInfo, entry: CatalogModel, memoryGb: Double,
-                                         runtimeCapabilities: Set<ProviderRuntimeCapability>) -> Bool {
+                                         runtimeCapabilities: Set<ProviderRuntimeCapability>,
+                                         localOnlyModelIDs: Set<String> = []) -> Bool {
         model.id == entry.id && catalogAllows(entry, memoryGb: memoryGb, runtimeCapabilities: runtimeCapabilities)
-            && allowsScannedBuild(model, memoryGb: memoryGb)
+            && allowsScannedBuild(model, memoryGb: memoryGb, localOnlyModelIDs: localOnlyModelIDs)
     }
 
     /// Whether a locally computed weight hash is the catalog's current build:

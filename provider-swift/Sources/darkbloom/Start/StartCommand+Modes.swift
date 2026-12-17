@@ -32,7 +32,8 @@ extension Start {
             config: config,
             modelOverrides: model,
             includeDisabled: all,
-            runtimeCapabilities: runtimeCapabilities
+            runtimeCapabilities: runtimeCapabilities,
+            hardware: snapshot.hardware
         )
 
         // v0.7.5 ONE ENGINE, fail loud: say why each model this server can't serve is skipped, and refuse to start
@@ -84,6 +85,7 @@ extension Start {
                 maxCachedModels: Int(clamping: config.backend.maxModelSlots),
                 authToken: token,
                 runtimeCapabilities: runtimeCapabilities,
+                hardware: snapshot.hardware,
                 engineV2MaxConcurrent: config.backend.engineV2MaxConcurrentIsExplicit
                     ? config.backend.engineV2MaxConcurrent : nil,
                 engineV2MaxConcurrentByModel: config.backend.engineV2MaxConcurrentByModel,

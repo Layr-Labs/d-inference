@@ -66,6 +66,10 @@ public struct StandaloneServerConfig: Sendable {
     /// True when local API-key authentication is active (false under `--no-auth`).
     public var requiresAuth: Bool { LocalAuthPolicy.requiresAuth(token: authToken) }
     public let runtimeCapabilities: Set<ProviderRuntimeCapability>
+    /// Host hardware snapshot used for separate local-only hardware checks
+    /// (`MuseGlimmerLocalHardwareRequirement`) without claiming network
+    /// attestation capabilities (`muse_glimmer_v1`).
+    public let hardware: HardwareInfo?
     /// Box-wide concurrent-decode cap per v2 engine
     /// (`[backend] engine_v2_max_concurrent`), bounded by the resolved profile. Defaults to
     /// ``BackendSettings/defaultEngineV2MaxConcurrent`` rather than a literal:
@@ -106,6 +110,7 @@ public struct StandaloneServerConfig: Sendable {
         maxCachedModels: Int = 3,
         authToken: String? = nil,
         runtimeCapabilities: Set<ProviderRuntimeCapability> = [],
+        hardware: HardwareInfo? = nil,
         engineV2MaxConcurrent: UInt64? = nil,
         engineV2MaxConcurrentByModel: [String: UInt64] = [:],
         engineV2KVBackend: String = "auto",
@@ -129,6 +134,7 @@ public struct StandaloneServerConfig: Sendable {
         self.maxCachedModels = max(1, maxCachedModels)
         self.authToken = authToken
         self.runtimeCapabilities = runtimeCapabilities
+        self.hardware = hardware
         self.engineV2MaxConcurrent = engineV2MaxConcurrent ?? BackendSettings.defaultEngineV2MaxConcurrent
         self.engineV2MaxConcurrentIsExplicit = engineV2MaxConcurrent != nil
         self.engineV2MaxConcurrentByModel = engineV2MaxConcurrentByModel
@@ -439,7 +445,7 @@ public actor StandaloneServer {
         // (`darkbloom start --local`) applies the same filter with an
         // operator-facing error and refuses to start when nothing remains.
         let served = Self.filterSupported(
-            models, runtimeCapabilities: config.runtimeCapabilities, mtpMode: config.mtpMode)
+            models, runtimeCapabilities: config.runtimeCapabilities, hardware: config.hardware, mtpMode: config.mtpMode)
         self.models = served
         // The standalone serving set is static (only configured models
         // load), so the per-model activation reserve resolves once here —
@@ -462,15 +468,16 @@ public actor StandaloneServer {
     private static func filterSupported(
         _ models: [ModelInfo],
         runtimeCapabilities: Set<ProviderRuntimeCapability>,
+        hardware: HardwareInfo?,
         mtpMode: MTPMode
     ) -> [ModelInfo] {
         let eligible = models.filter {
-            ModelRuntimeRequirements.isEligible(
-                modelID: $0.id, modelType: $0.modelType, available: runtimeCapabilities)
+            ModelRuntimeRequirements.isLocalEligible(
+                modelID: $0.id, modelType: $0.modelType, hardware: hardware, available: runtimeCapabilities)
         }
         let ineligible = models.filter {
-            !ModelRuntimeRequirements.isEligible(
-                modelID: $0.id, modelType: $0.modelType, available: runtimeCapabilities)
+            !ModelRuntimeRequirements.isLocalEligible(
+                modelID: $0.id, modelType: $0.modelType, hardware: hardware, available: runtimeCapabilities)
         }
         if !ineligible.isEmpty {
             let ids = ineligible.map(\.id).sorted().joined(separator: ", ")
@@ -524,7 +531,7 @@ public actor StandaloneServer {
     @discardableResult
     public func setModels(_ newModels: [ModelInfo]) async -> Bool {
         let filtered = Self.filterSupported(
-            newModels, runtimeCapabilities: config.runtimeCapabilities, mtpMode: config.mtpMode)
+            newModels, runtimeCapabilities: config.runtimeCapabilities, hardware: config.hardware, mtpMode: config.mtpMode)
         guard nativeMiMoReclaimAllowed else {
             pendingModelsUpdate = filtered
             return true
@@ -1922,9 +1929,10 @@ public actor StandaloneServer {
         try requireNativeMiMoNewWorkAllowed()
         await waitForMTPUpgrade(modelId)
         try requireNativeMiMoNewWorkAllowed()
-        try ModelRuntimeRequirements.requireEligible(
+        try ModelRuntimeRequirements.requireLocalEligible(
             modelID: modelId,
             modelType: models.first { $0.id == modelId }?.modelType,
+            hardware: config.hardware,
             available: config.runtimeCapabilities)
         try Task.checkCancellation()
         if slots[modelId] != nil, !evictingModels.contains(modelId) {

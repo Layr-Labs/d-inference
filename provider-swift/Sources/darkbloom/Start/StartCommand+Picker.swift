@@ -190,13 +190,15 @@ extension Start {
         models: [CatalogModel],
         aliases: [CatalogAlias],
         runtimeCapabilities: Set<ProviderRuntimeCapability>,
+        hardware: HardwareInfo? = nil,
         includeLocalOnly: Bool = false
     ) -> EligiblePickerCatalog {
         let eligibleModels = models.filter {
             if includeLocalOnly {
-                return ModelRuntimeRequirements.isEligible(
+                return ModelRuntimeRequirements.isLocalEligible(
                     modelID: $0.id,
                     catalogRequirements: $0.requiredProviderCapabilities,
+                    hardware: hardware,
                     available: runtimeCapabilities)
             }
             return ModelRuntimeRequirements.isNetworkEligible(
@@ -333,6 +335,7 @@ extension Start {
             models: catalogSnapshot.models,
             aliases: catalogSnapshot.aliases,
             runtimeCapabilities: runtimeCapabilities,
+            hardware: snapshot.hardware,
             includeLocalOnly: includeLocalOnly)
         let catalog = Self.pickerCatalogRows(catalog: eligibleCatalog, includeLocalOnly: includeLocalOnly)
 
@@ -378,6 +381,7 @@ extension Start {
                 memoryGb: memoryGb,
                 client: client,
                 runtimeCapabilities: runtimeCapabilities,
+                hardware: snapshot.hardware,
                 reserveMode: reserveMode,
                 readInput: readInput)
         }
@@ -399,7 +403,8 @@ extension Start {
             print()
             let downloader = ModelDownloader(
                 catalogClient: client,
-                runtimeCapabilities: runtimeCapabilities)
+                runtimeCapabilities: runtimeCapabilities,
+                hardware: snapshot.hardware)
             let plan = try await downloader.selectedDownloadPlan(models: missing.map(\.catalogModel))
             print("  Download remaining: \(String(format: "%.1f GB", Double(plan.remainingBytes)/1e9))")
             if let available = plan.availableBytes { print("  Disk available: \(String(format: "%.1f GB", Double(available)/1e9))") }
@@ -454,6 +459,7 @@ extension Start {
         memoryGb: Double,
         client: ModelCatalogClient,
         runtimeCapabilities: Set<ProviderRuntimeCapability>,
+        hardware: HardwareInfo? = nil,
         reserveMode: PickerReserveMode,
         readInput: () -> String?
     ) async throws -> [String] {
@@ -503,7 +509,8 @@ extension Start {
             print()
             let downloader = ModelDownloader(
                 catalogClient: client,
-                runtimeCapabilities: runtimeCapabilities)
+                runtimeCapabilities: runtimeCapabilities,
+                hardware: hardware)
             for entry in missing {
                 print("  Downloading \(entry.displayName) (\(String(format: "%.1f GB", entry.catalogModel.sizeGb)))...")
                 do {

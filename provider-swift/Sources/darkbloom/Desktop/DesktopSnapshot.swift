@@ -44,13 +44,34 @@ extension DesktopBackend {
     let models = modelIDs.map { id -> JSONValue in
       let entry = catalog.first { $0.id == id }
       let local = localModels.first { $0.id == id }
-      let runtimeOK =
-        !fresh || daemon?.runtimeCapabilities == nil
-        || ModelRuntimeRequirements.isEligible(
-          modelID: id, modelType: local?.modelType, available: capabilities)
+      let isLocalOnlyModel = entry?.isLocalOnly == true || localOnly
+      let runtimeOK: Bool
+      if isLocalOnlyModel {
+        runtimeOK = ModelRuntimeRequirements.isLocalEligible(
+          modelID: id, modelType: local?.modelType,
+          catalogRequirements: entry?.requiredProviderCapabilities,
+          hardware: loaded.hardware,
+          available: capabilities)
+      } else {
+        runtimeOK =
+          !fresh || daemon?.runtimeCapabilities == nil
+          || ModelRuntimeRequirements.isEligible(
+            modelID: id, modelType: local?.modelType, available: capabilities)
+      }
       let catalogReason: String? = entry.flatMap { entry in
         if Double(entry.minRamGb ?? 0) > totalMemory { return "Needs \(entry.minRamGb ?? 0) GB of unified memory" }
         if !Start.modelFitsBudget(sizeGb: local?.estimatedMemoryGb ?? entry.sizeGb, memoryGb: totalMemory) { return "Does not fit this Mac’s model load allowance" }
+        if entry.isLocalOnly {
+          if let localRefusal = ModelRuntimeRequirements.localEligibilityRefusal(
+            modelID: id, modelType: local?.modelType,
+            catalogRequirements: entry.requiredProviderCapabilities,
+            hardware: loaded.hardware,
+            available: capabilities)
+          {
+            return localRefusal
+          }
+          return nil
+        }
         if fresh && daemon?.runtimeCapabilities != nil && !ModelRuntimeRequirements.isEligible(modelID: id, catalogRequirements: entry.requiredProviderCapabilities, available: capabilities) { return "Requires runtime capabilities this Mac does not report" }
         return nil
       }
@@ -183,7 +204,7 @@ extension DesktopBackend {
 
   /// Whether a model may be advertised to the Darkbloom network or enrolled in
   /// Autopilot. Disk-only models and catalog entries marked `metadata.local_only`
-  /// (plus embedded local-only models) run in Local only.
+  /// run in Local only.
   static func isNetworkCatalogModel(
     _ entry: CatalogModel?, id: String, modelType: String? = nil
   ) -> Bool {

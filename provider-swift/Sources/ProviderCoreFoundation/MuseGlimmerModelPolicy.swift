@@ -66,13 +66,6 @@ public enum MuseGlimmerModelPolicy {
         modelType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == Self.modelType
     }
 
-    /// Muse Glimmer 30B runs in local-only mode (`--local` / Desktop Studio)
-    /// and is never advertised to the Darkbloom coordinator pool or enrolled
-    /// in Autopilot.
-    public static func isLocalOnlyModel(modelID: String?, modelType: String? = nil) -> Bool {
-        matchesModelID(modelID) || isModelType(modelType)
-    }
-
     public static func matches(modelId: String?, modelType: String?) -> Bool {
         matchesModelID(modelId) && isModelType(modelType)
     }

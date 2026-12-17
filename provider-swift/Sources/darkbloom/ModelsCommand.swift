@@ -170,7 +170,9 @@ extension Models {
                     for line in ModelRequirementLine.lines(
                         modelID: entry.id,
                         catalogRequirements: entry.requiredProviderCapabilities,
-                        available: runtimeCapabilities
+                        available: runtimeCapabilities,
+                        isLocalOnly: entry.isLocalOnly,
+                        hardware: snapshot.hardware
                     ) {
                         print("      \(line)")
                     }
@@ -272,7 +274,8 @@ extension Models {
             let downloader = ModelDownloader(
                 r2CDNURL: r2CDN,
                 catalogClient: client,
-                runtimeCapabilities: runtimeCapabilities)
+                runtimeCapabilities: runtimeCapabilities,
+                hardware: snapshot.hardware)
             do {
                 try await downloader.download(model: entry)
             } catch let error as ModelCatalogError {

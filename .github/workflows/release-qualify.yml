@@ -1,11 +1,11 @@
 name: Provider Release Qualification (reusable)
 
 # SDK 27 qualification of one provider release: the provider suite, in five
-# shards, on the release toolchain, and the one gate that audits them. The
-# callers (release-dev-branch.yml, release-swift.yml) call this from one job,
-# `qualify`, with read-only permissions and no secrets, and call the
-# credentialed release-provider.yml only after it passes. A resume skips
-# `qualify`.
+# shards of three concurrent selections each, on the release toolchain, and the
+# one gate that audits them. The callers (release-dev-branch.yml,
+# release-swift.yml) call this from one job, `qualify`, with read-only
+# permissions and no secrets, and call the credentialed release-provider.yml
+# only after it passes. A resume skips `qualify`.
 #
 # Runners: the shards ask the Darkbloom plane for lane release-qualify and keep
 # blacksmith-12vcpu-macos-27 when it is not granted. The plane admits a
@@ -50,9 +50,10 @@ jobs:
 
   # SDK 27 qualification runs the provider suite in shards on separate Macs,
   # with the shard plan ci.yml uses (scripts/provider-test-shards.py): each
-  # shard builds the tests and runs its suites serially; shard 1 also runs the
-  # MLX-free targets in one parallel process, shard 2 Prompt Parity, and the
-  # last shard every unassigned suite, the isolated processes and the audio
+  # shard builds the tests and runs three of the 15 selections at the same
+  # time, one fifth of the suite (scripts/run-provider-tests.sh); shard 1 also
+  # runs the MLX-free targets in one parallel process and Prompt Parity, and
+  # the last shard every unassigned suite, the isolated processes and the audio
   # gate. Job qualify-sdk is the one qualification result that the callers'
   # release lanes and recovery (scripts/provider_release_resume/identity.py) read.
   qualify-sdk-shard:
@@ -71,6 +72,9 @@ jobs:
       # The test suite pins production names and defaults. Package.swift
       # defaults to dev on the dev branch, so name prod here, as ci.yml does.
       DARKBLOOM_RELEASE_ENVIRONMENT: prod
+      # Each shard runs three of the 15 selections at the same time, as the CI
+      # provider shards do; the 12x32 lane has the room for all five shards.
+      PROVIDER_TEST_PROCESSES: '3'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:

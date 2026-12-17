@@ -1806,11 +1806,11 @@ lanes, pinned Actions, toolchain pins, source and submodule binding, artifact
 identity, unsigned manifests, keychain isolation, secret scoping, certificate
 pin requirements, signed-bundle verification, Accepted and stapled
 notarization, and receipt binding. `--strict` fails on advisory findings; the
-2026-12-16 baseline reports P2 findings for raw provider distribution tar
-archives missing `COPYFILE_DISABLE=1` and canonical metadata, missing desktop
-certificate leaf pin verification, and missing notary submission binding in
-published provenance, plus P3 findings for desktop notary result retention,
-notary credentials on the command line and published submodule pins. The audit
+2026-12-16 baseline reports P2 findings for provider distribution tar archives
+missing `COPYFILE_DISABLE=1`, missing desktop certificate leaf pin verification,
+and missing notary submission binding in published provenance, plus P3 findings
+for release tar creation using raw tar metadata, desktop notary result
+retention, notary credentials on the command line and published submodule pins. The audit
 and archive helper are opt-in scripts: no release job invokes them, and they do
 not change signing keys, keychains, certificates or existing pipeline
 behaviour.
@@ -1818,8 +1818,8 @@ behaviour.
 `scripts/provider-release-canonical-archive.py` writes deterministic tar.gz
 archives for a staged tree: sorted members, fixed 1980-01-01 UTC mtime, empty
 owner metadata, normalized 0755/0644/0777 modes, no AppleDouble or metadata
-entries, safe internal symbolic links, and gzip mtime 0 with no embedded file
-name. Verify and digest archives, and test the helper, with:
+entries, safe internal symbolic links including chained links, PAX headers only
+for long paths or symlink targets, and gzip mtime 0 with no embedded file name. Verify and digest archives, and test the helper, with:
 
 ```bash
 python3 scripts/provider-release-canonical-archive.py verify --archive bundle.tar.gz

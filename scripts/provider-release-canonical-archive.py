@@ -12,7 +12,7 @@ This tool writes tar.gz archives with canonical bytes:
     other files and 0777 for symbolic links
   - no AppleDouble, .DS_Store or other filesystem metadata entries
   - only safe relative symbolic links that resolve inside the archive root
-  - PAX format only when a path needs it, with no metadata PAX records
+  - PAX format only when a path or symlink target needs it, with no metadata PAX records
   - gzip with mtime 0, no embedded file name, fixed compression level 9
 
 It never reads, writes or changes signing keys, keychains or certificates.
@@ -27,7 +27,7 @@ import gzip
 import hashlib
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import stat
 import sys
 import tarfile
@@ -37,7 +37,7 @@ SCHEMA = 1
 CANONICAL_MTIME = 315532800  # 1980-01-01T00:00:00Z
 FORBIDDEN_FILES = {".DS_Store"}
 FORBIDDEN_PREFIXES = ("._",)
-FORBIDDEN_DIRS = {".fseventsd", ".Spotlight-V100", ".Trashes"}
+FORBIDDEN_DIRS = {".AppleDouble", ".fseventsd", ".Spotlight-V100", ".Trashes"}
 
 
 class ArchiveError(ValueError):
@@ -68,17 +68,52 @@ def name_problem(rel):
     return None
 
 
-def symlink_problem(rel, target):
+def symlink_problem(rel, target, symlinks=None):
     if not target:
         return "has an empty target"
     if target.startswith("/"):
         return "is an absolute symbolic link"
     if "\\" in target:
         return "contains a backslash"
-    combined = os.path.normpath(str(PurePosixPath(rel).parent / target)).replace(os.sep, "/")
-    if combined == ".." or combined.startswith("../"):
-        return "escapes the archive root"
+    symlinks = symlinks or {}
+    parent = [] if "/" not in rel else rel.rsplit("/", 1)[0].split("/")
+    queue = parent + target.split("/")
+    stack = []
+    expansions = 0
+    while queue:
+        part = queue.pop(0)
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if not stack:
+                return "escapes the archive root"
+            stack.pop()
+            continue
+        candidate = "/".join(stack + [part])
+        if candidate in symlinks:
+            expansions += 1
+            if expansions > 40:
+                return "has a cyclic or too-deep symbolic link chain"
+            linked = symlinks[candidate]
+            if not linked:
+                return "has an empty target"
+            if linked.startswith("/"):
+                return "is an absolute symbolic link"
+            if "\\" in linked:
+                return "contains a backslash"
+            queue = linked.split("/") + queue
+            continue
+        stack.append(part)
     return None
+
+
+def validate_symlinks(entries):
+    symlinks = {entry["path"]: entry["target"] for entry in entries if entry["type"] == "symlink"}
+    for entry in entries:
+        if entry["type"] == "symlink":
+            problem = symlink_problem(entry["path"], entry["target"], symlinks)
+            if problem:
+                raise ArchiveError(f"Refusing symbolic link {entry['path']}: {problem}")
 
 
 def sha256_file(path):
@@ -136,6 +171,7 @@ def scan_directory(directory):
                 raise ArchiveError(f"Refusing special file {child_rel}")
     visit(root, "")
     entries.sort(key=lambda entry: path_key(entry["path"]))
+    validate_symlinks(entries)
     return entries
 
 
@@ -271,7 +307,7 @@ def read_archive(archive):
                     raise ArchiveError(f"Member owner metadata is not empty: {member.name}")
                 if member.mtime != CANONICAL_MTIME:
                     raise ArchiveError(f"Member mtime is not canonical: {member.name}")
-                extra_pax = set(member.pax_headers) - {"path"}
+                extra_pax = set(member.pax_headers) - {"path", "linkpath"}
                 if extra_pax:
                     raise ArchiveError(f"Member has non-canonical PAX headers: {member.name}")
                 parent = rel.rsplit("/", 1)[0] if "/" in rel else ""
@@ -288,9 +324,6 @@ def read_archive(archive):
                     if member.mode != 0o777:
                         raise ArchiveError(f"Symlink mode is not canonical: {member.name}")
                     target = member.linkname
-                    problem = symlink_problem(rel, target) if rel else "has an empty path"
-                    if problem:
-                        raise ArchiveError(f"Refusing symbolic link {member.name}: {problem}")
                     data_hash, size = None, 0
                 elif member.isfile():
                     kind = "file"
@@ -317,11 +350,12 @@ def read_archive(archive):
                 })
     if not root_seen:
         raise ArchiveError("Archive has no root member './'")
+    validate_symlinks(entries)
     logical_digest, count = manifest(entries)
     return entries, logical_digest, count
 
 
-def extract_archive_to(archive, destination):
+def _extract_archive_members(archive, destination):
     destination = Path(destination)
     with gzip.open(archive, "rb") as compressed:
         with tarfile.open(fileobj=compressed, mode="r:", encoding="utf-8", errorlevel=2) as tar:
@@ -344,13 +378,18 @@ def extract_archive_to(archive, destination):
                     target.chmod(0o755 if member.mode == 0o755 else 0o644)
 
 
+def extract_archive_to(archive, destination):
+    read_archive(archive)
+    _extract_archive_members(archive, destination)
+
+
 def verify_archive(archive):
     archive = Path(archive)
     entries, logical_digest, members = read_archive(archive)
     with tempfile.TemporaryDirectory(prefix="canonical-archive-") as temporary:
         tree = Path(temporary) / "tree"
         tree.mkdir()
-        extract_archive_to(archive, tree)
+        _extract_archive_members(archive, tree)
         rebuilt = Path(temporary) / "rebuilt.tar.gz"
         write_canonical_archive(tree, rebuilt)
         if sha256_file(rebuilt) != sha256_file(archive) or rebuilt.stat().st_size != archive.stat().st_size:

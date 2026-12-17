@@ -199,8 +199,14 @@ class ReleasePipelineAuditTests(unittest.TestCase):
             (".github/workflows/release-provider.yml",
              '--run-id "$GITHUB_RUN_ID" --directory "$RUNNER_TEMP/unsigned-download"',
              '--directory "$RUNNER_TEMP/unsigned-download"'),
+            (".github/workflows/provider-signing-validation.yml",
+             '--run-id "$GITHUB_RUN_ID" --directory "$RUNNER_TEMP/incoming"',
+             '--directory "$RUNNER_TEMP/incoming"'),
+            (".github/workflows/provider-signing-validation.yml",
+             '--artifact-id "$UNSIGNED_ARTIFACT_ID" --artifact-digest "$UNSIGNED_ARTIFACT_DIGEST" \\',
+             '--artifact-id "$UNSIGNED_ARTIFACT_ID" \\'),
         ]:
-            with self.subTest(file=relative), tempfile.TemporaryDirectory() as temporary:
+            with self.subTest(file=relative, change=new[:24]), tempfile.TemporaryDirectory() as temporary:
                 root = copy_audited(temporary)
                 edit_file(root, relative, old, new)
                 self.assertEqual(by_id(AUDIT.build_receipt(root))["build.artifact-identity"]["status"], "fail")
@@ -211,10 +217,14 @@ class ReleasePipelineAuditTests(unittest.TestCase):
             checks = by_id(AUDIT.build_receipt(root))
             self.assertEqual(checks["archive.copyfile-disable"]["status"], "finding")
             self.assertEqual(checks["archive.copyfile-disable"]["severity"], "P2")
-            self.assertIn(".github/workflows/release-provider.yml:816",
-                          checks["archive.copyfile-disable"]["evidence"])
-            self.assertIn(".github/workflows/release-provider.yml:879",
-                          checks["archive.copyfile-disable"]["evidence"])
+            workflow_lines = (ROOT / ".github/workflows/release-provider.yml").read_text(encoding="utf-8").splitlines()
+            expected_evidence = [f".github/workflows/release-provider.yml:{number}"
+                                 for number, line in enumerate(workflow_lines, 1)
+                                 if AUDIT.re.search(r"\btar\s+czf\b", line)
+                                 and "COPYFILE_DISABLE=1" not in line]
+            self.assertGreaterEqual(len(expected_evidence), 2)
+            for item in expected_evidence:
+                self.assertIn(item, checks["archive.copyfile-disable"]["evidence"])
             self.assertEqual(checks["archive.canonical-metadata"]["status"], "finding")
             self.assertEqual(checks["archive.canonical-metadata"]["severity"], "P3")
 
@@ -271,6 +281,12 @@ class ReleasePipelineAuditTests(unittest.TestCase):
             self.assertEqual(by_id(AUDIT.build_receipt(root))["signing.secret-scoping"]["status"], "fail")
         with tempfile.TemporaryDirectory() as temporary:
             root = copy_audited(temporary)
+            edit_file(root, ".github/workflows/release-desktop.yml",
+                      "      - name: Sign the app\n        run: |\n",
+                      "      - name: Sign the app\n        env:\n          UNLISTED: ${{ secrets.UNLISTED_SECRET }}\n        run: |\n")
+            self.assertEqual(by_id(AUDIT.build_receipt(root))["signing.secret-scoping"]["status"], "fail")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = copy_audited(temporary)
             edit_file(root, ".github/workflows/release-provider.yml",
                       "    name: Build optimized SDK 27 provider\n",
                       "    name: Build optimized SDK 27 provider\n    env:\n      LEAK: ${{ secrets.APPLE_APP_PASSWORD }}-SUPER_SECRET_VALUE_123\n")
@@ -286,8 +302,11 @@ class ReleasePipelineAuditTests(unittest.TestCase):
             self.assertEqual(checks["signing.certificate-pin"]["status"], "pass")
             self.assertEqual(checks["signing.desktop-certificate-pin"]["status"], "finding")
             self.assertEqual(checks["signing.desktop-certificate-pin"]["severity"], "P2")
-            self.assertIn("scripts/test-signing-certificate-pins.py:81",
-                          checks["signing.desktop-certificate-pin"]["evidence"])
+            pin_test_lines = (ROOT / "scripts/test-signing-certificate-pins.py").read_text(encoding="utf-8").splitlines()
+            pin_evidence = next(f"scripts/test-signing-certificate-pins.py:{number}"
+                                for number, line in enumerate(pin_test_lines, 1)
+                                if "def test_release_workflows_verify_against_the_list" in line)
+            self.assertIn(pin_evidence, checks["signing.desktop-certificate-pin"]["evidence"])
 
             edit_file(root, ".github/workflows/release-desktop.yml",
                       "  contents: read\n  actions: read # download this run's artifacts by id\n",
@@ -354,7 +373,20 @@ class ReleasePipelineAuditTests(unittest.TestCase):
             edit_file(root, ".github/workflows/release-desktop.yml",
                       "            ${{ runner.temp }}/release/SHA256SUMS\n",
                       "            ${{ runner.temp }}/release/SHA256SUMS\n"
-                      "            ${{ runner.temp }}/notary-app.json\n"
+                      "            ${{ runner.temp }}/signed/notary-app.json\n"
+                      "            ${{ runner.temp }}/notary-dmg.json\n")
+            self.assertEqual(by_id(AUDIT.build_receipt(root))["notarization.desktop-result-retained"]["status"], "finding")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = copy_audited(temporary)
+            edit_file(root, ".github/workflows/release-desktop.yml",
+                      "          path: ${{ runner.temp }}/desktop-signed.tar.gz\n",
+                      "          path: |\n"
+                      "            ${{ runner.temp }}/desktop-signed.tar.gz\n"
+                      "            ${{ runner.temp }}/notary-app.json\n")
+            edit_file(root, ".github/workflows/release-desktop.yml",
+                      "            ${{ runner.temp }}/release/SHA256SUMS\n",
+                      "            ${{ runner.temp }}/release/SHA256SUMS\n"
+                      "            ${{ runner.temp }}/signed/notary-app.json\n"
                       "            ${{ runner.temp }}/notary-dmg.json\n")
             self.assertEqual(by_id(AUDIT.build_receipt(root))["notarization.desktop-result-retained"]["status"], "pass")
         with tempfile.TemporaryDirectory() as temporary:

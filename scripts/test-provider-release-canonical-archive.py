@@ -181,6 +181,15 @@ class CanonicalArchiveTests(unittest.TestCase):
                 raw_tar_member("./", "dir"),
                 raw_tar_member("./._a.txt", "file", b"x"),
             ]), "metadata"),
+            ("appledouble-dir", lambda: write_raw_archive(self.path, [
+                raw_tar_member("./", "dir"),
+                raw_tar_member("./.AppleDouble/", "dir"),
+            ]), "metadata"),
+            ("symlink-chain-escape", lambda: write_raw_archive(self.path, [
+                raw_tar_member("./", "dir"),
+                raw_tar_member("./a", "symlink", linkname="."),
+                raw_tar_member("./b", "symlink", linkname="a/../secret"),
+            ]), "escapes"),
             ("symlink-escape", lambda: write_raw_archive(self.path, [
                 raw_tar_member("./", "dir"),
                 raw_tar_member("./link", "symlink", linkname="../../outside"),
@@ -237,6 +246,20 @@ class CanonicalArchiveTests(unittest.TestCase):
             with self.assertRaisesRegex(ARCHIVE.ArchiveError, "escapes"):
                 ARCHIVE.write_canonical_archive(tree, root / "blocked.tar.gz")
             (tree / "escape").unlink()
+            (tree / "a").symlink_to(".")
+            (tree / "b").symlink_to("a/../secret")
+            with self.assertRaisesRegex(ARCHIVE.ArchiveError, "escapes"):
+                ARCHIVE.write_canonical_archive(tree, root / "blocked.tar.gz")
+            (tree / "a").unlink()
+            (tree / "b").unlink()
+            (tree / ".AppleDouble").mkdir()
+            with self.assertRaisesRegex(ARCHIVE.ArchiveError, "metadata"):
+                ARCHIVE.write_canonical_archive(tree, root / "blocked.tar.gz")
+            (tree / ".AppleDouble").rmdir()
+            (tree / "cycle").symlink_to("cycle")
+            with self.assertRaisesRegex(ARCHIVE.ArchiveError, "cyclic"):
+                ARCHIVE.write_canonical_archive(tree, root / "blocked.tar.gz")
+            (tree / "cycle").unlink()
             if hasattr(os, "mkfifo"):
                 os.mkfifo(tree / "fifo")
                 with self.assertRaisesRegex(ARCHIVE.ArchiveError, "special file"):
@@ -248,6 +271,8 @@ class CanonicalArchiveTests(unittest.TestCase):
             root = Path(temporary)
             tree = make_tree(root / "tree", mtime=1700000000)
             (tree / "dirlink").symlink_to("bin")
+            long_target = "deep/" + "x" * 120 + "/file.txt"
+            (tree / "longlink").symlink_to(long_target)
             archive = root / "out.tar.gz"
             result = ARCHIVE.write_canonical_archive(tree, archive)
             verified = ARCHIVE.verify_archive(archive)
@@ -261,6 +286,7 @@ class CanonicalArchiveTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE((extracted / "a.txt").stat().st_mode), 0o644)
             self.assertEqual(os.readlink(extracted / "bin/current"), "../a.txt")
             self.assertEqual(os.readlink(extracted / "dirlink"), "bin")
+            self.assertEqual(os.readlink(extracted / "longlink"), long_target)
             long_file = extracted / "deep" / ("x" * 120) / "file.txt"
             self.assertEqual(long_file.read_text(), "long path\n")
             self.assertEqual((extracted / "caf\u00e9.txt").read_text(), "unicode\n")

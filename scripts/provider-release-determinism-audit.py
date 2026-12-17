@@ -168,6 +168,49 @@ def step_order(job, names):
     return positions
 
 
+def normalize_runner_path(path):
+    return path.strip().strip("'\"").replace("${{ runner.temp }}", "$RUNNER_TEMP")
+
+
+def upload_artifact_paths(step):
+    lines = step.splitlines()
+    for index, line in enumerate(lines):
+        match = re.match(r"^([ \t]*)path:[ \t]*(.*)$", line)
+        if not match:
+            continue
+        indent, value = match.group(1), match.group(2).strip()
+        if value.startswith("|"):
+            paths = []
+            for child in lines[index + 1:]:
+                if not child.strip():
+                    continue
+                child_indent = child[:len(child) - len(child.lstrip())]
+                if len(child_indent) <= len(indent):
+                    break
+                paths.append(normalize_runner_path(child))
+            return paths
+        return [normalize_runner_path(value)]
+    return []
+
+
+def notarize_output_path(job, filename):
+    for _, body in parse_steps(job):
+        for line in joined_shell(body).splitlines():
+            if "notarize-artifact.sh" not in line or filename not in line:
+                continue
+            quoted = re.findall(r'"([^"]*' + re.escape(filename) + r')"', line)
+            if quoted:
+                return normalize_runner_path(quoted[-1])
+            bare = re.findall(r"\S*" + re.escape(filename), line)
+            if bare:
+                return normalize_runner_path(bare[-1])
+    return None
+
+
+def step_uploads_artifact(body):
+    return re.search(r"(?m)^[ \t]*uses:[ \t]*actions/upload-artifact@", body) is not None
+
+
 def joined_shell(text):
     return re.sub(r"\\\n[ \t]*", " ", text)
 
@@ -261,9 +304,9 @@ def run_checks(root):
     if cache_ok and not cache_steps:
         checks.append(check_ok("build.cold-release-lanes", "build",
                                "release and qualification lanes disable Actions caches and compile cold",
-                               [".github/workflows/release-provider.yml:141",
-                                ".github/workflows/release-qualify.yml:36",
-                                ".github/actions/provider-release-build/action.yml:120"]))
+                               [".github/workflows/release-provider.yml",
+                                ".github/workflows/release-qualify.yml",
+                                ".github/actions/provider-release-build/action.yml"]))
     else:
         evidence_list = []
         if not cache_ok:
@@ -315,10 +358,10 @@ def run_checks(root):
     else:
         checks.append(check_ok("build.clean-source-binding", "build",
                                "release sources are bound to verified commits, clean diffs and clean submodules",
-                               [".github/actions/provider-release-build/action.yml:72",
-                                ".github/workflows/release-provider.yml:209",
-                                ".github/workflows/provider-signing-validation.yml:47",
-                                ".github/workflows/release-desktop.yml:80"]))
+                               [".github/actions/provider-release-build/action.yml",
+                                ".github/workflows/release-provider.yml",
+                                ".github/workflows/provider-signing-validation.yml",
+                                ".github/workflows/release-desktop.yml"]))
 
     toolchain_patterns = [
         ("scripts/prepare-provider-release-toolchain.sh", r"release\)\s*\n\s*sdk_versions=\(27\.2\)\s*\n\s*swift_version=6\.4\.2"),
@@ -358,9 +401,9 @@ def run_checks(root):
     else:
         checks.append(check_ok("build.toolchain-pins", "build",
                                "release toolchain pins match the reviewed SDK 27.2 / Swift 6.4.2 / Python 3.12.10 set",
-                               ["scripts/prepare-provider-release-toolchain.sh:25",
-                                ".github/workflows/release-provider.yml:153",
-                                ".github/workflows/release-desktop.yml:223"]))
+                               ["scripts/prepare-provider-release-toolchain.sh",
+                                ".github/workflows/release-provider.yml",
+                                ".github/workflows/release-desktop.yml"]))
 
     fixed_stack = (
         "-Xlinker -stack_size -Xlinker 0x800000" in action
@@ -371,8 +414,8 @@ def run_checks(root):
     if fixed_stack:
         checks.append(check_ok("build.fixed-stack", "build",
                                "release and signing-validation builds link the fixed 8 MiB stack and check it",
-                               [".github/actions/provider-release-build/action.yml:335",
-                                ".github/workflows/provider-signing-validation.yml:99"]))
+                               [".github/actions/provider-release-build/action.yml",
+                                ".github/workflows/provider-signing-validation.yml"]))
     else:
         checks.append(check_fail("build.fixed-stack", "build",
                                  "release and signing-validation builds must link and check the fixed 8 MiB stack",
@@ -387,7 +430,7 @@ def run_checks(root):
         if re.search(r"gh run download|actions/download-artifact@|artifacts\?name", text):
             artifact_problems.append(relative)
             continue
-        for match in re.finditer(r"(?m)^[ \t]*python3\s+scripts/provider-release-publication\.py download", text):
+        for match in re.finditer(r"(?m)^[ \t]*python3\s+(?:\./)?(?:tooling/)?scripts/provider-release-publication\.py download", text):
             block = text[match.start():match.start() + 400]
             if not all(flag in block for flag in ("--artifact-id", "--artifact-digest", "--run-id")):
                 artifact_problems.append(relative)
@@ -399,9 +442,9 @@ def run_checks(root):
     else:
         checks.append(check_ok("build.artifact-identity", "build",
                                "artifact handoffs download by artifact id, digest and run id",
-                               [".github/workflows/release-provider.yml:466",
-                                ".github/workflows/release-desktop.yml:235",
-                                ".github/workflows/provider-signing-validation.yml:161"]))
+                               [".github/workflows/release-provider.yml",
+                                ".github/workflows/release-desktop.yml",
+                                ".github/workflows/provider-signing-validation.yml"]))
 
     validation = files.get("scripts/provider-signing-validation.py", "")
     manifest_needles = [
@@ -420,7 +463,7 @@ def run_checks(root):
     else:
         checks.append(check_ok("build.unsigned-manifest", "build",
                                "unsigned artifact unpack binds source, version, inventory, modes and reviewed entitlements",
-                               ["scripts/provider-signing-validation.py:203"]))
+                               ["scripts/provider-signing-validation.py"]))
 
     metallib_needles = [
         "scripts/fetch-metallib.sh", 'git -C "$MLX_SRC" status --porcelain=v1 --untracked-files=all',
@@ -433,7 +476,7 @@ def run_checks(root):
     else:
         checks.append(check_ok("build.metallib-source-matched", "build",
                                "metallib validation binds to clean MLX source, compiler and SDK hashes",
-                               [".github/actions/provider-release-build/action.yml:149"]))
+                               [".github/actions/provider-release-build/action.yml"]))
 
     archive_files = [".github/workflows/release-provider.yml", ".github/workflows/release-desktop.yml",
                      ".github/workflows/provider-signing-validation.yml", ".github/actions/provider-release-build/action.yml"]
@@ -477,7 +520,7 @@ def run_checks(root):
     else:
         checks.append(check_ok("archive.canonical-helper", "build",
                                "canonical archive helper pins metadata, gzip mtime and safe member rules",
-                               ["scripts/provider-release-canonical-archive.py:36"]))
+                               ["scripts/provider-release-canonical-archive.py"]))
 
     # --- Signing ------------------------------------------------------------
     import_script = files.get("scripts/import-signing-certificate.sh", "")
@@ -534,14 +577,22 @@ def run_checks(root):
     else:
         checks.append(check_ok("signing.keychain-isolation", "signing",
                                "signing keychains are isolated, removed after signing and verified gone before notarization",
-                               ["scripts/import-signing-certificate.sh:28",
-                                "scripts/remove-signing-keychain.sh:13",
-                                ".github/workflows/release-provider.yml:640",
-                                ".github/workflows/release-desktop.yml:245",
-                                ".github/workflows/provider-signing-validation.yml:195"]))
+                               ["scripts/import-signing-certificate.sh",
+                                "scripts/remove-signing-keychain.sh",
+                                ".github/workflows/release-provider.yml",
+                                ".github/workflows/release-desktop.yml",
+                                ".github/workflows/provider-signing-validation.yml"]))
 
     secret_specs = [
         (".github/workflows/release-provider.yml", "build-and-release", {
+            "COORDINATOR_URL": {"Resolve release metadata URLs"},
+            "DEV_COORDINATOR_URL": {"Resolve release metadata URLs"},
+            "DEV_R2_PUBLIC_URL": {"Resolve release metadata URLs"},
+            "PROD_COORDINATOR_URL": {"Resolve release metadata URLs"},
+            "PROD_R2_PUBLIC_URL": {"Resolve release metadata URLs"},
+            "R2_PUBLIC_URL": {"Resolve release metadata URLs"},
+            "STAGING_COORDINATOR_URL": {"Resolve release metadata URLs"},
+            "STAGING_R2_PUBLIC_URL": {"Resolve release metadata URLs"},
             "APPLE_CERTIFICATE_P12": {"Import Developer ID certificate"},
             "APPLE_CERTIFICATE_PASSWORD": {"Import Developer ID certificate"},
             "PROVISIONING_PROFILE_BASE64": {"Embed provisioning profile"},
@@ -576,6 +627,9 @@ def run_checks(root):
             continue
         steps = parse_steps(job)
         occurrences = re.findall(r"secrets\.([A-Z0-9_]+)", job)
+        if set(occurrences) - set(owners):
+            secret_problems.append(relative)
+            continue
         for secret, allowed in owners.items():
             count = occurrences.count(secret)
             if count == 0:
@@ -597,14 +651,14 @@ def run_checks(root):
             secret_problems.append(relative)
     if secret_problems:
         checks.append(check_fail("signing.secret-scoping", "signing",
-                                 "signing and notarization secrets must reach only their single owning step",
+                                 "release secrets must reach only their owning steps",
                                  sorted(set(secret_problems))))
     else:
         checks.append(check_ok("signing.secret-scoping", "signing",
-                               "signing and notarization secrets reach only their single owning step",
-                               [".github/workflows/release-provider.yml:642",
-                                ".github/workflows/provider-signing-validation.yml:197",
-                                ".github/workflows/release-desktop.yml:247"]))
+                               "release secrets reach only their owning steps",
+                               [".github/workflows/release-provider.yml",
+                                ".github/workflows/provider-signing-validation.yml",
+                                ".github/workflows/release-desktop.yml"]))
 
     identity = files.get("provider-swift/Sources/DarkbloomSigningIdentity/DarkbloomSigningIdentity.swift", "")
     try:
@@ -628,8 +682,8 @@ def run_checks(root):
         else:
             checks.append(check_ok("signing.certificate-pin", "signing",
                                    "provider signing workflows verify the pinned Developer ID certificate clause",
-                                   [".github/workflows/release-provider.yml:669",
-                                    ".github/workflows/provider-signing-validation.yml:208"]))
+                                   [".github/workflows/release-provider.yml",
+                                    ".github/workflows/provider-signing-validation.yml"]))
 
         desktop = files.get(".github/workflows/release-desktop.yml", "")
         desktop_problems = certificates_for_workflow(desktop, clause)
@@ -637,7 +691,8 @@ def run_checks(root):
             desktop_evidence = []
             desktop_evidence += match_evidence(files, ".github/workflows/release-desktop.yml",
                                                r"codesign --verify|TeamIdentifier=|awk -v team")
-            desktop_evidence += evidence("scripts/test-signing-certificate-pins.py", [81])
+            desktop_evidence += match_evidence(files, "scripts/test-signing-certificate-pins.py",
+                                           r"def test_release_workflows_verify_against_the_list")
             checks.append(check_finding("signing.desktop-certificate-pin", "signing", "P2",
                                         "desktop release signs and verifies only the team identifier, not the pinned Developer ID certificate clause",
                                         desktop_evidence))
@@ -667,9 +722,9 @@ def run_checks(root):
     else:
         checks.append(check_ok("signing.bundle-verification", "signing",
                                "signed bundles are checked for architecture, entitlements, launch constraints and coordinator pin",
-                               [".github/workflows/release-provider.yml:783",
-                                ".github/workflows/release-provider.yml:1019",
-                                "scripts/provider-signing-validation.py:653"]))
+                               [".github/workflows/release-provider.yml",
+                                ".github/workflows/release-provider.yml",
+                                "scripts/provider-signing-validation.py"]))
 
     desktop_signer = files.get("scripts/sign-desktop-app.py", "")
     signer_needles = ["refuse_provider_code", "is_macho", "\"--options\", \"runtime\"", "\"--timestamp\"",
@@ -681,7 +736,7 @@ def run_checks(root):
     else:
         checks.append(check_ok("signing.desktop-signer", "signing",
                                "desktop signer refuses provider code and signs nested code inside-out with runtime and timestamp",
-                               ["scripts/sign-desktop-app.py:36"]))
+                               ["scripts/sign-desktop-app.py"]))
 
     source_gate_needles = [
         (".github/workflows/release-provider.yml", ["provider-release-resume.py verify-source"]),
@@ -700,9 +755,9 @@ def run_checks(root):
     else:
         checks.append(check_ok("signing.source-gate", "signing",
                                "signed sources are verified commits on reviewed master ancestry or a signed tag",
-                               [".github/workflows/release-provider.yml:209",
-                                ".github/workflows/release-desktop.yml:80",
-                                ".github/workflows/provider-signing-validation.yml:47"]))
+                               [".github/workflows/release-provider.yml",
+                                ".github/workflows/release-desktop.yml",
+                                ".github/workflows/provider-signing-validation.yml"]))
 
     # --- Notarization -------------------------------------------------------
     notarize_script = files.get("scripts/notarize-artifact.sh", "")
@@ -731,10 +786,10 @@ def run_checks(root):
     else:
         checks.append(check_ok("notarization.accepted-and-stapled", "notarization",
                                "every notarized release artifact requires Accepted, is stapled and passes Gatekeeper verification",
-                               ["scripts/notarize-artifact.sh:29",
-                                ".github/workflows/release-provider.yml:828",
-                                ".github/workflows/release-desktop.yml:468",
-                                ".github/workflows/provider-signing-validation.yml:246"]))
+                               ["scripts/notarize-artifact.sh",
+                                ".github/workflows/release-provider.yml",
+                                ".github/workflows/release-desktop.yml",
+                                ".github/workflows/provider-signing-validation.yml"]))
 
     retention_needles = [
         ("scripts/provider-signing-validation.py", ["notarization_id", "notarization_status", "arguments.notary"]),
@@ -746,8 +801,8 @@ def run_checks(root):
     if validation_receipt_ok:
         checks.append(check_ok("notarization.validation-receipt", "notarization",
                                "signing validation binds the Accepted notary submission id and status into its retained receipt",
-                               [".github/workflows/provider-signing-validation.yml:264",
-                                "scripts/provider-signing-validation.py:818"]))
+                               [".github/workflows/provider-signing-validation.yml",
+                                "scripts/provider-signing-validation.py"]))
     else:
         checks.append(check_fail("notarization.validation-receipt", "notarization",
                                  "signing validation must bind the Accepted notary submission id and status into its retained receipt",
@@ -763,23 +818,37 @@ def run_checks(root):
     if provenance_has_notary or provider_retains_notary:
         checks.append(check_ok("notarization.provenance-binding", "notarization",
                                "published provenance or retained publication artifact binds the notary submission result",
-                               ["scripts/provider-release-publication.py:290"]))
+                               ["scripts/provider-release-publication.py"]))
     else:
-        evidence_list = evidence("scripts/provider-release-publication.py", provenance_line or [290])
+        evidence_list = evidence("scripts/provider-release-publication.py",
+                                 provenance_line or line_numbers(publication, r"provenance\s*=") or [1])
         evidence_list += match_evidence(files, ".github/workflows/release-provider.yml", r"notary-result\.json|--output-format json")
         checks.append(check_finding("notarization.provenance-binding", "notarization", "P2",
                                     "published provenance and retained publication artifact do not record the Accepted notary submission id/status",
                                     evidence_list))
 
     desktop = files.get(".github/workflows/release-desktop.yml", "")
-    desktop_retention = re.search(
-        r"- name: Retain the verified release\n[\s\S]{0,500}?path:\s*\|\n([\s\S]{0,800}?)(?:\n      - |\Z)", desktop)
-    retention_block = desktop_retention.group(1) if desktop_retention else ""
-    desktop_notary_retained = all(name in retention_block for name in ("notary-app.json", "notary-dmg.json"))
+    desktop_jobs = parse_jobs(desktop)
+    sign_job = desktop_jobs.get("sign", "")
+    sign_dmg_job = desktop_jobs.get("sign-dmg", "")
+    retention_body = step_body(sign_dmg_job, "Retain the verified release") or ""
+    retention_paths = upload_artifact_paths(retention_body)
+    app_result_path = notarize_output_path(sign_job, "notary-app.json")
+    dmg_result_path = notarize_output_path(sign_dmg_job, "notary-dmg.json")
+    sign_uploads_app_result = bool(app_result_path) and any(
+        step_uploads_artifact(body) and app_result_path in upload_artifact_paths(body)
+        for _, body in parse_steps(sign_job))
+    sign_dmg_downloads_signed = re.search(r'--directory\s+"?\$RUNNER_TEMP/signed"?', sign_dmg_job) is not None
+    app_retained_path = ("$RUNNER_TEMP/signed/" + app_result_path.rsplit("/", 1)[-1]) if app_result_path else None
+    desktop_notary_retained = (
+        app_result_path is not None and dmg_result_path is not None
+        and sign_uploads_app_result and sign_dmg_downloads_signed
+        and app_retained_path in retention_paths and dmg_result_path in retention_paths)
     if desktop_notary_retained:
         checks.append(check_ok("notarization.desktop-result-retained", "notarization",
                                "desktop release retains both notary submission results with the verified artifacts",
-                               [".github/workflows/release-desktop.yml:505"]))
+                               match_evidence(files, ".github/workflows/release-desktop.yml",
+                                              r"notary-app\.json|notary-dmg\.json|Retain the verified release")))
     else:
         evidence_list = match_evidence(files, ".github/workflows/release-desktop.yml",
                                        r"notary-app\.json|notary-dmg\.json|Retain the verified release")
@@ -815,8 +884,7 @@ def run_checks(root):
     else:
         checks.append(check_ok("receipt.validation-deterministic", "receipts",
                                "signing-validation receipts are sorted, inventory-bound and include source, submodule and notarization identity",
-                               ["scripts/provider-signing-validation.py:140",
-                                "scripts/provider-signing-validation.py:803"]))
+                               ["scripts/provider-signing-validation.py"]))
 
     binding_needles = [
         "payload_sha256", "provenance_sha256", "Retained artifact digest mismatch", "source/signing run mismatch",
@@ -834,15 +902,16 @@ def run_checks(root):
     else:
         checks.append(check_ok("receipt.publication-binding", "receipts",
                                "publication payload and provenance bind source, signing run, unsigned artifact and final bundle digest",
-                               ["scripts/provider_release_artifact.py:47", "scripts/provider-release-publication.py:287"]))
+                               ["scripts/provider_release_artifact.py", "scripts/provider-release-publication.py"]))
 
     provenance_submodules = "submodules" in provenance_text
     if provenance_submodules:
         checks.append(check_ok("receipt.submodule-pins", "receipts",
                                "published provenance records the recursive submodule pins",
-                               ["scripts/provider-release-publication.py:290"]))
+                               ["scripts/provider-release-publication.py"]))
     else:
-        evidence_list = evidence("scripts/provider-release-publication.py", provenance_line or [290])
+        evidence_list = evidence("scripts/provider-release-publication.py",
+                                 provenance_line or line_numbers(publication, r"provenance\s*=") or [1])
         evidence_list += match_evidence(files, "scripts/provider-signing-validation.py", r"submodules")
         checks.append(check_finding("receipt.submodule-pins", "receipts", "P3",
                                     "published provenance omits recursive submodule pins recorded only on the validation receipt",

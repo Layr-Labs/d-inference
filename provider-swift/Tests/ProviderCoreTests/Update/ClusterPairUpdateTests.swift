@@ -543,6 +543,29 @@ struct ClusterPairUpdateTests {
         #expect(version == "2.0.0", "the next slot does not install it again")
     }
 
+    /// A start-check failure on a record an install outside the updater replaced does not overwrite the installed app:
+    /// the record is reconciled first, so the release not pending is not rolled back.
+    @Test func startCheckFailureLeavesAnInstallOutsideTheUpdaterUntouched() async throws {
+        let mac = try await PairMac.make(part: false)
+        defer { Task { await mac.cleanUp() } }
+        let updater = mac.fixture.updater(baseURL: mac.baseURL)
+        guard case .updated = await updater.update() else { Issue.record("install failed"); return }
+        try updater.prepareCandidateLaunch(operation: "cluster-restart", baseline: nil)
+        try UpdateRecoveryFixture.writeApp(version: "3.0.0", root: mac.fixture.installRoot)
+        let info: [String: Any] = ["CFBundleIdentifier": "io.darkbloom.provider", "CFBundleShortVersionString": "3.0.0"]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            .write(to: mac.fixture.installRoot.appendingPathComponent("Darkbloom.app/Contents/Info.plist"))
+        let recovery = ClusterCandidateRecovery(updater: updater)
+
+        #expect(recovery.recordFailedStartCheck(version: "2.0.0", reason: "`--version` exited 1", now: 200) == .notCandidate)
+        #expect(try mac.fixture.liveBinaryContents() == "3.0.0-darkbloom")
+        let state = try UpdateRecoveryStore(installRoot: mac.fixture.installRoot, verifyCodeSignatures: false).loadState()
+        #expect(state.candidate == nil)
+        #expect(state.current?.version == "3.0.0")
+        #expect(state.predecessor == nil)
+        #expect(state.quarantine == nil)
+    }
+
     // MARK: - The peer follows a rollback (owner ruling 2026-11-03)
 
     /// The other Mac promoted v2 before this one rolled it back: it drains its part, restores v1 under the update lease,

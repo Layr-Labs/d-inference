@@ -155,7 +155,10 @@ upgrade warning. It is independent of `DARKBLOOM_NO_UPDATE_CHECK`.
 Before most subcommands run, `runUpdateBannerIfEnabled`
 (`provider-swift/Sources/darkbloom/Darkbloom.swift`) checks for a newer release
 with a 2 s hard timeout and prints a one-line banner; `DARKBLOOM_NO_UPDATE_CHECK`
-set to any value skips it. Logging goes to stderr so launchd captures it in
+set to any value skips it. It compares versions with the updater's SemVer
+precedence (`SemanticVersion`): a prerelease orders below its release and build
+metadata does not order versions; loose partial versions keep the numeric-part
+fallback. Logging goes to stderr so launchd captures it in
 `~/.darkbloom/provider.log`, which is owner-only (0600): the install creates it
 so, and every `start` makes the file behind its own stdout and stderr
 owner-only (`ProviderLogFile`). In a release build, a line from any logger
@@ -1996,7 +1999,11 @@ stopped provider, or one stopped while the prompt was open, is only swapped
 `provider-swift/Sources/ProviderCore/Update/SelfUpdater+Rollback.swift`,
 `rollbackPlan`, `rollBackToPredecessor`). The prompt runs without a lock, so
 the command decides every check again once it holds the update lease, before
-the drain, and again at the swap for what the drain could let change. Over the
+the drain, and again at the swap for what the drain could let change. A
+rollback interrupted after its journal was written is finished on the next
+recovery pass: it installs the staged copy when intact, otherwise rebuilds it
+from the retained predecessor, and records one install generation increase
+either way (`UpdateRecoveryStore.recoverInterruptedTransaction`). Over the
 swap it holds the cluster service lock, so no cluster service starts, and the
 provider instance lock (or leaves it with the drained service process), so no
 other provider starts. A pair's coordinated update holds the same lease from

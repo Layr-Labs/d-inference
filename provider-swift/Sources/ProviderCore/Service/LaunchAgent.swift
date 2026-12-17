@@ -1199,6 +1199,10 @@ public enum LaunchAgent: Sendable {
         // Provider pressure/drain signalling + predictive shedding opt-in / rollback.
         ProviderPressureSignals.environmentKey,
         ProviderPressureSignals.alternateEnvironmentKey,
+        // Default-off provider stream error taxonomy/retry/cancel architecture
+        // (`ProviderStreamErrorArchitecture`): `1` opts in, exact `0` restores
+        // the parent path byte for byte.
+        ProviderStreamErrorArchitecture.environmentKey,
     ] + inferencePassthroughEnvKeys
 
     /// Build the daemon `EnvironmentVariables` map from a source environment,

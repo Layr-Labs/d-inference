@@ -609,6 +609,35 @@ Adversarial CPU-only coverage lives in
 `ToolCallFuzzArgumentsTests.swift` and
 `QwenJSONSchemaRewriteWidenedValidationTests.swift`.
 
+## Provider stream error architecture (default off)
+
+`DARKBLOOM_STREAM_ERROR_ARCH_V2` (default off; `1`, `true`, `yes` or
+`on`, trimmed and any case, enables it; the LaunchAgent forwards the exact
+value) adds a typed stream-failure policy beside the existing wire contract:
+
+- `ProviderStreamErrorArchitecture` in
+  `provider-swift/Sources/ProviderCore/Inference/Streaming/ProviderStreamErrorArchitecture.swift`
+  classifies every coordinator-facing failure into a closed `FailureKind`,
+  low-cardinality `Category`, stage, retry scope, coordinator-failover and
+  provider-fault flags. With the switch off,
+  `ProviderLoop.sanitizedInferenceFailure` returns before reading any of it;
+  with the switch on, its sanitized `InferenceFailure` keeps the same closed
+  wire fields as the parent mapping.
+- `LifecycleState` and the lock-guarded `LifecycleCoordinator` decide output
+  claim, first-writer cancellation precedence (client, coordinator, early-end,
+  owner preemption), exactly-once terminal, and a bounded same-provider retry
+  budget (`RetryPolicy`, deterministic equal-jitter delays, deadline and
+  elapsed budget). Only pre-output capacity/admission failures are retryable;
+  output claim, cancellation and a terminal permanently refuse retry. The
+  coordinator emits no wire frames or engine calls itself; callers map its
+  decisions onto the existing stream terminal paths.
+- CPU-only fault-injection coverage lives in
+  `provider-swift/Tests/ProviderCoreTests/Inference/Streaming/ProviderStreamErrorArchitectureTests.swift`:
+  switch parsing, on/off wire parity across the served error matrix, taxonomy
+  flags, deterministic retry/deadline exhaustion, cancellation and output-claim
+  precedence, seeded random interleavings and concurrent cancel/failure/output
+  races. See [configuration](../reference/configuration.md).
+
 ## Related
 
 - [Provider inference engine](inference.md)

@@ -139,6 +139,25 @@ digest, the sealed usage's digest and the usage in the request's
 `blind_usage`, so a client can check that the frames it received are the ones
 the Mac sent.
 
+**Wire v2 streaming session (default off).** With `DARKBLOOM_WIRE_V2=1` on a
+provider and `EIGENINFERENCE_WIRE_V2=1` on the coordinator, a connection can
+replace per-request X25519 key agreement for provider → coordinator chunks with
+one authenticated ECDH session: the provider offers a fresh ephemeral X25519 key
+and 16-byte session id in `register` (`wire_protocol: 2`,
+`wire_session_id`, `wire_session_public_key`), the coordinator returns a signed
+`wire_v2` grant bound by the coordinator request-signing key whose key the
+provider pins (`WireV2Handshake`), and both derive per-request chunk/usage keys
+and per-epoch frame MAC keys from the X25519 shared secret using HKDF-SHA256.
+Raw `nonce || box` chunk records travel in strictly sequenced, HMAC-authenticated
+binary frames (`0xDB 0x02 0x01`) with a fresh key pair/session id per connection,
+4096-frame MAC-key rotation, and rejection of replayed, reordered, wrong-session
+or tampered frames. Either flag off, a missing/invalid grant, blind requests and
+the coordinator → provider request leg keep the v1 path; legacy JSON chunks and
+legacy per-request sealed usage remain accepted. Shared conformance vectors live
+beside `Protocol/WireV2.swift` and in the platform's
+[coordinator/internal/wirev2](https://github.com/Layr-Labs/darkbloom-platform/tree/master/coordinator/internal/wirev2)
+package (`wire_v2_vectors.json`).
+
 Provider cryptography is implemented by
 `provider-swift/Sources/ProviderCore/Crypto/NodeKeyPair.swift` and the provider loop.
 Authentication, code identity and encrypted transport are distinct properties.

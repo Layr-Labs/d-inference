@@ -409,6 +409,9 @@ connection, first.
 | `sealed_cache_scope` | `int` | `Int?` | opt | `1`: the provider reads the attempt's cache scope from the sealed `_darkbloom_cache` copy, and a release build serves the prefix cache only from it ([below](#sealed-cache-scope)). A coordinator sends such a provider the copy alone. Older providers omit it; older coordinators ignore it |
 | `attestation_signing_protocol` | `int` | `Int?` | opt | `1` (`AttestationSigningProtocol.advertised`): the provider signs its [`attestation_response`](#attestation_response) signatures behind purpose labels when a challenge asks for them (`signing_protocol`). Fixed for the connection. Older providers omit it; older coordinators ignore it |
 | `chunk_framing_protocol` | `int` | `Int?` | opt | `1` (`CompactChunkFraming.protocolVersion`): the provider offers compact binary [`inference_response_chunk`](#inference_response_chunk) frames, sent only with `DARKBLOOM_COMPACT_FRAMING=1` (`CompactChunkFraming.offeredProtocol`, `provider-swift/Sources/ProviderCore/Protocol/CompactChunkFraming.swift`). The coordinator grants it with `compact_framing` only when its own `EIGENINFERENCE_COMPACT_FRAMING=1` is on. Omitted by default and by older providers; with either switch off the JSON chunk frame is byte-for-byte unchanged |
+| `wire_protocol` | `int` | `Int?` | opt | `2` (`WireV2.protocolVersion`): the provider offers the opt-in [wire v2 streaming session](#wire-v2-streaming-session), sent only with `DARKBLOOM_WIRE_V2=1` and accompanied by `wire_session_id` and `wire_session_public_key`. The coordinator grants it with `wire_v2` only when its own flag is on, a request-signing key is configured and the offer is valid. Omitted by default and by older providers |
+| `wire_session_id` | `string` | `String?` | opt | base64 (standard) of this connection's fresh 16-byte session id; only with `wire_protocol: 2` |
+| `wire_session_public_key` | `string` | `String?` | opt | base64 (standard) of this connection's fresh ephemeral 32-byte X25519 public key; only with `wire_protocol: 2` |
 | `blind_protocol` | `int` | `Int?` | opt | `1`: the provider serves [blind requests](#blind-requests). Sent only when the build pins a coordinator request-signing key for blind requests that has not expired, the Mac has its Secure Enclave signer, serves alone (never as a cluster member) and its posture holds SIP on, Secure Boot full, debugger attachment denied and core dumps off (`ProviderLoop.blindRequestRegistration`, `provider-swift/Sources/ProviderCore/ProviderLoop+BlindRequest.swift`). Omitted otherwise, and by older providers |
 | `request_signing` | `ProviderRequestSigning` | `ProviderRequestSigning?` | opt | `{"keys":[{"kid":…,"expires_at_ms":…}]}`: the coordinator request-signing keys the build pins for blind requests that have not expired by the Mac's clock (`kid` is the RFC 7638 thumbprint, unpadded base64url). Sent beside `blind_protocol` only. A hint: a peer that changes it can only cause refusals (`provider-swift/Sources/ProviderCore/Protocol/ProviderRequestSigning.swift`) |
 | `apns_device_token` | `string` | `String?` | opt | hex APNs token for the `E_K(nonce)` code-identity push |
@@ -1069,6 +1072,47 @@ coordinator decoder is `darkbloom-platform:coordinator/internal/chunkframing`,
 which also sniffs the `0xDA 0x01 0x01` header so split-shape sessions (which
 lose the WebSocket message type) accept the binary frame only after the grant.
 
+#### Wire v2 streaming session
+
+Default off and negotiated per connection. With `DARKBLOOM_WIRE_V2=1` the
+provider registers `wire_protocol: 2`, `wire_session_id` (base64 of 16 random
+bytes) and `wire_session_public_key` (base64 of a fresh ephemeral X25519 public
+key). A coordinator running `EIGENINFERENCE_WIRE_V2=1` with a configured
+request-signing key that accepts the registration sends a signed `wire_v2`
+grant. The provider verifies protocol, session id, pinned key id, 300 s
+freshness and the Ed25519 signature over the handshake transcript with its
+`CoordinatorRequestVerifier` pins (`WireV2Handshake`, `WireV2.swift`); an
+invalid or unverifiable grant is ignored and the connection stays on the legacy
+path. The coordinator → provider request leg, blind requests and every other
+message stay v1/JSON.
+
+Keys come from HKDF-SHA256 (extract salt = session id, ikm = X25519 shared
+secret) into a master key and prefix key; each request derives
+`HMAC-SHA256(master, "darkbloom-wire-v2 request-key" || request_id || 0x01)` and
+nonce prefix `SHA256(prefixKey || 0x00 || request_id)[:16]`, and each frame
+epoch derives `HKDF-Expand(master, "darkbloom-wire-v2 frame-mac" || uint32BE(epoch))`.
+Chunks and sealed usage use the request key with nonce `prefix || uint64BE(n)`
+and sealed usage stays `inference_complete.encrypted_usage` (JSON base64); raw
+chunks travel as records in binary WebSocket frames:
+
+1. `0xDB 0x02 0x01 0x00` (magic, version 2, `chunk_batch`, flags 0).
+2. 16-byte session id, `seq` uint64 big-endian from 0 strictly +1 per frame,
+   `epoch` uint32 big-endian equal to `seq / 4096`.
+3. uvarint record count 1–4096; each record is `0x01` encrypted chunk (uvarint
+   request id + uvarint raw `nonce || box` >= 40 bytes) or `0x02` plaintext chunk
+   (uvarint request id + uvarint data).
+4. 16-byte truncated HMAC-SHA256 over header + records under the epoch key.
+
+Frames cap at 10 MiB; session id, sequence, epoch and MAC are checked before
+records, malformed lengths/UTF-8/trailing bytes fail, and a failed decode does
+not advance the sequence. A replay, reorder, gap, wrong-session or tampered
+frame is refused. Reconnect creates a new session id/key pair; the MAC key
+rotates every 4096 frames. With either side's flag off, no grant arrives or the
+grant is rejected, legacy JSON chunks and per-request sealed usage remain
+byte-for-byte unchanged, and a v2 connection still accepts legacy sealed usage.
+Shared vectors: `provider-swift/Tests/ProviderCoreTests/Fixtures/Protocol/wire_v2_vectors.json`
+and `darkbloom-platform:coordinator/tests/protocol/testdata/wire-v2-vectors.json`.
+
 #### Response chunk padding
 
 For an `inference_request` with `response_padding: 1` (never a blind one), the
@@ -1542,6 +1586,24 @@ JSON.
 |---|---|---|---|---|
 | `type` | string | String | req | exactly `compact_framing` |
 | `protocol` | `int` | `Int` | req | `1` |
+
+### `wire_v2`
+
+Go `WireV2GrantMessage` · Swift `CoordinatorMessage.wireV2` (`WireV2Grant`). Sent
+once per connection as JSON text after registration, only when the coordinator
+runs with `EIGENINFERENCE_WIRE_V2=1`, has a request signer and the provider's
+`wire_protocol: 2` offer is valid. The provider verifies and installs the session
+keys; otherwise it stays on v1. A fresh handshake is required on every reconnect.
+
+| JSON key | Go | Swift | Presence | Notes |
+|---|---|---|---|---|
+| `type` | string | String | req | exactly `wire_v2` |
+| `protocol` | `int` | `Int` | req | `2` |
+| `session_id` | `string` | `String` | req | base64 of the provider's offered 16-byte session id |
+| `coordinator_public_key` | `string` | `String` | req | base64 of the coordinator's fresh ephemeral 32-byte X25519 public key |
+| `key_id` | `string` | `String` | req | RFC 7638 thumbprint of the coordinator request-signing key |
+| `issued_at_ms` | `int64` | `Int64` | req | coordinator Unix milliseconds, strictly within 300000 ms |
+| `signature` | `string` | `String` | req | base64 64-byte Ed25519 signature over the handshake transcript |
 
 ### `inference_request`
 

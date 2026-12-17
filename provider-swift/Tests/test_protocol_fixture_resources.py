@@ -21,6 +21,7 @@ SHA256 = {
     "performance_capacity_wire_fixture": "e55e3ec2791480985d3cf099e94d0439f594e426d41d22444daa9ceb4de4aa77",
     "process_memory_wire": "7eb6c13f7028535900e6b4ad7dae71268d9cc4dd65374508b5444ce4c58ff84e",
     "profiler_wire_fixture": "244bae582cafbf15d284a33c81449184ca70dc8e13806f5665402043e355c893",
+    "wire_v2_vectors": "b5182c760ce85f57a2eed332272197739659e75431835d4026e38864e99d2819",
 }
 LOADERS = {
     "Protocol/ServingPerformanceProfileWireTests.swift": [
@@ -28,6 +29,7 @@ LOADERS = {
     "Protocol/DeadlineDecisionProfileTests.swift": ["deadline_unbounded_reasons"],
     "Protocol/PagedFootprintTelemetryTests.swift": ["paged_footprint_wire"],
     "Protocol/ProtocolTests.swift": ["profiler_wire_fixture"],
+    "Protocol/WireV2Tests.swift": ["wire_v2_vectors"],
     "Inference/Performance/Deadline/DeadlineCoverageConfidenceTests.swift": ["deadline_coverage_confidence"],
     "Inference/Performance/Deadline/DeadlineDecisionFixtureTests.swift": ["calibrated_deadline_decisions"],
     "Inference/Memory/ProcessMemoryTelemetryTests.swift": ["process_memory_wire"],

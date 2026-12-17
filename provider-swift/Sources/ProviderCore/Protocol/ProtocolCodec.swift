@@ -242,6 +242,11 @@ public enum ProviderProtocolCodec {
         if let version = register.chunkFramingProtocol, version != 0 {
             try fields.append(("chunk_framing_protocol", encodeValue(version)))
         }
+        if let version = register.wireProtocol, version != 0 {
+            try fields.append(("wire_protocol", encodeValue(version)))
+        }
+        try appendIfPresent(register.wireSessionID, key: "wire_session_id", to: &fields)
+        try appendIfPresent(register.wireSessionPublicKey, key: "wire_session_public_key", to: &fields)
         if let busy = register.busy {
             try fields.append(("busy_reason", encodeValue(busy.reason)))
             try fields.append(("busy_since_ms", encodeValue(busy.sinceMs)))

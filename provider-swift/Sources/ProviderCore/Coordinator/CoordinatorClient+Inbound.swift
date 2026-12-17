@@ -162,6 +162,25 @@ extension CoordinatorClient {
                 logger.info("Compact chunk framing granted: protocol=\(grant.protocolVersion)")
             }
 
+        case .wireV2(let grant):
+            // Same grant fence as compact framing. An invalid, stale or
+            // unverifiable grant is ignored and the connection stays on v1.
+            guard let connection, nwConnection === connection,
+                  sessionRegistered, !shutdownRequested,
+                  let handshake = wireV2Handshake else { return }
+            do {
+                let keys = try handshake.accept(
+                    grant: grant,
+                    providerStaticPublicKeyBase64: config.publicKey,
+                    verifier: config.requestVerifier,
+                    now: Date())
+                if wireV2.install(keys: keys) {
+                    logger.info("Wire v2 granted: protocol=\(grant.protocolVersion)")
+                }
+            } catch {
+                logger.warning("Ignoring wire v2 grant: \(error)")
+            }
+
         case .modelsReplaceAck(let ack):
             completeModelReplacement(ack)
         case .modelsReplaceResumed(let ack):
@@ -261,7 +280,8 @@ extension CoordinatorClient {
                 responsePadding: request.responsePadding,
                 frameCachePolicy: request.frameCachePolicy,
                 answerPrefill: request.answerPrefill,
-                blind: request.blind
+                blind: request.blind,
+                wireV2: request.blind == nil ? wireV2.responseContext(for: requestId) : nil
             ))
 
         case .cancel(let cancel):

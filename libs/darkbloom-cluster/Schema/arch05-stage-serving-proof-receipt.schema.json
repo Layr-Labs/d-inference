@@ -1,0 +1,235 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:darkbloom:d-inference:arch05-stage-serving-proof-receipt:v1",
+  "title": "ARCH-05 two-Mac layer-stage serving proof receipt",
+  "description": "Versioned receipt emitted by arch05-stage-proof-harness. Local/modeled checks are executed or calculated offline; two_mac_hardware checks stay unrun until an assigned proof lane supplies measured evidence and declares environment.hardwareLane.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "generatedAt",
+    "harness",
+    "environment",
+    "sourceRevision",
+    "rollback",
+    "summary",
+    "checks",
+    "measurements",
+    "digests"
+  ],
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "arch05.stage-serving-proof.receipt/v1"
+    },
+    "generatedAt": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "harness": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "version"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "const": "arch05-stage-proof-harness"
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+        }
+      }
+    },
+    "environment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["platform", "architecture", "executionMode", "hardwareLane"],
+      "properties": {
+        "platform": {
+          "type": "string",
+          "minLength": 1
+        },
+        "architecture": {
+          "type": "string",
+          "minLength": 1
+        },
+        "executionMode": {
+          "type": "string",
+          "const": "offline_single_process"
+        },
+        "hardwareLane": {
+          "type": ["string", "null"],
+          "minLength": 1
+        }
+      }
+    },
+    "sourceRevision": {
+      "type": "string",
+      "pattern": "^(unrecorded|[0-9a-f]{40})$"
+    },
+    "rollback": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["defaultOff", "importedByExistingTargets", "description"],
+      "properties": {
+        "defaultOff": {
+          "type": "boolean",
+          "const": true
+        },
+        "importedByExistingTargets": {
+          "type": "boolean",
+          "const": false
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "checksTotal",
+        "checksPassed",
+        "checksFailed",
+        "checksUnrun",
+        "localProofVerdict",
+        "hardwareProofVerdict",
+        "promotionReady",
+        "blockingUnrunCheckIDs"
+      ],
+      "properties": {
+        "checksTotal": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "checksPassed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "checksFailed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "checksUnrun": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "localProofVerdict": {
+          "type": "string",
+          "enum": ["pass", "fail"]
+        },
+        "hardwareProofVerdict": {
+          "type": "string",
+          "enum": ["pass", "fail", "unrun"]
+        },
+        "promotionReady": {
+          "type": "boolean"
+        },
+        "blockingUnrunCheckIDs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_.-]*$"
+          }
+        }
+      }
+    },
+    "checks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "domain", "title", "status", "evidenceClass", "detail"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_.-]*$"
+          },
+          "domain": {
+            "type": "string",
+            "enum": ["geometry", "handoff", "reference", "placement", "scheduler", "fallback", "hardware"]
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "status": {
+            "type": "string",
+            "enum": ["pass", "fail", "unrun"]
+          },
+          "evidenceClass": {
+            "type": "string",
+            "enum": ["executed_local_cpu", "modeled", "two_mac_hardware"]
+          },
+          "detail": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "measurements": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "value", "unit", "evidenceClass", "note"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_.-]*$"
+          },
+          "value": {
+            "type": "number"
+          },
+          "unit": {
+            "type": "string",
+            "minLength": 1
+          },
+          "evidenceClass": {
+            "type": "string",
+            "enum": ["executed_local_cpu", "modeled", "two_mac_hardware"]
+          },
+          "note": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "digests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "algorithm", "hex", "evidenceClass", "description"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_.-]*$"
+          },
+          "algorithm": {
+            "type": "string",
+            "const": "sha256"
+          },
+          "hex": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "evidenceClass": {
+            "type": "string",
+            "enum": ["executed_local_cpu", "modeled", "two_mac_hardware"]
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  }
+}

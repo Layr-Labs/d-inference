@@ -1220,6 +1220,7 @@ public enum LaunchAgent: Sendable {
         EngineV2Bridge.subFloorRefusalKey,
         // Track 2 compact binary chunk framing opt-in (default off).
         CompactChunkFraming.providerEnvironmentKey,
+        ProviderWireFastPath.environmentKey,
         // Track 4 prefix-cache provider switches (forwarded at their exact
         // value so the provider parser owns semantics): heartbeat advertisement
         // coalescing, media pre-media block keys, root-shared write-budget

@@ -217,6 +217,27 @@ public enum BetaFeatures {
             read: { $0.provider.pressureSignals },
             write: { enabled, config in config.provider.pressureSignals = enabled }
         ),
+        BetaFeature(
+            id: "oom-containment",
+            title: "Provider OOM detection and containment",
+            summary: "Default OFF. Sample kernel pressure and memory headroom to reclaim, shed new admissions, cancel active requests before jetsam, and back off crash loops.",
+            details: """
+            Default OFF. Writes oom_containment under [provider] (and honours \
+            DARKBLOOM_PROVIDER_OOM_CONTAINMENT when set, 0 restoring the parent \
+            path). When on, the provider samples kernel pressure and OS memory \
+            headroom, reclaims reclaimable buffers on warning, refuses new \
+            coordinator admissions under critical pressure, cancels active \
+            requests once after sustained critical pressure, recovers with \
+            hysteresis, persists a bounded OOM journal across launches and \
+            holds new admissions for a capped backoff after repeated OOMs. \
+            Off restores the parent memory-protection path and behavior byte \
+            for byte.
+            """,
+            requiresRestart: true,
+            configAddress: (section: "provider", key: "oom_containment"),
+            read: { $0.provider.oomContainment },
+            write: { enabled, config in config.provider.oomContainment = enabled }
+        ),
         // (adaptive-prefill was retired with the legacy engine, v0.7.5 —
         // CBv2 chunks prefill engine-internally. kv-quant was retired in
         // v0.8.0 with the KV-quantization feature itself; its `kv_quant`

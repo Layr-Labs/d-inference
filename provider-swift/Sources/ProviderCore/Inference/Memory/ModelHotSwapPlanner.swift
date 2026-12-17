@@ -470,7 +470,7 @@ enum ModelHotSwapPlanner {
                     loads: [replacementLoad],
                     publishedModelIDs: nil,
                     steps: steps,
-                    restoresOnFailure: [old.id],
+                    restoresOnFailure: selected.map(\.id) + [old.id],
                     zeroGap: true))
             }
         }
@@ -493,10 +493,12 @@ enum ModelHotSwapPlanner {
                     modelID: target.id, limit: maxSlots ?? residents.count,
                     residentCount: residents.count))
             }
-            let steps: [ModelHotSwapStep] = [
-                .retire(modelID: old.id, reason: oldRetireReason),
-                .load(modelID: target.id, reason: .hotSwapReplacement),
-            ]
+            var steps: [ModelHotSwapStep] = []
+            if cache > 0, available + max(0, old.weightsGb) < required {
+                steps.append(.releaseReclaimable)
+            }
+            steps.append(.retire(modelID: old.id, reason: oldRetireReason))
+            steps.append(.load(modelID: target.id, reason: .hotSwapReplacement))
             return .planned(ModelHotSwapPlanBody(
                 survivors: others.sorted(by: { $0.id < $1.id }),
                 retirements: [oldRetirement], evictions: [], loads: [replacementLoad],
@@ -541,7 +543,7 @@ enum ModelHotSwapPlanner {
             loads: [replacementLoad],
             publishedModelIDs: nil,
             steps: steps,
-            restoresOnFailure: [old.id],
+            restoresOnFailure: selected.map(\.id) + [old.id],
             zeroGap: false))
     }
 

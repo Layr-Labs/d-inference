@@ -375,13 +375,14 @@ struct ModelHotSwapPlannerTests {
             residents: [old], memory: Self.memory(freeGb: 20), maxSlots: 2)
         let trace = ModelHotSwapSimulator.run(ModelHotSwapSimulationInput(
             plan: plan, residents: [old], advertisedModelIDs: ["old"],
-            freeGb: 20, maxSlots: 2))
+            freeGb: 20, headroomGb: 2, maxSlots: 2))
         #expect(trace.loadedModelIDs == ["new"])
         #expect(trace.retiredModelIDs == ["old"])
         #expect(trace.finalResidentIDs == ["new"])
         #expect(trace.peakResidentCount == 2)
         #expect(abs(trace.freeGb - 20) < 0.0001)
         #expect(!trace.failureInjected)
+        #expect(trace.isValid)
     }
 
     @Test("simulator schedules selection loads on demand instead of materializing every target")
@@ -394,7 +395,8 @@ struct ModelHotSwapPlannerTests {
             residents: residents, memory: Self.memory(freeGb: 0))
         let trace = ModelHotSwapSimulator.run(ModelHotSwapSimulationInput(
             plan: plan, residents: residents, advertisedModelIDs: ["old"],
-            freeGb: 0, maxSlots: 3))
+            freeGb: 0, headroomGb: 2, maxSlots: 3))
+        #expect(trace.isValid)
         #expect(trace.retiredModelIDs == ["old"])
         #expect(trace.loadedModelIDs.isEmpty)
         #expect(trace.scheduledModelIDs == ["a", "b"])
@@ -413,7 +415,8 @@ struct ModelHotSwapPlannerTests {
             residents: residents, memory: Self.memory(freeGb: 1))
         let trace = ModelHotSwapSimulator.run(ModelHotSwapSimulationInput(
             plan: plan, residents: residents, advertisedModelIDs: ["keep"],
-            freeGb: 1, maxSlots: 3))
+            freeGb: 1, headroomGb: 2, maxSlots: 3))
+        #expect(trace.isValid)
         #expect(trace.refusedBeforeMutation)
         #expect(trace.finalResidentIDs == ["keep"])
         #expect(trace.finalAdvertised == ["keep"])
@@ -435,9 +438,11 @@ struct ModelHotSwapPlannerTests {
         #expect(body.steps.count >= 3)
         let trace = ModelHotSwapSimulator.run(ModelHotSwapSimulationInput(
             plan: plan, residents: residents, advertisedModelIDs: ["a", "b"],
-            freeGb: 5, maxSlots: 3, failAtStep: 2))
+            freeGb: 5, headroomGb: 2, maxSlots: 3, failAtStep: 2))
         #expect(trace.failureInjected)
         #expect(trace.rollbacks == 1)
+        #expect(trace.isValid)
+        #expect(trace.rolledBackExactly)
         #expect(trace.finalResidentIDs == ["a", "b"])
         #expect(trace.finalAdvertised == ["a", "b"])
         #expect(abs(trace.freeGb - 5) < 0.0001)
@@ -452,10 +457,137 @@ struct ModelHotSwapPlannerTests {
             residents: [old], memory: Self.memory(freeGb: 20), maxSlots: 2)
         let trace = ModelHotSwapSimulator.run(ModelHotSwapSimulationInput(
             plan: plan, residents: [old], advertisedModelIDs: ["old"],
-            freeGb: 20, maxSlots: 2, failAtStep: 1))
+            freeGb: 20, headroomGb: 2, maxSlots: 2, failAtStep: 1))
         #expect(trace.failureInjected)
+        #expect(trace.isValid)
+        #expect(trace.rolledBackExactly)
         #expect(trace.finalResidentIDs == ["old"])
         #expect(trace.events.contains { $0.kind == .removePreparedLoad && $0.modelID == "new" })
         #expect(abs(trace.freeGb - 20) < 0.0001)
+    }
+
+    @Test("planner includes evicted residents in swap restoresOnFailure for zero-gap and retire-first")
+    func swapEvictionRestoresOnFailure() throws {
+        let old = ModelHotSwapResident(id: "old", weightHash: "ho", weightsGb: 10, lastUsedSeq: 2)
+        let other = ModelHotSwapResident(id: "other", weightHash: "hx", weightsGb: 10, lastUsedSeq: 1)
+        let zeroGap = ModelHotSwapPlanner.planHotSwap(
+            old: old, target: Self.model("new", "hn", gb: 15),
+            residents: [old, other], memory: Self.memory(freeGb: 8, headroomGb: 2))
+        let zeroGapBody = try #require(zeroGap.body)
+        #expect(zeroGapBody.zeroGap)
+        #expect(zeroGapBody.steps == [
+            .retire(modelID: "other", reason: .eviction),
+            .load(modelID: "new", reason: .hotSwapReplacement),
+            .retire(modelID: "old", reason: .replacedModel),
+        ])
+        #expect(zeroGapBody.retirements.map(\.modelID) == ["other", "old"])
+        #expect(zeroGapBody.restoresOnFailure == ["other", "old"])
+
+        let otherBig = ModelHotSwapResident(id: "other", weightHash: "hx", weightsGb: 20, lastUsedSeq: 1)
+        let retireFirst = ModelHotSwapPlanner.planHotSwap(
+            old: old, target: Self.model("new", "hn", gb: 20),
+            residents: [old, otherBig], memory: Self.memory(freeGb: 0, headroomGb: 2),
+            maxSlots: 1)
+        let retireFirstBody = try #require(retireFirst.body)
+        #expect(!retireFirstBody.zeroGap)
+        #expect(retireFirstBody.steps == [
+            .retire(modelID: "other", reason: .eviction),
+            .retire(modelID: "old", reason: .replacedModel),
+            .load(modelID: "new", reason: .hotSwapReplacement),
+        ])
+        #expect(retireFirstBody.retirements.map(\.modelID) == ["other", "old"])
+        #expect(retireFirstBody.restoresOnFailure == ["other", "old"])
+    }
+
+    @Test("hot-swap with eviction disabled releases reclaimable cache for same-ID and different-ID")
+    func hotSwapEvictionDisabledReleasesCache() throws {
+        let old = ModelHotSwapResident(id: "a", weightHash: "old", weightsGb: 10)
+        let sameID = ModelHotSwapPlanner.planHotSwap(
+            old: old, target: Self.model("a", "new", gb: 10),
+            residents: [old], memory: Self.memory(freeGb: 0, cacheGb: 5, headroomGb: 2),
+            allowEviction: false)
+        let sameIDBody = try #require(sameID.body)
+        #expect(sameIDBody.evictions.isEmpty)
+        #expect(sameIDBody.steps == [
+            .releaseReclaimable,
+            .retire(modelID: "a", reason: .weightHashChanged),
+            .load(modelID: "a", reason: .hotSwapReplacement),
+        ])
+        #expect(sameIDBody.restoresOnFailure == ["a"])
+
+        let otherOld = ModelHotSwapResident(id: "old", weightHash: "ho", weightsGb: 10)
+        let differentID = ModelHotSwapPlanner.planHotSwap(
+            old: otherOld, target: Self.model("new", "hn", gb: 10),
+            residents: [otherOld], memory: Self.memory(freeGb: 0, cacheGb: 5, headroomGb: 2),
+            allowEviction: false, maxSlots: 1)
+        let differentIDBody = try #require(differentID.body)
+        #expect(!differentIDBody.zeroGap)
+        #expect(differentIDBody.evictions.isEmpty)
+        #expect(differentIDBody.steps == [
+            .releaseReclaimable,
+            .retire(modelID: "old", reason: .replacedModel),
+            .load(modelID: "new", reason: .hotSwapReplacement),
+        ])
+        #expect(differentIDBody.restoresOnFailure == ["old"])
+    }
+
+    @Test("simulator rejects plans that exceed slot or memory bounds")
+    func simulatorRejectsUnsafePlans() {
+        let existing = ModelHotSwapResident(id: "keep", weightHash: "hk", weightsGb: 5)
+        let oversized = ModelHotSwapPlan.planned(ModelHotSwapPlanBody(
+            survivors: [existing], retirements: [], evictions: [],
+            loads: [ModelHotSwapLoad(model: Self.model("new", "hn", gb: 10), reason: .coldLoad)],
+            publishedModelIDs: ["keep", "new"],
+            steps: [.load(modelID: "new", reason: .coldLoad)],
+            restoresOnFailure: [], zeroGap: false))
+        let trace = ModelHotSwapSimulator.run(ModelHotSwapSimulationInput(
+            plan: oversized, residents: [existing], advertisedModelIDs: ["keep"],
+            freeGb: 10, headroomGb: 2, maxSlots: 1))
+        #expect(!trace.isValid)
+        #expect(trace.violations.contains { $0.contains("exceeds maxSlots") })
+        #expect(trace.violations.contains { $0.contains("needs 12.0 GB, free 10.0 GB") })
+    }
+
+    @Test("simulator flags restoresOnFailure that omits an applied retirement")
+    func simulatorDetectsMissingRestore() {
+        let resident = ModelHotSwapResident(id: "evicted", weightHash: "he", weightsGb: 10)
+        let plan = ModelHotSwapPlan.planned(ModelHotSwapPlanBody(
+            survivors: [], retirements: [
+                ModelHotSwapRetirement(
+                    modelID: "evicted", weightHash: "he", weightsGb: 10, reason: .eviction)
+            ], evictions: [], loads: [
+                ModelHotSwapLoad(model: Self.model("new", "hn", gb: 5), reason: .coldLoad)
+            ], publishedModelIDs: ["new"],
+            steps: [
+                .retire(modelID: "evicted", reason: .eviction),
+                .load(modelID: "new", reason: .coldLoad),
+            ],
+            restoresOnFailure: [], zeroGap: false))
+        let trace = ModelHotSwapSimulator.run(ModelHotSwapSimulationInput(
+            plan: plan, residents: [resident], advertisedModelIDs: ["evicted"],
+            freeGb: 0, headroomGb: 2, maxSlots: 2, failAtStep: 1))
+        #expect(trace.failureInjected)
+        #expect(!trace.isValid)
+        #expect(trace.violations.contains {
+            $0.contains("restoresOnFailure missing retired resident evicted")
+        })
+        #expect(trace.finalResidentIDs == ["evicted"])
+    }
+
+    @Test("simulator rolls back a zero-gap swap with an evicted resident exactly")
+    func simulatorRollbackSwapEviction() {
+        let old = ModelHotSwapResident(id: "old", weightHash: "ho", weightsGb: 10, lastUsedSeq: 2)
+        let other = ModelHotSwapResident(id: "other", weightHash: "hx", weightsGb: 10, lastUsedSeq: 1)
+        let plan = ModelHotSwapPlanner.planHotSwap(
+            old: old, target: Self.model("new", "hn", gb: 15),
+            residents: [old, other], memory: Self.memory(freeGb: 8, headroomGb: 2))
+        let trace = ModelHotSwapSimulator.run(ModelHotSwapSimulationInput(
+            plan: plan, residents: [old, other], advertisedModelIDs: ["old", "other"],
+            freeGb: 8, headroomGb: 2, maxSlots: 3, failAtStep: 2))
+        #expect(trace.failureInjected)
+        #expect(trace.isValid)
+        #expect(trace.rolledBackExactly)
+        #expect(trace.finalResidentIDs == ["old", "other"])
+        #expect(trace.restoredModelIDs == ["other"])
     }
 }

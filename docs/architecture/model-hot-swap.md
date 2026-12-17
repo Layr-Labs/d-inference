@@ -10,18 +10,21 @@ planner and makes a selection transition transactional. It is default-off.
 ## Context
 
 A selection change mixes three operations with different failure costs: keeping a
-resident build, retiring a slot, and making room for a new build. Before this
-layer, retirement order was incidental and a direct `applyModelSelection` could
-unload a resident model for a target that could not fit the Mac. The planner
-separates observation from mutation so every refusal happens before the first
+resident build, retiring a slot, and making room for a new build. Direct
+`applyModelSelection` calls (and their tests) had no target-cap check before
+unloading a resident model; the production `switchModels` path already checked
+the requested models' cap in `performModelSwitch` before draining. The planner
+makes the transaction's own pre-publication guarantee hold for every caller:
+observation is separated from mutation so every refusal happens before the first
 unload, and the runtime path records which residents it retired so a failed
-transition can restore them.
+transition restores them before rethrowing.
 
 The switch is `DARKBLOOM_MODEL_HOTSWAP_ARCH`. It accepts `1`, `on`, `true` or
 `yes` (trimmed, case-insensitive); unset, empty and every other value keep the
 parent selection path byte for byte. `LaunchAgent.inferencePassthroughEnvKeys`
-forwards it to an installed provider job at the operator's exact value, so
-foreground and launchd behaviour match.
+forwards non-empty values verbatim to an installed provider job; an explicit
+empty value is dropped by the allowlist and also means off, so foreground and
+launchd behaviour match for every value.
 
 ## Mechanism
 
@@ -47,11 +50,13 @@ is Foundation-only and delegates memory arithmetic to `ModelLoadAdmission`:
   co-residency; otherwise it uses the retire-first fallback. A target that
   cannot fit even after retiring the old model is refused before any retire.
 
-`ModelHotSwapSimulator` (`ModelHotSwapSimulation.swift`) executes a plan against
-a fake residency world with deterministic LRU and free-memory accounting. It
-records refusal, cache release, retirement, load, publication and injected
-failure rollback events, so tests can assert exact final residents, advertised
-IDs, free memory, slot peaks and that a refusal leaves the world untouched.
+`ModelHotSwapSimulator` (`ModelHotSwapSimulation.swift`) executes planner steps
+against a fake residency world without making scheduling or eviction decisions
+of its own. It independently checks the slot cap, load weights plus headroom
+against tracked free memory, eviction of busy or pinned residents, retirement
+of missing residents, and that `restoresOnFailure` covers every resident the
+rollback actually restores; its rollback verdict compares final residents,
+advertised IDs, free memory and cache with the starting snapshot.
 
 `ProviderLoop+ModelHotSwap.swift` runs the selection plan when the switch is on.
 `applyModelSelection` has one gate at its top: switch off returns to the parent

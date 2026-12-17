@@ -8,8 +8,10 @@ extension ProviderLoop {
     /// first destructive unload (a target over the memory cap is refused with
     /// nothing retired), executes retirements in the plan's largest-first
     /// order, publishes the selection exactly as the parent path does, and
-    /// schedules restoration of previously resident models if a retirement
-    /// fails before publication.
+    /// restores previously resident models before rethrowing if any
+    /// pre-publication step fails. Restoration runs inside this transaction
+    /// with eviction disabled, so it cannot race the caller's coordinator
+    /// rollback or evict a survivor.
     internal func applyModelSelectionHotSwap(
         _ selection: ProviderModelSwitchValidation.Result
     ) async throws {
@@ -21,9 +23,13 @@ extension ProviderLoop {
         }
         isLoadingAny = true
         transitionGenerations.begin(.modelLoading)
+        var loadingGateHeld = true
         defer {
-            isLoadingAny = false
-            releaseLoadGateWaiters()
+            if loadingGateHeld {
+                loadingGateHeld = false
+                isLoadingAny = false
+                releaseLoadGateWaiters()
+            }
         }
 
         let snapshot = hotSwapSelectionSnapshot(models: models)
@@ -40,18 +46,28 @@ extension ProviderLoop {
         let next = Dictionary(uniqueKeysWithValues: models.map { ($0.id, $0) })
         let retiring = Set(body.retirements.map(\.modelID))
         let reserve = UnifiedMemoryCap.resolvedActivationReserveBytes(modelIDs: models.map(\.id))
-        await acquireResliceGate()
-        let serviceable = await reserveRaiseKeepsSurvivorsServiceable(
-            reserveBytes: reserve, excludingModelIDs: retiring)
-        releaseResliceGate()
-        try checkModelSwitchOwnership()
-        guard serviceable else {
-            throw ModelSelectionFailure(
-                "The selected models' activation reserve would leave a resident model without enough KV memory. Choose a smaller serving set.")
+        var retiredResidents: [String] = []
+        var resliceGateHeld = false
+        defer {
+            if resliceGateHeld {
+                resliceGateHeld = false
+                releaseResliceGate()
+            }
         }
 
-        var retiredResidents: [String] = []
         do {
+            await acquireResliceGate()
+            resliceGateHeld = true
+            let serviceable = await reserveRaiseKeepsSurvivorsServiceable(
+                reserveBytes: reserve, excludingModelIDs: retiring)
+            resliceGateHeld = false
+            releaseResliceGate()
+            try checkModelSwitchOwnership()
+            guard serviceable else {
+                throw ModelSelectionFailure(
+                    "The selected models' activation reserve would leave a resident model without enough KV memory. Choose a smaller serving set.")
+            }
+
             for retirement in body.retirements {
                 let modelID = retirement.modelID
                 let wasResident = modelSlots[modelID] != nil
@@ -61,19 +77,23 @@ extension ProviderLoop {
                 if modelsUnloading.contains(modelID) {
                     await waitForModelUnload(modelID)
                 }
-                try checkModelSwitchOwnership()
                 if wasResident, modelSlots[modelID] == nil {
                     retiredResidents.append(modelID)
                 }
+                try checkModelSwitchOwnership()
             }
+            try checkModelSwitchOwnership()
+            await acquireResliceGate()
+            resliceGateHeld = true
+            try checkModelSwitchOwnership()
         } catch {
-            scheduleHotSwapResidentRestore(retiredResidents)
+            await rollbackHotSwapSelection(
+                retiredResidents: retiredResidents,
+                resliceGateHeld: &resliceGateHeld,
+                loadingGateHeld: &loadingGateHeld)
             throw error
         }
 
-        await acquireResliceGate()
-        defer { releaseResliceGate() }
-        try checkModelSwitchOwnership()
         advertisedModels = next
         ordinaryServingModelIDs = Set(next.keys)
         operatorModelFilter = Set(next.keys)
@@ -140,24 +160,39 @@ extension ProviderLoop {
             models: planModels, residents: residents, memory: memory)
     }
 
-    private func scheduleHotSwapResidentRestore(_ modelIDs: [String]) {
-        guard !modelIDs.isEmpty else { return }
-        logger.warning(
-            "Hot-swap selection failed before publication; restoring \(modelIDs.count) retired resident model(s)")
-        Task { [weak self] in
-            await self?.restoreHotSwapResidents(modelIDs)
+    /// Runs inside the failed transition before the error is rethrown. It
+    /// releases the reslice and load gates first, then awaits each restoration
+    /// in order with eviction disabled; no unstructured work outlives this call.
+    private func rollbackHotSwapSelection(
+        retiredResidents: [String],
+        resliceGateHeld: inout Bool,
+        loadingGateHeld: inout Bool
+    ) async {
+        if resliceGateHeld {
+            resliceGateHeld = false
+            releaseResliceGate()
         }
+        guard !retiredResidents.isEmpty else { return }
+        if loadingGateHeld {
+            loadingGateHeld = false
+            isLoadingAny = false
+            releaseLoadGateWaiters()
+        }
+        await restoreHotSwapResidents(retiredResidents)
     }
 
     private func restoreHotSwapResidents(_ modelIDs: [String]) async {
         for modelID in modelIDs {
-            if isShuttingDown || Task.isCancelled { return }
-            guard servingDrain.owner == nil || servingDrain.owner == .modelSwitch else { return }
+            if isShuttingDown { return }
             guard advertisedModels[modelID] != nil, modelSlots[modelID] == nil,
                   !modelsUnloading.contains(modelID)
             else { continue }
             do {
-                try await ensureModelLoaded(modelId: modelID, allowEviction: true)
+                if let hotSwapRestoreForTesting {
+                    try await hotSwapRestoreForTesting(modelID, false)
+                } else {
+                    try await ensureModelLoaded(modelId: modelID, allowEviction: false)
+                }
                 logger.info("Hot-swap rollback restored resident model \(modelID)")
             } catch {
                 logger.warning("Hot-swap rollback could not restore resident model \(modelID)")

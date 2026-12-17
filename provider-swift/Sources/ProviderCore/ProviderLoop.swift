@@ -310,6 +310,10 @@ public actor ProviderLoop {
     /// Defaults to the process-global instance; tests inject an isolated one.
     internal var engineV2Runtime: EngineV2Runtime = .shared
 
+    /// Test seam: replaces `ensureModelLoaded` for the default-off hot-swap
+    /// transactional rollback so tests can verify restoration order and
+    /// eviction-disabled identity without loading weights. nil in production.
+    internal var hotSwapRestoreForTesting: (@Sendable (String, Bool) async throws -> Void)?
     /// Test seam (`ProviderLoop+Testing`): overrides the environment, the
     /// container EOS snapshot, and the production CBv2 engine builder used
     /// by `makeEngineV2BundleForSlot`. nil in production.

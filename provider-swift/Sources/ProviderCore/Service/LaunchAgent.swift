@@ -1156,7 +1156,8 @@ public enum LaunchAgent: Sendable {
         // Track 2 compact binary chunk framing opt-in (default off).
         CompactChunkFraming.providerEnvironmentKey,
         // Model load/unload/hot-swap planner and transactional selection opt-in
-        // (default off; unset/off restores the parent selection path).
+        // (default off; non-empty values forward verbatim, empty is dropped and
+        // still off; unset/off restores the parent selection path).
         ModelHotSwapSwitch.environmentKey,
         // Track 4 prefix-cache provider switches (all default off; forwarded at
         // their exact value so the provider parser owns semantics): heartbeat

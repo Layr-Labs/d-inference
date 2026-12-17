@@ -113,6 +113,8 @@ struct KillSwitchForwardingTests {
         "DARKBLOOM_TOOL_ARGUMENT_FORMATS", "DARKBLOOM_TOOL_PATTERN_REGEX",
         // Standing wired residency for Qwen4-35B-A3B.
         "DARKBLOOM_QWEN4_WIRED_RESIDENCY",
+        // Model load/unload/hot-swap planner and transactional selection opt-in.
+        "DARKBLOOM_MODEL_HOTSWAP_ARCH",
         // The local API's TTFT trace (diagnostic) and its held head's first-token wake.
         "DARKBLOOM_TTFT_TRACE", "DARKBLOOM_LOCAL_HEAD_HOLD_WAKE",
         // Only me's lifecycle loop writes its state files on change.
@@ -137,6 +139,18 @@ struct KillSwitchForwardingTests {
             let forwarded = Self.forwarded(key, "1")
             #expect(forwarded == "1", "\(key)")
         }
+    }
+
+    @Test func modelHotSwapSwitchForwardsNonEmptyValuesAndEmptyMeansOff() {
+        let key = ModelHotSwapSwitch.environmentKey
+        #expect(key == "DARKBLOOM_MODEL_HOTSWAP_ARCH")
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
+        #expect(!WatchdogAgent.passthroughEnvKeys.contains(key))
+        for value in ["1", "true", "on", "0", "off", "unexpected", " 0 "] {
+            #expect(Self.forwarded(key, value) == value, "\(value)")
+        }
+        #expect(Self.forwarded(key, "") == nil)
+        #expect(!ModelHotSwapSwitch.isEnabled(environment: [key: ""]))
     }
 
     @Test func providerPrefixCacheSwitchesForwardExactValues() {

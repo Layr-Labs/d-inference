@@ -83,6 +83,66 @@ struct ModelHotSwapLoopTests {
         #expect(stub.engine.shutdownCalls == 0)
         #expect(await loop.modelLoadingFingerprint(Self.oldID) == "fp")
     }
+
+    @Test("switch on restores every retired resident with eviction disabled when a retirement is superseded")
+    func switchOnRestoresRetiredResidentsOnRetirementFailure() async throws {
+        setHotSwapEnv("1")
+        defer { setHotSwapEnv(nil) }
+        let sandbox = try ModelLoadingSandbox()
+        defer { sandbox.remove() }
+        let oldA = "test/hot-swap-old-a"
+        let oldB = "test/hot-swap-old-b"
+        let loop = try await ModelLoadingFixtures.makeLoop(
+            sandbox: sandbox,
+            models: [
+                ModelLoadingFixtures.model(oldA, memoryGb: 10, weightHash: "ha"),
+                ModelLoadingFixtures.model(oldB, memoryGb: 20, weightHash: "hb"),
+            ],
+            physicalBytes: 64 << 30,
+            modelHashes: [oldA: "ha", oldB: "hb"])
+        await ModelLoadingFixtures.setAvailableMemory(loop, gb: 1_000)
+        let shutdownA = makeInertStubBridge(modelId: oldA, onShutdown: {
+            await loop.beginServingDrain(owner: .lifecycle)
+        })
+        let shutdownB = makeInertStubBridge(modelId: oldB)
+        await loop.modelLoadingInstallSlot(oldA, bridge: shutdownA.bridge, weightsBytes: 10 << 30)
+        await loop.modelLoadingInstallSlot(oldB, bridge: shutdownB.bridge, weightsBytes: 20 << 30)
+        await loop.beginServingDrain(owner: .modelSwitch)
+        let recorder = HotSwapRestoreRecorder()
+        await loop.setHotSwapRestoreForTesting { modelID, allowEviction in
+            await recorder.record(modelID: modelID, allowEviction: allowEviction)
+            await loop.modelLoadingInstallSlot(modelID, bridge: makeInertStubBridge(modelId: modelID).bridge)
+        }
+        let replacement = ModelLoadingFixtures.model("test/hot-swap-new", memoryGb: 10, weightHash: "hn")
+
+        await #expect(throws: ModelSelectionFailure.self) {
+            try await loop.applyModelSelection(.init(
+                models: [replacement], fingerprints: ["test/hot-swap-new": "fp"]))
+        }
+
+        #expect(await recorder.entries == [
+            .init(modelID: oldB, allowEviction: false),
+            .init(modelID: oldA, allowEviction: false),
+        ])
+        #expect(await loop.modelLoadingResidentIDs() == [oldA, oldB])
+        #expect(await loop.hotSwapTestAdvertisedModelIDs() == [oldA, oldB])
+        #expect(await loop.modelLoadingIsLoadingAny() == false)
+        #expect(shutdownA.engine.shutdownCalls == 1)
+        #expect(shutdownB.engine.shutdownCalls == 1)
+    }
+}
+
+private actor HotSwapRestoreRecorder {
+    struct Entry: Equatable, Sendable {
+        let modelID: String
+        let allowEviction: Bool
+    }
+
+    private(set) var entries: [Entry] = []
+
+    func record(modelID: String, allowEviction: Bool) {
+        entries.append(Entry(modelID: modelID, allowEviction: allowEviction))
+    }
 }
 
 extension ProviderLoop {

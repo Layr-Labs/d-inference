@@ -772,7 +772,8 @@ public enum DaemonStateFile {
     /// Moving the write off the caller's actor is the change with real value
     /// here and is deliberately NOT attempted: it is a concurrency change to
     /// the path `status`, `doctor` and the watchdog all read.
-    public static func write(_ state: DaemonState, to url: URL = DaemonStateFile.path()) {
+    @discardableResult
+    public static func write(_ state: DaemonState, to url: URL = DaemonStateFile.path()) -> Bool {
         do {
             let dir = url.deletingLastPathComponent()
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -780,8 +781,10 @@ public enum DaemonStateFile {
             // .atomic writes to a temp file then renames — a reader never sees a
             // half-written file.
             try data.write(to: url, options: .atomic)
+            return true
         } catch {
-            // Intentionally ignored: state file is a diagnostic aid, not critical.
+            // State file is a diagnostic aid, not critical.
+            return false
         }
     }
 

@@ -1,6 +1,6 @@
 # Provider telemetry
 
-> Last updated: 2026-11-25
+> Last updated: 2026-12-16
 
 Provider diagnostics travel on typed heartbeats and terminal profiles. The Swift event-emitter facade is inert; do not add prompt or completion content to heartbeats or profiles. The [wire schema](../reference/telemetry-schema.md) and [protocol reference](../reference/protocol-messages.md) define the boundary.
 
@@ -212,6 +212,36 @@ values become metric labels. The object remains diagnostic: process admission
 continues to use its local ledger, and cache routing consumes durable checkpoint
 evidence and service cost.
 
+### Default-off batched diagnostics and daemon-state writes
+
+`DARKBLOOM_PROVIDER_TELEMETRY_BATCH` is off unless it names an on word; while
+off the production `TelemetryClient` remains an inert discard facade and
+`ProviderLoop.writeDaemonState` performs every snapshot write as before. When
+on, `TelemetryClient` routes only the closed operational diagnostic subset
+(`engine_health`, `oom`, `panic`, `http_error`, `protocol_error`,
+`backend_crash`, `attestation_failure`, `inference_error`, `runtime_mismatch`,
+`connectivity`; never `log` or `custom`) to `ProviderTelemetryBatchSink`.
+Events are projected to a fixed label allowlist (operation, component, backend,
+kv_backend, kv_quantization, model, error_class, media_kind, mtp_enabled,
+mtp_active, mtp_inactive_reason, mtp_acceptance, pressure, detect_source,
+reason), aggregated per batch into at most 64 buckets plus an overflow count,
+and written as one JSON line per flush (30 s or 4096 events, plus shutdown) to
+the owner-only, size-bounded local file `~/.darkbloom/provider-telemetry.jsonl`
+(256 KiB cap; newest complete lines retained to 128 KiB; one append per flush).
+Messages, stacks, request/machine/account IDs, free-form fields, numeric
+measurements, prompts and completions are never stored, and nothing is sent to
+the coordinator. This gives the provider diagnostics that previously reached
+only a no-op client a bounded-cardinality local sink without adding per-event
+I/O or fleet telemetry volume; the coordinator wire schemas and typed
+heartbeat/terminal-profile channels are unchanged.
+
+The same switch makes `ProviderLoop.writeDaemonState` change-only through
+`ProviderTelemetryDaemonStateGate`: a 2.5 s capacity tick that changes only
+`writtenAt` is skipped, while any other snapshot change writes immediately and
+a 7 s refresh bounds file age below the 10 s reader staleness floor. That cuts
+idle daemon-state atomic writes by 3x at the default cadence. Status and
+doctor reads remain compatible, and the existing
+`DARKBLOOM_LIFECYCLE_WRITE_ON_CHANGE` gate is unchanged.
 
 ## External processing
 

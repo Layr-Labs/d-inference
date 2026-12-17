@@ -894,6 +894,9 @@ public actor ProviderLoop {
     /// choke point every material slot-state change already flows through.
     /// Loop-actor state; the pure policy lives in `CapacityEventHeartbeats`.
     internal var capacityHeartbeatThrottle = CapacityHeartbeatThrottle()
+    /// Default-off `DARKBLOOM_PROVIDER_TELEMETRY_BATCH` gate for daemon-state
+    /// snapshot writes (`ProviderLoop+Trust.writeDaemonState`).
+    internal var providerTelemetryDaemonStateGate = ProviderTelemetryDaemonStateGate()
     internal var desktopActivityObservedAt: Double?
 
     /// The one in-flight trailing-edge timer servicing a

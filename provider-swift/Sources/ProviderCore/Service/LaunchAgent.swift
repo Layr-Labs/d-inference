@@ -828,6 +828,7 @@ public enum LaunchAgent: Sendable {
         LocalTTFTTrace.environmentKey,
         LocalHeadHoldWake.environmentKey,
         LifecycleStateWriteGate.environmentKey,
+        ProviderTelemetryBatch.environmentKey,
         NemotronSuperLocalBridgeBuilder.concurrentImagesKey,
         NemotronSuperLocalBridgeBuilder.concurrentVideoKey,
         NemotronSuperLocalBridgeBuilder.firstContentRefusalKey,

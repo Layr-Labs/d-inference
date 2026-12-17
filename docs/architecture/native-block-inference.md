@@ -737,11 +737,11 @@ Adversarial CPU-only coverage lives in
 `ToolCallFuzzArgumentsTests.swift` and
 `QwenJSONSchemaRewriteWidenedValidationTests.swift`.
 
-## Provider stream error architecture (default off)
+## Provider stream error architecture
 
-`DARKBLOOM_STREAM_ERROR_ARCH_V2` (default off; `1`, `true`, `yes` or
-`on`, trimmed and any case, enables it; the LaunchAgent forwards the exact
-value) adds a typed stream-failure policy beside the existing wire contract:
+`DARKBLOOM_STREAM_ERROR_ARCH_V2` (default on; `0`, `false`, `no`, or `off`
+restores the parent path; the LaunchAgent forwards the exact value) adds a
+typed stream-failure policy beside the existing wire contract:
 
 - `ProviderStreamErrorArchitecture` in
   `provider-swift/Sources/ProviderCore/Inference/Streaming/ProviderStreamErrorArchitecture.swift`
@@ -765,6 +765,23 @@ value) adds a typed stream-failure policy beside the existing wire contract:
   flags, deterministic retry/deadline exhaustion, cancellation and output-claim
   precedence, seeded random interleavings and concurrent cancel/failure/output
   races. See [configuration](../reference/configuration.md).
+
+## Reviewed-profile switch gate and diagnostics
+
+The reviewed serving-profile switch gate
+(`provider-swift/Sources/ProviderCore/Inference/Performance/ServingPerformanceProfile.swift`,
+`ServingPerformanceProfiles.runtimeOverridesAreAbsent`) accepts an explicit
+`injected` set of release defaults. Production `resolve` calls it with
+`SDKFeatureDefaults.injectedKeys`, while read-only diagnostics such as
+`ProviderSwitchActivationMatrix` pass an empty set so operator-set probe values
+are evaluated without the calling process's applied defaults. The gate takes the
+model type explicitly: the reviewed `DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE` widths
+(`0`, `2048`, `4096`, `8192`) are runtime overrides and drop a reviewed
+profile for `qwen4_moe` and `qwen4_moe_text` (the model types in
+`EngineV2Factory.qwen4DecodeStepsDefaultModelTypes`), while other model types
+keep the profile. `darkbloom switch-matrix` reports both scopes and the values
+whose result depends on model type; see the
+[activation matrix reference](../reference/provider-switch-activation-matrix.md).
 
 ## Related
 

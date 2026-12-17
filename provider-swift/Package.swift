@@ -253,6 +253,10 @@ let package = Package(
             ],
             path: "Sources/ProviderBenchmark"
         ),
+        .target(
+            name: "ProviderBenchmarkHarness",
+            path: "Sources/ProviderBenchmarkHarness"
+        ),
 
         // ----------------------------------------------------------------
         // darkbloom: command-line entry point. Subcommands: serve / start /
@@ -274,6 +278,7 @@ let package = Package(
                 "ProviderAppAttest",
                 "ProviderCore",
                 "ProviderBenchmark",
+                "ProviderBenchmarkHarness",
                 .product(name: "Hummingbird", package: "hummingbird"),
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
@@ -413,6 +418,12 @@ let package = Package(
             name: "ProviderCoreFoundationTests",
             dependencies: ["ProviderBuildEnvironment", "ProviderCoreFoundation"],
             path: "Tests/ProviderCoreFoundationTests"
+        ),
+
+        .testTarget(
+            name: "ProviderBenchmarkHarnessTests",
+            dependencies: ["ProviderBenchmarkHarness"],
+            path: "Tests/ProviderBenchmarkHarnessTests"
         ),
 
         .testTarget(

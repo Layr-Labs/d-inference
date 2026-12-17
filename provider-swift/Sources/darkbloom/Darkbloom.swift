@@ -71,7 +71,7 @@ struct Darkbloom: AsyncParsableCommand {
             Cluster.self,
             Waitlist.self,
             Desktop.self,
-        ]
+        ] + BenchmarkHarness.registeredSubcommands
     )
 
     mutating func run() async throws {

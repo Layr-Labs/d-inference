@@ -3829,6 +3829,109 @@ or speculative verification
 (`provider-swift/Sources/ProviderBenchmark/TeacherForcedBenchmark.swift`).
 See the [developer test procedure](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/docs/developer/test.md#ordinary-teacher-forced-score-diagnostics).
 
+## `darkbloom benchmark-harness`
+
+Run reproducible, paired provider benchmark plans with pinned artifacts and a
+verifiable JSON receipt. The command is **off by default**: it is registered only
+when `DARKBLOOM_BENCHMARK_HARNESS=1` exactly. With the variable unset or any
+other value, the root command list, help output and behavior are the parent CLI
+unchanged; the switch is CLI-only and is not forwarded to the daemon or
+LaunchAgent. Hardware runs require an assigned GPU lane; the plan/verify paths
+and synthetic-command tests are CPU-only.
+
+```bash
+DARKBLOOM_BENCHMARK_HARNESS=1 darkbloom benchmark-harness plan --plan plan.json
+DARKBLOOM_BENCHMARK_HARNESS=1 darkbloom benchmark-harness run --plan plan.json --out receipt.json
+DARKBLOOM_BENCHMARK_HARNESS=1 darkbloom benchmark-harness verify --receipt receipt.json
+```
+
+| Subcommand | Behavior |
+|---|---|
+| `plan --plan <path>` | Validate the plan, print its canonical JSON, `planSHA256`, `expectedRuns` and fixed ABBA `executionOrder`; launches nothing. Exit 0 on a valid plan. |
+| `run --plan <path> --out <path>` | Re-validate the plan, check artifact/executable pins fail-closed before any launch, execute the ABBA blocks with isolated child environments, write the pretty canonical receipt atomically, print `{verdict, receiptSHA256, out}`. Exit 0 only for `PASS`; exit 2 for a `FAIL` receipt; validation errors exit non-zero. |
+| `verify --receipt <path>` | Decode a receipt offline, recompute `planSHA256`, `receiptSHA256`, blocks, summary, gates and verdict from the recorded plan and runs, and print `{valid, verdict, issues, receiptSHA256}`. Exit 0 only when `valid` is true and the recomputed verdict is `PASS`; exit 1 otherwise. |
+
+The plan schema is version 1 (`provider-swift/Sources/ProviderBenchmarkHarness/BenchmarkHarnessPlan.swift`,
+`BenchmarkHarnessPlan`). Required fields are `name`, `baseline`, `candidate` and
+`metric`; omitted fields take their defaults. Each arm is `{executable,
+arguments?, environment?, expectedExecutableSHA256?}`; `executable` is an
+absolute path and is launched directly without a shell. `metric` is
+`{name, path, unit?, higherIsBetter?}` where `path` is a dotted/indexed JSON path
+into the command's stdout object (for example `totalMilliseconds` or
+`decode[0].perSequenceTokensPerSecond`) and the value must be a finite positive
+number. `parity` is `{name?, path?}` defaulting to `{name: "parity"}` and points
+to a JSON value in stdout whose canonical JSON SHA-256 must match across every
+run; `requireTokenParity` defaults to `true`, so a parity path is required by
+default. `blocks` defaults to 2 (1-64), `timeoutSeconds` to 300, `minSpeedup` to
+1.0, `minPairedBlocks` to 2, `artifacts` to empty, `environment` to empty and
+`sourceSHA` is an optional 40- or 64-character lowercase hex commit id.
+`artifacts` entries are `{name, path, sha256}` (absolute path, 64-character
+lowercase hex SHA-256).
+
+```json
+{
+  "schemaVersion": 1,
+  "name": "qwen4-runtime-generation-abba",
+  "baseline": {
+    "executable": "/Applications/Darkbloom.app/Contents/MacOS/darkbloom",
+    "arguments": ["benchmark", "--model", "<model-id>", "--runtime-generation",
+                  "--max-tokens", "64", "--kv-backend", "paged"],
+    "environment": {"DARKBLOOM_EXAMPLE_SWITCH": "0"}
+  },
+  "candidate": {
+    "executable": "/Applications/Darkbloom.app/Contents/MacOS/darkbloom",
+    "arguments": ["benchmark", "--model", "<model-id>", "--runtime-generation",
+                  "--max-tokens", "64", "--kv-backend", "paged"],
+    "environment": {"DARKBLOOM_EXAMPLE_SWITCH": "1"}
+  },
+  "metric": {"name": "totalMilliseconds", "path": "totalMilliseconds",
+             "unit": "ms", "higherIsBetter": false},
+  "parity": {"name": "generatedTokens", "path": "generatedTokens"},
+  "blocks": 2,
+  "timeoutSeconds": 900,
+  "minSpeedup": 1.02,
+  "minPairedBlocks": 2,
+  "requireTokenParity": true,
+  "artifacts": [
+    {"name": "model-manifest", "path": "/absolute/path/manifest.json",
+     "sha256": "<64 lowercase hex characters>"}
+  ],
+  "environment": {},
+  "sourceSHA": "<40 or 64 lowercase hex characters>"
+}
+```
+
+Each block executes `baseline, candidate, candidate, baseline` (ABBA). Before any
+launch the harness hashes every artifact pin and both arm executables; a missing
+or mismatched path fails closed with no runs and a `FAIL` receipt. Children get
+an isolated environment containing `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, the
+invoking `HOME` and `TMPDIR`, then plan `environment`, then arm `environment`
+overrides; other host environment values are not inherited. Each run records its
+executable SHA-256, exit code, timeout state, duration, stdout/stderr byte counts
+and SHA-256 digests, extracted metric and parity digest, not raw stdout/stderr.
+`blocks` uses the two run means per arm in each block; its improvement is
+`candidate/baseline` for `higherIsBetter` or `baseline/candidate` otherwise. The
+summary reports per-arm medians and median/min/max block improvement. Four gates
+must all pass for `PASS`: `execution` (all `blocks * 4` runs succeeded without
+timeout or non-zero exit, stopping at the first failure), `artifacts` (all
+preflight checks matched and run executable identities match), `tokenParity`
+(complete runs all share one parity digest), and `speed` (paired blocks meet
+`minPairedBlocks` and both median and minimum block improvement are at least
+`minSpeedup`).
+
+Receipts record schema version, UTC generation time, host facts (OS version/build,
+architecture, chip, physical memory, logical CPUs, load average), the normalized
+plan, `planSHA256`, preflight checks, runs, blocks, summary, gates, verdict and
+`receiptSHA256` computed over the canonical sorted-key JSON with that field
+omitted (`provider-swift/Sources/ProviderBenchmarkHarness/BenchmarkHarnessReceipt.swift`,
+`BenchmarkHarnessReceipt`; `BenchmarkHarnessRunner` and
+`provider-swift/Sources/ProviderBenchmarkHarness/BenchmarkHarnessRunner.swift`).
+`verify` rejects inconsistent preflight flags, altered run/block/summary/gate or
+verdict contents, a mismatched plan hash and any receipt digest mismatch. The CLI
+wrapper is `provider-swift/Sources/darkbloom/BenchmarkHarnessCommand.swift`
+(`BenchmarkHarness`, `BenchmarkHarnessCLI`). The command is unrelated to the
+ordinary `darkbloom benchmark` modes above, which keep their behavior unchanged.
+
 ## `darkbloom update`
 
 Check for and apply provider updates.

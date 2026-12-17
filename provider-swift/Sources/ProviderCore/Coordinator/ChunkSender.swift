@@ -21,10 +21,16 @@ import Foundation
 final class ChunkSender: @unchecked Sendable {
     private let batcher: ChunkBatcher
     private let encode: @Sendable (OutboundMessage) -> Data?
+    private let wireV2: WireV2NegotiationState?
 
-    init(batcher: ChunkBatcher, encode: @escaping @Sendable (OutboundMessage) -> Data?) {
+    init(
+        batcher: ChunkBatcher,
+        encode: @escaping @Sendable (OutboundMessage) -> Data?,
+        wireV2: WireV2NegotiationState? = nil
+    ) {
         self.batcher = batcher
         self.encode = encode
+        self.wireV2 = wireV2
     }
 
     /// Encode an inference chunk and enqueue it for direct delivery. Returns
@@ -35,6 +41,17 @@ final class ChunkSender: @unchecked Sendable {
     /// later connection).
     @discardableResult
     func sendChunk(_ message: OutboundMessage, flushImmediately: Bool = false) -> Bool {
+        // Only an explicitly raw v2 chunk enters the session record path. A
+        // legacy `.inferenceChunk` (for example a blind request, which stays
+        // on the per-request key, or a call from a path that ignored the
+        // grant) keeps its JSON encoding even while another request uses v2.
+        if let wireV2, wireV2.isActive,
+           case .inferenceChunkRaw(let requestId, let ciphertext, _) = message {
+            batcher.enqueueV2Record(
+                .encryptedChunk(requestID: requestId, ciphertext: ciphertext),
+                flushImmediately: flushImmediately)
+            return true
+        }
         guard let frame = encode(message) else { return false }
         batcher.enqueue(frame, flushImmediately: flushImmediately)
         return true

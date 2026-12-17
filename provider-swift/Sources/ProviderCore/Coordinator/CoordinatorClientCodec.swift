@@ -25,6 +25,10 @@ public enum CoordinatorClientCodec {
         busy: ProviderBusy? = nil,
         chunkFramingProtocol: Int? = nil,
         chunkFramingOptIn: Bool? = nil,
+        wireProtocol: Int? = nil,
+        wireSessionID: String? = nil,
+        wireSessionPublicKey: String? = nil,
+        wireV2OptIn: Bool? = nil,
         environment: [String: String] = ProcessInfo.processInfo.environment,
         pressureProtocol: Int? = nil,
         pressure: ProviderPressureSignal? = nil
@@ -77,6 +81,10 @@ public enum CoordinatorClientCodec {
         let memberMode = config.executionRole == .clusterMember
         let offeredChunkFraming = CompactChunkFraming.offeredProtocol(
             optIn: chunkFramingOptIn, configured: chunkFramingProtocol, environment: environment)
+        let wireOffered = WireV2.offeredProtocol(
+            optIn: wireV2OptIn, configured: wireProtocol, environment: environment)
+        let hasWireSession = wireSessionID != nil && wireSessionPublicKey != nil
+        let offeredWireProtocol = hasWireSession ? wireOffered : nil
         return .register(ProviderMessage.Register(
             hardware: config.hardware,
             models: memberMode ? [] : servingModels,
@@ -121,6 +129,9 @@ public enum CoordinatorClientCodec {
             },
             attestationSigningProtocol: AttestationSigningProtocol.advertised.rawValue,
             chunkFramingProtocol: offeredChunkFraming,
+            wireProtocol: offeredWireProtocol,
+            wireSessionID: offeredWireProtocol == nil ? nil : wireSessionID,
+            wireSessionPublicKey: offeredWireProtocol == nil ? nil : wireSessionPublicKey,
             pressureProtocol: pressureProtocol,
             pressure: pressure
         ))
@@ -147,6 +158,10 @@ public enum CoordinatorClientCodec {
         busy: ProviderBusy? = nil,
         chunkFramingProtocol: Int? = nil,
         chunkFramingOptIn: Bool? = nil,
+        wireProtocol: Int? = nil,
+        wireSessionID: String? = nil,
+        wireSessionPublicKey: String? = nil,
+        wireV2OptIn: Bool? = nil,
         environment: [String: String] = ProcessInfo.processInfo.environment,
         pressureProtocol: Int? = nil,
         pressure: ProviderPressureSignal? = nil
@@ -173,6 +188,10 @@ public enum CoordinatorClientCodec {
                 busy: busy,
                 chunkFramingProtocol: chunkFramingProtocol,
                 chunkFramingOptIn: chunkFramingOptIn,
+                wireProtocol: wireProtocol,
+                wireSessionID: wireSessionID,
+                wireSessionPublicKey: wireSessionPublicKey,
+                wireV2OptIn: wireV2OptIn,
                 environment: environment,
                 pressureProtocol: pressureProtocol,
                 pressure: pressure
@@ -241,6 +260,18 @@ public enum CoordinatorClientCodec {
                 requestId: requestId,
                 data: data,
                 encryptedData: encryptedData
+            ))
+
+        case .inferenceChunkRaw(let requestId, let ciphertext, let publicKeyBase64):
+            // Only sent on a negotiated v2 session, where it is intercepted by
+            // ChunkSender before JSON encoding. Reaching the JSON encoder is a
+            // programming error: encode the same chunk in the legacy shape.
+            return .inferenceResponseChunk(ProviderMessage.InferenceResponseChunk(
+                requestId: requestId,
+                data: "",
+                encryptedData: EncryptedPayload(
+                    ephemeralPublicKey: publicKeyBase64,
+                    ciphertext: ciphertext.base64EncodedString())
             ))
 
         case .inferenceComplete(let requestId, let usage, let profile, let encryptedUsage, let blindUsage):

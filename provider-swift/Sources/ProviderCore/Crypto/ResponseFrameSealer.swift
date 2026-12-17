@@ -62,24 +62,41 @@ final class ResponseFrameSealer: Sendable {
                     plaintext, pad: padsFrames, state: &state, fast: fast, digests: true)
             }
         }
-        guard padsFrames else { return try sealNextFrame(plaintext) }
+        return EncryptedPayload(
+            ephemeralPublicKey: keyPair.publicKeyBase64,
+            ciphertext: try sealFrameRaw(plaintext).base64EncodedString()
+        )
+    }
+
+    /// Seals the next frame and returns the raw nonce || box bytes, for wire v2
+    /// chunk-batch records that carry no base64. Identical bytes to
+    /// `sealFrame(plaintext).ciphertext` decoded, with the same nonce numbering
+    /// and digest update.
+    func sealFrameRaw(_ plaintext: some Collection<UInt8>) throws -> Data {
+        if let fast {
+            return try sealed.withLockUnchecked { state in
+                try sealNextFrameRawFast(
+                    plaintext, pad: padsFrames, state: &state, fast: fast, digests: true)
+            }
+        }
+        guard padsFrames else { return try sealNextFrameRaw(plaintext) }
         // The padded copy holds the frame's text: zero it as the seal zeroes its own.
         var padded = ResponseFramePadding.pad(plaintext)
         defer { padded.withUnsafeMutableBytes { secureZero($0) } }
-        return try sealNextFrame(padded)
+        return try sealNextFrameRaw(padded)
     }
 
-    /// Fast-path frame or usage seal: builds the (optionally padded) plaintext
-    /// in one buffer, reuses the request-lifetime key and nonce buffers, and
-    /// updates the digest from the raw `nonce ‖ box` without a base64 round
-    /// trip. Must run under `sealed`.
-    private func sealNextFrameFast(
+    /// Fast-path frame or usage raw seal: builds the (optionally padded)
+    /// plaintext in one buffer, reuses the request-lifetime key and nonce
+    /// buffers, and updates the digest from the raw `nonce ‖ box` without a
+    /// base64 round trip. Must run under `sealed`.
+    private func sealNextFrameRawFast(
         _ plaintext: some Collection<UInt8>,
         pad: Bool,
         state: inout Sealed,
         fast: FastSealBuffers,
         digests: Bool
-    ) throws -> EncryptedPayload {
+    ) throws -> Data {
         let targetLength = pad
             ? ResponseFramePadding.paddedLength(forFrameOf: plaintext.count)
             : plaintext.count
@@ -93,39 +110,52 @@ final class ResponseFrameSealer: Sendable {
         }
         defer { buffer.withUnsafeMutableBytes { secureZero($0) } }
         fast.setNonce(state.count)
-        let payload: EncryptedPayload
+        let raw: Data
         if digests {
-            payload = try keyPair.encryptPayloadFastPrepared(
+            raw = try keyPair.encryptRawFastPrepared(
                 sharedKeyBytes: fast.sharedKey,
                 plaintextBytes: buffer,
                 nonce: fast.nonce,
-                ephemeralPublicKeyBase64: fast.ephemeralPublicKeyBase64,
                 digest: &state.digest
             )
         } else {
             var unusedDigest: SHA256? = nil
-            payload = try keyPair.encryptPayloadFastPrepared(
+            raw = try keyPair.encryptRawFastPrepared(
                 sharedKeyBytes: fast.sharedKey,
                 plaintextBytes: buffer,
                 nonce: fast.nonce,
-                ephemeralPublicKeyBase64: fast.ephemeralPublicKeyBase64,
                 digest: &unusedDigest
             )
         }
         state.count += 1
-        return payload
+        return raw
     }
 
-    private func sealNextFrame(_ plaintext: some Collection<UInt8>) throws -> EncryptedPayload {
+    /// Fast-path frame or usage seal returning an `EncryptedPayload`.
+    private func sealNextFrameFast(
+        _ plaintext: some Collection<UInt8>,
+        pad: Bool,
+        state: inout Sealed,
+        fast: FastSealBuffers,
+        digests: Bool
+    ) throws -> EncryptedPayload {
+        let raw = try sealNextFrameRawFast(
+            plaintext, pad: pad, state: &state, fast: fast, digests: digests)
+        return EncryptedPayload(
+            ephemeralPublicKey: fast.ephemeralPublicKeyBase64,
+            ciphertext: raw.base64EncodedString()
+        )
+    }
+
+    private func sealNextFrameRaw(_ plaintext: some Collection<UInt8>) throws -> Data {
         try sealed.withLockUnchecked { state in
-            let payload = try keyPair.encryptPayloadFast(
+            let raw = try keyPair.encryptRawWithSharedKey(
                 sharedKey: sharedKey, plaintext: plaintext, nonce: nonce(state.count))
             if state.digest != nil {
-                guard let raw = Data(base64Encoded: payload.ciphertext) else { throw CryptoError.encryptionFailed }
                 state.digest?.update(data: raw)
             }
             state.count += 1
-            return payload
+            return raw
         }
     }
 

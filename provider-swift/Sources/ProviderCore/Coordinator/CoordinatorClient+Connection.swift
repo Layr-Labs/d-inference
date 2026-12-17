@@ -161,6 +161,8 @@ extension CoordinatorClient {
         self.appAttestResumeNonce = appAttestResumeResponder == nil ? nil
             : Data(Sodium().randomBytes.buf(length: 32)!).base64EncodedString()
         self.appAttestResumeAnswered = false
+        self.wireV2.reset()
+        self.wireV2Handshake = wireV2OptIn ? try? WireV2Handshake.generate() : nil
 
         // Mid-session connection drops are published here by the persistent state
         // handler and rethrown by a task-group child to drive the reconnect loop.
@@ -187,6 +189,10 @@ extension CoordinatorClient {
             // Compact chunk framing is per connection: a reconnect starts on
             // JSON text until the coordinator grants binary framing again.
             self.chunkFraming.reset()
+            // Wire v2 is per connection too: no session key or sequence crosses
+            // a reconnect, and the next connection offers a fresh handshake.
+            self.wireV2.reset()
+            self.wireV2Handshake = nil
             // One negotiation per connection: a late prior acknowledgment must
             // never open the next connection's member wait.
             self.memberNegotiation = nil

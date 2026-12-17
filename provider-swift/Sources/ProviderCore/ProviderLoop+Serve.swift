@@ -402,6 +402,10 @@ extension ProviderLoop {
                     let blind
                 ):
                     await admitInWorkFIFO(requestId: requestId, queuedBytes: ciphertext.count) { gate in
+                        if self.settleAdmissionControlBeforeHandler(
+                            requestId: requestId,
+                            serviceReservationID: serviceReservationID,
+                            send: send) { return }
                         await self.handleInferenceRequest(
                             requestId: requestId,
                             ciphertext: ciphertext,
@@ -425,6 +429,7 @@ extension ProviderLoop {
                             send: send,
                             workFIFOGate: gate
                         )
+                        self.finishAdmissionControlTicket(requestId: requestId)
                     }
 
                 case .cancel, .attestationChallenge, .codeAttestationResumeChallenge,
@@ -495,6 +500,7 @@ extension ProviderLoop {
                     routeCoordinatorCancel(requestId, reason: reason)
                     continue
                 case .connected, .disconnected:
+                    if case .disconnected = event { cancelAllWaitingAdmissionControl() }
                     noteCoordinatorConnection(connected: event.isConnected)
                     clearConnectionAuthorization()
                     cancelAppAttestShadow()
@@ -505,7 +511,14 @@ extension ProviderLoop {
                     // the trust statuses `ServingReadiness` compares it to.
                     // A request refused below was routed here all the same.
                     noteCoordinatorRequest()
+                    if rejectCoordinatorRequestIfAdmissionControlRefuses(
+                        requestId: requestId, bytes: ciphertext.count,
+                        profile: profile, serviceReservationID: serviceReservationID, send: send)
+                    {
+                        continue
+                    }
                     guard queueCoordinatorAdmission(requestId, bytes: ciphertext.count) else {
+                        abandonAdmissionControlTicketIfParentRefuses(requestId: requestId)
                         refuseCoordinatorRequestPastQueueBudget(
                             requestId, profile: profile, serviceReservationID: serviceReservationID, send: send)
                         continue

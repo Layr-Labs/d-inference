@@ -130,6 +130,10 @@ extension ProviderLoop {
                 guard let self else { return nil }
                 return await self.pressureMetricsSampleForLocal()
             },
+            admissionMetrics: { [weak self] in
+                guard let self else { return nil }
+                return await self.admissionMetricsSampleForLocal()
+            },
             responseTracker: localResponseTracker,
             onServerRunning: onServerRunning,
             modelTypeProvider: { [weak self] modelId in

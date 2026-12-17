@@ -1,6 +1,6 @@
 # The local API: an OpenAI-compatible server on your Mac
 
-> Last updated: 2026-12-15
+> Last updated: 2026-12-16
 
 Your Mac's models as an OpenAI-compatible HTTP server for your own tools,
 served two ways: **Both**, the default (`darkbloom start`: beside the Darkbloom
@@ -496,7 +496,7 @@ chat-upload interception → the upstream `MLXLMServer` router
 |---|---|---|
 | GET | `/health`, `/v1/health` | Unauthenticated |
 | GET | `/models`, `/v1/models` | Advertised catalog, not just resident models, merged by the [local router](#when-this-mac-cant-take-a-request-the-local-router) |
-| GET | `/props`, `/metrics` | `/metrics` adds per-slot MTP and serving-posture lines (`provider-swift/Sources/ProviderCore/Server/LocalMetricsResponder.swift`): `mtp_enabled`, `mtp_active`, the `mtp_rounds_total` / `mtp_tokens_proposed_total` / `mtp_tokens_accepted_total` counters, `mtp_controller_fallbacks_total{reason}` (the SDK's per-reason plan counts, `CBv2MTPMetrics.controllerFallbacks`: every planned round with decode rows under its reason, such as `ineligible` when a row of the step could not draft, plus skipped rows), `mtp_inactive_reason`, and the [cache policy counters](#cache-policy-of-local-requests); see [SSD cache observations](../reference/ssd-kv-cache.md#verification) for `prefix_cache_status` |
+| GET | `/props`, `/metrics` | `/metrics` adds per-slot MTP and serving-posture lines (`provider-swift/Sources/ProviderCore/Server/LocalMetricsResponder.swift`): `mtp_enabled`, `mtp_active`, the `mtp_rounds_total` / `mtp_tokens_proposed_total` / `mtp_tokens_accepted_total` counters, `mtp_controller_fallbacks_total{reason}` (the SDK's per-reason plan counts, `CBv2MTPMetrics.controllerFallbacks`: every planned round with decode rows under its reason, such as `ineligible` when a row of the step could not draft, plus skipped rows), `mtp_inactive_reason`, and the [cache policy counters](#cache-policy-of-local-requests); see [SSD cache observations](../reference/ssd-kv-cache.md#verification) for `prefix_cache_status`; when provider admission control is on (`DARKBLOOM_PROVIDER_ADMISSION_CONTROL=1`), `provider_admission_waiting_requests`, `provider_admission_waiting_bytes`, `provider_admission_backpressure`, the `provider_admission_*_total` counters and the `provider_admission_admission_wait_seconds` histogram (closed reason labels only) |
 | POST | `/v1/chat/completions`, `/chat/completions` | Streaming and non-streaming; inline media; body capped at `localInferenceMaxUploadBytes` |
 | POST | `/v1/chat/completions/batch` | Same cap; at most 64 requests ([refused request shapes](#refused-request-shapes)) |
 | POST | `/v1/completions`, `/completions`, `/completion` | Text; upstream 2 MiB body ceiling |

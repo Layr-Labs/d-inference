@@ -2987,6 +2987,7 @@ threats:
       - provider-swift/Sources/ProviderCore/Service/ProviderLogFile.swift
       - provider-swift/Sources/ProviderCore/Service/DaemonRunningRequests.swift
       - provider-swift/Sources/ProviderCore/Service/ProviderUsageHistory.swift
+      - provider-swift/Sources/ProviderCore/Service/UsageJournal.swift
       - provider-swift/Sources/ProviderCore/Inference/Engine/Bridge/EngineV2Bridge+LoopGuard.swift
     mitigations:
       - description: >
@@ -3007,7 +3008,16 @@ threats:
       - description: >
           Request IDs at rest are keyed digests: the usage history under its
           per-install key, the daemon state's running-request reference under a
-          random in-memory key per process.
+          random in-memory key per process. The usage history's SQLite journal,
+          its WAL and shared-memory files, and a journal the provider sets aside
+          as unusable hold only digests; importing an earlier version's JSON
+          digests its raw IDs before removing it, and an unreadable one is removed.
+        status: implemented
+      - description: >
+          The usage journal and its sidecars must be this user's owner-only regular
+          files with a single link. The provider restores a loosened mode at its
+          next record and moves a linked, foreign-owned or corrupt journal aside
+          without following it; the desktop reader refuses such a journal.
         status: implemented
       - description: >
           The Mac's owner can still read what the process holds in memory and any

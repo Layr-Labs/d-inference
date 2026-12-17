@@ -48,7 +48,8 @@ import Testing
     #expect(try !restored.record(record))
     let digest = try #require(ProviderUsageHistory.requestDigester(historyURL: url))
     #expect(ProviderUsageHistory.read(url: url) == [record.storing(id: digest("one"))])
-    let permissions = try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber
+    let database = UsageJournal.databaseURL(for: url)
+    let permissions = try FileManager.default.attributesOfItem(atPath: database.path)[.posixPermissions] as? NSNumber
     #expect(permissions?.intValue == 0o600)
     let otherSession = ProviderUsageRecord(id: "one", sessionStartedAt: 200, model: "test",
       inputTokens: 10, outputTokens: 5, cachedInputTokens: 999, reasoningTokens: 999, exact: false)
@@ -56,6 +57,20 @@ import Testing
     #expect(otherSession.reasoningTokens == 5)
     #expect(try restored.record(otherSession))
     #expect(ProviderUsageHistory.read(url: url).count == 2)
+}
+
+private func expectNoRawIDs(_ ids: [String], at url: URL) throws {
+    #expect(!FileManager.default.fileExists(atPath: url.path))
+    let database = UsageJournal.databaseURL(for: url)
+    #expect(FileManager.default.fileExists(atPath: database.path))
+    for suffix in ["", "-wal", "-shm"] {
+        let file = URL(fileURLWithPath: database.path + suffix)
+        guard FileManager.default.fileExists(atPath: file.path) else { continue }
+        let bytes = try Data(contentsOf: file)
+        for id in ids { #expect(bytes.range(of: Data(id.utf8)) == nil) }
+        let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+        #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+    }
 }
 
 /// The journal holds a keyed digest of each request ID, never the ID; its key is an owner-only file beside it.
@@ -69,8 +84,7 @@ import Testing
       inputTokens: 12, outputTokens: 3, cachedInputTokens: nil, reasoningTokens: nil, exact: true)
     #expect(try ProviderUsageHistory(url: url).record(record))
 
-    let journal = try String(contentsOf: url, encoding: .utf8)
-    #expect(!journal.contains(requestID))
+    try expectNoRawIDs([requestID], at: url)
     let stored = try #require(ProviderUsageHistory.read(url: url).first)
     #expect(ProviderUsageHistory.isDigest(stored.id))
     let digest = try #require(ProviderUsageHistory.requestDigester(historyURL: url))
@@ -105,8 +119,7 @@ import Testing
     let next = ProviderUsageRecord(id: "next-request", sessionStartedAt: 100, completedAt: 120, model: "test",
       inputTokens: 1, outputTokens: 1, cachedInputTokens: nil, reasoningTokens: nil, exact: true)
     #expect(try history.record(next))
-    let journal = try String(contentsOf: url, encoding: .utf8)
-    #expect(!journal.contains("legacy-request") && !journal.contains("next-request"))
+    try expectNoRawIDs(["legacy-request", "next-request"], at: url)
     let digest = try #require(ProviderUsageHistory.requestDigester(historyURL: url))
     #expect(ProviderUsageHistory.read(url: url).map(\.id) == [digest("legacy-request"), digest("next-request")])
 }

@@ -37,7 +37,9 @@ public struct ProviderUsageRecord: Codable, Sendable, Equatable {
 }
 
 /// A bounded, owner-only journal shared by the provider and desktop reader.
-/// Atomic replacement keeps readers from observing half of a terminal record.
+/// Readers see a committed SQLite snapshot while the provider appends new records.
+/// A journal that cannot be used as it stands is reopened or set aside and started anew,
+/// rather than failing every later write.
 /// Each record's `id` is the HMAC-SHA256 (hex) of the request ID under a random
 /// per-install key in an owner-only file beside it (`keyURL`); a reader that
 /// joins on request IDs digests its own with `requestDigester`. A journal an
@@ -52,12 +54,20 @@ public final class ProviderUsageHistory: @unchecked Sendable {
     }
     private static let keyByteCount = 32
     private let queue = DispatchQueue(label: "dev.darkbloom.usage-history")
-    private let lock = NSLock()
+    private let writerLock = NSLock()
     private let url: URL
-    private var records: [ProviderUsageRecord]
-    private var key: SymmetricKey?
+    private typealias Writer = (journal: UsageJournal, key: SymmetricKey)
+    private var writer: Writer?
+    private let pendingLock = NSLock()
+    private var pending: [ProviderUsageRecord] = []
+    private var flushScheduled = false
+    /// The wait before retrying a batch that failed, doubling to `maximumRetryDelay`; used only on `queue`.
+    private var retryDelay: TimeInterval = 0
+    var initialRetryDelay: TimeInterval = 1
+    private static let maximumRetryDelay: TimeInterval = 60
+
     public init(url: URL = defaultURL) {
-        self.url = url; records = Self.read(url: url)
+        self.url = url
     }
 
     /// Digests request IDs as this journal stores them, or nil while it has no
@@ -110,45 +120,100 @@ public final class ProviderUsageHistory: @unchecked Sendable {
         guard let key = readKey(at: url) else { throw CocoaError(.fileReadCorruptFile) }
         return key
     }
+
+    /// The journal's records. While an older version still writes the JSON journal beside it, or
+    /// after a downgrade, the JSON's records no writer has imported yet are included, newest last.
     public static func read(url: URL = defaultURL) -> [ProviderUsageRecord] {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-              attrs[.type] as? FileAttributeType == .typeRegular,
-              (attrs[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(),
-              let data = try? Data(contentsOf: url), data.count <= 4_000_000 else { return [] }
-        return (try? JSONDecoder().decode([ProviderUsageRecord].self, from: data)) ?? []
+        // Read the JSON first: a writer that imports it afterwards has committed its rows by the snapshot.
+        let legacy = (try? UsageJournal.legacyJournal(at: url))?.records
+        guard let journal = try? UsageJournal(url: url, readOnly: true).read() else { return legacy ?? [] }
+        guard let legacy, !legacy.isEmpty else { return journal }
+        let digester = requestDigester(historyURL: url)
+        var recorded = Set(journal.map { "\($0.sessionStartedAt) \($0.id)" })
+        let unimported = legacy
+            .map { row in isDigest(row.id) ? row : digester.map { row.storing(id: $0(row.id)) } ?? row }
+            .filter { recorded.insert("\($0.sessionStartedAt) \($0.id)").inserted }
+        guard !unimported.isEmpty else { return journal }
+        return Array((journal + unimported).sorted { $0.completedAt < $1.completedAt }.suffix(UsageJournal.capacity))
     }
-    /// Terminal responses never wait on journal disk I/O.
+
+    static func warn(_ message: String) {
+        ProviderLogger(subsystem: BuildEnvironment.current.serviceLogSubsystem, category: "usage").warning(message)
+    }
+
+    /// Only batch work already waiting for the writer. No timer delays a lone request. A batch that
+    /// fails stays queued ahead of later records (the newest `UsageJournal.capacity` of them) and is
+    /// retried with backoff, so one failed commit does not drop every record queued behind it.
     public func enqueue(_ record: ProviderUsageRecord) {
-        queue.async { [self] in
-            do { try self.record(record) }
-            catch { ProviderLogger(subsystem: BuildEnvironment.current.serviceLogSubsystem, category: "usage").warning("Local usage history could not be saved") }
+        let schedule = pendingLock.withLock {
+            pending.append(record)
+            if pending.count > UsageJournal.capacity { pending.removeFirst(pending.count - UsageJournal.capacity) }
+            defer { flushScheduled = true }
+            return !flushScheduled
+        }
+        if schedule { queue.async { [self] in flush() } }
+    }
+
+    private func flush() {
+        let batch = pendingLock.withLock {
+            defer { pending = [] }
+            return pending
+        }
+        do {
+            _ = try save(batch)
+            retryDelay = 0
+            let more = pendingLock.withLock {
+                flushScheduled = !pending.isEmpty
+                return flushScheduled
+            }
+            if more { queue.async { [self] in flush() } }
+        } catch {
+            Self.warn("Local usage history could not be saved")
+            retryDelay = min(max(retryDelay * 2, initialRetryDelay), Self.maximumRetryDelay)
+            pendingLock.withLock { pending = Array((batch + pending).suffix(UsageJournal.capacity)) }
+            queue.asyncAfter(deadline: .now() + retryDelay) { [self] in flush() }
         }
     }
-    /// Journals `record` under the keyed digest of its request ID; false when
-    /// that request is already recorded for its session. Records an earlier
-    /// version wrote with a raw request ID are digested on this write too.
+
+    /// Returns false for a duplicate request in the same session.
     @discardableResult public func record(_ record: ProviderUsageRecord) throws -> Bool {
-        lock.lock(); defer { lock.unlock() }
+        try save([record])
+    }
+
+    private func save(_ records: [ProviderUsageRecord]) throws -> Bool {
+        try writerLock.withLock {
+            // Reopen a journal that moved, or set an unusable one aside and start anew. What replaced
+            // a moved journal can itself be unusable, so allow both in turn.
+            var recoveries = 0
+            while true {
+                do {
+                    let (journal, key) = try currentWriter()
+                    return try journal.append(records, key: key)
+                } catch let failure as UsageJournalFailure where recoveries < 2 {
+                    recoveries += 1
+                    writer?.journal.retire()
+                    writer = nil
+                    if case .unusable(let database) = failure {
+                        try UsageJournal.quarantine(url: url, database: database)
+                        Self.warn("Local usage history was unusable and has been set aside")
+                    }
+                }
+            }
+        }
+    }
+
+    private func currentWriter() throws -> Writer {
+        if let writer { return writer }
         let fm = FileManager.default
         let directory = url.deletingLastPathComponent()
         try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let attrs = try fm.attributesOfItem(atPath: directory.path)
         guard attrs[.type] as? FileAttributeType == .typeDirectory,
               (attrs[.ownerAccountID] as? NSNumber)?.uint32Value == getuid() else { throw CocoaError(.fileWriteNoPermission) }
-        let key = try self.key ?? Self.loadOrCreateKey(at: Self.keyURL(for: url))
-        self.key = key
-        let stored = record.storing(id: Self.digest(record.id, key: key))
-        let existing = records.map { Self.isDigest($0.id) ? $0 : $0.storing(id: Self.digest($0.id, key: key)) }
-        guard !existing.contains(where: { $0.id == stored.id && $0.sessionStartedAt == stored.sessionStartedAt }) else { return false }
-        let next = Array((existing + [stored]).suffix(4096))
-        let temporary = directory.appendingPathComponent(".usage-\(UUID().uuidString)")
-        let fd = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
-        guard fd >= 0 else { throw CocoaError(.fileWriteNoPermission) }
-        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        defer { try? fm.removeItem(at: temporary) }
-        try handle.write(contentsOf: JSONEncoder().encode(next)); try handle.synchronize(); try handle.close()
-        guard rename(temporary.path, url.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
-        records = next
-        return true
+        let key = try Self.loadOrCreateKey(at: Self.keyURL(for: url))
+        let journal = try UsageJournal(url: url, readOnly: false)
+        try journal.migrate(from: url, key: key)
+        writer = (journal, key)
+        return (journal, key)
     }
 }

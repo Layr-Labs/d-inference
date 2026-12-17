@@ -12,14 +12,24 @@ extension EngineV2Bridge {
     }
 
     /// Whether `submitTokenizedAttempt` shapes this submission with the optional fairness gate. The owner's local
-    /// request, a loop-exit continuation taking its stopped row's place, internal calibration probes and pair
-    /// warm-ups bypass it. With the switch off (`schedulingFairness == nil`), this is the only code that runs.
+    /// request, a loop-exit continuation taking its stopped row's place, internal calibration probes and
+    /// `ProviderLoop.runClusterPairWarmup`'s task-local-marked canary bypass it. Caller-supplied request IDs do not
+    /// choose a bypass. With the switch off (`schedulingFairness == nil`), this returns false and enters no gate
+    /// state.
     func schedulingFairnessApplies(ownerRequest: Bool, id: String) -> Bool {
         guard schedulingFairness != nil, !slotPostureClosed, !ownerRequest,
               EngineAdmissionPriority.current == 0 else { return false }
         if modelCalibration.requests[id] != nil { return false }
-        if id.hasPrefix(Self.pairWarmupRequestPrefix) { return false }
+        if Self.pairWarmupSubmission { return false }
         return true
+    }
+
+    /// A scheduler-prepared prompt parked at the gate must not hold its serving-width preparation share while it
+    /// waits: the bridge releases that share under the submission's owner ID, so interactive and standard prompts
+    /// can still prepare. A promoted submission later takes its ordinary service allowance, or is refused for
+    /// capacity if the now-free width is occupied.
+    func releaseSchedulingFairnessPreparationShare(id: String) {
+        serviceBudget?.releasePreparation(ownerID: serviceOwnerPrefix + ":" + id)
     }
 
     /// Waits for this submission's turn under the gate. Returns whether it owns a long-prefill permit (released
@@ -42,9 +52,11 @@ extension EngineV2Bridge {
         case .bypass:
             return SchedulingFairnessAcquisition(holdsLongPrefillPermit: false, stagedPendingProfile: false)
         case .admittedLong:
+            schedulingFairnessPromotedIDs.insert(id)
             return SchedulingFairnessAcquisition(holdsLongPrefillPermit: true, stagedPendingProfile: false)
         case .queued:
             schedulingFairnessWaitingIDs.insert(id)
+            releaseSchedulingFairnessPreparationShare(id: id)
             var stagedPendingProfile = false
             if let profile, pendingProfiles[id] == nil {
                 pendingProfiles[id] = profile
@@ -84,6 +96,7 @@ extension EngineV2Bridge {
                 }
                 schedulingFairnessWaitingIDs.remove(id)
                 if pendingCancellationIDs.contains(id) || Task.isCancelled {
+                    schedulingFairnessPromotedIDs.remove(id)
                     pendingCancellationIDs.remove(id)
                     pendingProfiles.removeValue(forKey: id)
                     recordCancelledBeforeGeneration(profile)
@@ -94,6 +107,7 @@ extension EngineV2Bridge {
                     holdsLongPrefillPermit: true, stagedPendingProfile: stagedPendingProfile)
             } catch {
                 schedulingFairnessWaitingIDs.remove(id)
+                schedulingFairnessPromotedIDs.remove(id)
                 if let continuation = schedulingFairnessWaiters.removeValue(forKey: id) {
                     continuation.resume(throwing: CancellationError())
                 }
@@ -145,20 +159,52 @@ extension EngineV2Bridge {
         while !promoted.isEmpty {
             let next = promoted.removeFirst()
             schedulingFairnessWaitingIDs.remove(next)
+            schedulingFairnessPromotedIDs.insert(next)
             if let continuation = schedulingFairnessWaiters.removeValue(forKey: next) {
                 continuation.resume()
-            } else if var current = schedulingFairness {
-                let more = current.finishLongPrefill(id: next)
-                schedulingFairness = current
-                promoted.append(contentsOf: more)
+            } else {
+                schedulingFairnessPromotedIDs.remove(next)
+                if var current = schedulingFairness {
+                    let more = current.finishLongPrefill(id: next)
+                    schedulingFairness = current
+                    promoted.append(contentsOf: more)
+                }
             }
         }
+    }
+
+    /// Consumes a cancellation latched after the fairness gate admitted or promoted this long prompt but before the
+    /// submission registered as pending/active. Records the same cancellation bookkeeping as the gate's own wait.
+    func consumeSchedulingFairnessLateCancellation(
+        id: String, deadline: FirstContentDeadline?, profile: RequestProfileBuilder?,
+        usageSignal: EngineV2RequestUsageSignal?
+    ) throws {
+        guard Task.isCancelled || pendingCancellationIDs.contains(id) else { return }
+        schedulingFairnessPromotedIDs.remove(id)
+        pendingCancellationIDs.remove(id)
+        pendingProfiles.removeValue(forKey: id)
+        profile?.observeDeadlineDecision(.cancelled, deadline: deadline)
+        recordCancelledBeforeGeneration(profile)
+        usageSignal?.finalizeLookup(failure: .policy, fallbackTier: prefixCacheFallbackTier)
+        throw CancellationError()
     }
 
     func cancelAllSchedulingFairnessWaiters() {
         for id in Array(schedulingFairnessWaitingIDs) {
             cancelSchedulingFairnessWaiter(id: id)
         }
+    }
+
+    /// Latches cancellation for every admitted/promoted long prompt that has not registered as pending/active yet.
+    func cancelAllSchedulingFairnessPromoted() {
+        for id in Array(schedulingFairnessPromotedIDs) {
+            latchPendingCancel(id: id)
+        }
+    }
+
+    func cancelAllSchedulingFairnessRequests() {
+        cancelAllSchedulingFairnessWaiters()
+        cancelAllSchedulingFairnessPromoted()
     }
 
     func _testSchedulingFairnessCounters() -> ProviderSchedulingFairness.Counters? {
@@ -173,9 +219,12 @@ extension EngineV2Bridge {
         schedulingFairness?.activeLongPrefills ?? []
     }
 
+    func _testSchedulingFairnessPromotedIDs() -> Set<String> {
+        schedulingFairnessPromotedIDs
+    }
+
     func _testSetSchedulingFairness(_ configuration: ProviderSchedulingFairness.Configuration?) {
         cancelAllSchedulingFairnessWaiters()
         schedulingFairness = configuration.map(ProviderSchedulingFairness.Controller.init(configuration:))
     }
 }
-

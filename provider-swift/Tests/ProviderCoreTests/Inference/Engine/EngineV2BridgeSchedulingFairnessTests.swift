@@ -70,6 +70,16 @@ private final class FairnessEngine: CBv2Engine, @unchecked Sendable {
         lock.withLock { _ = continuations.removeValue(forKey: entry.0) }
     }
 
+    func closeStream(promptTokens: Int) {
+        let entry = lock.withLock {
+            storedSubmissions.last(where: { $0.promptTokens == promptTokens })
+                .flatMap { submission in continuations[submission.id].map { (submission.id, $0) } }
+        }
+        guard let entry else { return }
+        entry.1.finish()
+        lock.withLock { _ = continuations.removeValue(forKey: entry.0) }
+    }
+
     func cancel(_ id: CBv2RequestID) {
         lock.withLock { cancelled.append(id) }
     }
@@ -84,19 +94,72 @@ private final class FairnessEngine: CBv2Engine, @unchecked Sendable {
     func shutdown() async {}
 }
 
+private final class FairnessLookupBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [PrefixCacheLookupResult] = []
+
+    func append(_ value: PrefixCacheLookupResult) { lock.withLock { values.append(value) } }
+    var snapshot: [PrefixCacheLookupResult] { lock.withLock { values } }
+}
+
+private final class FairnessPromotionGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entered = false
+    private var released = false
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    var hasEntered: Bool { lock.withLock { entered } }
+
+    func wait() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let resumeImmediately = lock.withLock {
+                entered = true
+                if released { return true }
+                self.continuation = continuation
+                return false
+            }
+            if resumeImmediately { continuation.resume() }
+        }
+    }
+
+    func release() {
+        let continuation = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+            released = true
+            let continuation = self.continuation
+            self.continuation = nil
+            return continuation
+        }
+        continuation?.resume()
+    }
+}
+
+private extension EngineV2Bridge {
+    func registerFairnessCalibrationRequest(id: String, promptTokens: Int) {
+        modelCalibration.requests[id] = ModelCalibrationPolicy.Cell(
+            promptTokens: promptTokens, outputTokens: 1, width: 1)
+    }
+
+    func unregisterFairnessCalibrationRequest(id: String) {
+        modelCalibration.requests[id] = nil
+    }
+}
+
 private func makeFairnessBridge(
-    _ engine: FairnessEngine, configuration: ProviderSchedulingFairness.Configuration?
+    _ engine: FairnessEngine, configuration: ProviderSchedulingFairness.Configuration?,
+    kvBudget: GlobalKVCacheBudget? = nil, kvBytesPerToken: Int = 0
 ) async -> EngineV2Bridge {
     let bridge = EngineV2Bridge(
         engine: engine, modelId: "fake-model",
-        tokenizer: TokenizerHandle(StubBridgeTokenizer()), eosTokenIds: [])
+        tokenizer: TokenizerHandle(StubBridgeTokenizer()), eosTokenIds: [],
+        kvBytesPerToken: kvBytesPerToken, kvBudget: kvBudget)
     await bridge._testSetSchedulingFairness(configuration)
     return bridge
 }
 
 private func submitFairnessRequest(
     _ bridge: EngineV2Bridge, requestId: String, promptTokens: Int,
-    profile: RequestProfileBuilder? = nil, deadline: FirstContentDeadline? = nil
+    profile: RequestProfileBuilder? = nil, deadline: FirstContentDeadline? = nil,
+    usageSignal: EngineV2RequestUsageSignal? = nil
 ) async throws -> AsyncStream<GenerationEvent> {
     try await bridge.submitTokenized(
         promptTokens: Array(repeating: 7, count: promptTokens),
@@ -104,6 +167,7 @@ private func submitFairnessRequest(
             model: "fake-model",
             messages: [ChatMessage(role: "user", content: "hi")]),
         requestId: requestId,
+        usageSignal: usageSignal,
         firstContentDeadline: deadline,
         profile: profile)
 }
@@ -277,9 +341,13 @@ struct EngineV2BridgeSchedulingFairnessTests {
         #expect(await waitUntilFairness { engine.submissions.map(\.promptTokens) == [9] })
 
         let deadline = FirstContentDeadline(relativeBudgetMilliseconds: 60)
+        let profile = RequestProfileBuilder()
+        let lookups = FairnessLookupBox()
+        let usageSignal = EngineV2RequestUsageSignal(onLookupResolved: lookups.append)
         let queued = Task {
             try await submitFairnessRequest(
-                bridge, requestId: "req-deadline", promptTokens: 10, deadline: deadline)
+                bridge, requestId: "req-deadline", promptTokens: 10, profile: profile,
+                deadline: deadline, usageSignal: usageSignal)
         }
         #expect(await waitUntilFairness {
             await bridge._testSchedulingFairnessWaitingIDs() == ["req-deadline"]
@@ -298,6 +366,12 @@ struct EngineV2BridgeSchedulingFairnessTests {
         let counters = try #require(await bridge._testSchedulingFairnessCounters())
         #expect(counters.cancelledQueued == 1)
         #expect(await bridge._testPendingProfileCount() == 0)
+        #expect(profile.wireObject().deadlineDecision?.verdict == .expiredBeforeSubmit)
+        #expect(profile.wireObject().deadlineDecision?.remainingUs == 0)
+        #expect(profile.wireObject().engineSubmitUs == nil)
+        #expect(lookups.snapshot.count == 1)
+        #expect(lookups.snapshot.first?.outcome == .skippedCapacity)
+        #expect(lookups.snapshot.first?.tier == .memory)
         _ = try await first.value
         engine.emitFinished(promptTokens: 9)
     }
@@ -320,5 +394,352 @@ struct EngineV2BridgeSchedulingFairnessTests {
         _ = try await first.value
         engine.emitFinished(promptTokens: 9)
         engine.emitFinished(promptTokens: 12)
+    }
+
+    @Test("a parked long prompt releases its prompt-preparation share for other prompts",
+          .timeLimit(.minutes(1)))
+    func queuedLongReleasesPreparationShare() async throws {
+        let engine = FairnessEngine()
+        let kvBudget = roomyKVBudget()
+        let serviceBudget = kvBudget.serviceBudget
+        let bridge = await makeFairnessBridge(engine, configuration: Self.gate, kvBudget: kvBudget)
+        let width = ServingPerformanceProfiles.legacyWholeMacConcurrency
+        for slot in 0..<(width - 1) {
+            #expect(serviceBudget.acquire(ownerID: "busy-\(slot)", concurrency: width))
+        }
+        let firstShare = try await bridge.acquirePromptPreparation(
+            requestID: "req-a", firstContentDeadline: nil)
+        #expect(firstShare != nil)
+        let first = Task { try await submitFairnessRequest(bridge, requestId: "req-a", promptTokens: 9) }
+        #expect(await waitUntilFairness { engine.submissions.map(\.promptTokens) == [9] })
+        #expect(await waitUntilFairness { await bridge._testLivePumpCount() == 1 })
+        serviceBudget.release(ownerID: "busy-0")
+        let chargesWhileParked = serviceBudget.count
+        let secondShare = try await bridge.acquirePromptPreparation(
+            requestID: "req-b", firstContentDeadline: nil)
+        #expect(secondShare != nil)
+        let second = Task { try await submitFairnessRequest(bridge, requestId: "req-b", promptTokens: 10) }
+        #expect(await waitUntilFairness { await bridge._testSchedulingFairnessWaitingIDs() == ["req-b"] })
+        #expect(serviceBudget.preparationCount == 0)
+        #expect(serviceBudget.count == chargesWhileParked)
+        let otherShareValue = try await bridge.acquirePromptPreparation(
+            requestID: "req-c", firstContentDeadline: nil)
+        #expect(otherShareValue != nil)
+        let otherShare = try #require(otherShareValue)
+        #expect(serviceBudget.preparationCount == 1)
+        otherShare.end()
+        secondShare?.end()
+        firstShare?.end()
+        await bridge.cancel(requestId: "req-b")
+        do {
+            _ = try await second.value
+            Issue.record("queued long request was not cancelled")
+        } catch is CancellationError {
+            // Expected: the gate never submitted the parked request.
+        } catch {
+            Issue.record("unexpected error: \(error)")
+        }
+        _ = try await first.value
+        engine.emitFinished(promptTokens: 9)
+        for slot in 0..<(width - 1) {
+            serviceBudget.release(ownerID: "busy-\(slot)")
+        }
+        await bridge.shutdown()
+    }
+
+    @Test("a parked long prompt holds no service allowance or shared-KV reservation",
+          .timeLimit(.minutes(1)))
+    func queuedLongHoldsNoReservation() async throws {
+        let engine = FairnessEngine()
+        let kvBudget = roomyKVBudget()
+        let serviceBudget = kvBudget.serviceBudget
+        let bridge = await makeFairnessBridge(
+            engine, configuration: Self.gate, kvBudget: kvBudget, kvBytesPerToken: 1)
+        let first = Task { try await submitFairnessRequest(bridge, requestId: "req-a", promptTokens: 9) }
+        #expect(await waitUntilFairness { engine.submissions.map(\.promptTokens) == [9] })
+        #expect(await waitUntilFairness { await bridge._testLivePumpCount() == 1 })
+        let reservedBefore = await kvBudget.outstandingReservedBytes()
+        #expect(reservedBefore > 0)
+        let chargesBefore = serviceBudget.count
+        let second = Task { try await submitFairnessRequest(bridge, requestId: "req-b", promptTokens: 10) }
+        #expect(await waitUntilFairness { await bridge._testSchedulingFairnessWaitingIDs() == ["req-b"] })
+        #expect(serviceBudget.count == chargesBefore)
+        #expect(serviceBudget.preparationCount == 0)
+        #expect(await kvBudget.outstandingReservedBytes() == reservedBefore)
+        await bridge.cancel(requestId: "req-b")
+        do {
+            _ = try await second.value
+            Issue.record("queued long request was not cancelled")
+        } catch is CancellationError {
+            // Expected.
+        } catch {
+            Issue.record("unexpected error: \(error)")
+        }
+        _ = try await first.value
+        engine.emitFinished(promptTokens: 9)
+        await bridge.shutdown()
+    }
+
+    @Test("bridge cancel(requestId:) wakes a queued waiter and clears its pending state",
+          .timeLimit(.minutes(1)))
+    func cancelByIdWakesQueuedWaiter() async throws {
+        let engine = FairnessEngine()
+        let bridge = await makeFairnessBridge(engine, configuration: Self.gate)
+        let first = Task { try await submitFairnessRequest(bridge, requestId: "req-a", promptTokens: 9) }
+        #expect(await waitUntilFairness { engine.submissions.map(\.promptTokens) == [9] })
+        #expect(await waitUntilFairness { await bridge._testLivePumpCount() == 1 })
+        let profile = RequestProfileBuilder()
+        let queued = Task {
+            try await submitFairnessRequest(bridge, requestId: "req-b", promptTokens: 10, profile: profile)
+        }
+        #expect(await waitUntilFairness { await bridge._testSchedulingFairnessWaitingIDs() == ["req-b"] })
+        await bridge.cancel(requestId: "req-b")
+        do {
+            _ = try await queued.value
+            Issue.record("queued long request was not cancelled")
+        } catch is CancellationError {
+            // Expected.
+        } catch {
+            Issue.record("unexpected error: \(error)")
+        }
+        #expect(engine.submissions.map(\.promptTokens) == [9])
+        #expect(await bridge._testSchedulingFairnessWaitingIDs().isEmpty)
+        #expect(await bridge._testSchedulingFairnessActiveLongPrefills() == ["req-a"])
+        #expect(await bridge._testPendingProfileCount() == 0)
+        #expect(await bridge._testPendingSubmissionCount() == 0)
+        let counters = try #require(await bridge._testSchedulingFairnessCounters())
+        #expect(counters.cancelledQueued == 1)
+        #expect(profile.wireObject().tokensAfterCancel == 0)
+        _ = try await first.value
+        engine.emitFinished(promptTokens: 9)
+    }
+
+    @Test("task cancellation wakes a queued waiter and clears its pending profile",
+          .timeLimit(.minutes(1)))
+    func taskCancellationWakesQueuedWaiter() async throws {
+        let engine = FairnessEngine()
+        let bridge = await makeFairnessBridge(engine, configuration: Self.gate)
+        let first = Task { try await submitFairnessRequest(bridge, requestId: "req-a", promptTokens: 9) }
+        #expect(await waitUntilFairness { engine.submissions.map(\.promptTokens) == [9] })
+        #expect(await waitUntilFairness { await bridge._testLivePumpCount() == 1 })
+        let profile = RequestProfileBuilder()
+        let queued = Task {
+            try await submitFairnessRequest(bridge, requestId: "req-b", promptTokens: 10, profile: profile)
+        }
+        #expect(await waitUntilFairness { await bridge._testSchedulingFairnessWaitingIDs() == ["req-b"] })
+        queued.cancel()
+        do {
+            _ = try await queued.value
+            Issue.record("queued long request was not cancelled")
+        } catch is CancellationError {
+            // Expected.
+        } catch {
+            Issue.record("unexpected error: \(error)")
+        }
+        #expect(engine.submissions.map(\.promptTokens) == [9])
+        #expect(await bridge._testSchedulingFairnessWaitingIDs().isEmpty)
+        #expect(await bridge._testSchedulingFairnessActiveLongPrefills() == ["req-a"])
+        #expect(await bridge._testPendingProfileCount() == 0)
+        #expect(await bridge._testPendingSubmissionCount() == 0)
+        let counters = try #require(await bridge._testSchedulingFairnessCounters())
+        #expect(counters.cancelledQueued == 1)
+        _ = try await first.value
+        engine.emitFinished(promptTokens: 9)
+    }
+
+    @Test("shutdown wakes a queued waiter and closes the fairness lane",
+          .timeLimit(.minutes(1)))
+    func shutdownWakesQueuedWaiter() async throws {
+        let engine = FairnessEngine()
+        let bridge = await makeFairnessBridge(engine, configuration: Self.gate)
+        let first = Task { try await submitFairnessRequest(bridge, requestId: "req-a", promptTokens: 9) }
+        #expect(await waitUntilFairness { engine.submissions.map(\.promptTokens) == [9] })
+        #expect(await waitUntilFairness { await bridge._testLivePumpCount() == 1 })
+        #expect(await bridge._testSchedulingFairnessActiveLongPrefills() == ["req-a"])
+        let queued = Task { try await submitFairnessRequest(bridge, requestId: "req-b", promptTokens: 10) }
+        #expect(await waitUntilFairness { await bridge._testSchedulingFairnessWaitingIDs() == ["req-b"] })
+        await bridge.shutdown()
+        do {
+            _ = try await queued.value
+            Issue.record("queued long request was not cancelled")
+        } catch is CancellationError {
+            // Expected.
+        } catch {
+            Issue.record("unexpected error: \(error)")
+        }
+        #expect(engine.submissions.map(\.promptTokens) == [9])
+        #expect(await bridge._testSchedulingFairnessWaitingIDs().isEmpty)
+        #expect(await bridge._testSchedulingFairnessPromotedIDs().isEmpty)
+        #expect(await bridge._testSchedulingFairnessActiveLongPrefills().isEmpty)
+        let counters = try #require(await bridge._testSchedulingFairnessCounters())
+        #expect(counters.cancelledQueued == 1)
+        _ = try await first.value
+    }
+
+    @Test("fence wakes a queued waiter and cancels the active long prompt",
+          .timeLimit(.minutes(1)))
+    func fenceWakesQueuedWaiter() async throws {
+        let engine = FairnessEngine()
+        let bridge = await makeFairnessBridge(engine, configuration: Self.gate)
+        let first = Task { try await submitFairnessRequest(bridge, requestId: "req-a", promptTokens: 9) }
+        #expect(await waitUntilFairness { engine.submissions.map(\.promptTokens) == [9] })
+        #expect(await waitUntilFairness { await bridge._testLivePumpCount() == 1 })
+        #expect(await bridge._testSchedulingFairnessActiveLongPrefills() == ["req-a"])
+        let queued = Task { try await submitFairnessRequest(bridge, requestId: "req-b", promptTokens: 10) }
+        #expect(await waitUntilFairness { await bridge._testSchedulingFairnessWaitingIDs() == ["req-b"] })
+        await bridge.fenceAfterRetainedFault()
+        do {
+            _ = try await queued.value
+            Issue.record("queued long request was not cancelled")
+        } catch is CancellationError {
+            // Expected.
+        } catch {
+            Issue.record("unexpected error: \(error)")
+        }
+        #expect(engine.submissions.map(\.promptTokens) == [9])
+        #expect(engine.cancelledIDs.count == 1)
+        #expect(await bridge._testSchedulingFairnessWaitingIDs().isEmpty)
+        #expect(await bridge._testSchedulingFairnessActiveLongPrefills() == ["req-a"])
+        let counters = try #require(await bridge._testSchedulingFairnessCounters())
+        #expect(counters.cancelledQueued == 1)
+        _ = try await first.value
+        engine.emitFinished(promptTokens: 9)
+    }
+
+    @Test("cancelling a promoted waiter before pending registration cancels it without submitting",
+          .timeLimit(.minutes(1)))
+    func cancelPromotedWaiterBeforePendingRegistration() async throws {
+        let engine = FairnessEngine()
+        let bridge = await makeFairnessBridge(engine, configuration: Self.gate)
+        let first = Task { try await submitFairnessRequest(bridge, requestId: "req-a", promptTokens: 9) }
+        #expect(await waitUntilFairness { engine.submissions.map(\.promptTokens) == [9] })
+        #expect(await waitUntilFairness { await bridge._testLivePumpCount() == 1 })
+        let profile = RequestProfileBuilder()
+        let second = Task {
+            try await submitFairnessRequest(bridge, requestId: "req-b", promptTokens: 10, profile: profile)
+        }
+        #expect(await waitUntilFairness { await bridge._testSchedulingFairnessWaitingIDs() == ["req-b"] })
+        let gate = FairnessPromotionGate()
+        await bridge._testInstallAfterSchedulingFairnessAdmission { await gate.wait() }
+        engine.emitFirstToken(promptTokens: 9)
+        #expect(await waitUntilFairness { gate.hasEntered })
+        #expect(await bridge._testSchedulingFairnessWaitingIDs().isEmpty)
+        #expect(await bridge._testSchedulingFairnessPromotedIDs() == ["req-b"])
+        #expect(await bridge._testPendingSubmissionCount() == 0)
+        await bridge.cancel(requestId: "req-b")
+        #expect(await bridge._testSchedulingFairnessPromotedIDs() == ["req-b"])
+        gate.release()
+        do {
+            _ = try await second.value
+            Issue.record("promoted long request was not cancelled")
+        } catch is CancellationError {
+            // Expected: cancellation latched in the promoted window.
+        } catch {
+            Issue.record("unexpected error: \(error)")
+        }
+        #expect(engine.submissions.map(\.promptTokens) == [9])
+        #expect(await bridge._testSchedulingFairnessWaitingIDs().isEmpty)
+        #expect(await bridge._testSchedulingFairnessPromotedIDs().isEmpty)
+        #expect(await bridge._testSchedulingFairnessActiveLongPrefills().isEmpty)
+        #expect(await bridge._testPendingProfileCount() == 0)
+        #expect(await bridge._testPendingSubmissionCount() == 0)
+        let counters = try #require(await bridge._testSchedulingFairnessCounters())
+        #expect(counters.promotedLong == 1)
+        #expect(counters.completedLong == 2)
+        #expect(profile.wireObject().tokensAfterCancel == 0)
+        _ = try await first.value
+        engine.emitFinished(promptTokens: 9)
+    }
+
+    @Test("stream teardown without a terminal releases the permit idempotently",
+          .timeLimit(.minutes(1)))
+    func streamTeardownReleasesPermit() async throws {
+        let engine = FairnessEngine()
+        let bridge = await makeFairnessBridge(engine, configuration: Self.gate)
+        let first = Task { try await submitFairnessRequest(bridge, requestId: "req-a", promptTokens: 9) }
+        #expect(await waitUntilFairness { engine.submissions.map(\.promptTokens) == [9] })
+        #expect(await waitUntilFairness { await bridge._testLivePumpCount() == 1 })
+        let second = Task { try await submitFairnessRequest(bridge, requestId: "req-b", promptTokens: 10) }
+        #expect(await waitUntilFairness { await bridge._testSchedulingFairnessWaitingIDs() == ["req-b"] })
+        engine.closeStream(promptTokens: 9)
+        #expect(await waitUntilFairness { engine.submissions.map(\.promptTokens) == [9, 10] })
+        #expect(await bridge._testSchedulingFairnessActiveLongPrefills() == ["req-b"])
+        let countersAfterPromotion = try #require(await bridge._testSchedulingFairnessCounters())
+        #expect(countersAfterPromotion.completedLong == 1)
+        #expect(countersAfterPromotion.promotedLong == 1)
+        await bridge.completeSchedulingFairnessPrefill(id: "req-a")
+        #expect(await bridge._testSchedulingFairnessActiveLongPrefills() == ["req-b"])
+        let countersAfterDoubleRelease = try #require(await bridge._testSchedulingFairnessCounters())
+        #expect(countersAfterDoubleRelease.completedLong == 1)
+        _ = try await first.value
+        _ = try await second.value
+        engine.emitFinished(promptTokens: 10)
+    }
+
+    @Test("owner, calibration and pair-warmup bypasses reject caller-selected ids")
+    func bypassClassesAndSpoofResistance() async throws {
+        let bridge = await makeFairnessBridge(FairnessEngine(), configuration: Self.gate)
+        #expect(await bridge.schedulingFairnessApplies(ownerRequest: false, id: "req-plain"))
+        #expect(await bridge.schedulingFairnessApplies(ownerRequest: true, id: "req-owner") == false)
+        #expect(await bridge.schedulingFairnessApplies(ownerRequest: false, id: "cluster-warmup-spoof"))
+        await bridge.registerFairnessCalibrationRequest(id: "calibration-probe", promptTokens: 9)
+        #expect(await bridge.schedulingFairnessApplies(ownerRequest: false, id: "calibration-probe") == false)
+        await bridge.unregisterFairnessCalibrationRequest(id: "calibration-probe")
+        #expect(await bridge.schedulingFairnessApplies(ownerRequest: false, id: "calibration-probe"))
+        let warmupBypassed = await EngineV2Bridge.$pairWarmupSubmission.withValue(true) {
+            await bridge.schedulingFairnessApplies(ownerRequest: false, id: "req-warmup")
+        }
+        #expect(warmupBypassed == false)
+        await bridge.shutdown()
+    }
+
+    @Test("pair warm-up bypass is task-local, not a caller-chosen request-id prefix",
+          .timeLimit(.minutes(1)))
+    func pairWarmupBypassIsTaskLocal() async throws {
+        let engine = FairnessEngine()
+        let bridge = await makeFairnessBridge(engine, configuration: Self.gate)
+        let first = Task { try await submitFairnessRequest(bridge, requestId: "req-a", promptTokens: 9) }
+        #expect(await waitUntilFairness { engine.submissions.map(\.promptTokens) == [9] })
+        #expect(await waitUntilFairness { await bridge._testLivePumpCount() == 1 })
+        let spoof = Task {
+            try await submitFairnessRequest(bridge, requestId: "cluster-warmup-spoof", promptTokens: 10)
+        }
+        #expect(await waitUntilFairness {
+            await bridge._testSchedulingFairnessWaitingIDs() == ["cluster-warmup-spoof"]
+        })
+        #expect(engine.submissions.map(\.promptTokens) == [9])
+        let warmup = try await EngineV2Bridge.$pairWarmupSubmission.withValue(true) {
+            try await submitFairnessRequest(bridge, requestId: "warmup-real", promptTokens: 11)
+        }
+        #expect(engine.submissions.map(\.promptTokens) == [9, 11])
+        await bridge.cancel(requestId: "cluster-warmup-spoof")
+        do {
+            _ = try await spoof.value
+            Issue.record("caller-supplied warm-up prefix bypassed the gate")
+        } catch is CancellationError {
+            // Expected.
+        } catch {
+            Issue.record("unexpected error: \(error)")
+        }
+        _ = try await first.value
+        engine.emitFinished(promptTokens: 9)
+        engine.emitFinished(promptTokens: 11)
+        _ = warmup
+    }
+
+    @Test("a bridge built with the default environment has no fairness controller",
+          .timeLimit(.minutes(1)))
+    func defaultEnvironmentIsOff() async throws {
+        let engine = FairnessEngine()
+        let bridge = EngineV2Bridge(
+            engine: engine, modelId: "fake-model",
+            tokenizer: TokenizerHandle(StubBridgeTokenizer()), eosTokenIds: [])
+        #expect(await bridge._testSchedulingFairnessCounters() == nil)
+        #expect(await bridge.schedulingFairnessApplies(ownerRequest: false, id: "req-default") == false)
+        _ = try await submitFairnessRequest(bridge, requestId: "req-default", promptTokens: 9)
+        #expect(engine.submissions.map(\.promptTokens) == [9])
+        #expect(await bridge._testSchedulingFairnessWaitingIDs().isEmpty)
+        engine.emitFinished(promptTokens: 9)
+        await bridge.shutdown()
     }
 }

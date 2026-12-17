@@ -341,6 +341,9 @@ public actor EngineV2Bridge {
     /// is registered so a test can interleave a cancel with a suspended
     /// submission. nil unless a test installed it (no suspension).
     var _testPreSubmitGate: (@Sendable () async -> Void)?
+    /// TEST SEAM (debug builds only): awaited once after a request passes the
+    /// fairness gate and before it registers pending or takes a service allowance.
+    var _testAfterSchedulingFairnessAdmission: (@Sendable () async -> Void)?
     #endif
     /// Engine identities reserved across async atomic admission. Provider
     /// request IDs are distinct: two concurrent deterministic seeded requests
@@ -402,6 +405,11 @@ public actor EngineV2Bridge {
     /// Ordinary requests parked at the fairness gate, keyed by normalized bridge request id.
     var schedulingFairnessWaiters: [String: CheckedContinuation<Void, Error>] = [:]
     var schedulingFairnessWaitingIDs: Set<String> = []
+    /// Long-prefill ids admitted or promoted through the fairness gate before they register as pending/active.
+    /// Cancel, the duplicate guard, shutdown, fence and `requestsReleased` observe them in that reentrancy window.
+    var schedulingFairnessPromotedIDs: Set<String> = []
+    /// Task-local marker for `ProviderLoop.runClusterPairWarmup`'s canary; request-id prefixes do not bypass.
+    @TaskLocal static var pairWarmupSubmission = false
     /// The owner's requests waiting for the memory requests already running hold (`EngineV2Bridge+OwnerMemoryWait.swift`).
     var ownerMemoryWaiters = OwnerMemoryQueue()
 
@@ -794,6 +802,11 @@ public actor EngineV2Bridge {
     /// registered in `submitTokenized` (see `_testPreSubmitGate`).
     func _testInstallPreSubmitGate(_ gate: @escaping @Sendable () async -> Void) {
         _testPreSubmitGate = gate
+    }
+    /// Install a one-shot gate awaited right after a request passes the
+    /// fairness gate (see `_testAfterSchedulingFairnessAdmission`).
+    func _testInstallAfterSchedulingFairnessAdmission(_ gate: @escaping @Sendable () async -> Void) {
+        _testAfterSchedulingFairnessAdmission = gate
     }
     /// Seed the isolated cold-prefill EWMA so `firstTokenDeadlineAdmission`
     /// takes the atomic deadline-submit path against a fake engine.

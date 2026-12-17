@@ -1,10 +1,11 @@
 // Provider admission fairness: keep long prompts from crowding out interactive work and decode incumbents.
 //
 // Default off. The switch is read once when an EngineV2Bridge is built; with it off no controller exists and the
-// parent submission path is unchanged. When on, `Controller` classifies each ordinary request by its actual
-// tokenized prompt length and admits long prompts through a bounded FIFO prefill lane while short and standard
-// prompts bypass it. It changes admission order and overlap only: request bodies, prompt tokens, sampling, KV
-// accounting and engine numerics are untouched.
+// parent submission path is unchanged. When on, `Controller` classifies each ordinary request by its tokenized
+// prompt length and admits long prompts through a bounded FIFO prefill lane while short and standard prompts
+// bypass it. It changes admission order and overlap only: request bodies, prompt tokens, sampling and KV
+// accounting are untouched. Token/logit parity under changed batch composition is not established by this code or
+// its offline benchmark and remains an ON gate.
 
 import Foundation
 
@@ -14,7 +15,8 @@ enum ProviderSchedulingFairness {
     static let longPromptTokensKey = "DARKBLOOM_PROVIDER_SCHED_FAIRNESS_LONG_PROMPT_TOKENS"
     static let maxLongPrefillsKey = "DARKBLOOM_PROVIDER_SCHED_FAIRNESS_MAX_LONG_PREFILLS"
 
-    /// The provider-read keys the installed service carries at any explicit value (`LaunchAgent`).
+    /// The provider-read keys the installed service forwards when set to a non-empty value (`LaunchAgent`). An
+    /// explicit empty value is omitted like unset; these parsers resolve both identically.
     static let forwardedEnvironmentKeys = [
         switchKey, shortPromptTokensKey, longPromptTokensKey, maxLongPrefillsKey,
     ]

@@ -165,5 +165,37 @@ struct ProviderSchedulingFairnessTests {
         #expect(ProviderSchedulingFairness.Configuration.resolve(
             environment: forwarded) == ProviderSchedulingFairness.Configuration(
                 shortPromptTokens: 512, longPromptTokens: 4096, maxConcurrentLongPrefills: 2))
+
+        // Explicit 0 survives; the generic passthrough drops an explicit empty value, which resolves like unset.
+        var explicitZero: [String: String] = [ProviderSchedulingFairness.switchKey: "0"]
+        for key in ProviderSchedulingFairness.forwardedEnvironmentKeys where key != ProviderSchedulingFairness.switchKey {
+            explicitZero[key] = "0"
+        }
+        let forwardedZero = LaunchAgent.passthroughEnvironment(from: explicitZero)
+        for key in ProviderSchedulingFairness.forwardedEnvironmentKeys {
+            #expect(forwardedZero[key] == "0", "\(key)")
+        }
+        #expect(ProviderSchedulingFairness.Configuration.resolve(environment: forwardedZero) == nil)
+
+        var explicitEmpty: [String: String] = [:]
+        for key in ProviderSchedulingFairness.forwardedEnvironmentKeys { explicitEmpty[key] = "" }
+        let forwardedEmpty = LaunchAgent.passthroughEnvironment(from: explicitEmpty)
+        for key in ProviderSchedulingFairness.forwardedEnvironmentKeys {
+            #expect(forwardedEmpty[key] == nil, "\(key)")
+            #expect(ProviderSchedulingFairness.Configuration.resolve(environment: forwardedEmpty)
+                == ProviderSchedulingFairness.Configuration.resolve(environment: explicitEmpty), "\(key)")
+        }
+
+        var enabledEmptyNumbers: [String: String] = [ProviderSchedulingFairness.switchKey: "1"]
+        for key in ProviderSchedulingFairness.forwardedEnvironmentKeys where key != ProviderSchedulingFairness.switchKey {
+            enabledEmptyNumbers[key] = ""
+        }
+        let forwardedEnabledEmptyNumbers = LaunchAgent.passthroughEnvironment(from: enabledEmptyNumbers)
+        #expect(forwardedEnabledEmptyNumbers[ProviderSchedulingFairness.switchKey] == "1")
+        for key in ProviderSchedulingFairness.forwardedEnvironmentKeys where key != ProviderSchedulingFairness.switchKey {
+            #expect(forwardedEnabledEmptyNumbers[key] == nil, "\(key)")
+        }
+        #expect(ProviderSchedulingFairness.Configuration.resolve(environment: forwardedEnabledEmptyNumbers)
+            == ProviderSchedulingFairness.Configuration.resolve(environment: enabledEmptyNumbers))
     }
 }

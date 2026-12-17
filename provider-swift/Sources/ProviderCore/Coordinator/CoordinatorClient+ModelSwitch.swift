@@ -80,7 +80,10 @@ extension CoordinatorClient {
         var ids = Set<String>()
         guard !models.isEmpty, models.allSatisfy({ model in
             !model.id.isEmpty && ids.insert(model.id).inserted &&
-                ModelRuntimeRequirements.isEligible(modelID: model.id, available: config.runtimeCapabilities)
+                ModelRuntimeRequirements.isNetworkEligible(
+                    modelID: model.id, modelType: model.modelType,
+                    localOnlyModelIDs: config.localOnlyModelIDs,
+                    available: config.runtimeCapabilities)
         }) else { throw ModelSwitchError.invalidModels }
 
         let oldModels = advertisedModelStore.models

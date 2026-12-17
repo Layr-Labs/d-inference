@@ -1,6 +1,6 @@
 # Provider hardware requirements
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-16
 
 Reference for what a Mac needs to run the `darkbloom` provider: the minimum
 requirements, the chip families the provider distinguishes, which catalog
@@ -54,6 +54,23 @@ running rows (`EngineV2Factory.glm5NextActivatableRows`). The provider also
 refuses GLM loads and prefetches when MTP is disabled. The
 [native implementation](../design/glm53-flash-native.md) does not reduce these
 memory safeguards.
+
+Muse Glimmer 30B (`muse-glimmer-30b`, `nvidia/Muse-Glimmer-30B-NVFP4`, and
+`EigenLabs/Muse-Glimmer-30B-NVFP4`) keeps two separate hardware gates:
+network serving requires an Apple M5 Ultra with at least 96 GiB of unified
+memory and a Metal device named `"Apple M5 Ultra"` (`muse_glimmer_v1` is
+reported on registration and attestation only when that gate passes, and
+network serving requires `apple_m5`, `mlx_nax`, and `muse_glimmer_v1`,
+`MuseGlimmerHardwareRequirement`, `ModelRuntimeRequirements.museGlimmerRequiredCapabilities`).
+Local-only execution (`--local`, Desktop Studio, and `metadata.local_only == true`
+catalog downloads) uses a separate non-wire check requiring any Apple Silicon
+Mac (`chipFamily != .unknown`) with at least 48 GiB of unified memory
+(`MuseGlimmerLocalHardwareRequirement`, `ModelRuntimeRequirements.isLocalEligible`)
+without claiming `muse_glimmer_v1` to the coordinator. Catalog entries marked
+`metadata.local_only == true` are never advertised to the Darkbloom network or
+enrolled in Autopilot; default automatic DFlash MTP is allowlisted to measured
+chip families (M4 and M5) and defaults off on unmeasured chips unless opted in
+with `mtp_mode = "on"`.
 
 At full KV, GLM plans the whole 90% memory cap as GPU memory: about 247 GB on
 a 256 GB Mac. The macOS default GPU wired-memory limit (`iogpu.wired_limit_mb=0`)

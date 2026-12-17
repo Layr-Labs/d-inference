@@ -12,6 +12,7 @@ public enum ProviderModelSwitchValidation {
     /// finish later, but the detached worker owns no provider state or receipts.
     internal static func scanCancellable(
         _ modelIDs: [String], capabilities: Set<ProviderRuntimeCapability>,
+        localOnlyModelIDs: Set<String> = [],
         resolveSnapshot: @escaping @Sendable (String) -> URL?,
         hashSnapshot: @escaping @Sendable (URL, String) -> String?
     ) async throws -> Result {
@@ -19,6 +20,7 @@ public enum ProviderModelSwitchValidation {
         let worker = Task.detached(priority: .utility) {
             do {
                 let selection = try scanSnapshots(modelIDs, capabilities: capabilities,
+                    localOnlyModelIDs: localOnlyModelIDs,
                     resolveSnapshot: resolveSnapshot, hashSnapshot: hashSnapshot, captureFingerprints: true)
                 continuation.yield(selection)
                 continuation.finish()
@@ -36,15 +38,18 @@ public enum ProviderModelSwitchValidation {
 
     public static func scan(
         _ modelIDs: [String], capabilities: Set<ProviderRuntimeCapability>,
+        localOnlyModelIDs: Set<String> = [],
         resolveSnapshot: @Sendable (String) -> URL? = { ModelScanner.resolveLocalPath(modelID: $0) },
         hashSnapshot: @Sendable (URL, String) -> String? = { WeightHasher.computeHash(snapshotDir: $0, modelID: $1) }
     ) throws -> [ModelInfo] {
         try scanSnapshots(modelIDs, capabilities: capabilities,
+            localOnlyModelIDs: localOnlyModelIDs,
             resolveSnapshot: resolveSnapshot, hashSnapshot: hashSnapshot, captureFingerprints: false).models
     }
 
     private static func scanSnapshots(
         _ modelIDs: [String], capabilities: Set<ProviderRuntimeCapability>,
+        localOnlyModelIDs: Set<String>,
         resolveSnapshot: @Sendable (String) -> URL?,
         hashSnapshot: @Sendable (URL, String) -> String?,
         captureFingerprints: Bool
@@ -55,11 +60,23 @@ public enum ProviderModelSwitchValidation {
         var fingerprints: [String: String] = [:]
         let models = try modelIDs.map { id in
             try Task.checkCancellation()
+            guard !ModelRuntimeRequirements.isLocalOnly(
+                modelID: id, localOnlyModelIDs: localOnlyModelIDs)
+            else {
+                throw ModelSelectionFailure("Model '\(id)' is local-only and cannot be served on the Darkbloom network.")
+            }
             try ModelRuntimeRequirements.requireEligible(modelID: id, available: capabilities)
             guard let path = resolveSnapshot(id),
                   var model = ModelScanner.parseModelInfo(snapshotDir: path, modelName: id) else {
                 throw ModelSelectionFailure("Model '\(id)' is not downloaded or cannot be scanned. Use \(BuildEnvironment.current.cliName) models download first.")
             }
+            guard !ModelRuntimeRequirements.isLocalOnly(
+                modelID: id, modelType: model.modelType, localOnlyModelIDs: localOnlyModelIDs)
+            else {
+                throw ModelSelectionFailure("Model '\(id)' is local-only and cannot be served on the Darkbloom network.")
+            }
+            try ModelRuntimeRequirements.requireEligible(
+                modelID: id, modelType: model.modelType, available: capabilities)
             guard EngineV2SupportedModels.isSupported(model: model), model.templateRenderOK != false else {
                 throw ModelSelectionFailure("Model '\(id)' has an unsupported engine or a failing chat template.")
             }

@@ -32,7 +32,8 @@ extension Start {
             config: config,
             modelOverrides: model,
             includeDisabled: all,
-            runtimeCapabilities: runtimeCapabilities
+            runtimeCapabilities: runtimeCapabilities,
+            hardware: snapshot.hardware
         )
 
         // v0.7.5 ONE ENGINE, fail loud: say why each model this server can't serve is skipped, and refuse to start
@@ -84,6 +85,7 @@ extension Start {
                 maxCachedModels: Int(clamping: config.backend.maxModelSlots),
                 authToken: token,
                 runtimeCapabilities: runtimeCapabilities,
+                hardware: snapshot.hardware,
                 engineV2MaxConcurrent: config.backend.engineV2MaxConcurrentIsExplicit
                     ? config.backend.engineV2MaxConcurrent : nil,
                 engineV2MaxConcurrentByModel: config.backend.engineV2MaxConcurrentByModel,
@@ -226,6 +228,10 @@ extension Start {
         try Self.verifyMetalCaptureGuardIfEnforced(enforced: enforced)
         warnBootSecurity(snapshot: bootSecuritySnapshot, coordinatorEnforced: true)
 
+        let localOnlyModelIDs = await LocalOnlyCatalogStore.resolve(
+            coordinatorURL: coordinatorURL,
+            configDirectory: snapshot.configPath.deletingLastPathComponent())
+
         let launchManaged = LaunchAgent.isCurrentProcessJob()
         let usePinnedSelection = Self.usesPinnedModelSelection(configPath: snapshot.configPath, launchManaged: launchManaged)
         let selectedModels = advertisedModels(
@@ -233,12 +239,34 @@ extension Start {
             config: config,
             modelOverrides: usePinnedSelection ? [] : model,
             includeDisabled: usePinnedSelection ? false : all,
-            runtimeCapabilities: runtimeCapabilities).filter {
+            runtimeCapabilities: runtimeCapabilities,
+            networkOnly: true,
+            localOnlyModelIDs: localOnlyModelIDs).filter {
                 !enforced || !Qwen4NetworkPolicy.isFlashNext(modelID: $0.id, modelType: $0.modelType)
             }
 
         guard !selectedModels.isEmpty else {
-            printError("No models selected.")
+            let localEligible = advertisedModels(
+                from: snapshot.models,
+                config: config,
+                modelOverrides: usePinnedSelection ? [] : model,
+                includeDisabled: usePinnedSelection ? false : all,
+                runtimeCapabilities: runtimeCapabilities,
+                hardware: snapshot.hardware,
+                networkOnly: false
+            ).filter {
+                ModelRuntimeRequirements.isLocalOnly(
+                    modelID: $0.id,
+                    modelType: $0.modelType,
+                    localOnlyModelIDs: localOnlyModelIDs)
+            }
+            if !localEligible.isEmpty {
+                let ids = localEligible.map(\.id).joined(separator: ", ")
+                printError("Selected model(s) are local-only and cannot serve on the Darkbloom network: \(ids).")
+                printError("hint: serve local-only models with `\(BuildEnvironment.current.cliName) start --local`")
+            } else {
+                printError("No models selected.")
+            }
             throw ExitCode.failure
         }
 
@@ -266,7 +294,9 @@ extension Start {
         let inventory = autopilot.hasConsent
             ? snapshot.models.filter {
                 autopilot.allows($0.id)
-                    && ModelRuntimeRequirements.isEligible(modelID: $0.id, available: runtimeCapabilities)
+                    && ModelRuntimeRequirements.isNetworkEligible(
+                        modelID: $0.id, modelType: $0.modelType,
+                        localOnlyModelIDs: localOnlyModelIDs, available: runtimeCapabilities)
                     && (!enforced || !Qwen4NetworkPolicy.isFlashNext(modelID: $0.id, modelType: $0.modelType))
             } : []
         let combined = selectedModels + inventory.filter { !selectedIDs.contains($0.id) }
@@ -384,7 +414,8 @@ extension Start {
             configPath: snapshot.configPath,
             autopilotInventory: autopilotInventory,
             autopilotPendingCandidates: autopilotPending,
-            apnsRelayAvailable: apnsRelayAvailable
+            apnsRelayAvailable: apnsRelayAvailable,
+            localOnlyModelIDs: localOnlyModelIDs
         )
 
         do {

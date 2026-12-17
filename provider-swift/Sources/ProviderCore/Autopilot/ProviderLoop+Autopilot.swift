@@ -163,8 +163,19 @@ extension ProviderLoop {
             guard autopilotModelInfo(target) != nil,
                   ModelScanner.resolveLocalPath(modelID: target) != nil
             else { return AutopilotFailure("model_not_cached") }
-            guard ModelRuntimeRequirements.isEligible(modelID: target,
-                available: loopConfig.runtimeCapabilities) else { return AutopilotFailure("hardware_ineligible") }
+            guard ModelRuntimeRequirements.isNetworkEligible(
+                modelID: target,
+                modelType: autopilotModelInfo(target)?.modelType,
+                localOnlyModelIDs: loopConfig.localOnlyModelIDs,
+                available: loopConfig.runtimeCapabilities)
+            else {
+                let code = ModelRuntimeRequirements.isLocalOnly(
+                    modelID: target,
+                    modelType: autopilotModelInfo(target)?.modelType,
+                    localOnlyModelIDs: loopConfig.localOnlyModelIDs)
+                    ? "model_local_only" : "hardware_ineligible"
+                return AutopilotFailure(code)
+            }
         }
         return nil
     }

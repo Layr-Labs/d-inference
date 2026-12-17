@@ -134,7 +134,7 @@ struct ModelsCommandRunTests {
             try await runMarked(
                 ["models", "catalog", "--config", sandbox.config.path, "--type", "text"], marker: "EMPTY")
             let query = CoordinatorStub.requests.first?.url?.query
-            #expect(query == "type=text&include_aliases=1")
+            #expect(query == "type=text&include_aliases=1&include_local_only=1")
         }
         let output = decodedText(result.standardOutputContent)
         let catalog = try #require(section(output, "CATALOG"))
@@ -166,7 +166,7 @@ struct ModelsCommandRunTests {
                  "--coordinator", "https://override.invalid"],
                 marker: "JSON")
             #expect(CoordinatorStub.requests.map { $0.url?.host } == ["override.invalid"])
-            #expect(CoordinatorStub.requests.first?.url?.query == nil)
+            #expect(CoordinatorStub.requests.first?.url?.query == "include_local_only=1")
 
             CoordinatorStub.install(["/v1/models/catalog": .json(500, "catalog offline")])
             let error = try await runFailingCLICommand(

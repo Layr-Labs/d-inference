@@ -113,6 +113,10 @@ enum ModelContainerLoading {
         guard !GLM5NextPromptPolicy.applies(modelType: base.modelType) else {
             throw GLM5NextManagedLoadError.managedLoadRequired
         }
+        // No SDK factory builds this model; its pinned installer does.
+        if MuseGlimmerModelPolicy.isModelType(base.modelType) {
+            return try await MuseGlimmerServingLoad.container(from: directory, modelID: modelID)
+        }
         let configuration = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
         let selection = factorySelection(for: configuration, modelID: modelID)
         let tokenizerLoader = LocalTokenizerLoader(

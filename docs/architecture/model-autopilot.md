@@ -26,9 +26,12 @@ network alone. Both, me first never asks and keeps the saved answer
 (`Start.resolveAutopilotChoice`,
 `provider-swift/Sources/darkbloom/Start/StartCommand+Autopilot.swift`). Only me
 has no Autopilot (`start --autopilot` is refused for it) and leaves the saved
-answer as it is. An ordinary start with saved consent verifies the recorded
-inventory without changing it (`Start.verifiedAutopilotInventory`): a recorded
-build that is on disk and eligible but whose write lease another process holds
+answer as it is. Catalog builds marked `metadata.local_only == true` are excluded
+from Autopilot eligibility (`AutopilotBuildEligibility.catalogAllows`,
+`allowsScannedBuild`), start inventory (`AutopilotStartInventory.isCandidate`),
+coordinator-driven Autopilot downloads, and Desktop pins. An ordinary start with
+saved consent verifies the recorded inventory without changing it
+(`Start.verifiedAutopilotInventory`): a recorded build that is on disk and eligible but whose write lease another process holds
 at that moment (`SelectedModelBusy`, for example an Autopilot download in
 progress) is named and kept, and the start goes on while another recorded build
 verified; the serving process hashes it again when it starts

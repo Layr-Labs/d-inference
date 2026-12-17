@@ -57,6 +57,7 @@ extension ProviderLoop {
         do {
             let selection = try await ProviderModelSwitchValidation.scanCancellable(
                 request.models, capabilities: loopConfig.runtimeCapabilities,
+                localOnlyModelIDs: loopConfig.localOnlyModelIDs,
                 resolveSnapshot: modelSwitchSnapshotResolver, hashSnapshot: modelSwitchWeightHasher)
             let models = selection.models
             try Task.checkCancellation()

@@ -361,3 +361,33 @@ it('copies a placeholder rather than a revealed key and confirms only the exampl
   expect(screen.getByRole('button', { name: 'Copy base URL' })).toBeVisible();
   expect(screen.getByRole('button', { name: 'Copied' })).toBeVisible();
 });
+
+it('forces Local only mode when a local-only model is selected', async () => {
+  const state = serving();
+  const glimmer = {
+    id: 'EigenLabs/Muse-Glimmer-30B-NVFP4',
+    display_name: 'Muse Glimmer 30B',
+    size_gb: 25,
+    downloaded: true,
+    loaded: false,
+    serving: false,
+    eligible: true,
+    network: false,
+  };
+  const backend = backendWith({ ...state, models: [...state.models, glimmer] });
+  render(<Studio backend={backend} />);
+  fireEvent.change(screen.getByRole('combobox'), {
+    target: { value: 'EigenLabs/Muse-Glimmer-30B-NVFP4' },
+  });
+  expect(screen.getByRole('radio', { name: /Alongside the network/ })).toBeDisabled();
+  expect(screen.getByRole('radio', { name: /Local only/ })).toBeChecked();
+  await act(async () =>
+    fireEvent.click(screen.getByRole('button', { name: /Apply serving mode/ })),
+  );
+  expect(backend.act).toHaveBeenCalledWith({
+    action: 'start',
+    models: ['EigenLabs/Muse-Glimmer-30B-NVFP4'],
+    local: true,
+    endpoint: true,
+  });
+});

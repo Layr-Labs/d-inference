@@ -35,7 +35,8 @@ public enum CoordinatorClientCodec {
         // no longer be verified. The advertised set may still be overridden on
         // reconnect; the live snapshot is applied to whichever set we send.
         // A Mac that does not qualify for Qwen4's network serving never lists it (`Qwen4NetworkPolicy`).
-        let baseModels = Qwen4NetworkPolicy.advertisable((models ?? config.models).filter { config.admitsModel($0.id) })
+        let baseModels = Qwen4NetworkPolicy.advertisable(
+            (models ?? config.models).filter { config.admitsModel($0.id, modelType: $0.modelType) })
         let effectiveModels: [ModelInfo]
         if let modelWeightHashOverrides {
             effectiveModels = baseModels.map { model in
@@ -51,7 +52,9 @@ public enum CoordinatorClientCodec {
         let inventory = Qwen4NetworkPolicy.advertisable((autopilotInventory ?? config.autopilotInventory)).filter {
             modelAutopilot?.enabled == true
                 && modelAutopilot?.selectedModels.contains($0.id) == true
-                && ModelRuntimeRequirements.isEligible(modelID: $0.id, available: config.runtimeCapabilities)
+                && ModelRuntimeRequirements.isNetworkEligible(
+                    modelID: $0.id, modelType: $0.modelType,
+                    localOnlyModelIDs: config.localOnlyModelIDs, available: config.runtimeCapabilities)
         }.map { model in
             var current = model
             if let overrides = modelWeightHashOverrides, overrides[model.id] != model.weightHash { current.weightHash = nil }

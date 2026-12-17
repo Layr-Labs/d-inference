@@ -165,16 +165,14 @@ extension Models {
                 print("  (none)")
             } else {
                 for entry in entries {
-                    let mark = downloadedIDs.contains(entry.id) ? "✓" : " "
-                    let mem = entry.minRamGb.map { " (≥ \($0) GB RAM)" } ?? ""
-                    // An inactive entry is listed but gets no work: say so rather than show it like the others.
-                    let inactive = entry.active == false ? "  (inactive: not served now)" : ""
-                    print("  \(mark) \(entry.displayName)  [\(entry.id)]  ~\(String(format: "%.1f", entry.sizeGb)) GB\(mem)\(inactive)")
+                    print(Self.catalogEntryLine(entry: entry, downloaded: downloadedIDs.contains(entry.id)))
                     // Same gate `start` applies silently; here it is explained.
                     for line in ModelRequirementLine.lines(
                         modelID: entry.id,
                         catalogRequirements: entry.requiredProviderCapabilities,
-                        available: runtimeCapabilities
+                        available: runtimeCapabilities,
+                        isLocalOnly: entry.isLocalOnly,
+                        hardware: snapshot.hardware
                     ) {
                         print("      \(line)")
                     }
@@ -216,6 +214,15 @@ extension Models {
                 }
             }
         }
+
+        static func catalogEntryLine(entry: CatalogModel, downloaded: Bool) -> String {
+            let mark = downloaded ? "✓" : " "
+            let mem = entry.minRamGb.map { " (≥ \($0) GB RAM)" } ?? ""
+            let localOnly = entry.isLocalOnly ? "  (local only)" : ""
+            // An inactive entry is listed but gets no work: say so rather than show it like the others.
+            let inactive = entry.active == false ? "  (inactive: not served now)" : ""
+            return "  \(mark) \(entry.displayName)  [\(entry.id)]  ~\(String(format: "%.1f", entry.sizeGb)) GB\(mem)\(localOnly)\(inactive)"
+        }
     }
 }
 
@@ -253,6 +260,9 @@ extension Models {
                 printError("could not fetch catalog: \(error)")
                 throw ExitCode.failure
             }
+            LocalOnlyCatalogStore.write(
+                LocalOnlyCatalogStore.localOnlyModelIDs(from: catalog),
+                to: snapshot.configPath.deletingLastPathComponent())
 
             guard let entry = catalog.first(where: { $0.id == modelID || $0.s3Name == modelID }) else {
                 printError("model '\(modelID)' is not in the coordinator catalog")
@@ -264,7 +274,8 @@ extension Models {
             let downloader = ModelDownloader(
                 r2CDNURL: r2CDN,
                 catalogClient: client,
-                runtimeCapabilities: runtimeCapabilities)
+                runtimeCapabilities: runtimeCapabilities,
+                hardware: snapshot.hardware)
             do {
                 try await downloader.download(model: entry)
             } catch let error as ModelCatalogError {

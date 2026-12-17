@@ -159,6 +159,7 @@ struct CatalogPickerFlowTests {
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         #expect(query.contains(URLQueryItem(name: "type", value: "text")))
         #expect(query.contains(URLQueryItem(name: "include_aliases", value: "1")))
+        #expect(query.contains(URLQueryItem(name: "include_local_only", value: "1")))
     }
 
     @Test("a catalog fetch error stops start")
@@ -258,10 +259,144 @@ struct PickerCatalogRowTests {
             CatalogAlias.self, from: JSONSerialization.data(withJSONObject: object))
     }
 
-    private func rows(_ models: [CatalogModel], aliases: [CatalogAlias] = []) -> [Start.PickerCatalogRow] {
+    private func rows(
+        _ models: [CatalogModel],
+        aliases: [CatalogAlias] = [],
+        runtimeCapabilities: Set<ProviderRuntimeCapability> = [],
+        hardware: HardwareInfo? = nil,
+        includeLocalOnly: Bool = false
+    ) -> [Start.PickerCatalogRow] {
         Start.pickerCatalogRows(
             catalog: Start.evaluateEligiblePickerCatalog(
-                models: models, aliases: aliases, runtimeCapabilities: []))
+                models: models, aliases: aliases,
+                runtimeCapabilities: runtimeCapabilities,
+                hardware: hardware,
+                includeLocalOnly: includeLocalOnly),
+            includeLocalOnly: includeLocalOnly)
+    }
+
+    @Test("local_only catalog entries are hidden from the network picker and shown in the --local picker on >=48 GiB Apple Silicon without muse_glimmer_v1")
+    func localOnlyPickerFiltering() throws {
+        let models = [
+            catalogModel("org/network", displayName: "Network"),
+            catalogModel("org/local-only", displayName: "Local Flag", metadata: ["local_only": .bool(true)]),
+            catalogModel(MuseGlimmerModelPolicy.eigenLabsModelID, displayName: "Muse Glimmer 30B",
+                         metadata: ["local_only": .bool(true)]),
+        ]
+        let aliases = [
+            try alias(displayName: "Local Alias", desired: "org/local-only"),
+        ]
+        let m4Max128 = HardwareInfo(
+            machineModel: "Mac16,5", chipName: "Apple M4 Max",
+            chipFamily: .m4, chipTier: .max, memoryGb: 128, memoryAvailableGb: 120,
+            cpuCores: CpuCores(total: 16, performance: 12, efficiency: 4),
+            gpuCores: 40, memoryBandwidthGbs: 546)
+        let m4Max32 = HardwareInfo(
+            machineModel: "Mac16,5", chipName: "Apple M4 Max",
+            chipFamily: .m4, chipTier: .max, memoryGb: 32, memoryAvailableGb: 28,
+            cpuCores: CpuCores(total: 16, performance: 12, efficiency: 4),
+            gpuCores: 40, memoryBandwidthGbs: 546)
+        // Default / network picker hides local-only entries even on M5 Ultra.
+        #expect(rows(models, runtimeCapabilities: [.appleM5, .mlxNAX, .museGlimmer]).map(\.model.id) == ["org/network"])
+        #expect(rows(models, aliases: aliases, runtimeCapabilities: [.appleM5, .mlxNAX, .museGlimmer]).map(\.model.id) == ["org/network"])
+        // --local picker shows Muse Glimmer on M4 Max 128 GiB WITHOUT claiming muse_glimmer_v1,
+        // and rejects it on a 32 GiB Mac.
+        #expect(rows(models, runtimeCapabilities: [], hardware: m4Max128, includeLocalOnly: true).map(\.model.id)
+            == ["org/network", "org/local-only", MuseGlimmerModelPolicy.eigenLabsModelID])
+        #expect(rows(models, runtimeCapabilities: [], hardware: m4Max32, includeLocalOnly: true).map(\.model.id)
+            == ["org/network", "org/local-only"])
+        #expect(rows(models, aliases: aliases, runtimeCapabilities: [], hardware: m4Max128, includeLocalOnly: true).map(\.displayName)
+            == ["Network", "Local Alias", "Muse Glimmer 30B"])
+    }
+
+    @Test("local_only + hidden_from_picker entry stays hidden in network pickers and appears in --local picker unless hide_standalone")
+    func localOnlyHiddenFromPickerShownInLocalPicker() throws {
+        let models = [
+            catalogModel("org/network", displayName: "Network"),
+            catalogModel(
+                MuseGlimmerModelPolicy.catalogModelID,
+                displayName: "Muse Glimmer 30B",
+                metadata: [
+                    "hidden_from_picker": .bool(true),
+                    "local_only": .bool(true),
+                ]),
+            catalogModel(
+                "org/generic-local-hidden",
+                displayName: "Generic Local Hidden",
+                metadata: [
+                    "hidden_from_picker": .bool(true),
+                    "local_only": .bool(true),
+                ]),
+            catalogModel(
+                "org/local-hide-standalone",
+                displayName: "Local Hide Standalone",
+                metadata: [
+                    "hidden_from_picker": .bool(true),
+                    "local_only": .bool(true),
+                    "hide_standalone": .bool(true),
+                ]),
+            catalogModel(
+                "org/network-hidden",
+                displayName: "Network Hidden",
+                metadata: ["hidden_from_picker": .bool(true)]),
+        ]
+        let aliases = [
+            try alias(displayName: "Network Alias", desired: "org/network"),
+        ]
+
+        // Network pickers hide all local_only and hidden_from_picker entries.
+        #expect(rows(models, runtimeCapabilities: [.museGlimmer], includeLocalOnly: false).map(\.model.id)
+            == ["org/network"])
+        #expect(rows(models, aliases: aliases, runtimeCapabilities: [.museGlimmer], includeLocalOnly: false).map(\.model.id)
+            == ["org/network"])
+
+        // Local / Only Me picker shows local_only entries even when hidden_from_picker == true,
+        // while keeping hide_standalone == true and non-local hidden_from_picker entries hidden.
+        #expect(rows(models, runtimeCapabilities: [.museGlimmer], includeLocalOnly: true).map(\.model.id)
+            == ["org/network", MuseGlimmerModelPolicy.catalogModelID, "org/generic-local-hidden"])
+        #expect(rows(models, aliases: aliases, runtimeCapabilities: [.museGlimmer], includeLocalOnly: true).map(\.model.id)
+            == ["org/network", MuseGlimmerModelPolicy.catalogModelID, "org/generic-local-hidden"])
+    }
+
+    @Test("generic catalog local_only model IDs are excluded from advertisedModels(networkOnly:) and Switch.selectModels")
+    func genericLocalOnlyBlockedFromNetworkStartAndSwitch() throws {
+        let network = ModelInfo(id: "org/network", modelType: "gpt_oss", sizeBytes: 1_000_000, estimatedMemoryGb: 2)
+        let genericLocal = ModelInfo(id: "org/generic-local-only", modelType: "gpt_oss", sizeBytes: 1_000_000, estimatedMemoryGb: 2)
+        let localOnlyIDs: Set<String> = [genericLocal.id]
+        let config = ProviderConfig(provider: ProviderSettings(name: "test"))
+
+        let networkAdvertised = advertisedModels(
+            from: [network, genericLocal],
+            config: config,
+            runtimeCapabilities: [.modelRevisions],
+            networkOnly: true,
+            localOnlyModelIDs: localOnlyIDs)
+        #expect(networkAdvertised.map(\.id) == [network.id])
+
+        // --local (networkOnly: false) still allows serving the generic local_only model locally.
+        let localAdvertised = advertisedModels(
+            from: [network, genericLocal],
+            config: config,
+            runtimeCapabilities: [.modelRevisions],
+            networkOnly: false,
+            localOnlyModelIDs: localOnlyIDs)
+        #expect(localAdvertised.map(\.id) == [network.id, genericLocal.id])
+
+        // Switch.selectModels excludes generic local_only IDs from --all and rejects explicit selection.
+        let switchAll = try Switch.selectModels(
+            requested: [],
+            local: [network, genericLocal],
+            capabilities: [.modelRevisions],
+            localOnlyModelIDs: localOnlyIDs)
+        #expect(switchAll == [network.id])
+
+        #expect(throws: ValidationError.self) {
+            _ = try Switch.selectModels(
+                requested: [genericLocal.id],
+                local: [network, genericLocal],
+                capabilities: [.modelRevisions],
+                localOnlyModelIDs: localOnlyIDs)
+        }
     }
 
     @Test("without aliases, hidden, standalone-only and rollback rows are dropped")

@@ -221,7 +221,8 @@ extension ProviderLoop {
             pairServingGrantedModelIDs: loopConfig.pairServingGrantedModelIDs,
             memberNegotiationWindow: clusterMemberNegotiationWindow,
             blindRequests: blindRequestRegistration(),
-            sepEphemeralKeyAgreement: { [sepKeyManager] in sepKeyManager?.currentAdvertisement() }
+            sepEphemeralKeyAgreement: { [sepKeyManager] in sepKeyManager?.currentAdvertisement() },
+            localOnlyModelIDs: loopConfig.localOnlyModelIDs
         )
 
         // A termination received during the APNs/startup awaits can already

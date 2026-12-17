@@ -30,6 +30,7 @@ struct JSONAnswerCoverageGuardTests {
         ("nemotron_h", EngineV2SupportedModels.nemotron35LightningModelID),
         (NemotronSuperServingPolicy.modelType, NemotronSuperServingPolicy.modelID),
         ("glm5_next", GLM5NextCoordinatorServing.catalogModelID),
+        (MuseGlimmerModelPolicy.modelType, MuseGlimmerModelPolicy.catalogModelID),
     ]
 
     /// Every served `model_type`. A type is served when `isSupported(modelType:)`

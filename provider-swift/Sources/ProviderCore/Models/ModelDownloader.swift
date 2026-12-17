@@ -43,6 +43,8 @@ public struct ModelDownloader: Sendable {
     internal let catalogClient: ModelCatalogClient?
     internal let concurrency: Int
     internal let runtimeCapabilities: Set<ProviderRuntimeCapability>
+    internal let hardware: HardwareInfo?
+    internal let specDecStoreRoot: URL?
     /// Retry `n` of one file waits `n` times this after a failed attempt.
     internal let retryBackoff: Duration
     /// When set, the foreground download reports (bytes so far, total bytes) here about four times a second, and once
@@ -62,6 +64,8 @@ public struct ModelDownloader: Sendable {
         catalogClient: ModelCatalogClient? = nil,
         concurrency: Int = 4,
         runtimeCapabilities: Set<ProviderRuntimeCapability> = [],
+        hardware: HardwareInfo? = nil,
+        specDecStoreRoot: URL? = nil,
         retryBackoff: Duration = .seconds(1)
     ) {
         self.r2CDNURL = Self.resolveCDNURL(explicit: r2CDNURL)
@@ -69,6 +73,8 @@ public struct ModelDownloader: Sendable {
         self.catalogClient = catalogClient
         self.concurrency = max(1, concurrency)
         self.runtimeCapabilities = runtimeCapabilities
+        self.hardware = hardware
+        self.specDecStoreRoot = specDecStoreRoot
         self.retryBackoff = retryBackoff
     }
 
@@ -83,17 +89,30 @@ public struct ModelDownloader: Sendable {
     /// time `darkbloom status` runs.
     public func download(
         model: CatalogModel,
-        onProgress: (@Sendable (ProgressEvent) -> Void)? = nil
+        onProgress: (@Sendable (ProgressEvent) -> Void)? = nil,
+        includeSpecDec: Bool = true
     ) async throws {
         let lease = try await ModelArtifactWriteLease.acquire(modelID: model.id)
         defer { lease.release() }
-        let eligibility = ModelRuntimeRequirements.evaluate(
-            modelID: model.id,
-            catalogRequirements: model.requiredProviderCapabilities,
-            available: runtimeCapabilities)
-        guard eligibility.isEligible else {
-            throw ModelCatalogError.ineligible(
-                ModelRuntimeIneligibleError(eligibility: eligibility).localizedDescription)
+        if model.isLocalOnly {
+            if let refusal = ModelRuntimeRequirements.localEligibilityRefusal(
+                modelID: model.id,
+                catalogRequirements: model.requiredProviderCapabilities,
+                hardware: hardware,
+                available: runtimeCapabilities)
+            {
+                throw ModelCatalogError.ineligible(
+                    "Model '\(model.id)' is \(ModelRuntimeIneligibleError.permanentFailureMarker): \(refusal)")
+            }
+        } else {
+            let eligibility = ModelRuntimeRequirements.evaluate(
+                modelID: model.id,
+                catalogRequirements: model.requiredProviderCapabilities,
+                available: runtimeCapabilities)
+            guard eligibility.isEligible else {
+                throw ModelCatalogError.ineligible(
+                    ModelRuntimeIneligibleError(eligibility: eligibility).localizedDescription)
+            }
         }
         // Fail closed: every served catalog version carries a verified
         // manifest (`r2_prefix` + `aggregate_sha256`, NOT NULL in the
@@ -105,6 +124,24 @@ public struct ModelDownloader: Sendable {
         }
         let manifest = try await resolveManifest(model: model)
         try await downloadManifestModel(model: model, manifest: manifest, onProgress: onProgress)
+        // Fetch and verify any catalog-declared speculative drafter in the same
+        // download so first load does not trigger an unexpected background fetch.
+        // Target weights are already verified and published; a partial drafter
+        // failure cleans up staging and leaves the target intact.
+        if includeSpecDec, SpecDecResolver.specDecR2Prefix(for: model) != nil {
+            let resolver = SpecDecResolver(
+                storeRoot: specDecStoreRoot,
+                cdnBaseURL: r2CDNURL,
+                urlSession: urlSession)
+            let resolution = await resolver.prefetch(model: model)
+            try Task.checkCancellation()
+            if resolution.artifact == nil {
+                let reason = resolution.reason?.rawValue ?? "unknown"
+                let detail = resolution.detail.map { " (\($0))" } ?? ""
+                FileHandle.standardError.write(
+                    Data("Warning: target model \(model.id) downloaded, but speculative drafter fetch did not complete (\(reason)\(detail)); it will retry automatically on load.\n".utf8))
+            }
+        }
     }
 
     /// Remove a downloaded model from the cache. Returns true if anything was

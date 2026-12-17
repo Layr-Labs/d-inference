@@ -79,6 +79,9 @@ export function useModelActions(backend: BackendState) {
       task(model.id, model.downloaded ? 'Joining the pool…' : 'Downloading…', () =>
         intoPool(model),
       ),
+    // Downloads a model without enrolling it in Autopilot (used for local-only catalog entries).
+    downloadOnly: (model: NativeModel) =>
+      task(model.id, 'Downloading…', () => run({ action: 'download', model: model.id }, model.id)),
     // Enabling inventories eligible cached models for the pool; keep that inventory separate
     // from the serving selection so adding a member doesn't load another model at startup.
     add: (model: NativeModel) =>

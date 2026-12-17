@@ -37,20 +37,44 @@ extension DesktopBackend {
     // Unknown (nil) for a stale or Local-only daemon, as for an older one.
     let registered = fresh && !localOnly ? daemon?.registeredModels : nil
     let supported = Set(EngineV2SupportedModels.partition(localModels).supported.map(\.id))
-    let capabilities = Set(
-      (daemon?.runtimeCapabilities ?? []).map { ProviderRuntimeCapability(rawValue: $0) })
+    let liveCapabilities: Set<ProviderRuntimeCapability>? =
+      fresh && daemon?.runtimeCapabilities != nil
+      ? Set((daemon?.runtimeCapabilities ?? []).map { ProviderRuntimeCapability(rawValue: $0) })
+      : nil
     let totalMemory = Double(loaded.hardware?.memoryGb ?? 0)
     let modelIDs = Set(catalog.map(\.id)).union(localModels.map(\.id)).sorted()
     let models = modelIDs.map { id -> JSONValue in
       let entry = catalog.first { $0.id == id }
       let local = localModels.first { $0.id == id }
-      let runtimeOK =
-        !fresh || daemon?.runtimeCapabilities == nil
-        || ModelRuntimeRequirements.isEligible(modelID: id, available: capabilities)
+      let isLocalOnlyModel = entry?.isLocalOnly == true || localOnly
+      let runtimeOK: Bool
+      if isLocalOnlyModel {
+        runtimeOK = ModelRuntimeRequirements.isLocalEligible(
+          modelID: id, modelType: local?.modelType,
+          catalogRequirements: entry?.requiredProviderCapabilities,
+          hardware: loaded.hardware,
+          available: liveCapabilities)
+      } else if let liveCapabilities {
+        runtimeOK = ModelRuntimeRequirements.isEligible(
+          modelID: id, modelType: local?.modelType, available: liveCapabilities)
+      } else {
+        runtimeOK = true
+      }
       let catalogReason: String? = entry.flatMap { entry in
         if Double(entry.minRamGb ?? 0) > totalMemory { return "Needs \(entry.minRamGb ?? 0) GB of unified memory" }
         if !Start.modelFitsBudget(sizeGb: local?.estimatedMemoryGb ?? entry.sizeGb, memoryGb: totalMemory) { return "Does not fit this Mac’s model load allowance" }
-        if fresh && daemon?.runtimeCapabilities != nil && !ModelRuntimeRequirements.isEligible(modelID: id, catalogRequirements: entry.requiredProviderCapabilities, available: capabilities) { return "Requires runtime capabilities this Mac does not report" }
+        if entry.isLocalOnly {
+          if let localRefusal = ModelRuntimeRequirements.localEligibilityRefusal(
+            modelID: id, modelType: local?.modelType,
+            catalogRequirements: entry.requiredProviderCapabilities,
+            hardware: loaded.hardware,
+            available: liveCapabilities)
+          {
+            return localRefusal
+          }
+          return nil
+        }
+        if let liveCapabilities, !ModelRuntimeRequirements.isEligible(modelID: id, catalogRequirements: entry.requiredProviderCapabilities, available: liveCapabilities) { return "Requires runtime capabilities this Mac does not report" }
         return nil
       }
       let reason: String? = catalogReason ?? (
@@ -68,9 +92,10 @@ extension DesktopBackend {
         "serving": .bool(selected.contains(id)), "loaded": .bool(resident.contains(id)),
         "registration": Self.modelRegistration(id, registered: registered),
         "eligible": .bool(reason == nil), "reason": reason.map(DV.string) ?? .null,
-        // Only catalog models can be advertised or enrolled in Autopilot; a
-        // model found only on disk is eligible for local-only serving.
-        "network": .bool(entry != nil),
+        // Only non-local-only catalog models can be advertised or enrolled in
+        // Autopilot; a model found only on disk or marked `metadata.local_only`
+        // runs in Local only.
+        "network": .bool(Self.isNetworkCatalogModel(entry, id: id, modelType: local?.modelType)),
         "description": entry?.description.map(DV.string) ?? .null,
         "context_length": .number(entry?.maxContextLength.map(Double.init)),
         "family": entry?.family.map(DV.string) ?? .null,
@@ -177,6 +202,17 @@ extension DesktopBackend {
     guard pair.paired else { return .null }
     return .dict(["model": pair.model.map(DV.string) ?? .null, "state": .string(pair.appState.rawValue),
                   "leads": pair.role.map { .bool($0 == .leader) } ?? .null])
+  }
+
+  /// Whether a model may be advertised to the Darkbloom network or enrolled in
+  /// Autopilot. Disk-only models and catalog entries marked `metadata.local_only`
+  /// run in Local only.
+  static func isNetworkCatalogModel(
+    _ entry: CatalogModel?, id: String, modelType: String? = nil
+  ) -> Bool {
+    guard let entry else { return false }
+    return !ModelRuntimeRequirements.isLocalOnly(
+      modelID: id, modelType: modelType, catalogEntry: entry)
   }
 
   /// What the live coordinator registration carries for a model: `routable`

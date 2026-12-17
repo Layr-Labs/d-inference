@@ -768,7 +768,9 @@ public actor ProviderLoop {
     /// Last kernel memory-pressure level reported by `MemoryPressureMonitor`
     /// (heartbeat `backend_capacity.telemetry.memory_pressure_level`).
     /// Written from the monitor's dispatch queue, read on the actor — hence
-    /// the lock. Sticky: the DispatchSource never fires `.normal`.
+    /// the lock. The DispatchSource never fires `.normal`, so each capacity
+    /// refresh probes `kern.memorystatus_vm_pressure_level` to clear a
+    /// recovered warning/critical level.
     internal nonisolated let lastMemoryPressureLevel = MemoryPressureLevelBox()
 
     /// Mutable advertised-model set, seeded from `loopConfig.models`. Background
@@ -1148,6 +1150,7 @@ public actor ProviderLoop {
     internal var pressureShedRefusals: UInt64 = 0
     internal var pressureDrainDeadlineMs: Int64?
     internal var pressureInputsForTesting: (() -> ProviderPressurePolicy.Inputs)?
+    internal var kernelMemoryPressureProbeForTesting: (() -> MemoryPressureLevel?)?
 
     internal let logger: ProviderLogger
 

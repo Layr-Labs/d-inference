@@ -226,6 +226,21 @@ struct ProviderPressureLoopTests {
         #expect(offCapture.all.isEmpty)
     }
 
+    @Test func kernelProbeClearsRecoveredCriticalLevelWithPressureSignalsOff() async throws {
+        let (loop, root) = try await makeLoop(enabled: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        await loop.setKernelMemoryPressureProbeForTesting { .critical }
+        #expect(await loop.refreshMemoryPressureLevel() == .critical)
+        #expect(loop.lastMemoryPressureLevel.value == .critical)
+
+        await loop.setKernelMemoryPressureProbeForTesting { .normal }
+        #expect(await loop.refreshMemoryPressureLevel() == .normal)
+        #expect(loop.lastMemoryPressureLevel.value == .normal)
+
+        await loop.setKernelMemoryPressureProbeForTesting { nil }
+        #expect(await loop.refreshMemoryPressureLevel() == .normal)
+    }
+
     @Test func daemonStateRoundTripsPressureThroughSnakeCaseCoder() async throws {
         let (loop, root) = try await makeLoop(enabled: true)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -361,7 +361,10 @@ extension ProviderLoop {
         }
 
         // Profiler process posture (slice 2). ALWAYS attached — the object's
-        // presence is the coordinator's "new provider" sentinel.
+        // presence is the coordinator's "new provider" sentinel. Probe the
+        // kernel first so a recovered warning/critical level is not reported
+        // as sticky (the DispatchSource has no `.normal` event).
+        _ = refreshMemoryPressureLevel()
         let pressureLevel: MemoryPressureLevelWire
         switch lastMemoryPressureLevel.value {
         case .normal: pressureLevel = .normal

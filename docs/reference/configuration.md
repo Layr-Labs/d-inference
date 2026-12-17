@@ -392,6 +392,31 @@ sets the existing `startup_preload` key, not a separate scheduling preload key.
 | `[backend] startup_selftest_fail_closed` | `false` | Coordinator-connected self-test failures can retire the model when enabled; there is no synthetic self-test or fail-closed retirement in Only me (`--local`) (`ProviderLoop.runStartupPreloadGate`, `StandaloneServer.preloadSelectedModels`). |
 | `[backend] idle_timeout_mins` | `60` | Controls later idle unloading for coordinator serving and for Only me, not whether models load at startup (`provider-swift/Sources/ProviderCore/ProviderLoop+IdleTimeout.swift`, `StandaloneServer+IdleUnload.swift`, `ProviderLoop.startupPreloadPlan`). |
 
+A coordinator `load_model` preload cancelled without shutdown (an add-on hold, an
+operator switch or a superseded request) now answers its terminal
+`load_model_status` as `failed` with error `preload_cancelled` and untracks
+itself before the task ends, so a duplicate request starts a fresh preload
+instead of coalescing onto a finished task; shutdown keeps dropping the status
+with the connection (`ProviderLoop+Preload.swift`, `preloadCancelledError`).
+No setting is added: the previous behavior returns by reverting the change.
+
+### Memory-pressure state and launch OOM attribution
+
+The provider probes `kern.memorystatus_vm_pressure_level` on every capacity
+refresh before publishing heartbeat telemetry, even with
+`pressure_signals` off. A recovered warning or critical memory-pressure level
+therefore returns to `normal` instead of staying latched after the dispatch
+source's last event (`ProviderLoop+PressureSignals.swift`,
+`refreshMemoryPressureLevel`; `ProviderLoop+Capacity.swift`).
+
+On launch, a pre-death memory-pressure marker is consumed once. It is reported
+as an OOM only when no memory-kill crash report already attributes the death and
+no non-memory fatal crash report for this process was written at or after the
+marker; a fatalError/SIGTRAP or bad-access crash is reported as that crash
+instead (`OOMDetector.detectOnLaunch`, `hasNonMemoryCrashReport`). A controlled
+exit still clears the marker. No setting is added; reverting the change restores
+the previous attribution.
+
 ### Regrow after an unload
 
 When a model unloads, the models that stay regrow into the freed KV budget as

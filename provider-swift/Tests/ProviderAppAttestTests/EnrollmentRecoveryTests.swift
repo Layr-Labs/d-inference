@@ -477,6 +477,26 @@ final class EnrollmentRecoveryTests: XCTestCase {
         }
     }
 
+    func testRetryTranscriptRequiresCanonicalSessionText() {
+        let canonical = Data(repeating: 0, count: 32).base64EncodedString()
+        let noncanonical = String(canonical.dropLast(2)) + "B="
+        XCTAssertEqual(noncanonical.utf8.count, 44)
+        XCTAssertEqual(Data(base64Encoded: noncanonical)?.count, 32)
+        XCTAssertNotEqual(noncanonical, canonical)
+
+        func attempt(session: String) -> ShadowEnrollmentAttempt {
+            ShadowEnrollmentAttempt(keyID: oldKey, clientHash: Data(repeating: 1, count: 32),
+                                    session: session, protocolVersion: 3, status: status,
+                                    createdAt: Date(timeIntervalSinceNow: -60))
+        }
+        let now = Date()
+        let valid = attempt(session: canonical)
+        XCTAssertTrue(valid.canResume(keyID: oldKey, session: canonical, protocolVersion: 3, now: now))
+        XCTAssertFalse(valid.canResume(keyID: oldKey, session: noncanonical, protocolVersion: 3, now: now))
+        XCTAssertFalse(attempt(session: noncanonical).canResume(keyID: oldKey, session: canonical, protocolVersion: 3, now: now))
+        XCTAssertFalse(attempt(session: noncanonical).canResume(keyID: oldKey, session: noncanonical, protocolVersion: 3, now: now))
+    }
+
     func testReplacementRespectsSharedGenerationBudgetAcrossAccounts() async {
         let storage = EnrollmentStorage(); let service = EnrollmentService()
         var retired = ShadowKeyRecord(keyID: "", attested: false, createdAt: Date(timeIntervalSinceNow: -7200))

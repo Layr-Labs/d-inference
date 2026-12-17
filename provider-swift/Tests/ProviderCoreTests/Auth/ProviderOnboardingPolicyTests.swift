@@ -34,6 +34,33 @@ struct ProviderOnboardingPolicyTests {
         #expect(parseSerialNumberFromIOReg(output) == "TESTDEVICE01")
     }
 
+    @Test("attestation serial parsers reject malformed values in every output format")
+    func attestationSerialParsersRejectMalformedValues() {
+        for bad in ["", " ", "TEST DEVICE", "TEST\u{0}DEVICE", "TÉSTDEVICE", String(repeating: "A", count: 65)] {
+            let ioreg = """
+            +-o IOPlatformExpertDevice
+                "IOPlatformSerialNumber" = "\(bad)"
+            """
+            #expect(parseSerialNumberFromIOReg(ioreg) == nil, "\(bad.debugDescription)")
+            let profiler = """
+                Hardware Overview:
+                  Serial Number (system): \(bad)
+            """
+            #expect(parseSerialNumberFromSystemProfiler(profiler) == nil, "\(bad.debugDescription)")
+        }
+        #expect(parseSerialNumberFromIOReg("""
+        +-o IOPlatformExpertDevice
+            "IOPlatformSerialNumber" = " TESTDEVICE01 "
+        """) == "TESTDEVICE01")
+        #expect(parseSerialNumberFromIOReg("""
+        +-o IOPlatformExpertDevice
+            "IOPlatformSerialNumber" = "TESTDEVICE"
+            "IOPlatformSerialNumber" = "SECONDDEVICE"
+        """) == "TESTDEVICE")
+        let padded = "Hardware Overview:\n  Serial Number (system):  TESTDEVICE01 \n"
+        #expect(parseSerialNumberFromSystemProfiler(padded) == "TESTDEVICE01")
+    }
+
     @Test("attestation serial parser reads system_profiler output")
     func attestationSerialParserReadsSystemProfiler() {
         let output = """

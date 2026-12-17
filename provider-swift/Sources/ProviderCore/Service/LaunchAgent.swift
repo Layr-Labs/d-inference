@@ -1308,6 +1308,8 @@ public enum LaunchAgent: Sendable {
         OOMContainment.environmentKey,
         // Provider admission/backpressure/cancellation control switch.
         ProviderAdmissionControlPolicy.environmentKey,
+        // Provider stream error taxonomy/retry/cancel architecture.
+        ProviderStreamErrorArchitecture.environmentKey,
     ] + inferencePassthroughEnvKeys
 
     /// Build the daemon `EnvironmentVariables` map from a source environment,

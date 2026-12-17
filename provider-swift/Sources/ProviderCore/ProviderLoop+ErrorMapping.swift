@@ -21,6 +21,10 @@ extension ProviderLoop {
         errorReason: InferenceErrorReason? = nil,
         qwen4MoE: Bool = false
     ) -> InferenceFailure {
+        if ProviderStreamErrorArchitecture.enabled {
+            return ProviderStreamErrorArchitecture.sanitizedFailure(
+                from: error, phase: phase, errorReason: errorReason, qwen4MoE: qwen4MoE)
+        }
         let statusCode = mapInferenceErrorToStatus(error)
         let terminal = inferenceTerminalMetadata(from: error)
         let reason = errorReason ?? boundedInferenceErrorReason(
@@ -46,7 +50,7 @@ extension ProviderLoop {
     /// Map rich in-process errors onto the bounded diagnostic vocabulary. The
     /// associated strings are inspected only to recognize engine-authored
     /// markers; no source string is returned, logged, or serialized.
-    private static func boundedInferenceErrorReason(
+    static func boundedInferenceErrorReason(
         from error: Error,
         terminalCause: InferenceTerminalCause?,
         qwen4MoE: Bool
@@ -132,7 +136,7 @@ extension ProviderLoop {
         return fallback
     }
 
-    private static func inferenceFailureCode(
+    static func inferenceFailureCode(
         from error: Error,
         statusCode: UInt16,
         phase: InferenceFailurePhase,

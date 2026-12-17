@@ -2497,3 +2497,25 @@ Every write of the wizard's record (`~/.darkbloom/cluster-setup/wizard.json`) ta
 | Variable | Values | Default | Reader | Scope |
 |---|---|---|---|---|
 | `DARKBLOOM_QWEN_ABSORB_STRAY_THINK_CLOSE` | an off word (`off`, `false`, `0`, `none`, `no`, `disabled`; any case, surrounding whitespace ignored) turns it off; unset or any other value leaves it on | on (an off word restores 0.10.12: the close stays literal) | `QwenStrayThinkClose.enabled` | [Qwen stray thinking-close markers](../architecture/inference.md#qwen-stray-thinking-close-markers); forwarded by `LaunchAgent` |
+
+
+## Provider switch forwarding activation matrix
+
+`darkbloom switch-matrix` prints a read-only activation matrix for every
+provider switch the LaunchAgent can carry: each LaunchAgent allowlist key, every
+`Qwen4KillSwitches` and `Gemma4KillSwitches` catalog entry, and the special
+forwarding paths (Qwen4 network policy values, worker qualification, Gemma drain
+refinement, canonical memory availability and the single-Mac mixed-prefill
+entry). Each row records the foreground value, the value
+`LaunchAgent.passthroughEnvironment` returns, the value the single-Mac
+`LaunchAgent.makeServicePlist` writes, whether a reviewed serving profile
+survives and whether `SDKFeatureDefaults` injected values are suppressed.
+
+The forwarding rules (`verbatimNonEmpty`, `verbatimIncludingEmpty`,
+`restoringOnly`, `selectedValues`, `canonicalized`, `servicePlistOnly` and
+`neverForwarded`), the CLI flags and the meaning of foreground versus installed
+service activation are documented in the
+[provider switch forwarding activation matrix](provider-switch-activation-matrix.md).
+The matrix is code-backed (`ProviderSwitchActivationMatrix`) and never reads,
+rewrites or reloads an installed plist or running service; stop and start with
+the intended environment to regenerate a service plist.

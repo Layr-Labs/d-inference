@@ -212,6 +212,7 @@ Subcommands declared by `Darkbloom.configuration.subcommands`:
 | `restart` | Drain, restart with recorded configuration, and confirm fresh authorization | ✓ | `RestartCommand.swift` (`Restart`) |
 | `status` | Config, hardware, schedule, live daemon state (including the coordinator's last `Trust: <level> / <status>` message and the answers in progress), per-slot KV/MTP posture; `--json` prints the answers in progress only | ✓ | `StatusCommand.swift` (`Status`) |
 | `doctor` | Diagnostics (see [troubleshooting](./troubleshooting.md#doctor-checks)) | ✓ | `DoctorCommand.swift` (`Doctor`) |
+| `switch-matrix` | Read-only LaunchAgent switch forwarding activation matrix ([reference](../reference/provider-switch-activation-matrix.md)); `--key`, `--json`, `--markdown`, `--environment` | | `SwitchMatrixCommand.swift` (`SwitchMatrix`) |
 | `models` | `list`, `catalog`, `download`, `remove` | ✓ | `ModelsCommand.swift` (`Models`) |
 | `local` | Serve only you: start Only me where nothing serves, then print the local API's address and key; where Darkbloom serves, ask in a terminal before switching ([below](#darkbloom-local)) | | `LocalCommand.swift` (`Local`) |
 | `route` | Where your requests go when this Mac's local API can't take them: `this-mac`, `my-macs` or `my-macs-first` saves `[local] route` ([below](#darkbloom-route-this-mac-my-macs-my-macs-first)); `key` saves the account API key | ✓ | `RouteCommand.swift` (`Route`), `RouteChoiceCommand.swift` (`RouteChoiceFlow`) |
@@ -4881,3 +4882,22 @@ The daemon allow-list forwards `DARKBLOOM_QWEN_ABSORB_STRAY_THINK_CLOSE`; see it
 [values, default and behavior](../reference/configuration.md#qwen-stray-thinking-close-markers).
 Set it before starting or restarting the daemon. An environment change does
 not alter an already-running daemon.
+
+
+## `darkbloom switch-matrix`
+
+Prints the provider switch forwarding activation matrix: for every LaunchAgent
+allowlist key, reviewed Qwen4/Gemma 4 switch catalog entry and special
+forwarding path, it shows the value a foreground process sees, the value
+`LaunchAgent.passthroughEnvironment` returns, the value the single-Mac service
+plist writes and whether reviewed serving profiles survive. `--key <KEY>`
+selects one key, `--json` emits the summary and rows, `--markdown` emits the
+Markdown table and `--environment` reports only keys set in the current
+environment (`forwarded`, `canonicalized`, `foreground-only` or
+`empty-dropped`).
+
+The command is read-only: it does not read or rewrite the installed plist, call
+`launchctl` or touch a running service. A restart reuses the saved plist; stop
+and start with the intended environment to regenerate it. See the
+[activation matrix reference](../reference/provider-switch-activation-matrix.md)
+and `provider-swift/Sources/ProviderCore/Config/ProviderSwitchActivationMatrix.swift`.

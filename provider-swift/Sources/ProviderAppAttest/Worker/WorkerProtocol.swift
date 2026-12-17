@@ -119,6 +119,12 @@ public enum WorkerRequestValidation {
               let environment = request.environment, ["production", "development"].contains(environment),
               request.proof == nil, request.status == nil, request.result == nil,
               request.enrollmentSession == nil,
+              request.appleError == nil, request.availabilityReason == nil, request.appleErrorSource == nil,
+              request.launchSession == nil, request.bootTime == nil, request.operationStalledSeconds == nil,
+              request.processStartedAt == nil, request.previousExit == nil, request.startReason == nil,
+              request.consoleUserActive == nil, request.sipEnabled == nil, request.authenticatedRoot == nil,
+              request.preflight == nil, request.keyHistory == nil, request.pushHistory == nil,
+              request.nativeErrorChain == nil,
               status.values.allSatisfy({ $0.utf8.count <= 256 }),
               status.hardwareValues.allSatisfy({ $0.utf8.count <= 256 }),
               (status.attestationPublicKey?.utf8.count ?? 0) <= 256 else {
@@ -130,7 +136,7 @@ public enum WorkerRequestValidation {
         if let challenge = request.challenge, !canonical32(challenge) { throw AppAttestWorkerError.invalidMessage }
         if let encrypted = request.encryptedChallenge {
             guard canonical32(encrypted.ephemeralPublicKey),
-                  let bytes = Data(base64Encoded: encrypted.ciphertext), (40...512).contains(bytes.count) else {
+                  canonicalCiphertext(encrypted.ciphertext) else {
                 throw AppAttestWorkerError.invalidMessage
             }
         }
@@ -141,5 +147,20 @@ public enum WorkerRequestValidation {
     public static func canonical32(_ string: String) -> Bool {
         guard let bytes = Data(base64Encoded: string), bytes.count == 32 else { return false }
         return bytes.base64EncodedString() == string
+    }
+
+    /// Canonical standard base64 for a sealed custody ciphertext in the
+    /// worker's bounded length window (40...512 bytes).
+    static func canonicalCiphertext(_ string: String) -> Bool {
+        guard let bytes = Data(base64Encoded: string), (40...512).contains(bytes.count) else { return false }
+        return bytes.base64EncodedString() == string
+    }
+
+    /// The worker's custody answer is exactly the version/generation prefix
+    /// followed by the canonical base64 of its random 32-byte nonce.
+    static func canonicalCustodyAnswer(_ answer: String, generation: UUID) -> Bool {
+        let prefix = "darkbloom.app-attest.worker-custody.v1:\(generation.uuidString):"
+        guard answer.hasPrefix(prefix) else { return false }
+        return canonical32(String(answer.dropFirst(prefix.count)))
     }
 }

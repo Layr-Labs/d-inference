@@ -142,7 +142,24 @@ final class WorkerListener: @unchecked Sendable {
         return result
     }
 
+    /// The bootstrap names a peer socket, but the host still refuses paths
+    /// outside a private directory owned by this user: a symlink or a socket
+    /// from a world-writable directory cannot be mistaken for the parent.
+    static func validatePeerPath(_ path: String) throws {
+        var info = stat()
+        guard lstat(path, &info) == 0, info.st_uid == geteuid(), info.st_mode & S_IFMT == S_IFSOCK else {
+            throw AppAttestWorkerError.unauthenticatedPeer
+        }
+        let directory = (path as NSString).deletingLastPathComponent
+        var directoryInfo = stat()
+        guard lstat(directory, &directoryInfo) == 0, directoryInfo.st_uid == geteuid(),
+              directoryInfo.st_mode & S_IFMT == S_IFDIR, directoryInfo.st_mode & 0o077 == 0 else {
+            throw AppAttestWorkerError.unauthenticatedPeer
+        }
+    }
+
     static func connect(path: String, deadline: WorkerDeadline) throws -> WorkerDescriptor {
+        try validatePeerPath(path)
         let channel = try socket()
         var address = try address(path)
         let result = withUnsafePointer(to: &address) { pointer in

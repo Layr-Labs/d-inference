@@ -8,7 +8,7 @@ import Testing
 private func expectPrometheusLines(_ body: String) {
     let shape =
         #/^(?:# (?:TYPE|HELP) .+|[a-zA-Z_:][a-zA-Z0-9_:]*(?:\{[^}]*\})? -?(?:[0-9][0-9eE+\-.]*|Inf|NaN))$/#
-    for line in body.split(separator: "\n", omitEmptySubsequences: false) where !line.isEmpty {
+    for line in body.split(separator: "\n", omittingEmptySubsequences: false) where !line.isEmpty {
         #expect(line.wholeMatch(of: shape) != nil, "malformed line: \(line.debugDescription)")
     }
 }

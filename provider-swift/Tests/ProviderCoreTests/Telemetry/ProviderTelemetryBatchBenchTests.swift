@@ -86,7 +86,7 @@ struct ProviderTelemetryBatchBenchTests {
         #expect(batchedWrites >= 1)
         #expect(batchedWrites <= 6)
         #expect(bucketsWritten >= models.count * operations.count)
-        #expect(bucketsWritten <= batchedLines * ProviderTelemetryBatch.maxDistinctDiagnostics)
+        #expect(bucketsWritten <= batchLines * ProviderTelemetryBatch.maxDistinctDiagnostics)
         #expect(batchedBytes * 100 < naiveBytes)
     }
 

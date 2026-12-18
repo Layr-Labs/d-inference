@@ -147,6 +147,15 @@ documented snapshot validation and environment rules in the
 [configuration reference](../../reference/configuration.md#runtime-metallib-snapshots).
 File hashes alone do not prove the executed model's output.
 
+The challenge reports each served model's target weight hash and nothing
+about speculative decoding. Coordinator serving therefore accepts drafts
+exactly, which keeps each answer to the target's distribution whatever the
+drafter proposes, and drafts only with the catalog assistant (verified
+against its catalog manifest on every resolve) or the head embedded in the
+target checkpoint. It reads neither `mtp_drafter_path` nor `mtp_acceptance`
+(`provider-swift/Sources/ProviderCore/Inference/MTP/MTPServingPolicy.swift`);
+both apply to the local server only.
+
 ### Flag — SIP and Secure Boot
 
 App Attest's Mac access policy covers SIP and Secure Boot. An old Darkbloom
@@ -182,6 +191,9 @@ arbitrary Keychain deletion or employer-profile removal.
 - Preserve one-time key generation budgets and bounded uncertain-operation
   recovery in `provider-swift/Sources/ProviderAppAttest/`.
 - Keep legacy evidence fields and App Attest proof/presentation independent.
+- Never let a provider setting choose the drafter or the acceptance rule of a
+  served answer: coordinator serving drafts with catalog or embedded heads and
+  accepts exactly (`MTPServingPolicy`).
 
 ## Failure modes
 

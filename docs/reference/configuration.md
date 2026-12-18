@@ -597,7 +597,7 @@ and rollback are defined in the [provider configuration reference](../provider/c
 
 | Config key | Default | Read in | Effect |
 |---|---|---|---|
-| `[backend] mtp_acceptance`, `mtp_acceptance_by_model` | unset resolves to `exact` for every model (0.10.18; before, `typical` except a list of builds); `typical` (delta `0.2`) only where set; model map `{}` | `provider-swift/Sources/ProviderCore/Inference/MTP/MTPAcceptancePolicy.swift` (`resolve`) | Exact model override precedes global, then the built-in default (`exact`). Under `typical`, eligible sampled target-prefix MTP output is approximate, not distribution-exact; invalid values safely resolve to `exact`. Greedy behavior and native MiMo exact acceptance are unchanged. Does not enable disabled MTP or widen eligibility. |
+| `[backend] mtp_acceptance`, `mtp_acceptance_by_model` | unset resolves to `exact` for every model (0.10.18; before, `typical` except a list of builds); `typical` (delta `0.2`) only where set; model map `{}` | `provider-swift/Sources/ProviderCore/Inference/MTP/MTPAcceptancePolicy.swift` (`resolve`); `MTPServingPolicy.swift` | Read by the local server only: coordinator serving accepts exactly. Exact model override precedes global, then the built-in default (`exact`). Under `typical`, eligible sampled target-prefix MTP output is approximate, not distribution-exact; invalid values safely resolve to `exact`. Greedy behavior and native MiMo exact acceptance are unchanged. Does not enable disabled MTP or widen eligibility. |
 
 | Variable | Values / type | Default | Read in | Effect |
 |---|---|---|---|---|

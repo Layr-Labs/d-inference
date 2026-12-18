@@ -263,16 +263,35 @@ enum SpecDecStore {
             guard !overflow, sum <= SpecDecLimits.maximumArtifactBytes else { return nil }
             total = sum
         }
-        guard hasConfig, !weightDigests.isEmpty, let configDigest else { return nil }
+        guard hasConfig, !weightDigests.isEmpty, let configDigest,
+            let identity = localIdentityDigest(configSHA256: configDigest, weightSHA256: weightDigests)
+        else { return nil }
         return SpecDecArtifact(
             directory: directory,
             source: .local,
-            revision: "local-\(configDigest.prefix(16))",
+            revision: "local-\(identity.prefix(16))",
             artifactBytes: total,
             residentBytes: SpecDecLimits.residentEstimate(artifactBytes: total),
             manifestSHA256: nil,
             localWeightSHA256: weightDigests,
             localConfigSHA256: configDigest)
+    }
+
+    /// One digest over a local assistant's config and every weight file by
+    /// name, so a changed weight file changes the assistant's label and its
+    /// serving-profile identity (`ServingMTPConfiguration.artifactDigest`).
+    /// Serving profiles record it as `artifact_sha256`, so the encoding below
+    /// must stay byte-stable.
+    static func localIdentityDigest(configSHA256: String, weightSHA256: [String: String]) -> String? {
+        struct Identity: Encodable {
+            let config_sha256: String
+            let weights_sha256: [String: String]
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        guard let data = try? encoder.encode(Identity(config_sha256: configSHA256, weights_sha256: weightSHA256))
+        else { return nil }
+        return sha256Hex(data)
     }
 
     /// Inspect an inline Qwen MTP payload without copying or re-hashing the

@@ -3743,10 +3743,15 @@ Explicit offline serial
 verification remains available as a diagnostic oracle; drafter-required modes
 retain priority (`provider-swift/Sources/ProviderCore/Inference/MTP/EngineV2MTPAssistant.swift`,
 `providerMTPVerificationPolicy`).
-When neither a global nor a per-model acceptance value is configured, serving
-uses exact acceptance for every model (0.10.18; `MTPAcceptancePolicy.resolve`).
-Typical acceptance is used only where `mtp_acceptance` or
-`mtp_acceptance_by_model` names it. Before 0.10.18 the built-in rule was typical
+Coordinator serving accepts exactly for every model and reads no drafter
+path: it drafts with the catalog assistant, verified against its catalog
+manifest, or the target's embedded head (`MTPServingPolicy`). The challenge
+reports only the target's weight hash, and exact acceptance keeps the
+target's distribution whatever the drafter proposes. On the local server,
+with neither a global nor a per-model acceptance value, every model accepts
+exactly too (0.10.18; `MTPAcceptancePolicy.resolve`), and typical acceptance
+is used only where `mtp_acceptance` or `mtp_acceptance_by_model` names it.
+Before 0.10.18 the built-in rule was typical
 except for a list of builds, each added after a sampled-loop finding: the
 catalog Qwen 3.5/3.6 builds (`Qwen3.5-9B` looped under typical acceptance in
 the 0.10.12 gate), the catalog `gemma-4-26b-qat-4bit` (OpenRouter's 10-31 GPQA
@@ -3956,9 +3961,10 @@ This does not claim physical full-context capacity or alter pre-load listing
 metadata.
 
 The default `mtp_mode = "auto"` requests MTP for these exact 9B identities.
-An optional `mtp_drafter_path` override takes precedence; otherwise the existing
-validated catalog `spec_dec` path prepares the assistant asynchronously and
-attaches it at an eligible idle boundary. No request waits for a download.
+On the local server an optional `mtp_drafter_path` override takes precedence
+(coordinator serving ignores it); otherwise the existing validated catalog
+`spec_dec` path prepares the assistant asynchronously and attaches it at an
+eligible idle boundary. No request waits for a download.
 The raw publisher sidecar has a zero-layer declaration and remains invalid
 for native binding: a separately qualified assistant and immutable catalog
 reference are required. `off` and the process kill switch disable MTP.
@@ -4672,8 +4678,9 @@ target-only and the grammar costs no speculation. Limits: (i) a catalog change
 can flip this with no provider release: registering a 9B sidecar makes each
 live JSON row cost the speculating row's gain, so that sidecar's qualification
 must include this measurement on its own drafter, or set
-DARKBLOOM_BONSAI9B_JSON_ANSWERS=0 first; (ii) a Mac with a local
-mtp_drafter_path (a canary) can still draft today. "This measurement" is the
+DARKBLOOM_BONSAI9B_JSON_ANSWERS=0 first; (ii) a local
+mtp_drafter_path (a canary) still drafts on the local server; coordinator
+serving ignores it. "This measurement" is the
 Bonsai 9B decode tok/s with and without a live JSON row (the 0.10.21 release
 record). `0` restores its prompt-only answers.
 

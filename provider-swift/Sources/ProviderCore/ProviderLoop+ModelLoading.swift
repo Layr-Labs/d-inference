@@ -291,8 +291,8 @@ extension ProviderLoop {
                     restoringVerifiedSnapshot: revisionUpdate && revisionDirectory == nil
                         && modelRevisionActivationID == modelId)
                 let preparation = try GLM5NextLoadFunnel.preparation(plan: serving.plan,
-                    mode: loopConfig.config.backend.mtpMode,
-                    externalPath: loopConfig.config.backend.mtpDrafterPath)
+                    mode: mtpServingBackend.mtpMode,
+                    externalPath: mtpServingBackend.mtpDrafterPath)
                 try GLM5NextLoadFunnel.requireNativeMTP(preparation)
                 (glmServing, glmPreparation) = (serving, preparation)
             } catch let ineligible as ModelRuntimeIneligibleError {
@@ -324,8 +324,8 @@ extension ProviderLoop {
         } else if managedSuper {
             mtpPreparation = SpecDecPreparation(artifact: nil, status: .disabled(.configDisabled, configured: false))
         } else if let nativeLoad {
-            mtpPreparation = try MiMoV26ServingLoad.preparation(mode: loopConfig.config.backend.mtpMode,
-                externalPath: loopConfig.config.backend.mtpDrafterPath,
+            mtpPreparation = try MiMoV26ServingLoad.preparation(mode: mtpServingBackend.mtpMode,
+                externalPath: mtpServingBackend.mtpDrafterPath,
                 embeddedArtifactDeclared: nativeLoad.hasEmbeddedMTP)
         } else {
             mtpPreparation = await specDecPreparation(

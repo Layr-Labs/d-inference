@@ -239,6 +239,14 @@ struct DoctorCommandRunTests {
             #expect(check(metadataOnly, "account link")?.status == .warn)
             #expect(check(metadataOnly, "account link")?.detail
                 == "skipped (metadata-only diagnostics: startup hardening did not succeed)")
+            // A login another coordinator issued isn't sent to this one: a warning, with the step that links it here.
+            try sandbox.writeToken("token-for-elsewhere", issuedBy: "https://elsewhere.invalid")
+            let elsewhere = accountLinkCheck(coordinatorURL: CLICommandSandbox.coordinatorURL)
+            #expect(elsewhere.status == .warn)
+            #expect(elsewhere.detail == "the saved login is for another coordinator, so it isn't sent to this one; run "
+                + "\(BuildEnvironment.current.cliName) logout, then \(BuildEnvironment.current.cliName) login")
+            #expect(accountLinkCheck(coordinatorURL: "https://elsewhere.invalid").status == .pass)
+            try sandbox.writeToken("token-for-tests")
             #expect(check(checks, "coordinator trust")?.status == .warn)
             #expect(check(checks, "coordinator trust")?.detail
                 == "no live provider record for the running daemon's attestation identity yet")

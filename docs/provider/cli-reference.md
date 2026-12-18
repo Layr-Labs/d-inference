@@ -1091,7 +1091,12 @@ this Mac serves, read from its state and `local.json` (`Status.servingLines`,
 With a local API it adds where your requests go and whether an account key is
 saved, never the key: `Your requests: this Mac first, then your other Macs
 (free) · account key saved`, or ``Your requests: this Mac only · no account key
-(`darkbloom route key` saves one)``. Only then is the Keychain asked. A local
+(`darkbloom route key` saves one)``. A key `route key` saved for another
+coordinator counts as none, since the local API never sends it to this one:
+``Your requests: this Mac only · the saved account key is for another
+coordinator, so it isn't sent to this one (`darkbloom route key` saves one for
+it)``; `local` and `start`'s summary say the same (`AccountKeyState`). Only then
+is the Keychain asked. A local
 API without a key (`--no-auth`) passes nothing on: `Your requests: this Mac
 only · no local key (--no-auth), so nothing is passed on`, without asking the
 Keychain.
@@ -1321,7 +1326,9 @@ The same choice again writes nothing (`✓ Already saved. …`).
 
 - **Without a saved account key,** `my-macs` and `my-macs-first` save nothing
   and exit 1: ``✗ Not saved: `darkbloom route my-macs` passes your requests on
-  with your account API key, and this Mac has none saved.``, then the command
+  with your account API key, and this Mac has none saved.`` (with a key saved
+  for another coordinator: ``… and the one saved on this Mac is for another
+  coordinator, so it isn't sent to this one.``), then the command
   that saves one (`darkbloom route key`) and the one to run again. It only asks
   whether a key is saved, and never prints one.
 - **A local API running now uses it from its next request,** with no restart

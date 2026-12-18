@@ -123,7 +123,7 @@ The insights resources map to
 dashboard account session; Electron receives no credential or configurable request URL.
 Before the first dashboard sign-in, existing linked-provider earnings remain
 available as a migration fallback. Signing out disables that fallback for account views.
-Local session settlement backfill remains separate (`DesktopAccountCredential`, `accountReadToken`, `usageCredentialToken`).
+Local session settlement backfill remains separate (`DesktopAccountCredential`, `accountRead`, `usageAccountRead`).
 All money and token counters in the insights response cross the boundary as decimal strings. The renderer
 uses `BigInt` for totals, shares, averages, milestones, and CSV serialization;
 only normalized chart geometry and abbreviated labels use floating point.
@@ -209,7 +209,7 @@ that cleanup completes, then the operation becomes `cancelled`.
 | `download`, `remove` | `model` | Native model management; removal refuses models reported serving/resident |
 | `settings` | `revision`, `name`, `idle_minutes`, `auto_update`; optional `schedule`, `startup_preload` | Expected-revision check and mutation under the existing configuration lock |
 | `account-signin`, `account-signout` | — | Separate dashboard session; browser approval, owner-only storage, cache clearing; provider credentials remain independent |
-| `link`, `unlink` | — | Native provider account linking/logout; UI does not retain the token |
+| `link`, `unlink` | — | Native provider account linking/logout; UI does not retain the token. The snapshot's `linked` means a login the configured coordinator issued; `linked_elsewhere`, one another coordinator issued (or one saved before issuer records, with another coordinator configured), which isn't sent here. `link` then fails with ``This Mac's saved login is for another coordinator, so it isn't sent to this one. Unlink this Mac, then link it again.``, and Settings offers Unlink (`DesktopProviderLink`) |
 | `update` | — | Existing verified native updater and lifecycle exclusion |
 | `diagnose` | — | Existing `doctor` checks; result output is bounded |
 | `cancel` | `operation` | Cancels supported download, diagnostic, or linking operations; does not force-stop provider work |

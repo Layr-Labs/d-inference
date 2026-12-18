@@ -206,7 +206,7 @@ idle_timeout_mins = 60
                 assert request(origin="https://untrusted.example")[0] == 401
                 code, snapshot = request()
                 assert code == 200 and snapshot["machine"]["name"] == "Desktop fixture", snapshot
-                assert snapshot["state"] == "stopped" and not snapshot["linked"]
+                assert snapshot["state"] == "stopped" and not snapshot["linked"] and not snapshot["linked_elsewhere"]
                 assert snapshot["machine"]["version"] == snapshot["version"] != "0.0.1", snapshot["machine"]
                 code, release_history = request("release-history")
                 assert code == 200 and "minimum_provider_version" not in release_history, release_history
@@ -236,14 +236,28 @@ idle_timeout_mins = 60
                                                   "coordinatorURL": issued_by + "/v1/device/token"}))
                     record.chmod(0o600)
 
-                # A token with no issuer record counts as the build's own coordinator's: linked, but no account read
-                # sends it to this one.
-                save_token("fixture-provider-token", issued_by=None)
-                unrecorded = request()[1]
-                assert unrecorded["linked"] and unrecorded["account_revision"] == initial_account, unrecorded
-                assert request("insights-week")[0] == 401
+                # A token with no issuer record counts as the build's own coordinator's, and one another coordinator
+                # issued is that one's: neither links this Mac here, no account read sends it to this coordinator,
+                # and `link` says to unlink first.
+                for issuer in (None, "https://elsewhere.invalid"):
+                    save_token("fixture-provider-token", issued_by=issuer)
+                    elsewhere = request()[1]
+                    assert not elsewhere["linked"] and elsewhere["linked_elsewhere"], elsewhere
+                    assert elsewhere["account_revision"] == initial_account, elsewhere
+                    assert request("insights-week")[0] == 401
+                code, operation = request("actions", {"id": str(uuid.uuid4()), "action": "link"})
+                assert code == 202, operation
+                for _ in range(40):
+                    snapshot = request()[1]
+                    if snapshot["operations"][0]["state"] != "running": break
+                    time.sleep(.1)
+                refused = snapshot["operations"][0]
+                assert refused["state"] == "failed", refused
+                assert refused["message"] == ("This Mac's saved login is for another coordinator, so it isn't sent to "
+                                              "this one. Unlink this Mac, then link it again."), refused
                 save_token("fixture-provider-token")
                 linked_snapshot = request()[1]
+                assert linked_snapshot["linked"] and not linked_snapshot["linked_elsewhere"], linked_snapshot
                 assert linked_snapshot["account_revision"] != initial_account
                 assert "fixture-provider-token" not in json.dumps(linked_snapshot)
                 for resource, window in (("insights-week", "7d"), ("insights-month", "30d")):

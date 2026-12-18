@@ -677,10 +677,12 @@ struct Start: AsyncParsableCommand {
     /// `saved`: the [local] settings this start already read and checked (a paired Mac's, before the pair is touched);
     /// nil reads them now.
     func resolveServing(
-        environment: ServingEnvironment = .live,
+        environment: ServingEnvironment? = nil,
         saved checked: LocalSettings?? = nil,
         enforcedReleaseNetwork: Bool = ServiceLaunchCheck.enforcedInThisBuild
     ) throws -> StartServing {
+        let environment = environment ?? .live(
+            coordinatorURL: coordinatorURL ?? (try? savedConfig(configPath: configOptions.config))?.coordinator.url)
         let saved = try checked ?? savedLocalSettings(configPath: configOptions.config)
         let resolvedMode = localFirstOptions.mode(saved: saved)
         try Self.refuseBothModeCoResidencyIfEnforced(
@@ -728,11 +730,6 @@ struct Start: AsyncParsableCommand {
                 + "the configured coordinator: \(cli) logout, then \(cli) login.")
         }
         return nil
-    }
-
-    /// Whether the local router's account key is in this Mac's Keychain. Never prints it.
-    static func accountKeySaved(_ store: any LocalRouterAccountKeyStore = KeychainLocalRouterAccountKeyStore()) -> Bool {
-        (try? store.load())?.secret.isEmpty == false
     }
 
     /// Backward-compatible forwarding shim for the process-start environment

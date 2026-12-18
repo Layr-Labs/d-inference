@@ -83,6 +83,22 @@ struct RouteKeyCommandTests {
     }
 
     /// A coordinator URL that names no single origin (user info) gets no key: nothing is checked or saved.
+    /// What `start`, `status`, `local` and `route` are told of the saved key: none, one for the configured coordinator,
+    /// or one saved for another coordinator (or by an older build, with none recorded), which isn't sent here.
+    @Test func theKeyStateNamesTheCoordinatorItIsFor() {
+        #expect(AccountKeyState.read(coordinatorURL: "https://coordinator.invalid",
+                                     store: InMemoryLocalRouterAccountKeyStore()) == .none)
+        let saved = InMemoryLocalRouterAccountKeyStore(Self.key, issuer: Self.issuer)
+        #expect(AccountKeyState.read(coordinatorURL: "https://coordinator.invalid", store: saved) == .forThisCoordinator)
+        #expect(AccountKeyState.read(coordinatorURL: "wss://coordinator.invalid/ws/provider", store: saved)
+            == .forThisCoordinator)
+        #expect(AccountKeyState.read(coordinatorURL: "https://elsewhere.invalid", store: saved) == .forAnotherCoordinator)
+        #expect(AccountKeyState.read(coordinatorURL: "https://coordinator.invalid",
+                                     store: InMemoryLocalRouterAccountKeyStore(Self.key)) == .forAnotherCoordinator)
+        #expect(AccountKeyState.forThisCoordinator.usable)
+        #expect(!AccountKeyState.forAnotherCoordinator.usable && !AccountKeyState.none.usable)
+    }
+
     @Test func aCoordinatorWithoutAnOriginGetsNoKey() async throws {
         let store = InMemoryLocalRouterAccountKeyStore()
         let lines = Lines()

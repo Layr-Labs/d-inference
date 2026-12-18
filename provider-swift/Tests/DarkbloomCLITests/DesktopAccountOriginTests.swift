@@ -25,6 +25,29 @@ struct DesktopAccountOriginTests {
         return sandbox
     }
 
+    /// The app's "linked" means linked to the configured coordinator: a login another coordinator issued (or one from
+    /// before issuer records, while another coordinator is configured) is "linked elsewhere", never sent here.
+    @Test func linkedMeansLinkedToTheConfiguredCoordinator() async {
+        await #expect(processExitsWith: .success) {
+            let sandbox = try Self.enter()
+            defer { sandbox.remove() }
+            #expect(DesktopBackend.providerLink(coordinatorURL: Self.base) == .unlinked)
+            try sandbox.writeToken("eigeninference-pt-issued")
+            #expect(DesktopBackend.providerLink(coordinatorURL: Self.base) == .linked)
+            #expect(DesktopBackend.providerLink(coordinatorURL: "wss://coordinator.invalid/ws/provider") == .linked)
+            #expect(DesktopBackend.providerLink(coordinatorURL: "https://elsewhere.invalid") == .linkedElsewhere)
+            // Another token's record left beside it: the token goes nowhere, so it links this Mac nowhere.
+            try sandbox.writeToken("eigeninference-pt-unrecorded", issuedBy: nil)
+            #expect(DesktopBackend.providerLink(coordinatorURL: Self.base) == .linkedElsewhere)
+            #expect(DesktopBackend.providerLink(coordinatorURL: BuildEnvironment.current.coordinatorHTTPURL)
+                == .linkedElsewhere)
+            // No record at all (saved before records were kept): the build's own coordinator's.
+            try FileManager.default.removeItem(at: AuthTokenStore.tokenPath().appendingPathExtension("issuer.json"))
+            #expect(DesktopBackend.providerLink(coordinatorURL: Self.base) == .linkedElsewhere)
+            #expect(DesktopBackend.providerLink(coordinatorURL: BuildEnvironment.current.coordinatorHTTPURL) == .linked)
+        }
+    }
+
     @Test func theProviderTokenCountsOnlyForTheCoordinatorThatIssuedIt() async {
         await #expect(processExitsWith: .success) {
             let sandbox = try Self.enter()

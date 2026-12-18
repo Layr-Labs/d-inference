@@ -20,3 +20,9 @@
   redirect.
 - `darkbloom route key` saves nothing when the provider configuration can't be
   read.
+- `darkbloom start`, `status`, `local` and `route` say when the saved account
+  key is for another coordinator, so it isn't sent to this one, and that
+  `darkbloom route key` saves one for it. `darkbloom doctor` warns when the
+  saved login is another coordinator's, with `logout`, then `login`. The
+  desktop app shows such a login as "Linked to another coordinator" and offers
+  Unlink before linking again.

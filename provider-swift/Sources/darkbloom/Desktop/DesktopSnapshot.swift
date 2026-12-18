@@ -114,6 +114,11 @@ extension DesktopBackend {
       "models": .array(selected.map(DV.string)),
       "observed_at": .number(fresh ? daemon?.writtenAt : nil),
     ])
+    let providerLink = Self.providerLink(coordinatorURL: loaded.config.coordinator.url)
+    let linked: JSONValue = .bool(providerLink == .linked)
+    let linkedElsewhere: JSONValue = .bool(providerLink == .linkedElsewhere)
+    let accountRevision: JSONValue = .string(
+      accountSession.observe("\(loaded.config.coordinator.url)\n\(accountRead()?.token ?? "")"))
     let connectionStatus: String? = fresh && !localOnly ? daemon?.trust?.status : nil
     let providerStatus: JSONValue = connectionStatus.map(JSONValue.string) ?? .null
     return .dict([
@@ -121,8 +126,9 @@ extension DesktopBackend {
       "installation_id": .string(instance),
       "observed_at": .number(now.timeIntervalSince1970),
       "resource_revision": .string(String(Int(now.timeIntervalSince1970 / 30))),
-      "linked": .bool(AuthTokenStore.load() != nil),
-      "account_revision": .string(accountSession.observe("\(loaded.config.coordinator.url)\n\(accountRead()?.token ?? "")")),
+      "linked": linked,
+      "linked_elsewhere": linkedElsewhere,
+      "account_revision": accountRevision,
       "account": accountStatus(),
       "capabilities": .array(Self.snapshotCapabilities(paired: pair.paired).map(DV.string)),
       "pair": Self.pairSnapshot(pair),
@@ -188,3 +194,22 @@ extension DesktopBackend {
     return .string(registered.autopilotInventory.contains(id) ? "autopilot" : "none")
   }
 }
+
+/// Whether this Mac's saved provider login links it to the configured coordinator: only a login that coordinator
+/// issued counts (`AuthTokenStore.load(forOrigin:)`, the token's only destination). One issued by another coordinator
+/// isn't sent here, so this Mac counts as unlinked here until it is unlinked and linked again.
+enum DesktopProviderLink: Equatable {
+  case unlinked, linked, linkedElsewhere
+}
+
+extension DesktopBackend {
+  static func providerLink(coordinatorURL: String) -> DesktopProviderLink {
+    guard AuthTokenStore.load() != nil else { return .unlinked }
+    return AuthTokenStore.load(forOrigin: coordinatorHTTPBase(coordinatorURL)) != nil ? .linked : .linkedElsewhere
+  }
+
+  /// Why `link` refuses while a saved login is another coordinator's, and the step that links this Mac here.
+  static let linkedElsewhereRefusal = "This Mac's saved login is for another coordinator, so it isn't sent to this "
+    + "one. Unlink this Mac, then link it again."
+}
+

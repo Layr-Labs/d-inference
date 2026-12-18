@@ -44,6 +44,25 @@ struct RouteChoiceCommandTests {
         #expect(RouteMyMacsFirst.route == .myMacsFirst)
     }
 
+    /// A key saved for another coordinator isn't sent to this one: a route that passes requests on is refused, saying
+    /// so, with the step that saves one here.
+    @Test func aKeyForAnotherCoordinatorIsSaidAndNothingIsSaved() throws {
+        let url = try makeTempConfig()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let lines = Lines()
+        let flow = RouteChoiceFlow(
+            accountKeySaved: { false },
+            save: { _ in Issue.record("saved a route without a usable key"); return true },
+            liveEndpoint: nil, pair: nil, say: { lines.append($0) }, accountKeyForAnotherCoordinator: { true })
+        #expect(flow.choose(.myMacs) == 1)
+        #expect(lines.all == [
+            "✗ Not saved: `\(Self.cli) route my-macs` passes your requests on with your account API key, and the one "
+                + "saved on this Mac is for another coordinator, so it isn't sent to this one.",
+            "Save one from the Darkbloom console with `\(Self.cli) route key` (a self-route-only key is safest), then run "
+                + "`\(Self.cli) route my-macs` again.",
+        ])
+    }
+
     @Test func aChoiceIsSavedAsTheLocalRouteAndKeepsTheRestOfTheFile() throws {
         let url = try makeTempConfig("[provider]\nname = \"route-test\"\n\n[local]\nmode = \"both\"\nport = 8003\n")
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }

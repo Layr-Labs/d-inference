@@ -543,21 +543,20 @@ macOS job is routed, and falls back to Blacksmith when the plane grants no Mac.
 ### Build Once
 
 Each lane builds its debug test products once, on a large runner, and its
-test jobs run them with `swift test --skip-build`. No test job compiles the
-provider or the cluster packages; runtime shard 6 also builds and runs the
-worker package's request lifecycle tests, which need no products, while it
-waits for them. Every job below reads its runner from the
+test jobs run them with `swift test --skip-build`. No test job compiles: the
+cluster build job also builds the worker package's test bundle (its request
+lifecycle tests), which runtime shard 6 runs. Every job below reads its runner from the
 route ([CI Runner Routing](#ci-runner-routing)). Every job asks for its own
 size ([Job sizes](#job-sizes)).
 
 | Job | Runner | Waits for | Does |
 |---|---|---|---|
-| `build-cluster` (Build cluster test products) | routed | - | Builds the cluster lane (`.github/actions/provider-ci-build`), uploads `cluster-test-products` |
+| `build-cluster` (Build cluster test products) | routed | - | Builds the cluster lane (`.github/actions/provider-ci-build`) and the worker package's test bundle, uploads `cluster-test-products` and `worker-test-products` |
 | `build-provider` (Build provider test products) | routed | - | Builds the provider lane, uploads `provider-test-products` |
 | `cluster-release-checks` (Cluster Release Build Checks) | routed | - | Compiles the release build of the worker capability and prefill schedule checks, and runs them |
 | `test-provider`, shards 1 to 5 | routed | `build-provider` (in the job) | The provider selections, Prompt Parity (shard 1), the isolated processes (the last shard), the audit and coverage |
 | `test-provider-gates` (Provider Gates) | routed | `build-provider` (in the job) | The checks that run once beside the suite: the relocated-resource, MDM-reader and installer checks, the Gemma conformance switches, the desktop control API and the native MiMo gates (the audio gate when its inputs changed), and its own coverage |
-| `test-cluster`, shards 1 to 7 | routed | `build-cluster` (in the job) | The blocking cluster selections; shard 6 first starts the worker package's request lifecycle tests (a debug build of their own) and waits for them before its selections |
+| `test-cluster`, shards 1 to 7 | routed | `build-cluster` (in the job) | The blocking cluster selections; shard 6 first runs the worker package's request lifecycle tests from `worker-test-products` |
 | `test-cluster-gpu`, shards 1 to 3 | routed, a lane per shard | `build-cluster` (in the job) | The non-blocking cluster GPU selections |
 | `test-cluster-focused`, shards 1 and 2 | routed | - | The focused runner scripts and the pairing, diagnostics and placement flow runners (shard 1); the stage metadata, provisioning, onboarding and console runners (shard 2) |
 
@@ -627,16 +626,19 @@ reads:
   reads the coverage maps in the binaries, not DWARF. Without the dSYMs, a
   stalled-test sample (`scripts/run-provider-test-watchdog.py`) names each
   frame's function and offset, but not its file and line. Because neither the
-  object files nor the dSYMs reach a test job, the provider lane builds its
-  test products with `-debug-info-format none`: the compiler emits no DWARF
-  and the linker runs no `dsymutil`, and the test jobs see the same symbols.
+  object files nor the dSYMs reach a test job, both lanes build their test
+  products with `-debug-info-format none`: the compiler emits no DWARF and
+  the linker runs no `dsymutil`, and the test jobs see the same symbols.
 - `repositories`, SwiftPM's bare clones. SwiftPM reads them only to check out
   a dependency whose checkout is missing or at another revision.
 
 The archive keeps the test bundles, the executables, the resource bundles,
 the staged matched `mlx.metallib` and its copies in the test bundle, the build
 database, and the checkouts and `workspace-state.json`, so SwiftPM loads the
-package graph without a fetch. zstd packs it at level 9 with a 2 GiB
+package graph without a fetch. Before packing, each file of 64 MiB or more
+whose content and mode repeat another's (the metallib and its two copies,
+213 MiB each) becomes a hard link of that file, so tar stores it once and
+each test job writes it once. zstd packs it at level 9 with a 2 GiB
 long-distance window (`--long=31`), which stores content repeated far apart,
 such as the metallib copies, once; unpacking needs the same window and about
 2 GiB of memory. On the products of run 42318853015 this takes the provider

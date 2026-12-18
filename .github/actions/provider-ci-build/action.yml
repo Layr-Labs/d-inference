@@ -102,6 +102,7 @@ runs:
         path: |
           provider-swift/.build
           libs/darkbloom-cluster/.build
+          libs/darkbloom-cluster-worker/.build
         key: ${{ steps.build-key.outputs.key }}
         restore-keys: |
           ${{ steps.keys.outputs.swift-prefix }}
@@ -111,7 +112,7 @@ runs:
       shell: bash
       run: |
         python3 scripts/provider-release-cache.py restore-mtimes
-        for root in provider-swift/.build libs/darkbloom-cluster/.build; do
+        for root in provider-swift/.build libs/darkbloom-cluster/.build libs/darkbloom-cluster-worker/.build; do
           [ -d "$root" ] || continue
           find "$root" -type f -name mlx.metallib -delete
           find "$root" -mindepth 3 -maxdepth 3 -type d \
@@ -156,7 +157,16 @@ runs:
       env:
         PROVIDER_CI_MATCHED_KEY: ${{ steps.swift-cache.outputs.cache-matched-key }}
         PROVIDER_CI_STRICT_PREFIX: ${{ steps.keys.outputs.swift-prefix }}
-      run: swift build --build-tests || { ../../scripts/provider-ci-cold-retry.sh && swift build --build-tests; }
+      # No DWARF, as in the provider lane: the products archive drops the
+      # object files and dSYMs that would hold it. The worker package's test
+      # bundle (its request lifecycle tests, which one runtime shard runs) is
+      # built here too, so no test job compiles.
+      run: |
+        build() {
+          swift build --build-tests -debug-info-format none &&
+            swift build --package-path ../darkbloom-cluster-worker --product DarkbloomClusterWorkerPackageTests -debug-info-format none
+        }
+        build || { ../../scripts/provider-ci-cold-retry.sh && build; }
     - name: Record timestamps for successfully built sources
       if: ${{ !cancelled() && (steps.provider-build.outcome == 'success' || steps.cluster-build.outcome == 'success') }}
       id: timestamps
@@ -171,6 +181,7 @@ runs:
         path: |
           provider-swift/.build
           libs/darkbloom-cluster/.build
+          libs/darkbloom-cluster-worker/.build
         key: ${{ steps.build-key.outputs.key }}
     - name: Save SwiftPM repositories
       if: ${{ env.CI_ACTIONS_CACHE != 'off' && !cancelled() && inputs.save-caches == 'true' && steps.timestamps.outcome == 'success' && steps.spm-repos.outputs.cache-hit != 'true' }}

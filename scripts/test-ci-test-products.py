@@ -113,6 +113,33 @@ class TestProductsTests(unittest.TestCase):
         status, printed = self.run_main("uploaded", str(self.archive))
         self.assertEqual(status, 0, printed)
 
+    def test_identical_large_files_are_stored_and_unpacked_once(self):
+        # The staged metallib and its two copies in the test bundle: one file
+        # with three names after the unpack. A file of the same content but
+        # another mode (an executable) and smaller twins stay separate files.
+        content = b"metallib" * 64
+        copies = (f"{DEBUG}/mlx.metallib", f"{BUNDLE}/MacOS/mlx.metallib",
+                  f"{BUNDLE}/Resources/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib")
+        for relative in (*copies, f"{DEBUG}/darkbloom"):
+            (self.package / relative).write_bytes(content)
+        small = (".build/build.db", f"{DEBUG}/description.json")
+        for relative in small:
+            (self.package / relative).write_bytes(b"twin")
+        with mock.patch.object(products, "LINK_MIN_BYTES", len(content)):
+            status, printed = self.run_main("pack", "provider", str(self.archive))
+        self.assertEqual(status, 0, printed)
+        self.assertIn("2 identical files hard-linked", printed)
+        shutil.rmtree(self.package / ".build")
+        status, printed = self.run_main("unpack", "provider", str(self.archive))
+        self.assertEqual(status, 0, printed)
+        for relative in (*copies, f"{DEBUG}/darkbloom"):
+            self.assertEqual((self.package / relative).read_bytes(), content, relative)
+        self.assertEqual(len({os.stat(self.package / relative).st_ino for relative in copies}), 1)
+        self.assertNotEqual(os.stat(self.package / DEBUG / "darkbloom").st_ino,
+                            os.stat(self.package / copies[0]).st_ino)
+        self.assertTrue(os.access(self.package / DEBUG / "darkbloom", os.X_OK))
+        self.assertNotEqual(*(os.stat(self.package / relative).st_ino for relative in small))
+
     def test_products_of_another_toolchain_version_or_commit_are_refused(self):
         self.pack_and_clear()
         # Another build of the same versions (the release Xcode 27.2 against a
@@ -323,6 +350,9 @@ class WaitTests(unittest.TestCase):
     def test_the_cluster_lane_waits_for_the_cluster_build_alone(self):
         self.serve([job(BUILD, "completed", "failure"), job("Build cluster test products", "completed", "success")])
         failure, printed, _ = self.wait("cluster")
+        self.assertIsNone(failure, printed)
+        # The cluster build job also builds the worker package's test bundle.
+        failure, printed, _ = self.wait("worker")
         self.assertIsNone(failure, printed)
 
     def test_the_command_reports_a_failure_as_an_error_annotation(self):

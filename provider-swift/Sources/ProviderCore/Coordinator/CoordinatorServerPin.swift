@@ -55,10 +55,19 @@ public enum CoordinatorServerPin {
     final class ConnectionReport: @unchecked Sendable {
         private let lock = NSLock()
         private var report: Report?
+        private var host: String?
 
         var value: Report? { lock.withLock { report } }
 
-        func record(_ report: Report) { lock.withLock { self.report = report } }
+        /// The coordinator host this connection's TLS handshake authenticated
+        /// (`normalizedHost`), or nil while no handshake has been accepted: a
+        /// connection without TLS never has one. App Attest signs it as the
+        /// coordinator peer (`AppAttestStatus.coordinatorPeer`).
+        var authenticatedHost: String? { lock.withLock { host } }
+
+        func record(_ report: Report, authenticatedHost: String? = nil) {
+            lock.withLock { self.report = report; self.host = authenticatedHost }
+        }
     }
 
     /// One handshake's checks.
@@ -131,10 +140,11 @@ public enum CoordinatorServerPin {
     static func conclude(_ evaluation: Evaluation, host: String, enforcing: Bool, logger: ProviderLogger,
                          report: ConnectionReport? = nil, now: Date = Date(),
                          alreadyLogged: LoggedDifferences = logged, outcomes: Outcomes = outcomes) -> Bool {
-        report?.record(Report(evaluation.differences))
+        let accepted = evaluation.accepts(enforcing: enforcing)
+        let authenticated = normalizedHost(host)
+        report?.record(Report(evaluation.differences), authenticatedHost: accepted && !authenticated.isEmpty ? authenticated : nil)
         log(evaluation.differences, host: host, enforcing: enforcing, reason: evaluation.refusalReason,
             logger: logger, alreadyLogged: alreadyLogged)
-        let accepted = evaluation.accepts(enforcing: enforcing)
         outcomes.record(Outcome(host: normalizedHost(host), accepted: accepted, reason: evaluation.refusalReason,
                                 enforced: enforcing, at: now.timeIntervalSince1970))
         return accepted
@@ -215,6 +225,10 @@ public enum CoordinatorServerPin {
         let options = NWProtocolTLS.Options()
         let expected = pin(for: environment)
         let host = normalizedHost(url)
+        // Every connection runs a full handshake: a resumed session presents
+        // no certificate, so it would skip the check below and leave the
+        // connection's report without an authenticated host.
+        sec_protocol_options_set_tls_resumption_enabled(options.securityProtocolOptions, false)
         sec_protocol_options_set_verify_block(options.securityProtocolOptions, { metadata, trust, complete in
             var presented: [Data] = []
             _ = sec_protocol_metadata_access_peer_certificate_chain(metadata) { certificate in

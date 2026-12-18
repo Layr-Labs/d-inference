@@ -106,6 +106,7 @@ public actor AppAttestWorkerClient: AppAttestWorkerExchangeClient {
                 let frame = WorkerFrame(generation: current.order.generation, sequence: sequence, body: .exchange(message, status))
                 let transport = current
                 let session = message.session
+                let version = message.protocolVersion
                 let eventQueue = assertionEventQueue
                 let reply = try await Task.detached(priority: .utility) {
                     try transport.authenticate()
@@ -125,7 +126,7 @@ public actor AppAttestWorkerClient: AppAttestWorkerExchangeClient {
                             // A serial queue preserves the two bounded event phases.
                             eventQueue.async { fault.onEvent(event) }
                         case .reply(let reply):
-                            guard reply.payload.session == session, reply.payload.protocolVersion == 3 else {
+                            guard reply.payload.session == session, reply.payload.protocolVersion == version else {
                                 throw AppAttestWorkerError.invalidMessage
                             }
                             return reply

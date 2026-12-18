@@ -110,7 +110,7 @@ enum AppAttestQualificationCommand {
             chip: hardware.chipName, binaryHash: binaryHash, machineModel: hardware.machineModel,
             memoryGB: String(hardware.memoryGb), cpuTotal: String(hardware.cpuCores.total),
             cpuPerformance: String(hardware.cpuCores.performance), cpuEfficiency: String(hardware.cpuCores.efficiency),
-            gpuCores: String(hardware.gpuCores))
+            gpuCores: String(hardware.gpuCores), servingMode: AppAttestServingMode.diagnostic)
         let worker = try AppAttestWorkerClient(scope: scope, endpointPublicKey: endpoint.publicKeyBase64) { request in
             let clear = try endpoint.decryptPayload(EncryptedPayload(
                 ephemeralPublicKey: request.encryptedChallenge.ephemeralPublicKey,
@@ -219,7 +219,7 @@ enum AppAttestQualificationCommand {
                         record("worker_reaped", fields: ["worker_pid": stopped.processID, "parent_pid": parent.pid,
                             "elapsed_seconds": Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18])
                         var reply = AppAttestShadowPayload(action: "assertion", session: request.session)
-                        reply.protocolVersion = 3
+                        reply.protocolVersion = request.protocolVersion
                         reply.result = "operation_timeout"
                         reply.keyID = request.keyID
                         await delivery.send(reply)

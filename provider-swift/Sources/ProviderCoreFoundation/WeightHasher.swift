@@ -61,11 +61,15 @@ public struct WeightHasher: Sendable {
     // MARK: - Change Detection
 
     /// Cheap change-detection fingerprint for a snapshot directory: the sorted
-    /// paths + sizes + mtimes of all integrity files. If the fingerprint is
-    /// unchanged since the last full hash, the weights cannot have drifted
-    /// (threat model: this guards *accidental* drift on honest providers — a
-    /// malicious provider can lie about the reported hash regardless), so the
-    /// expensive full re-read can be skipped on model reload.
+    /// paths + sizes + mtimes of all integrity files, and the SHA-256 of each
+    /// small file a load captures (`VerifiedModelArtifacts`: config, tokenizer
+    /// and chat template). If the fingerprint is unchanged since the last full
+    /// hash, the expensive full re-read can be skipped on model reload. Sizes
+    /// and mtimes can be restored after an edit, so the captured files, which
+    /// decide how a prompt is rendered, are compared by content: an edited
+    /// template forces the re-hash that reports it. Weight shards and other
+    /// files are still compared by size and mtime only: for them this guards
+    /// accidental drift, not a deliberate edit that restores both.
     ///
     /// Returns nil when the directory has no integrity files or a file cannot
     /// be stat'ed — callers must treat nil as "unknown" and re-hash.
@@ -86,7 +90,12 @@ public struct WeightHasher: Sendable {
             else {
                 return nil
             }
-            parts.append("\(url.path)|\(size)|\(mtime.timeIntervalSince1970)")
+            var part = "\(url.path)|\(size)|\(mtime.timeIntervalSince1970)"
+            if VerifiedModelArtifacts.names.contains(url.lastPathComponent) {
+                guard let digest = hashSingleFile(at: resolved) else { return nil }
+                part += "|" + digest.map { String(format: "%02x", $0) }.joined()
+            }
+            parts.append(part)
         }
         return parts.joined(separator: "\n")
     }

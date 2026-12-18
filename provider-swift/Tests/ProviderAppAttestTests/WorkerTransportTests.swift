@@ -147,4 +147,24 @@ final class WorkerTransportTests: XCTestCase {
         request.accountScope = String(repeating: "a", count: 64); request.proof = "caller-selected-proof"
         XCTAssertThrowsError(try WorkerRequestValidation.validate(request, status: status))
     }
+
+    /// The worker serves the transcript versions the provider signs, 3 and 4,
+    /// and bounds the serving members as it bounds the other status values.
+    func testTypedExchangeAcceptsOnlySignedTranscriptVersions() throws {
+        var request = AppAttestShadowPayload(action: "prepare", session: Data(repeating: 1, count: 32).base64EncodedString())
+        request.environment = "production"; request.accountScope = String(repeating: "a", count: 64)
+        var status = AppAttestStatus(osVersion: "27.0.1", osBuild: "test", appVersion: "test", chip: "test", binaryHash: String(repeating: "a", count: 64),
+                                     servingMode: AppAttestServingMode.serve, coordinatorPeer: "coordinator.example")
+        for version in [3, 4] {
+            request.protocolVersion = version
+            XCTAssertNoThrow(try WorkerRequestValidation.validate(request, status: status), "version \(version)")
+        }
+        for version in [nil, 2, 5] as [Int?] {
+            request.protocolVersion = version
+            XCTAssertThrowsError(try WorkerRequestValidation.validate(request, status: status), "version \(String(describing: version))")
+        }
+        request.protocolVersion = 4
+        status.coordinatorPeer = String(repeating: "h", count: 257)
+        XCTAssertThrowsError(try WorkerRequestValidation.validate(request, status: status))
+    }
 }

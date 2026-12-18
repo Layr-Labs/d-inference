@@ -1,6 +1,6 @@
 # Provider CLI reference
 
-> Last updated: 2026-12-12
+> Last updated: 2026-12-18
 
 Reference for the `darkbloom` command-line tool: every subcommand and flag, the
 files and identifiers it creates, the `provider.toml` keys it reads with their
@@ -131,7 +131,12 @@ is an explicitly enabled physical diagnostic, not an installed-service command.
 `provider-swift/Sources/darkbloom/NativeServeQualificationCommand.swift` runs a
 separate diagnostic task without `Start`, APNs registration or daemon replacement.
 It requires `DARKBLOOM_NATIVE_SERVE_QUALIFICATION=1`, a signed release app,
-literal `127.0.0.1` WebSocket transport and owner-only inputs. See
+literal `127.0.0.1` WebSocket transport and owner-only inputs. It registers as
+a private-only machine and signs App Attest with serving mode `diagnostic`. The
+App Attest qualification diagnostic (`DARKBLOOM_NATIVE_APP_ATTEST_QUALIFICATION`,
+[configuration](../reference/configuration.md)) signs `diagnostic` too, so
+neither is authorized for public serving. A run that is not complete within
+its deadline fails. See
 [native serving qualification](../developer/test.md#native-serving-qualification)
 for isolation, evidence and untested-scope limits.
 

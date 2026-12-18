@@ -58,6 +58,25 @@ final class StaleHashRecomputeTest: XCTestCase {
         XCTAssertEqual(WeightHasher.computeHash(snapshotDir: snapshotDir), before)
     }
 
+    /// A captured file (here the chat template) edited to the same size, with
+    /// its mtime restored, still changes the fingerprint, so a reload cannot
+    /// reuse the hash of the bytes it replaced.
+    func testSnapshotFingerprintDetectsAnArtifactEditThatKeepsSizeAndMtime() throws {
+        let template = snapshotDir.appendingPathComponent("chat_template.jinja")
+        try Data("{{ messages[0].content }}".utf8).write(to: template)
+        // A whole-second time survives the round trip through the file system
+        // exactly, so the restored mtime equals the first one.
+        let mtime = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: mtime], ofItemAtPath: template.path)
+        let first = try XCTUnwrap(WeightHasher.snapshotFingerprint(snapshotDir: snapshotDir))
+        try Data("{{ messages[1].content }}".utf8).write(to: template)
+        try FileManager.default.setAttributes([.modificationDate: mtime], ofItemAtPath: template.path)
+        let attributes = try FileManager.default.attributesOfItem(atPath: template.path)
+        XCTAssertEqual(attributes[.modificationDate] as? Date, mtime)
+        XCTAssertEqual(attributes[.size] as? UInt64, UInt64("{{ messages[0].content }}".utf8.count))
+        XCTAssertNotEqual(WeightHasher.snapshotFingerprint(snapshotDir: snapshotDir), first)
+    }
+
     func testSnapshotFingerprintDetectsChange() throws {
         // The fingerprint is the cheap stand-in that lets reloads skip the full
         // re-hash: it must be stable while files are untouched and change when

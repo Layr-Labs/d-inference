@@ -45,6 +45,7 @@ private final class RegistrationAttestationSequence: @unchecked Sendable {
     #expect(object["encrypted_response_chunks"] as? Bool == true)
     #expect(object["prefix_cache_protocol"] as? Int == 1)
     #expect(object["app_attest_protocol"] as? Int == 3)
+    #expect(object["app_attest_transcript"] as? Int == 4)
     #expect(json.contains(#""attestation":\#(rawAttestation)"#))
 
     // privacy_capabilities carries exactly the Swift-runtime keys: no
@@ -63,6 +64,7 @@ private final class RegistrationAttestationSequence: @unchecked Sendable {
     }
     #expect(register.attestation?.rawBytes == Data(rawAttestation.utf8))
     #expect(register.appAttestProtocol == 3)
+    #expect(register.appAttestTranscript == 4)
     #expect(register.templateHashes["chatml"] == "templatehash")
     #expect(register.privacyCapabilities?.textBackendInprocess == true)
 }

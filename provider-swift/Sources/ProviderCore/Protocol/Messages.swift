@@ -241,6 +241,12 @@ public enum ProviderMessage: Sendable, Equatable {
         public var apnsDeviceToken: String?
         public var apnsEnvironment: String?
         public var appAttestProtocol: Int?
+        /// The newest App Attest transcript version this provider signs
+        /// (`AppAttestTranscript.v4`): a coordinator that knows it asks
+        /// for version 4, which signs the serving mode and the coordinator
+        /// peer; any other keeps version 3. Mirrors
+        /// RegisterMessage.AppAttestTranscript (Go).
+        public var appAttestTranscript: Int?
         public var appAttestResumeProtocol: Int?
         public var appAttestResumeNonce: String?
         /// Provider-confirmed prefix-cache protocol version. Omitted by legacy
@@ -304,6 +310,7 @@ public enum ProviderMessage: Sendable, Equatable {
             toolConstraintProtocol: Int? = nil,
             toolConstraintModels: [String]? = nil,
             appAttestProtocol: Int? = nil,
+            appAttestTranscript: Int? = nil,
             appAttestResumeProtocol: Int? = nil,
             appAttestResumeNonce: String? = nil,
             modelAutopilot: ModelAutopilotSnapshot? = nil,
@@ -350,6 +357,7 @@ public enum ProviderMessage: Sendable, Equatable {
             self.apnsDeviceToken = apnsDeviceToken
             self.apnsEnvironment = apnsEnvironment
             self.appAttestProtocol = appAttestProtocol
+            self.appAttestTranscript = appAttestTranscript
             self.appAttestResumeProtocol = appAttestResumeProtocol
             self.appAttestResumeNonce = appAttestResumeNonce
             self.prefixCacheProtocol = prefixCacheProtocol
@@ -1027,6 +1035,7 @@ extension ProviderMessage: Codable {
         case apnsDeviceToken = "apns_device_token"
         case apnsEnvironment = "apns_environment"
         case appAttestProtocol = "app_attest_protocol"
+        case appAttestTranscript = "app_attest_transcript"
         case appAttestResumeProtocol = "app_attest_resume_protocol"
         case appAttestResumeNonce = "app_attest_resume_nonce"
         case payload
@@ -1173,6 +1182,7 @@ extension ProviderMessage: Codable {
             try container.encodeIfPresent(r.apnsDeviceToken, forKey: .apnsDeviceToken)
             try container.encodeIfPresent(r.apnsEnvironment, forKey: .apnsEnvironment)
             try container.encodeIfPresent(r.appAttestProtocol, forKey: .appAttestProtocol)
+            try container.encodeIfPresent(r.appAttestTranscript, forKey: .appAttestTranscript)
             try container.encodeIfPresent(r.appAttestResumeProtocol, forKey: .appAttestResumeProtocol)
             try container.encodeIfPresent(r.appAttestResumeNonce, forKey: .appAttestResumeNonce)
             if let version = r.prefixCacheProtocol, version != 0 {
@@ -1476,6 +1486,7 @@ extension ProviderMessage: Codable {
                 toolConstraintModels: try container.decodeIfPresent(
                     [String].self, forKey: .toolConstraintModels),
                 appAttestProtocol: try container.decodeIfPresent(Int.self, forKey: .appAttestProtocol),
+                appAttestTranscript: try container.decodeIfPresent(Int.self, forKey: .appAttestTranscript),
                 appAttestResumeProtocol: try container.decodeIfPresent(Int.self, forKey: .appAttestResumeProtocol),
                 appAttestResumeNonce: try container.decodeIfPresent(String.self, forKey: .appAttestResumeNonce),
                 modelAutopilot: try container.decodeIfPresent(ModelAutopilotSnapshot.self, forKey: .modelAutopilot),

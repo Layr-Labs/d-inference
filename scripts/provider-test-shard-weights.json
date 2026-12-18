@@ -1515,6 +1515,7 @@
 "ProviderCoreTests.ToolChoiceViolationErrorTests": 0.002,
 "ProviderCoreTests.ToolOrderRestoreTests": 0.009,
 "ProviderCoreTests.ToolOutputLeniencyTests": 0.065,
+"ProviderCoreTests.ToolPatternWorkBoundsTests": 0.5,
 "ProviderCoreTests.ToolSchemaDraft7ConformanceTests": 0.01,
 "ProviderCoreTests.ToolSchemaNormalizationCorpusTests": 0.002,
 "ProviderCoreTests.ToolSchemaNormalizationTests": 0.079,

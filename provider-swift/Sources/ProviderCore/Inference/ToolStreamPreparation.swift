@@ -177,6 +177,7 @@ enum ToolStreamPreparation {
             throw MultiModelBatchSchedulerEngineError.invalidToolPayload(
                 "native MiMo requires the native MiMo tool parser")
         }
+        try ToolChoiceEnforcementPolicy.validateRequestedParser(format, modelType: modelType)
         let context = ChatTemplateFixContext(modelId: request.model, modelType: modelType)
         let strategy = try ToolChoiceEnforcementPolicy.forcedStrategy(
             mode: prepared.mode, modelContext: context)

@@ -264,4 +264,26 @@ enum ToolChoiceEnforcementPolicy {
             }
         }
     }
+
+    /// The parsers that read a model type's own tool calls: `.qwen35` and
+    /// `.xmlFunction` (the catalog's `qwen3_coder`) for Qwen 3.5–3.8 and
+    /// native Qwen 4, `.gemma` for Gemma 4. Nil: the type keeps any parser it
+    /// is asked for.
+    private static func ownParsers(modelType: String?) -> Set<ToolCallFormat>? {
+        guard let type = modelType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
+            return nil
+        }
+        if type.hasPrefix("qwen3_5") || Qwen4SupportPolicy.isQwen4ModelType(type) {
+            return [.qwen35, .xmlFunction]
+        }
+        return type.hasPrefix("gemma4") ? [.gemma] : nil
+    }
+
+    /// Refuses a requested `tool_call_parser` that does not read the model's
+    /// own calls (`ownParsers`), whatever the `tool_choice`.
+    static func validateRequestedParser(_ format: ToolCallFormat, modelType: String?) throws {
+        guard let own = ownParsers(modelType: modelType), !own.contains(format) else { return }
+        throw MultiModelBatchSchedulerEngineError.invalidToolPayload(
+            "tool_call_parser must be one that reads this model's tool calls")
+    }
 }

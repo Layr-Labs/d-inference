@@ -76,7 +76,7 @@ final class CancelledAttestationTests: XCTestCase {
     private let scope = "test:production:account:" + String(repeating: "a", count: 64)
     private let endpoint = Data(repeating: 7, count: 32).base64EncodedString()
     private let status = AppAttestStatus(osVersion: "27.2.0", osBuild: "test", appVersion: "0.10.7", chip: "test",
-                                         binaryHash: String(repeating: "b", count: 64))
+                                         binaryHash: String(repeating: "b", count: 64), servingMode: AppAttestServingMode.serve, coordinatorPeer: "coordinator.example")
 
     private func request(_ action: String, session: UInt8 = 3, key: String? = nil) -> AppAttestShadowPayload {
         var p = AppAttestShadowPayload(action: action, session: Data(repeating: session, count: 32).base64EncodedString())

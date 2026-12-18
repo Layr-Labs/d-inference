@@ -113,7 +113,7 @@ struct ServeLoopAppAttestTests {
             let before = fixture.mock.snapshot().heartbeats.count
             let session = Data(repeating: 7, count: 32).base64EncodedString()
             var prepare = AppAttestShadowPayload(action: "prepare", session: session)
-            prepare.protocolVersion = 3
+            prepare.protocolVersion = AppAttestTranscript.v4
             prepare.environment = "production"
             prepare.accountScope = String(repeating: "a", count: 64)
             let started = ContinuousClock.now
@@ -186,9 +186,12 @@ private actor ServeAttestService: AppAttestService {
     }
 }
 
+/// A coordinator asks this provider, which advertises transcript version 4,
+/// for version 4. The mock's plain `ws://` connection authenticates no peer,
+/// so the loop could not sign version 3 here.
 private func attestPrepare(_ fill: UInt8) -> AppAttestShadowPayload {
     var request = AppAttestShadowPayload(action: "prepare", session: Data(repeating: fill, count: 32).base64EncodedString())
-    request.protocolVersion = 3
+    request.protocolVersion = AppAttestTranscript.v4
     request.environment = "production"
     request.accountScope = String(repeating: "a", count: 64)
     return request

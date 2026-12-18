@@ -74,15 +74,20 @@ public struct AppAttestShadowPayload: Codable, Sendable, Equatable {
         case nativeErrorChain = "native_error_chain"
     }
 
-    /// The protocol-3 transcript (the only version this provider registers):
-    /// length-prefixed UTF-8 over the request, the account scope, the measured
-    /// status, the hardware facts and the attestation verification key.
+    /// The transcript of `protocolVersion`: length-prefixed UTF-8 over the
+    /// request, the account scope, the measured status, the hardware facts and
+    /// the attestation verification key; version 4 (`AppAttestTranscript.v4`)
+    /// then adds the status's serving mode and authenticated coordinator peer
+    /// under its own domain. Any other version is the version 3 transcript.
     public func clientHash(publicKey: String) -> Data {
         var data = Data()
-        let values = ["darkbloom.app-attest.shadow.v3", action, session, environment ?? "", keyID ?? "", challenge ?? "", publicKey, accountScope ?? ""]
+        let serving = protocolVersion == AppAttestTranscript.v4
+        var values = [serving ? "darkbloom.app-attest.shadow.v4" : "darkbloom.app-attest.shadow.v3",
+                      action, session, environment ?? "", keyID ?? "", challenge ?? "", publicKey, accountScope ?? ""]
             + (status?.values ?? ["", "", "", "", ""])
             + (status?.hardwareValues ?? Array(repeating: "", count: 6))
             + [status?.attestationPublicKey ?? ""]
+        if serving { values += status?.servingValues ?? ["", ""] }
         for value in values {
             let bytes = Data(value.utf8)
             var length = UInt32(bytes.count).bigEndian
@@ -147,10 +152,35 @@ public protocol ShadowKeyStorage: Sendable {
     func save(_ record: ShadowKeyRecord, scope: String) throws
 }
 
+/// The App Attest transcript versions this provider signs.
+public enum AppAttestTranscript {
+    /// The request, the account scope, the status, the hardware facts and the
+    /// verification key.
+    public static let v3 = 3
+    /// Version 3 and then the serving mode and the authenticated coordinator
+    /// peer. Registration advertises it (`app_attest_transcript`).
+    public static let v4 = 4
+    public static func isSupported(_ version: Int?) -> Bool { version == v3 || version == v4 }
+}
+
+/// How the signing process was started (`AppAttestStatus.servingMode`).
+public enum AppAttestServingMode {
+    /// The provider's serving start.
+    public static let serve = "serve"
+    /// A diagnostic or qualification run, which a coordinator never authorizes
+    /// for public work.
+    public static let diagnostic = "diagnostic"
+}
+
 /// Locally derived, assertion-bound measurements. Apple does not independently
 /// certify these values; the coordinator preserves their source.
 public struct AppAttestStatus: Codable, Sendable, Equatable {
     public var attestationPublicKey: String?
+    /// How this process was started (`AppAttestServingMode`) and the host of
+    /// the coordinator its connection authenticated over TLS (nil without
+    /// TLS). Only transcript version 4 signs them.
+    public var servingMode: String?
+    public var coordinatorPeer: String?
     public var machineModel: String?
     public var memoryGB: String?
     public var cpuTotal: String?
@@ -163,16 +193,30 @@ public struct AppAttestStatus: Codable, Sendable, Equatable {
     public var appVersion: String
     public var chip: String
     public var binaryHash: String
-    public init(osVersion: String, osBuild: String, appVersion: String, chip: String, binaryHash: String, machineModel: String? = nil, memoryGB: String? = nil, cpuTotal: String? = nil, cpuPerformance: String? = nil, cpuEfficiency: String? = nil, gpuCores: String? = nil, attestationPublicKey: String? = nil) {
+    public init(osVersion: String, osBuild: String, appVersion: String, chip: String, binaryHash: String, machineModel: String? = nil, memoryGB: String? = nil, cpuTotal: String? = nil, cpuPerformance: String? = nil, cpuEfficiency: String? = nil, gpuCores: String? = nil, attestationPublicKey: String? = nil, servingMode: String? = nil, coordinatorPeer: String? = nil) {
         self.attestationPublicKey=attestationPublicKey
+        self.servingMode=servingMode; self.coordinatorPeer=coordinatorPeer
         self.machineModel=machineModel; self.memoryGB=memoryGB; self.cpuTotal=cpuTotal; self.cpuPerformance=cpuPerformance; self.cpuEfficiency=cpuEfficiency; self.gpuCores=gpuCores
         self.osVersion=osVersion; self.osBuild=osBuild; self.appVersion=appVersion; self.chip=chip; self.binaryHash=binaryHash
     }
     enum CodingKeys: String, CodingKey {
         case attestationPublicKey="attestation_public_key"
+        case servingMode="serving_mode", coordinatorPeer="coordinator_peer"
         case machineModel="machine_model", memoryGB="memory_gb", cpuTotal="cpu_total", cpuPerformance="cpu_performance", cpuEfficiency="cpu_efficiency", gpuCores="gpu_cores"
         case osVersion="os_version", osBuild="os_build", appVersion="app_version", chip, binaryHash="binary_hash"
     }
     var values: [String] { [osVersion,osBuild,appVersion,chip,binaryHash] }
     var hardwareValues: [String] { [machineModel ?? "", memoryGB ?? "", cpuTotal ?? "", cpuPerformance ?? "", cpuEfficiency ?? "", gpuCores ?? ""] }
+    var servingValues: [String] { [servingMode ?? "", coordinatorPeer ?? ""] }
+    /// A serving process whose coordinator connection authenticated a peer:
+    /// the only status that may sign version 3, which names neither.
+    var isAuthenticatedServing: Bool { servingMode == AppAttestServingMode.serve && !(coordinatorPeer ?? "").isEmpty }
+    /// Whether this process may replay an enrollment proof made with
+    /// `recorded`: one with the same serving mode and peer, or one recorded
+    /// before either was kept, which only an authenticated serving process
+    /// replays, as it alone signs version 3.
+    func mayReplayEnrollment(signedWith recorded: AppAttestStatus?) -> Bool {
+        let values = recorded?.servingValues ?? ["", ""]
+        return values == servingValues || (values == ["", ""] && isAuthenticatedServing)
+    }
 }

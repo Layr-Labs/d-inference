@@ -231,6 +231,28 @@ import Testing
         #expect(outcomes.latest?.accepted == true && outcomes.latest?.reason == "unpinned_authority")
     }
 
+    /// A connection names an authenticated coordinator host, which App Attest
+    /// signs as the coordinator peer, only after its TLS handshake is
+    /// accepted: never for a refused handshake, and never before one, as on a
+    /// connection without TLS.
+    @Test func onlyAnAcceptedHandshakeAuthenticatesTheCoordinatorHost() {
+        let logger = ProviderLogger(subsystem: "test", category: "pin", sink: { _, _, _ in })
+        let report = CoordinatorServerPin.ConnectionReport()
+        #expect(report.authenticatedHost == nil)
+        let refused = CoordinatorServerPin.Evaluation(systemAccepted: false, hostDiffers: false, finding: nil)
+        #expect(!CoordinatorServerPin.conclude(refused, host: "api.darkbloom.dev", enforcing: true, logger: logger,
+                                               report: report, alreadyLogged: .init(), outcomes: .init()))
+        #expect(report.authenticatedHost == nil)
+        let matching = CoordinatorServerPin.Evaluation(systemAccepted: true, hostDiffers: false, finding: nil)
+        #expect(CoordinatorServerPin.conclude(matching, host: "API.darkbloom.dev.", enforcing: true, logger: logger,
+                                              report: report, alreadyLogged: .init(), outcomes: .init()))
+        #expect(report.authenticatedHost == "api.darkbloom.dev")
+        let differing = CoordinatorServerPin.Evaluation(systemAccepted: true, hostDiffers: true, finding: .unpinnedAuthority)
+        #expect(!CoordinatorServerPin.conclude(differing, host: "other.example", enforcing: true, logger: logger,
+                                               report: report, alreadyLogged: .init(), outcomes: .init()))
+        #expect(report.authenticatedHost == nil, "a refused handshake replaces the earlier host")
+    }
+
     /// Each kind of difference is one public warning and one private line with
     /// the host and reason, once per process: a reconnect does not repeat it.
     @Test func eachDifferenceIsLoggedOnce() {

@@ -1,4 +1,5 @@
 import Foundation
+import ProviderAppAttest
 
 /// Immutable configuration handed to `ProviderLoop` at construction.
 ///
@@ -53,6 +54,11 @@ public struct ProviderLoopConfig: Sendable {
     public let apnsRelayAvailable: Bool
     /// Require the sovereign weight-loader policy at model admission.
     public let enforceSovereignWeightAdmission: Bool
+    /// How this loop was started, as App Attest signs it
+    /// (`AppAttestStatus.servingMode`): `AppAttestServingMode.serve` for the
+    /// provider's serving start, `.diagnostic` for a qualification run, which
+    /// a coordinator never authorizes for public work.
+    public let appAttestServingMode: String
 
     public init(
         coordinatorURL: String,
@@ -73,7 +79,8 @@ public struct ProviderLoopConfig: Sendable {
         clusterMemberAnswersUpdateDrain: Bool = false,
         pairServingGrantedModelIDs: Set<String> = [],
         apnsRelayAvailable: Bool = false,
-        enforceSovereignWeightAdmission: Bool = false
+        enforceSovereignWeightAdmission: Bool = false,
+        appAttestServingMode: String = AppAttestServingMode.serve
     ) {
         self.coordinatorURL = coordinatorURL
         self.hardware = hardware
@@ -94,6 +101,7 @@ public struct ProviderLoopConfig: Sendable {
         self.pairServingGrantedModelIDs = pairServingGrantedModelIDs
         self.apnsRelayAvailable = apnsRelayAvailable
         self.enforceSovereignWeightAdmission = enforceSovereignWeightAdmission
+        self.appAttestServingMode = appAttestServingMode
     }
 
     /// The owner's idle time where me first applies to this provider (`LocalSettings.meFirstIdle`), else nil. A

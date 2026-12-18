@@ -32,7 +32,9 @@ public struct VerifiedModelArtifacts: Sendable {
         }
     }
 
-    private static let names = [
+    /// The files a load captures, which `WeightHasher.snapshotFingerprint`
+    /// observes by content.
+    static let names = [
         "config.json", "tokenizer.json", "tokenizer_config.json",
         "chat_template.jinja", "chat_template.json",
         "preprocessor_config.json",

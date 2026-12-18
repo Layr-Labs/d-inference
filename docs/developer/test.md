@@ -1,6 +1,6 @@
 # Test Provider And Native Contracts
 
-> Last updated: 2026-12-09
+> Last updated: 2026-12-18
 
 Run isolated Swift, native-resource, public-fixture and landing tests here.
 Backend integration and cross-implementation qualification are platform-owned.
@@ -2929,7 +2929,7 @@ CPU-only JSON-answer suites from `provider-swift/` together with the Flint suite
 whose automaton they share:
 
 ```bash
-../scripts/run-nested-suite.sh 'QwenJSONAnswer(Constraint|Policy|Output|Serving)Tests|QwenJSONSchemaRewriteTests|JSONAnswerFamily(Serving)?Tests|GLMJSONAnswer(Serving)?Tests|FlintResponseFormat|FlintNativeProtocol|FlintAnswerStop' --no-parallel
+../scripts/run-nested-suite.sh 'QwenJSONAnswer(Constraint|Policy|Output|Serving)Tests|QwenJSONSchemaRewriteTests|JSONAnswer(Family|FamilyServing|StopSequence)Tests|GLMJSONAnswer(Serving)?Tests|FlintResponseFormat|FlintNativeProtocol|FlintAnswerStop' --no-parallel
 ```
 
 `QwenJSONAnswerConstraintTests` drives the production constraint over a
@@ -2957,6 +2957,10 @@ through `ToolConstraintFactory.make`), unlisted builds of a shared `model_type`
 mismatched contract, and the Nemotron vocabulary's admitted ids and terminators.
 `JSONAnswerFamilyServingTests` streams a Bonsai and a Lightning answer through
 the scheduler's forwarding body with the routing flags production passes.
+`JSONAnswerStopSequenceTests` holds a request with a non-empty client `stop`
+to prompt-only steering on every family whose answer streams, on the text and
+media paths and through `ToolConstraintFactory.make`; empty stop strings
+decline nothing and GLM-5.3-Flash keeps its grammar.
 `GLMJSONAnswerTests` covers GLM-5.3-Flash on a GLM-shaped synthetic tokenizer:
 admission unless `DARKBLOOM_GLM_JSON_ANSWERS` is off, and only on an engine that runs
 token constraints (both through `ToolConstraintFactory.make`), every decline,

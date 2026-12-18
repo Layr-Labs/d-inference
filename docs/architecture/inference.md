@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-12
+> Last updated: 2026-12-18
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -4634,8 +4634,9 @@ text path of the families with a pinned answer contract the answer is therefore
 sampled under a grammar, as on [exact Flint](#native-flint).
 `ToolConstraintFactory.make` asks `JSONAnswerPolicy` before any tool-choice
 constraint: a text request with a JSON `response_format`, no `tools`, no
-`tool_choice` and the `qwen3` reasoning parser gets a `JSONAnswerConstraint`
-when its model is admitted (`JSONAnswerPolicy.profile`). Since 0.10.21 a request
+`tool_choice`, no client `stop` (except on GLM-5.3-Flash, below) and the
+`qwen3` reasoning parser gets a `JSONAnswerConstraint` when its model is
+admitted (`JSONAnswerPolicy.profile`). Since 0.10.21 a request
 with images or video gets the same constraint on the media path
 (`MediaJSONAnswers`), with the answer's own channel and end checks as on the
 text path; GLM-5.3-Flash's media path keeps its own withheld, checked answers.
@@ -4758,9 +4759,14 @@ schema is a 422 `MLXOpenAIServiceError.invalidResponseFormatOutput`
 (`tool_noncompliance`) after the content has streamed (GLM's answer is withheld,
 so its 422 carries none). A budget that ends first
 ends the answer as a normal `length` finish with its content as generated
-([cut answers](#answers-cut-at-the-token-limit)). Engine `stop` strings still
-apply as for the other Qwen requests; a stop that cuts the value short fails the
-same check.
+([cut answers](#answers-cut-at-the-token-limit)). A request with a non-empty
+client `stop` is not constrained (`JSONAnswerPolicy.stopsDeclineConstraint`):
+the stop could end the value before it completes, and the check
+would then refuse the answer after its content had streamed. It keeps
+prompt-only steering, as a [Gemma answer](#constrained-gemma-4-json-answers)
+with a stop does; an empty string matches nothing and declines nothing.
+GLM-5.3-Flash keeps its grammar with a stop: its withheld answer is refused
+before any of it leaves, with or without the grammar.
 
 Constraining keeps an answer inside the schema, not on topic: a model that wants
 a key the schema forbids may keep writing the string it is in (one Lightning
@@ -7569,7 +7575,10 @@ generated. A schema outside the subset is a 400 before generation.
 [constrained Qwen answers](#constrained-qwen-json-answers), decodes and checks
 the completed content again; a failure is a typed 422 rather than a successful
 completion, and an output budget that ends before the value completes ends the
-answer as `length` ([cut answers](#answers-cut-at-the-token-limit)).
+answer as `length` ([cut answers](#answers-cut-at-the-token-limit)). A client
+`stop` matched inside the answer ends it with `stop` as generated, unchecked:
+the stop can come before the value completes, and what preceded it has already
+left.
 Its strings admit a `\uXXXX` escape exactly as `JSONDecoder` reads one:
 - a high surrogate (`\uD800`-`\uDBFF`) only with its low surrogate
   (`\uDC00`-`\uDFFF`) right after it;

@@ -338,7 +338,7 @@ struct FlintResponseFormatOutputTests {
     }
 
     private func run(_ request: OpenAIChatCompletionRequest, output: [String], finish: String,
-                     endsAtLength: Bool = true) async throws -> Outcome {
+                     endsAtLength: Bool = true, stops: [String] = []) async throws -> Outcome {
         var prepared = try ToolChoicePromptPolicy.prepare(request, modelType: "flint")
         prepared.cutAnswersEndAtLength = endsAtLength
         let handler = try ToolStreamPreparation.makeHandler(request: request, prepared: prepared, modelType: "flint")
@@ -351,7 +351,11 @@ struct FlintResponseFormatOutputTests {
         }
         let stream = try scheduler._testMakeEventStream(upstream: upstream, cancelUpstream: {},
             prepared: prepared, releaseBox: OneShotRelease(release: { _ in }, modelId: "fixture"),
-            toolHandler: handler, nativeReasoningPrefix: "")
+            toolHandler: handler, nativeReasoningPrefix: "",
+            answerStopFilter: stops.isEmpty ? nil : FlintAnswerStopFilter(stops: FlintAnswerStops(stops),
+                rules: .init(requiresCall: false, allowsParallel: false, names: [], rawKeys: [:],
+                             json: prepared.responseFormat?.grammar),
+                boundary: FlintNativeProtocolBoundary()))
         var outcome = Outcome()
         do {
             for try await event in stream {
@@ -379,6 +383,16 @@ struct FlintResponseFormatOutputTests {
         #expect(outcome.content == #"{"name":"Bo","age":3}"#)
         let root = try F.request(format: F.schemaFormat(#"{"type":"integer"}"#))
         #expect(try await run(root, output: ["12"], finish: "stop").error == nil)
+    }
+
+    /// A client stop the answer filter matched ends the answer as generated,
+    /// even before its value is complete; an answer no stop ended is checked.
+    @Test func onlyAMatchedClientStopSkipsTheCheck() async throws {
+        let request = try F.request(format: F.jsonObject)
+        let matched = try await run(request, output: [#"{"a":1,"b":2}"#], finish: "stop", stops: [","])
+        #expect(matched.error == nil && matched.content == #"{"a":1"# && matched.stopReason == "stop")
+        let unmatched = try await run(request, output: [#"{"a":"#], finish: "stop", stops: ["END"])
+        #expect(unmatched.error is MLXOpenAIServiceError)
     }
 
     /// Cut answers fail only with `DARKBLOOM_LENGTH_FINISH_AT_LIMIT=0`.

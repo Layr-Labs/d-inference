@@ -75,8 +75,7 @@ public enum MultiModelBatchSchedulerEngineError: Error, LocalizedError, Equatabl
     /// budget on this GPU, an MLX allocation or fault, a processor or span
     /// mismatch (`EngineV2VisionPrefill.constructionRefusal`). Another provider
     /// may prepare the same media, so 503 with error reason
-    /// `media_preparation_refused`, which the coordinator re-routes without
-    /// marking the slot full. `message` holds content-free detail for logs.
+    /// `media_preparation_refused`. `message` holds content-free detail for logs.
     case mediaPreparationRefused(String)
     /// Pending request queue is full. Surfaces as 429 so clients can
     /// honour a retry-after.

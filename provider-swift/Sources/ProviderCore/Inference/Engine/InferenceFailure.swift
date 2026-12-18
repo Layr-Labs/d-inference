@@ -78,8 +78,8 @@ public enum InferenceErrorReason: String, Codable, Sendable, Equatable, CaseIter
     case mediaMemoryUnavailable = "media_memory_unavailable"
     /// Request-local media preparation failed on this machine for a cause that
     /// is neither the request's media (a client error) nor the slot's text/KV
-    /// capacity: another provider may prepare it. Mirrors the coordinator
-    /// protocol constant.
+    /// capacity: another provider may prepare it. A coordinator whose closed
+    /// reason set lacks it reads it as `capacity_timeout`.
     case mediaPreparationRefused = "media_preparation_refused"
     case requestExceedsContext = "request_exceeds_context"
     case requestExceedsNode = "request_exceeds_node"

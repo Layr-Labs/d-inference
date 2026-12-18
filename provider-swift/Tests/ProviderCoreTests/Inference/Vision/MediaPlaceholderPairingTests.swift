@@ -1,10 +1,11 @@
 // Copyright © 2026 Eigen Labs.
 //
-// A prompt whose image placeholder runs do not pair with its images is the
-// request's own fault: `EngineV2VisionPrefill.prepare` refuses it as a 400,
-// never as a retriable construction refusal. Driven over the tiny synthetic
-// Gemma 4 wrapper of `GemmaMediaPrepStreamTests`, whose processor (like the
-// real one) does not count placeholders.
+// A prompt whose placeholders do not pair with its media is the request's own
+// fault: `EngineV2VisionPrefill.prepare` refuses it as a 400, never as a
+// retriable construction refusal. Driven over the tiny synthetic Gemma 4
+// wrapper of `GemmaMediaPrepStreamTests`, whose processor (like the real one)
+// does not count placeholders, and the tiny Qwen 3.5 MoE wrapper of
+// `QwenMediaPrepStreamTests`.
 
 import Foundation
 import MLX
@@ -31,6 +32,27 @@ private struct PlaceholderRunsProcessor: UserInputProcessor {
         tokens.append(6)
         let text = LMInput.Text(tokens: MLXArray(tokens.map { Int32($0) }).reshaped(1, tokens.count))
         return LMInput(text: text, image: .init(pixels: pixels, frames: [THW(1, side, side)]))
+    }
+}
+
+/// One 2 x 2 image (four soft tokens with merge 1) for the tiny Qwen 3.5
+/// wrapper, its placeholder run, and `trailing` tokens after it.
+private struct QwenPlaceholderProcessor: UserInputProcessor {
+    let seam: Qwen35VisionSeamConfiguration
+    let patchWidth: Int
+    let trailing: [Int]
+
+    func prepare(input: UserInput) async throws -> LMInput {
+        let grid = THW(1, 2, 2)
+        let pixels = MLXArray(
+            (0 ..< grid.product * patchWidth).map { Float(($0 * 37) % 101) / 101 - 0.5 },
+            [grid.product, patchWidth])
+        let tokens = [5, seam.visionStartTokenId]
+            + Array(repeating: seam.imagePlaceholderTokenId, count: grid.product)
+            + [seam.visionEndTokenId] + trailing + [6]
+        return LMInput(
+            text: .init(tokens: MLXArray(tokens.map { Int32($0) }).reshaped(1, tokens.count)),
+            image: .init(pixels: pixels, frames: [grid]))
     }
 }
 
@@ -81,8 +103,8 @@ struct MediaPlaceholderPairingTests {
     @Test("an extra image placeholder in message text is a 400 client error")
     func extraPlaceholderIsAClientError() async throws {
         let (error, failure) = try await refusal(runs: 2)
-        guard case .imagePlaceholderMismatch(let images, let runs) = error else {
-            Issue.record("expected imagePlaceholderMismatch, got \(error)")
+        guard case .placeholderMismatch(.image, let images, let runs) = error else {
+            Issue.record("expected placeholderMismatch, got \(error)")
             return
         }
         #expect(images == 1 && runs == 2)
@@ -94,8 +116,8 @@ struct MediaPlaceholderPairingTests {
     @Test("an image without its placeholder is the same client error")
     func missingPlaceholderIsAClientError() async throws {
         let (error, failure) = try await refusal(runs: 0)
-        guard case .imagePlaceholderMismatch(1, 0) = error else {
-            Issue.record("expected imagePlaceholderMismatch(1, 0), got \(error)")
+        guard case .placeholderMismatch(.image, 1, 0) = error else {
+            Issue.record("expected placeholderMismatch(.image, 1, 0), got \(error)")
             return
         }
         #expect(failure.statusCode == 400 && failure.code == .invalidMedia)
@@ -105,6 +127,86 @@ struct MediaPlaceholderPairingTests {
     func pairedPlaceholderPrepares() async throws {
         let submission = try await prepare(runs: 1)
         #expect(submission.spans.count == 1)
+    }
+
+    /// One image request on the tiny Qwen 3.5 MoE wrapper whose prompt ends
+    /// with the video placeholder when `strayVideo`.
+    private func prepareQwen(strayVideo: Bool) async throws -> EngineV2VisionPrefill.PreparedSubmission {
+        let wrapper = MLXVLM.Qwen35MoE(try mediaPrepStreamConfiguration())
+        eval(wrapper)
+        let vision = wrapper.config.visionConfiguration
+        let processor = QwenPlaceholderProcessor(
+            seam: wrapper.visionSeamConfiguration,
+            patchWidth: vision.patchSize * vision.patchSize * vision.temporalPatchSize
+                * vision.inChannels,
+            trailing: strayVideo ? [wrapper.videoPlaceholderTokenId] : [])
+        let container = ModelContainer(
+            context: ModelContext(
+                configuration: ModelConfiguration(id: "tiny/qwen-placeholders"),
+                model: wrapper, processor: processor, tokenizer: StubBridgeTokenizer()))
+        let imagePart: [String: Any] = [
+            "type": "image_url", "image_url": ["url": mediaPrepStreamPNGDataURI],
+        ]
+        let message: [String: Any] = [
+            "role": "user", "content": [["type": "text", "text": "describe"], imagePart] as [Any],
+        ]
+        let body = try JSONSerialization.data(withJSONObject: [
+            "model": "tiny/qwen-placeholders", "max_tokens": 4, "messages": [message],
+        ] as [String: Any])
+        let request = try ProviderLoop.decodeOpenAIRequest(body, modelType: "qwen3_5_moe")
+        return try await EngineV2VisionPrefill.prepare(
+            container: container, request: request, environment: [:])
+    }
+
+    @Test("a Qwen video placeholder in an image request is a 400 before the tower")
+    func qwenPlaceholderWithoutItsMediaIsAClientError() async throws {
+        #expect(try await prepareQwen(strayVideo: false).spans.count == 1)
+        do {
+            _ = try await prepareQwen(strayVideo: true)
+            Issue.record("prepared a prompt with a video placeholder and no video")
+        } catch let error as EngineV2VisionPrefillError {
+            guard case .placeholderMismatch(.video, 0, 1) = error else {
+                Issue.record("expected placeholderMismatch(.video, 0, 1), got \(error)")
+                return
+            }
+            let fault = try #require(EngineV2VisionPrefill.clientFault(for: error))
+            let failure = ProviderLoop.sanitizedInferenceFailure(from: fault, phase: .streamStart)
+            #expect(failure.statusCode == 400 && failure.code == .invalidMedia)
+        }
+    }
+
+    @Test("a placeholder of a kind without media is refused; with its media it passes")
+    func placeholdersWithoutMedia() throws {
+        let ids = (image: 10, video: 11)
+        let tokens = [1, 10, 10, 2, 11, 3]
+        try EngineV2VisionPrefill.rejectPlaceholdersWithoutMedia(
+            ids: ids, tokens: tokens, hasImage: true, hasVideo: true)
+        #expect(throws: EngineV2VisionPrefillError.self) {
+            try EngineV2VisionPrefill.rejectPlaceholdersWithoutMedia(
+                ids: ids, tokens: tokens, hasImage: true, hasVideo: false)
+        }
+        #expect(throws: EngineV2VisionPrefillError.self) {
+            try EngineV2VisionPrefill.rejectPlaceholdersWithoutMedia(
+                ids: ids, tokens: tokens, hasImage: false, hasVideo: true)
+        }
+        try EngineV2VisionPrefill.rejectPlaceholdersWithoutMedia(
+            ids: ids, tokens: [1, 2], hasImage: false, hasVideo: false)
+    }
+
+    /// Qwen4's native chat encoder refuses the request's own message or
+    /// tool-call shape; its text can carry request text, so the answer is fixed.
+    @Test("a chat encoder refusal is a 400 with a fixed message")
+    func chatEncoderRefusalIsAClientError() throws {
+        for error in [
+            Qwen4ChatEncoderError.invalidInput("tool arguments not valid JSON: secret"),
+            .invalidJSON("x"), .invalidOptions("y"),
+        ] {
+            let fault = try #require(EngineV2VisionPrefill.clientFault(for: error))
+            #expect(fault == EngineV2VisionPrefill.chatEncodingRejection)
+            #expect(!"\(fault)".contains("secret"))
+            let failure = ProviderLoop.sanitizedInferenceFailure(from: fault, phase: .streamStart)
+            #expect(failure.statusCode == 400 && failure.code == .invalidRequest)
+        }
     }
 
     /// The processor's own pairing check (Qwen's) is the same 400, and the

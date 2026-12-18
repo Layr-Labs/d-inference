@@ -32,13 +32,13 @@ extension DesktopBackend {
       }
     }
     let signIn = HTTPError(.unauthorized, message: "Link your account to view history")
-    guard usageRead() != nil else { throw signIn }
+    guard usageAccountRead() != nil else { throw signIn }
     if let daemon = DaemonStateFile.read() {
       refreshUsageHistoryIfNeeded(daemon: daemon, now: Date())
       if let usageRead { await usageRead.value }
     }
     // Resolved again after the wait, as the configuration may name another coordinator now.
-    guard let account = usageRead() else { throw signIn }
+    guard let account = usageAccountRead() else { throw signIn }
     let scope = usageArchive.scope
     let ledger = try await accountEarnings(base: account.base, token: account.token)
     guard scope == usageArchive.scope else { throw HTTPError(.unauthorized, message: "Mac identity changed; refresh to continue") }

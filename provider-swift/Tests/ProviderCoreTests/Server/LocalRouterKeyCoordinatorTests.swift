@@ -67,10 +67,12 @@ struct LocalRouterKeyCoordinatorTests {
             #expect(after.status == .ok)
         }
         let sent = fixture.upstream.requests
-        #expect(!sent.isEmpty)
+        #expect(sent.contains { $0.url.path.hasSuffix("/chat/completions") })
         for request in sent {
             #expect(request.url.absoluteString.hasPrefix(RouterFixture.upstreamBase.absoluteString))
-            #expect(request.headers["Authorization"] == "Bearer " + RouterFixture.accountKey)
+            // The public model catalog is read without a key; everything else carries it.
+            let expected = request.url.path.hasSuffix("/models/catalog") ? nil : "Bearer " + RouterFixture.accountKey
+            #expect(request.headers["Authorization"] == expected, "\(request.url.path)")
         }
     }
 

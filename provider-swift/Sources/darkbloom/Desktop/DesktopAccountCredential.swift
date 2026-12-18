@@ -56,11 +56,11 @@ extension DesktopBackend {
   func accountRead() -> DesktopAccountRead? { accountRead(providerTokenAfterSignOut: false) }
   /// As `accountRead`, for the usage history and its settlement join, which keep using the provider token after a
   /// dashboard sign-out, as they always did, but still only with the coordinator that issued it.
-  func usageRead() -> DesktopAccountRead? { accountRead(providerTokenAfterSignOut: true) }
+  func usageAccountRead() -> DesktopAccountRead? { accountRead(providerTokenAfterSignOut: true) }
   /// Whether `token` is still the credential `accountRead` gives for `base`.
   func accountReadStill(base: String, token: String) -> Bool { accountRead() == DesktopAccountRead(base: base, token: token) }
-  /// Whether `token` is still the credential `usageRead` gives for `base`.
-  func usageReadStill(base: String, token: String) -> Bool { usageRead() == DesktopAccountRead(base: base, token: token) }
+  /// Whether `token` is still the credential `usageAccountRead` gives for `base`.
+  func usageAccountReadStill(base: String, token: String) -> Bool { usageAccountRead() == DesktopAccountRead(base: base, token: token) }
   private func accountRead(providerTokenAfterSignOut: Bool) -> DesktopAccountRead? {
     guard let config = try? configuration().config else { return nil }
     let base = coordinatorHTTPBase(config.coordinator.url)

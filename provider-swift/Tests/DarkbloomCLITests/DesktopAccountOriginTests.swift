@@ -15,11 +15,8 @@ struct DesktopAccountOriginTests {
 
     /// Points the sandbox's provider configuration at `url`.
     static func configure(_ sandbox: CLICommandSandbox, coordinator url: String) throws {
-        let text = try String(contentsOf: sandbox.config, encoding: .utf8)
-        let current = try ConfigManager.loadOrDefaults(from: sandbox.config).coordinator.url
-        try text.replacingOccurrences(of: "\"\(current)\"", with: "\"\(url)\"")
-            .write(to: sandbox.config, atomically: true, encoding: .utf8)
-        #expect(try ConfigManager.loadOrDefaults(from: sandbox.config).coordinator.url == url)
+        try ConfigManager.update(at: sandbox.config) { $0.coordinator.url = url }
+        #expect(try ConfigManager.load(from: sandbox.config).coordinator.url == url)
     }
 
     static func enter() throws -> CLICommandSandbox {
@@ -74,9 +71,9 @@ struct DesktopAccountOriginTests {
             try DesktopAccountCredential.remove(base: Self.base)
             #expect(await backend.accountRead() == nil)
             // The usage history keeps the provider token after a sign-out, still with its issuer only.
-            #expect(await backend.usageRead() == DesktopAccountRead(base: Self.base, token: "eigeninference-pt-issued"))
+            #expect(await backend.usageAccountRead() == DesktopAccountRead(base: Self.base, token: "eigeninference-pt-issued"))
             try Self.configure(sandbox, coordinator: "https://other.invalid")
-            #expect(await backend.usageRead() == nil)
+            #expect(await backend.usageAccountRead() == nil)
         }
     }
 

@@ -324,7 +324,7 @@ there has turned that off, and only when the token's recorded issuer has the
 configured coordinator's origin (scheme, host and port); a token saved without an
 issuer record counts as the build's own coordinator's (`DesktopBackend.accountRead`).
 The usage history and its settlement join keep using the provider token after a
-dashboard sign-out, with the same origin check (`usageRead`). Each read resolves the
+dashboard sign-out, with the same origin check (`usageAccountRead`). Each read resolves the
 credential and coordinator together, checks them again after any wait, and refuses
 the provider token for a URL its issuer doesn't own just before sending
 (`readUsageJSON`). Credentialed reads follow no redirect.

@@ -5,7 +5,7 @@ import ProviderCore
 extension DesktopBackend {
   /// Called by state polling, with one network refresh shared across readers.
   func refreshUsageHistoryIfNeeded(daemon: DaemonState, now: Date) {
-    guard let account = usageRead(), let identity = daemon.attestationPublicKey else {
+    guard let account = usageAccountRead(), let identity = daemon.attestationPublicKey else {
       usageArchive = DesktopUsageArchive()
       return
     }
@@ -32,7 +32,7 @@ extension DesktopBackend {
         async let roster = cachedResource(token.hasPrefix("darkbloom-at-") ? "owned-providers" : "legacy-roster", base: base, token: token.hasPrefix("darkbloom-at-") ? token : nil, ttl: 300)
         async let ledger = accountEarnings(base: base, token: token)
         let (providers, history) = try await (roster, ledger)
-        guard generation == resourceGeneration, usageRead() == account, usageArchive.scope == scope,
+        guard generation == resourceGeneration, usageAccountRead() == account, usageArchive.scope == scope,
           DaemonStateFile.read()?.startedAt == daemon.startedAt,
           let provider = providers.field("providers").values.first(where: { $0.field("se_public_key").text == identity }),
           let providerID = provider.field("id").text ?? provider.field("provider_id").text else { return }

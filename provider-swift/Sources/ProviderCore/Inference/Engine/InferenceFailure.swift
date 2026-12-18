@@ -76,6 +76,11 @@ public enum InferenceErrorReason: String, Codable, Sendable, Equatable, CaseIter
     /// allowance). No inference engine terminal is implied; mirrors the
     /// coordinator protocol constant.
     case mediaMemoryUnavailable = "media_memory_unavailable"
+    /// Request-local media preparation failed on this machine for a cause that
+    /// is neither the request's media (a client error) nor the slot's text/KV
+    /// capacity: another provider may prepare it. Mirrors the coordinator
+    /// protocol constant.
+    case mediaPreparationRefused = "media_preparation_refused"
     case requestExceedsContext = "request_exceeds_context"
     case requestExceedsNode = "request_exceeds_node"
     case requestExceedsNodeBudget = "request_exceeds_node_budget"

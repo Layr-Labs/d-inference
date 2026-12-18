@@ -952,6 +952,7 @@
 "ProviderCoreTests.MediaJSONAnswersTests": 0.219,
 "ProviderCoreTests.MediaKindClassificationTests": 0.006,
 "ProviderCoreTests.MediaOnEveryRoleTests": 0.365,
+"ProviderCoreTests.MediaPlaceholderPairingTests": 0.8,
 "ProviderCoreTests.MediaToolMetadataTests": 0.002,
 "ProviderCoreTests.MemoryOnlyCheckpointReleaseTests": 0.049,
 "ProviderCoreTests.MemoryOnlyCheckpointTierTests": 0.269,

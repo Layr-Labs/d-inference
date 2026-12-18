@@ -51,7 +51,8 @@ struct VideoReaderFailureMappingTests {
     /// Qwen4, and GLM's transient case, reach the shared media funnel as the
     /// failure itself. A transient fault becomes the media-decode refusal; its
     /// telemetry carries the reader's codes. Any other construction failure
-    /// keeps the construction refusal, error reason `capacity_busy`.
+    /// is the construction refusal, error reason `media_preparation_refused`:
+    /// a 503 that does not read as the slot's text/KV capacity.
     @Test func sharedMediaFunnel() throws {
         let clientFault = try #require(EngineV2VisionPrefill.clientFault(for: media))
         #expect(clientFault == .multimodalRejected("multimodal_rejected: the video could not be decoded"))
@@ -64,13 +65,18 @@ struct VideoReaderFailureMappingTests {
 
         struct Unrelated: Error {}
         let construction = EngineV2VisionPrefill.constructionRefusal(for: Unrelated(), mediaKind: .image)
-        guard case .requestRejected(let message) = construction else {
+        guard case .mediaPreparationRefused(let message) = construction else {
             Issue.record("a construction failure is not the construction refusal: \(construction)")
             return
         }
         #expect(message.hasPrefix("engine_v2 media prefill construction failed (media=image): "))
         let failure = ProviderLoop.sanitizedInferenceFailure(from: construction, phase: .streamStart)
-        #expect(failure.code == .capacity && failure.statusCode == 503 && failure.errorReason == .capacityBusy)
+        #expect(failure.code == .capacity && failure.statusCode == 503
+            && failure.errorReason == .mediaPreparationRefused)
+        #expect(failure.rejectionReason == nil, "no capacity rejection reason")
+        let enriched = CapacityRejectionEnrichment.enrich(
+            failure, modelId: "m", published: nil, fallbackReason: .tokenBudget)
+        #expect(enriched.rejectionReason == nil, "no token-budget verdict is attached")
     }
 
     @Test func mimoAndSuperFunnels() {

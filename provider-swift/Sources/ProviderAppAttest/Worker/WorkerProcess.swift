@@ -12,8 +12,10 @@ final class WorkerProcess: @unchecked Sendable {
     private init(pid: pid_t) { self.pid = pid }
 
     /// The child starts suspended, before its first instruction; it runs only
-    /// once `resume(afterVerifying:)` accepts it.
-    static func spawn(executable: URL, arguments: [String]) throws -> (WorkerProcess, WorkerDescriptor) {
+    /// once `resume(afterVerifying:)` accepts it. It inherits `handoff`
+    /// (`WorkerSpawnHandoff`).
+    static func spawn(executable: URL, arguments: [String],
+                      handoff: WorkerSendRight) throws -> (WorkerProcess, WorkerDescriptor) {
         var pipeFDs: [Int32] = [-1, -1]
         guard pipe(&pipeFDs) == 0 else { throw AppAttestWorkerError.systemFailure }
         // Keep source descriptors above the fixed child fd and stdio slots.
@@ -55,9 +57,10 @@ final class WorkerProcess: @unchecked Sendable {
         var argvPointers = argv.map(Optional.some) + [nil]
         var envPointers = environment.map(Optional.some) + [nil]
         var pid: pid_t = 0
-        guard posix_spawn(&pid, executable.path, &actions, &attributes, &argvPointers, &envPointers) == 0 else {
-            throw AppAttestWorkerError.systemFailure
+        let spawned = try WorkerSpawnHandoff.spawning(with: handoff) {
+            posix_spawn(&pid, executable.path, &actions, &attributes, &argvPointers, &envPointers)
         }
+        guard spawned == 0 else { throw AppAttestWorkerError.systemFailure }
         return (Self(pid: pid), output)
     }
 
@@ -162,7 +165,7 @@ final class WorkerProcess: @unchecked Sendable {
 final class WorkerProcessSlot: @unchecked Sendable {
     private let lock = NSLock()
     private var process: WorkerProcess?
-    private var channel: WorkerDescriptor?
+    private var channel: WorkerPort?
     private var epoch: UInt64 = 0
     private var stopped = false
 
@@ -177,45 +180,43 @@ final class WorkerProcessSlot: @unchecked Sendable {
 
     /// `verifyLaunched` checks the suspended child's code before it runs and
     /// before `bootstrap` (which carries its secret) is written; a refused
-    /// child is killed and reaped without having run.
-    func launch(executable: URL, arguments: [String], bootstrap: Data, epoch expected: UInt64,
+    /// child is killed and reaped without having run. The child gets a send
+    /// right to `inbox`, which cancellation shuts down.
+    func launch(executable: URL, arguments: [String], bootstrap: Data, inbox: WorkerPort, epoch expected: UInt64,
                 verifyLaunched: (pid_t) throws -> Void) throws -> WorkerProcess {
         try lock.withLock {
             guard !stopped, epoch == expected, process == nil else { throw AppAttestWorkerError.staleExchange }
             guard bootstrap.count <= 4096 else { throw AppAttestWorkerError.frameTooLarge }
-            let (child, input) = try WorkerProcess.spawn(executable: executable, arguments: arguments)
+            let (child, input) = try WorkerProcess.spawn(executable: executable, arguments: arguments,
+                                                         handoff: inbox.makeSendRight())
             // Record ownership before the first fallible post-spawn operation.
             // A refused check or failed bootstrap AND a failed kill must
             // quarantine this child too.
             process = child
+            channel = inbox
             do { try child.resume(afterVerifying: verifyLaunched) }
             catch {
                 // A refused child is given no grace period.
                 try child.terminateAndReap(graceSeconds: 0)
                 process = nil
+                channel = nil
                 throw error
             }
             do { try input.write(bootstrap, deadline: WorkerDeadline(seconds: 5)) }
             catch {
                 try child.terminateAndReap()
                 process = nil
+                channel = nil
                 throw error
             }
             return child
         }
     }
 
-    func attach(_ socket: WorkerDescriptor, epoch expected: UInt64) throws {
-        try lock.withLock {
-            guard !stopped, epoch == expected, process != nil else { throw AppAttestWorkerError.staleExchange }
-            channel = socket
-        }
-    }
-
     func suspendOwnedWorkerForQualification(expectedEpoch: UInt64, expectedProcess: WorkerProcess) throws {
         try lock.withLock {
             guard !stopped, epoch == expectedEpoch, let process,
-                  process === expectedProcess, channel != nil else { throw AppAttestWorkerError.staleExchange }
+                  process === expectedProcess else { throw AppAttestWorkerError.staleExchange }
             try process.suspendOwnedWorkerForQualification()
         }
     }

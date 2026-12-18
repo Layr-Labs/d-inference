@@ -31,14 +31,16 @@ extension DesktopBackend {
                                             requestDigest: ProviderUsageHistory.requestDigester())
       }
     }
-    guard let token = usageCredentialToken() else { throw HTTPError(.unauthorized, message: "Link your account to view history") }
+    let signIn = HTTPError(.unauthorized, message: "Link your account to view history")
+    guard accountRead() != nil else { throw signIn }
     if let daemon = DaemonStateFile.read() {
       refreshUsageHistoryIfNeeded(daemon: daemon, now: Date())
       if let usageRead { await usageRead.value }
     }
-    let base = coordinatorHTTPBase(try configuration().config.coordinator.url)
+    // Resolved again after the wait, as the configuration may name another coordinator now.
+    guard let account = accountRead() else { throw signIn }
     let scope = usageArchive.scope
-    let ledger = try await accountEarnings(base: base, token: token)
+    let ledger = try await accountEarnings(base: account.base, token: account.token)
     guard scope == usageArchive.scope else { throw HTTPError(.unauthorized, message: "Mac identity changed; refresh to continue") }
     return try DesktopAccountEarnings(ledger, localKeys: Set(usageArchive.providerKeys.keys)).requestHistory()
   }

@@ -13,7 +13,7 @@ import Foundation
 
 public enum AuthTokenStore: Sendable {
 
-    public struct Origin: Equatable, Sendable {
+    public struct Origin: Codable, Equatable, Sendable {
         public let scheme: String
         public let host: String
         public let port: Int
@@ -57,6 +57,20 @@ public enum AuthTokenStore: Sendable {
 
     public static func issuerReadOnly(for token: String, home: URL, overridePath: String? = nil) -> String? {
         readIssuer(for: token, from: readOnlyTokenPath(home: home, overridePath: overridePath))
+    }
+
+    /// The saved provider token, only for a request to `destination`: the coordinator recorded as its issuer must have
+    /// the same origin (scheme, host and effective port). A token saved without an issuer record goes nowhere, so a
+    /// newly configured coordinator never receives the token another one issued.
+    public static func load(forOrigin destination: String) -> String? {
+        guard let token = load() else { return nil }
+        return issued(token, to: destination) ? token : nil
+    }
+
+    /// Whether the coordinator recorded as `token`'s issuer has `destination`'s origin.
+    public static func issued(_ token: String, to destination: String) -> Bool {
+        guard let issuer = issuer(for: token), let issued = normalizedOrigin(of: issuer) else { return false }
+        return normalizedOrigin(of: destination) == issued
     }
 
     private static func readIssuer(for token: String, from path: URL) -> String? {

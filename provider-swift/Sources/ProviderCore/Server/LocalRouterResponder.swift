@@ -120,7 +120,8 @@ public final class LocalRouter: Sendable {
         let effective = config.effectiveRoute()
         guard let key = effective.accountKey else {
             guard let wanted = effective.routeNeedingKey else { return local }
-            return needsAccountKey(local, model: Self.model(in: body), route: wanted, request: request)
+            return needsAccountKey(local, model: Self.model(in: body), route: wanted,
+                                   forAnotherCoordinator: effective.keyForAnotherCoordinator, request: request)
         }
         let saved = effective.route
         if local.status == .notFound,
@@ -163,7 +164,7 @@ public final class LocalRouter: Sendable {
     }
 
     private func passOn(body: ByteBuffer, clientHeaders: HTTPFields, upstreamPath: String,
-                        route: LocalSettings.Route, key: String, local: Response) async throws -> Response {
+                        route: LocalSettings.Route, key: LocalRouterAccountKey, local: Response) async throws -> Response {
         let model = Self.model(in: body)
         func send(_ hop: LocalRouterUpstreamRoute) async throws -> Hop {
             try await self.send(hop, path: upstreamPath, body: body, clientHeaders: clientHeaders, key: key)
@@ -226,7 +227,7 @@ public final class LocalRouter: Sendable {
     }
 
     private func send(_ hop: LocalRouterUpstreamRoute, path: String, body: ByteBuffer, clientHeaders: HTTPFields,
-                      key: String) async throws -> Hop {
+                      key: LocalRouterAccountKey) async throws -> Hop {
         let transport = await state.transport(makeTransport)
         let upstream: LocalRouterUpstreamResponse
         do {
@@ -289,7 +290,7 @@ public final class LocalRouter: Sendable {
     /// Whether a `self` request could land on this Mac: it takes coordinator work, it serves the model (or a build of
     /// the alias the request names), and the coordinator counts no other Mac of the owner's serving it. A count the
     /// coordinator can't give counts as none, so the `self` hop is skipped (fail closed).
-    private func selfHopWouldReturnHere(model: String, key: String) async -> Bool {
+    private func selfHopWouldReturnHere(model: String, key: LocalRouterAccountKey) async -> Bool {
         guard config.takesCoordinatorWork else { return false }
         let local = Set(await localModels())
         var servedHere = local.contains(model)
@@ -301,22 +302,23 @@ public final class LocalRouter: Sendable {
     }
 
     private func upstreamRequest(hop: LocalRouterUpstreamRoute, path: String, body: ByteBuffer,
-                                 clientHeaders: HTTPFields, key: String) -> LocalRouterUpstreamRequest {
+                                 clientHeaders: HTTPFields, key: LocalRouterAccountKey) -> LocalRouterUpstreamRequest {
         // Only what the coordinator needs: the client's own key and route header are never forwarded.
-        var headers = baseHeaders(key: key)
+        let url = upstreamURL(path)
+        var headers = baseHeaders(key: key, url: url)
         headers[LocalRouterPolicy.routeHeader.rawName] = hop.rawValue
         headers["Content-Type"] = clientHeaders[.contentType] ?? "application/json"
         headers["Accept"] = clientHeaders[.accept] ?? "*/*"
-        return LocalRouterUpstreamRequest(url: upstreamURL(path), method: "POST", headers: headers, body: body,
+        return LocalRouterUpstreamRequest(url: url, method: "POST", headers: headers, body: body,
                                           connectTimeout: timing.connect, idleTimeout: timing.idle)
     }
 
-    private func baseHeaders(key: String?) -> [String: String] {
+    private func baseHeaders(key: LocalRouterAccountKey?, url: URL) -> [String: String] {
         var headers = ["Accept-Encoding": "identity",
                        "User-Agent": "\(BuildEnvironment.current.cliName)-local-router/\(ProviderCore.version)"]
-        // The one place the account key leaves its store: this header, to the configured coordinator only (the
-        // transport follows no redirect).
-        if let key { headers["Authorization"] = "Bearer " + key }
+        // The one place the account key leaves its store: this header, to the coordinator `route key` saved it for
+        // only (`effectiveRoute` checks this too; the transport follows no redirect).
+        if let key, key.issued(to: url) { headers["Authorization"] = "Bearer " + key.secret }
         return headers
     }
 
@@ -355,7 +357,7 @@ public final class LocalRouter: Sendable {
     /// network hop says first that the network fallback was refused, and why
     /// (`LocalRouterPolicy.networkRefusalPrefix`).
     private func relayError(_ upstream: LocalRouterUpstreamResponse, body: ByteBuffer?,
-                            hop: LocalRouterUpstreamRoute, key: String) -> Response {
+                            hop: LocalRouterUpstreamRoute, key: LocalRouterAccountKey) -> Response {
         guard var bytes = body else {
             var response = Self.errorResponse(.badGateway, message: "Darkbloom answered \(upstream.status) with an "
                 + "error this Mac could not read.", code: "darkbloom_error_unreadable",
@@ -363,7 +365,7 @@ public final class LocalRouter: Sendable {
             response.headers[LocalRouterPolicy.routeUsedHeader] = hop.rawValue
             return response
         }
-        bytes = Self.redacting(key, in: bytes)
+        bytes = Self.redacting(key.secret, in: bytes)
         if upstream.status == 401 || upstream.status == 403 {
             log("Darkbloom refused the saved account key; save a new one with `\(BuildEnvironment.current.cliName) route key`")
             let detail = Self.errorMessage(in: bytes).map { " (\($0))" } ?? ""
@@ -404,15 +406,17 @@ public final class LocalRouter: Sendable {
         return response
     }
 
-    /// This Mac's refusal, said plainly, when `wanted` would pass the request on but no account key is saved: the
-    /// saved `my-macs` or `my-macs-first`, or the route a key gave until `route key --remove`. It keeps this Mac's
-    /// status and `Retry-After`. The log says it once, until a key is read again; neither names the key.
-    private func needsAccountKey(_ local: Response, model: String?, route wanted: LocalSettings.Route, request: Request) -> Response {
+    /// This Mac's refusal, said plainly, when `wanted` would pass the request on but no account key is saved for this
+    /// coordinator: the saved `my-macs` or `my-macs-first`, or the route a key gave until `route key --remove`. It
+    /// keeps this Mac's status and `Retry-After`. The log says it once, until a key is read again; neither names the key.
+    private func needsAccountKey(_ local: Response, model: String?, route wanted: LocalSettings.Route,
+                                 forAnotherCoordinator: Bool, request: Request) -> Response {
         let route = Self.effectiveClientRoute(wanted, request: request)
         let cli = BuildEnvironment.current.cliName
         if config.keyCache.missingKeyNoted() {
+            let missing = forAnotherCoordinator ? "the saved one was saved for another coordinator" : "none is saved"
             log("a request this Mac can't take stays on this Mac: reaching \(Self.reach(route)) needs an account key, "
-                + "and none is saved (`\(cli) route key` saves one)")
+                + "and \(missing) (`\(cli) route key` saves one)")
         }
         let refusal = local.status == .notFound ? "This Mac doesn't serve \(model ?? "the requested model")"
             : "This Mac can't take this request right now"
@@ -467,8 +471,8 @@ public final class LocalRouter: Sendable {
     }
 
     /// The coordinator's model list for the owner (`self`) or the public one, cached for `listTTL`.
-    private func upstreamModels(view: UpstreamView, key: String) async -> [LocalRouterModelEntry] {
-        let cacheKey = "\(view)|" + Self.fingerprint(key)
+    private func upstreamModels(view: UpstreamView, key: LocalRouterAccountKey) async -> [LocalRouterModelEntry] {
+        let cacheKey = "\(view)|" + Self.fingerprint(key.secret)
         return await state.lists.value(for: cacheKey, ttl: timing.listTTL, failureTTL: timing.failureTTL) {
             let read = self.modelsRequest("/v1/models", key: key, route: view == .mine ? .mine : nil)
             guard let data = await self.get(read),
@@ -490,9 +494,9 @@ public final class LocalRouter: Sendable {
     /// How many of the owner's Macs serve `model` now, by the coordinator's `self` view of that one model (a Mac
     /// paused for its owner counts); 0 when none does; nil when the coordinator could not say. Reused for
     /// `ownedCountTTL`, so a burst of passed-on requests reads it once; a failed read is asked again.
-    private func ownedProviderCount(model: String, key: String) async -> Int? {
+    private func ownedProviderCount(model: String, key: LocalRouterAccountKey) async -> Int? {
         guard let escaped = model.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else { return nil }
-        return await state.counts.value(for: model + "|" + Self.fingerprint(key), ttl: timing.ownedCountTTL,
+        return await state.counts.value(for: model + "|" + Self.fingerprint(key.secret), ttl: timing.ownedCountTTL,
                                         failureTTL: .zero) {
             let transport = await self.state.transport(self.makeTransport)
             let read = self.modelsRequest("/v1/models/" + escaped, key: key, route: .mine)
@@ -508,12 +512,13 @@ public final class LocalRouter: Sendable {
 
     /// A GET of one of the coordinator's model views, with `timing.list` to connect and between bytes: the account
     /// key (none for the keyless catalog) and, for the owner's own view, `X-Darkbloom-Route: self`.
-    private func modelsRequest(_ pathAndQuery: String, key: String?, route: LocalRouterUpstreamRoute? = nil)
+    private func modelsRequest(_ pathAndQuery: String, key: LocalRouterAccountKey?, route: LocalRouterUpstreamRoute? = nil)
         -> LocalRouterUpstreamRequest {
-        var headers = baseHeaders(key: key)
+        let url = upstreamURL(pathAndQuery)
+        var headers = baseHeaders(key: key, url: url)
         headers["Accept"] = "application/json"
         if let route { headers[LocalRouterPolicy.routeHeader.rawName] = route.rawValue }
-        return LocalRouterUpstreamRequest(url: upstreamURL(pathAndQuery), method: "GET", headers: headers, body: nil,
+        return LocalRouterUpstreamRequest(url: url, method: "GET", headers: headers, body: nil,
                                           connectTimeout: timing.list, idleTimeout: timing.list)
     }
 

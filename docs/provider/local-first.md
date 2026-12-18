@@ -1,6 +1,6 @@
 # Use your Mac yourself, first
 
-> Last updated: 2026-11-11
+> Last updated: 2026-12-18
 
 How your Mac serves is one choice: **Both** (the default), **Only me** or
 **Darkbloom network**. This page says what each one runs, costs and earns, how
@@ -220,7 +220,8 @@ darkbloom route my-macs-first   # My Macs first, then the network (billed)
 
 The last two need your account API key, from the Darkbloom console, saved
 with `darkbloom route key`; without it they save nothing and say so. The key
-goes into this Mac's Keychain and is never printed. With a key saved and no
+goes into this Mac's Keychain, for the coordinator it was checked with only
+(after changing coordinators, save it again), and is never printed. With a key saved and no
 route chosen, your requests go to your other Macs (free). A running local API
 uses a new choice, and a key
 saved or removed, from its next request: no restart, and no model reload. The

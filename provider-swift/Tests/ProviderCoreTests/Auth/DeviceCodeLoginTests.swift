@@ -10,10 +10,11 @@ private final class DeviceLoginProtocol: URLProtocol, @unchecked Sendable {
   override func startLoading() {
     let path = request.url!.path
     let scoped = path.hasPrefix("/scoped") || path.hasPrefix("/wrong")
+    let link = path.hasPrefix("/elsewhere") ? "https://elsewhere.test/link" : "https://device-login.test/link"
     let body: String
     if path.hasSuffix("/code") {
       body = """
-        {"device_code":"\(scoped ? "desktop-account-code" : "legacy-code")","user_code":"TEST-CODE","verification_uri":"https://device-login.test/link","expires_in":15,"interval":1\(scoped ? ",\"purpose\":\"desktop_account\"" : "")}
+        {"device_code":"\(scoped ? "desktop-account-code" : "legacy-code")","user_code":"TEST-CODE","verification_uri":"\(link)","expires_in":15,"interval":1\(scoped ? ",\"purpose\":\"desktop_account\"" : "")}
         """
     } else {
       let valid = !path.hasPrefix("/wrong")
@@ -32,6 +33,7 @@ private final class LoginCalls: @unchecked Sendable {
   private var urls: [String] = []
   func opened(_ url: String) { lock.withLock { urls.append(url) } }
   var count: Int { lock.withLock { urls.count } }
+  var all: [String] { lock.withLock { urls } }
 }
 
 struct DeviceCodeLoginTests {
@@ -75,6 +77,23 @@ struct DeviceCodeLoginTests {
       try await client(calls).login(coordinatorURL: "https://device-login.test/wrong",
         onDisplayCode: { _, _, _ in }, purpose: "desktop_account", allowLegacyAccountFlow: true)
     }
+  }
+
+  /// A sign-in link on another site is shown, so the owner can open it, but never opened by itself.
+  @Test func aLinkOffTheCoordinatorsSiteIsShownButNotOpened() async throws {
+    let calls = LoginCalls()
+    let token = try await client(calls).login(coordinatorURL: "https://device-login.test/elsewhere",
+      onDisplayCode: { _, url, _ in #expect(url == "https://elsewhere.test/link") },
+      purpose: "desktop_account", allowLegacyAccountFlow: true)
+    #expect(token == "eigeninference-pt-test")
+    #expect(calls.count == 0)
+  }
+
+  @Test func theCoordinatorsOwnLinkIsOpened() async throws {
+    let calls = LoginCalls()
+    _ = try await client(calls).login(coordinatorURL: "https://device-login.test/legacy",
+      onDisplayCode: { _, _, _ in }, purpose: "desktop_account", allowLegacyAccountFlow: true)
+    #expect(calls.all == ["https://device-login.test/link"])
   }
 
   @Test func legacyCompatibilityMustBeExplicitlyEnabled() async {

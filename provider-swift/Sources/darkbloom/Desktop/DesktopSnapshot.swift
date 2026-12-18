@@ -122,7 +122,7 @@ extension DesktopBackend {
       "observed_at": .number(now.timeIntervalSince1970),
       "resource_revision": .string(String(Int(now.timeIntervalSince1970 / 30))),
       "linked": .bool(AuthTokenStore.load() != nil),
-      "account_revision": .string(accountSession.observe("\(loaded.config.coordinator.url)\n\(accountReadToken() ?? "")")),
+      "account_revision": .string(accountSession.observe("\(loaded.config.coordinator.url)\n\(accountRead()?.token ?? "")")),
       "account": accountStatus(),
       "capabilities": .array(Self.snapshotCapabilities(paired: pair.paired).map(DV.string)),
       "pair": Self.pairSnapshot(pair),

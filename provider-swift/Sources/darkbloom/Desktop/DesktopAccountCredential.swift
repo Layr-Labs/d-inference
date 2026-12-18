@@ -39,22 +39,33 @@ struct DesktopAccountCredential: Codable, Sendable {
   }
 }
 
+/// A credential for account reads and the coordinator base it may be sent to, resolved from one configuration read.
+struct DesktopAccountRead: Equatable, Sendable {
+  let base: String
+  let token: String
+}
+
 extension DesktopBackend {
   func accountCredentialToken() -> String? {
     guard let config = try? configuration().config else { return nil }
     return DesktopAccountCredential.load(base: coordinatorHTTPBase(config.coordinator.url))?.token
   }
-  func accountReadToken() -> String? {
-    if let token = accountCredentialToken() { return token }
-    guard let config = try? configuration().config,
-      DesktopAccountCredential.legacyAllowed(base: coordinatorHTTPBase(config.coordinator.url)) else { return nil }
-    return AuthTokenStore.load()
+  /// The configured coordinator's dashboard session, else the saved provider token: only while no dashboard sign-in
+  /// or sign-out there has turned that fallback off, and only when that coordinator's origin issued it. Callers send
+  /// to `base` alone, and resolve again after any suspension before sending (`readUsageJSON` also checks).
+  func accountRead() -> DesktopAccountRead? {
+    guard let config = try? configuration().config else { return nil }
+    let base = coordinatorHTTPBase(config.coordinator.url)
+    if let credential = DesktopAccountCredential.load(base: base) { return DesktopAccountRead(base: base, token: credential.token) }
+    guard DesktopAccountCredential.legacyAllowed(base: base), let token = AuthTokenStore.load(forOrigin: base) else { return nil }
+    return DesktopAccountRead(base: base, token: token)
   }
-  func usageCredentialToken() -> String? { accountCredentialToken() ?? AuthTokenStore.load() }
+  /// Whether `token` is still the credential `accountRead` gives for `base`.
+  func accountReadStill(base: String, token: String) -> Bool { accountRead() == DesktopAccountRead(base: base, token: token) }
   func accountStatus() -> JSONValue {
     guard let config = try? configuration().config,
       let credential = DesktopAccountCredential.load(base: coordinatorHTTPBase(config.coordinator.url))
-    else { return .dict(["signed_in": .bool(false), "legacy_data": .bool(accountReadToken() != nil)]) }
+    else { return .dict(["signed_in": .bool(false), "legacy_data": .bool(accountRead() != nil)]) }
     return .dict(["signed_in": .bool(true), "email": credential.email.map(JSONValue.string) ?? .null,
       "expires_at": .number(credential.expiresAt.timeIntervalSince1970)])
   }

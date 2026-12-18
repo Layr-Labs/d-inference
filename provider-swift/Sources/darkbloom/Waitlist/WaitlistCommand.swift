@@ -33,7 +33,9 @@ struct FeatureWaitlistAccess: Sendable {
         guard let base = FeatureWaitlistClient.base(httpBase: httpBase) else {
             return failing(httpBase, "the coordinator URL must be https, or http to this Mac")
         }
-        let client = FeatureWaitlistClient(base: base, token: AuthTokenStore.load())
+        // The login token goes only to the coordinator that issued it; elsewhere the call is unauthenticated, and the
+        // coordinator's 401 asks the owner to log in there.
+        let client = FeatureWaitlistClient(base: base, token: AuthTokenStore.load(forOrigin: base.absoluteString))
         return FeatureWaitlistAccess(
             coordinator: httpBase,
             waitlists: { await client.waitlists() },

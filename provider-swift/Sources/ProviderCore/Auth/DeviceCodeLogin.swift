@@ -77,7 +77,10 @@ struct DeviceLoginClient {
         // Display the code to the user.
         onDisplayCode(dc.user_code, dc.verification_uri, dc.expires_in)
 
-        if automaticallyOpenBrowser { openBrowser(dc.verification_uri) }
+        if automaticallyOpenBrowser,
+           let link = DeviceLoginBrowserLink.openable(dc.verification_uri, coordinatorURL: baseURL) {
+            openBrowser(link)
+        }
 
         // Step 2: Poll for authorization.
         let tokenURL = URL(string: "\(baseURL)/v1/device/token")!

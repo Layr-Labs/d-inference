@@ -1,6 +1,6 @@
 # Provider CLI reference
 
-> Last updated: 2026-12-12
+> Last updated: 2026-12-18
 
 Reference for the `darkbloom` command-line tool: every subcommand and flag, the
 files and identifiers it creates, the `provider.toml` keys it reads with their
@@ -1367,7 +1367,15 @@ and exits 1; an unreachable coordinator saves it with a note. It is kept in the
 Keychain (service `<keychain prefix>.route`, account `account-api-key`; the
 data-protection Keychain in signed builds, the login keychain otherwise) and
 never printed (`RouteKeyFlow`, `provider-swift/Sources/darkbloom/RouteCommand.swift`;
-`KeychainLocalRouterAccountKeyStore`). After it saves or removes the key, it
+`KeychainLocalRouterAccountKeyStore`). Beside the key it saves, in a second
+item (account `account-api-key-issuer`, data-protection Keychain only), the
+origin of the `[coordinator] url` it checked the key with, bound to a hash of
+the key; the local API sends the key to that origin only, so after changing
+coordinators run `route key` again. The success line names it: ``✓ Account key
+saved in this Mac's Keychain. It goes to https://<host>:<port> only. …``. A
+coordinator URL with user info gets no key (`✗ Not saved: the configured
+coordinator URL can't be used with an account key.`, exit 1, nothing checked).
+After it saves or removes the key, it
 posts the Darwin notification `<keychain prefix>.route-key-changed`: a running
 local API keeps the key in memory and reads it again on its next request that
 needs it, so it says `Your local API uses it now.` (or, with none running, `It
@@ -1746,7 +1754,13 @@ SDK validation does not change coordinator normalization or model numerics
 (`provider-swift/Sources/ProviderCore/Auth/DeviceAuth.swift`): `POST
 /v1/device/code`, print URL and code, poll `POST /v1/device/token`, write
 `~/.darkbloom/auth_token`. It also records the successful token response's issuer
-in owner-only `auth_token.issuer.json`, bound to a hash of that token. The provider
+in owner-only `auth_token.issuer.json`, bound to a hash of that token. Account reads
+that use the saved token (the desktop app's fallback, `darkbloom waitlist`) send it
+only to that issuer's origin (`AuthTokenStore.load(forOrigin:)`); a token without a
+matching record is sent nowhere. `login` opens the coordinator's sign-in link in the
+browser only when it is an `https` link, without user info, on the coordinator's host
+or a host under its parent domain; any other link is only printed
+(`DeviceLoginBrowserLink`). The provider
 token is not a consumer API key. A failed save removes newly written credential
 files so login can be retried instead of leaving a partial local login.
 

@@ -10,14 +10,14 @@ extension DesktopBackend {
     let generation = resourceGeneration
     if let pending = accountEarningsTask, pending.key == key {
       let value = try await pending.task.value
-      guard generation == resourceGeneration, usageCredentialToken() == token else { throw URLError(.userAuthenticationRequired) }
+      guard generation == resourceGeneration, accountReadStill(base: base, token: token) else { throw URLError(.userAuthenticationRequired) }
       return value
     }
     let task = Task { try await Self.readUsageJSON(base: base, path: "/v1/provider/account-earnings", token: token) }
     accountEarningsTask = (key, task)
     defer { if generation == resourceGeneration, accountEarningsTask?.key == key { accountEarningsTask = nil } }
     let value = try await task.value
-    guard generation == resourceGeneration, usageCredentialToken() == token else { throw URLError(.userAuthenticationRequired) }
+    guard generation == resourceGeneration, accountReadStill(base: base, token: token) else { throw URLError(.userAuthenticationRequired) }
     recordAccountIdentity(value, base: base, token: token)
     accountEarningsCache = (key, Date(), value)
     return value

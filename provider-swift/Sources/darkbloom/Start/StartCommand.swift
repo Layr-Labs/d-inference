@@ -720,7 +720,7 @@ struct Start: AsyncParsableCommand {
 
     /// Whether the local router's account key is in this Mac's Keychain. Never prints it.
     static func accountKeySaved(_ store: any LocalRouterAccountKeyStore = KeychainLocalRouterAccountKeyStore()) -> Bool {
-        (try? store.load())?.isEmpty == false
+        (try? store.load())?.secret.isEmpty == false
     }
 
     /// Backward-compatible forwarding shim for the process-start environment

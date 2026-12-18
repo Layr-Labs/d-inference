@@ -1,6 +1,6 @@
 # Desktop control API
 
-> Last updated: 2026-11-30
+> Last updated: 2026-12-18
 
 The Electron app controls the Swift CLI/backend through its authenticated local
 API. The backend owns provider operations, configuration, model state, credentials,
@@ -318,6 +318,14 @@ sign-out can leave them valid until expiry. Legacy coordinators have no account
 revocation endpoint or server expiry, so legacy sign-out removes only local access.
 Neither command changes the provider's
 `AuthTokenStore` credential (`DesktopAccountCredential.swift`, `DesktopAccountCommands.swift`).
+Without a dashboard session for the configured coordinator, account reads fall back
+to the provider's `AuthTokenStore` token only while no dashboard sign-in or sign-out
+there has turned that off, and only when the token's recorded issuer has the
+configured coordinator's origin (scheme, host and port); a token saved without an
+issuer record is never used (`DesktopBackend.accountRead`). Each read resolves the
+credential and coordinator together, checks them again after any wait, and refuses
+the provider token for a URL its issuer doesn't own just before sending
+(`readUsageJSON`). Credentialed reads follow no redirect.
 
 `DesktopResourceCache.swift` (`cachedResource`) coalesces reads and caches account
 and public data for 30 seconds, releases for one hour. Failed reads back off

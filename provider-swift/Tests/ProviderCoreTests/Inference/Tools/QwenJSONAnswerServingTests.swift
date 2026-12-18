@@ -223,7 +223,9 @@ struct QwenJSONAnswerOutputTests {
 
 /// Samples a fixed script through the submitted constraint, like a model that
 /// honors the masks: the script's next token when allowed, otherwise an
-/// allowed stop. Records each submission.
+/// allowed stop. A stop string ends generation when the text ends with it,
+/// its last token withheld as the engine's holdback does (exact for the
+/// one-token stops these tests send). Records each submission.
 private final class QwenScriptedEngine: CBv2Engine, @unchecked Sendable {
     private let script: [Int]
     private let lock = NSLock()
@@ -244,6 +246,7 @@ private final class QwenScriptedEngine: CBv2Engine, @unchecked Sendable {
         var finish = CBv2FinishReason.length
         var state = request.tokenConstraint?.initialState ?? 0
         var remaining = script.makeIterator()
+        var text = ""
         while deltas.count < request.maxTokens {
             let wanted = remaining.next()
             let token: Int?
@@ -255,12 +258,15 @@ private final class QwenScriptedEngine: CBv2Engine, @unchecked Sendable {
                 token = wanted ?? request.stopTokens.min()
             }
             guard let token else { break }
-            if request.stopTokens.contains(token) {
+            let piece = String(decoding: QwenByteTestTokenizer.piece(token), as: UTF8.self)
+            text += piece
+            if request.stopTokens.contains(token)
+                || request.stopStrings.contains(where: { !$0.isEmpty && text.hasSuffix($0) }) {
                 deltas.append(("", token))
                 finish = .stop
                 break
             }
-            deltas.append((String(decoding: QwenByteTestTokenizer.piece(token), as: UTF8.self), token))
+            deltas.append((piece, token))
         }
         let (stream, continuation) = AsyncStream<CBv2Event>.makeStream()
         for delta in deltas { continuation.yield(.delta(text: delta.text, tokens: [delta.token], logprobs: nil)) }
@@ -307,15 +313,30 @@ struct QwenJSONAnswerServingTests {
 
     @Test func aConstrainedAnswerStreamsAndKeepsEngineStops() async throws {
         let engine = QwenScriptedEngine(script: #"{"tables_used":["orders"],"count":12}"#)
-        let outcome = try await serve(engine, fields: #""max_tokens":64,"stop":["END"],"# + schemaFormat)
+        let outcome = try await serve(engine, fields: #""max_tokens":64,"# + schemaFormat)
         let request = try #require(engine.submitted.first)
         let constraint = try #require(request.tokenConstraint as? JSONAnswerConstraint)
         // The JSON default renders the closed block, so output starts in the answer.
         #expect(constraint.initialPhase == .answer && constraint.maxTokens == request.maxTokens)
-        #expect(request.stopStrings == ["END"])
+        #expect(request.stopStrings.isEmpty && request.stopTokens.contains(248046))
         #expect(outcome.error == nil && outcome.reasoning.isEmpty)
         #expect(outcome.content == #"{"tables_used":["orders"],"count":12}"#)
         #expect(outcome.contentDeltas.count > 1, "content streams as generated")
+        #expect(outcome.info?.stopReason == "stop")
+    }
+
+    /// A client stop can end the answer before its JSON value is complete, so
+    /// the request keeps prompt-only steering: no grammar, the stop handed to
+    /// the engine, and no check after generation. A stop that cuts the value
+    /// short ends the answer with `stop` and the content before it.
+    @Test func aClientStopKeepsTheAnswerPromptOnlyAndUnchecked() async throws {
+        let engine = QwenScriptedEngine(script: #"{"tables_used":["orders"],"count":12}"#)
+        let outcome = try await serve(engine, fields: #""max_tokens":64,"stop":[","],"# + schemaFormat)
+        let request = try #require(engine.submitted.first)
+        #expect(request.tokenConstraint == nil)
+        #expect(request.stopStrings == [","])
+        #expect(outcome.error == nil)
+        #expect(outcome.content == #"{"tables_used":["orders"]"#)
         #expect(outcome.info?.stopReason == "stop")
     }
 

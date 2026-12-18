@@ -2941,8 +2941,9 @@ pinned tokenizer checks. `QwenJSONAnswerPolicyTests` checks eligibility and
 every prompt-only fallback through `ToolConstraintFactory.make`, and
 `QwenJSONAnswerOutputTests` the completed-output validation.
 `QwenJSONAnswerServingTests` samples a scripted engine through the real bridge
-and scheduler: streamed content, a typed 422 on truncation, requested reasoning
-split before validation, and unchanged tool and other-family paths.
+and scheduler: streamed content, a typed 422 on truncation, a client `stop`
+that leaves the answer unconstrained and unchecked, requested reasoning split
+before validation, and unchanged tool and other-family paths.
 `QwenJSONSchemaRewriteTests` covers the widened Qwen schemas: Pydantic
 schemas enforced as written, value assertions dropped with the structure kept
 and no check after generation, closed objects and other shapes held to a JSON

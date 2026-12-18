@@ -35,4 +35,13 @@ for path in "${paths[@]}"; do
   size=$(du -sk "$path" 2>/dev/null | tail -n 1 | cut -f1)
   printf 'disk-use %s %12s KiB  %s\n' "$label" "${size:-?}" "$path"
 done
+# At the end, the largest directories under the home directory's Developer
+# and Caches folders, and any file system mounted under the home directory.
+if [ "$label" = end ]; then
+  for root in "$HOME/Library/Developer" "$HOME/Library/Caches"; do
+    [ -d "$root" ] || continue
+    du -k -d 3 "$root" 2>/dev/null | sort -rn | head -n 8 | sed "s|^|disk-use $label detail |"
+  done
+  mount | grep -F " on $HOME/" | sed "s|^|disk-use $label mount |" || true
+fi
 exit 0

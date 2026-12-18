@@ -48,6 +48,8 @@ FIXED_PATH = "\n".join(('cd /', 'rm -rf /private/tmp/dinf /private/tmp/dinf-ci "
 # Where those jobs keep every cache outside the workspace (FIXED_PATH's comment).
 CI_CACHE_ROOT = "/private/tmp/dinf-ci"
 SAMPLER_STEPS = ("Start the resource sampler", "Report the resource samples", "Upload the resource samples")
+# Report-only, like the sampler (scripts/ci-disk-use.sh).
+DISK_USE_STEPS = ("Report disk use at the start", "Report disk use at the end")
 # Every macOS job: the build jobs, the test jobs and the release build checks.
 MAC_JOBS = (*BUILD_JOBS, *PRODUCT_JOBS, "cluster-release-checks", "test-cluster-focused")
 BLACKSMITH_MAC = "blacksmith-12vcpu-macos-27"
@@ -253,10 +255,10 @@ def checkout_options(step):
 
 
 def work_steps(job):
-    """The steps besides the fixed path, the shared .git cache and checkout steps and the sampler."""
+    """The steps besides the fixed path, the shared .git cache and checkout steps, the sampler and the disk use."""
     return [step for step in step_blocks(job)
             if field(step, "name", indent=6) not in (CACHE_GATE_STEP, FIXED_PATH_STEP, *GIT_CACHE_STEPS, SUBMODULES_STEP,
-                                                    *SAMPLER_STEPS)]
+                                                    *SAMPLER_STEPS, *DISK_USE_STEPS)]
 
 
 def continues_on_error(job):

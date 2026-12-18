@@ -153,12 +153,16 @@ extension EngineV2Bridge {
         // ProviderLoop+Cancellation). The request's profile is the one handle
         // both sides share, so match on its identity. O(rows), cancel path only.
         guard let profile else { return false }
-        // Admitted row: take the `tokens_after_cancel` snapshot NOW, at
-        // cancel receipt, instead of at Task-cancellation teardown.
-        // Cancellation semantics unchanged (still Task-propagation driven).
-        if let state = active.values.first(where: { $0.profile === profile }) {
+        // Admitted row: take the `tokens_after_cancel` snapshot NOW at cancel
+        // receipt AND immediately cancel the engine row so the GPU stops
+        // generating at the next step boundary instead of burning tokens until
+        // outer Task-cancellation unwinds.
+        if let (reqId, state) = active.first(where: { $0.value.profile === profile }) {
             snapshotTokensAtCancel(state)
-            return false
+            if let cbv2Id = idMap[reqId], let engine = ownedEngine {
+                engine.cancel(cbv2Id)
+            }
+            return true
         }
         // Still pending engine admission: seed the zero baseline and latch
         // the cancellation so the row is cancelled the moment submit returns
@@ -226,7 +230,7 @@ extension EngineV2Bridge {
         // Cancel queued disk transfers without waiting on engine callbacks.
         ssdHybridCheckpointStore?.close()
         // No idle residency heartbeat on an engine that is shutting down.
-        stopQwen4ResidencyHeartbeat()
+        stopIdleResidencyHeartbeat()
         if let engine = ownedEngine {
             await engine.shutdown()
         }

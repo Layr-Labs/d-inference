@@ -1,6 +1,6 @@
 # Set provider cache writes and storage
 
-> Last updated: 2026-12-03
+> Last updated: 2026-12-17
 
 Set a persistent write limit and optionally store encrypted inference caches on
 a separate disk. These commands affect cache payloads; use
@@ -30,7 +30,8 @@ a separate disk. These commands affect cache payloads; use
    window. `0` means unlimited. Failed writes consume their reservation;
    metadata writes and the drive's internal write amplification are additional.
    The [accounting reference](../reference/ssd-kv-cache.md#size-and-eviction-rules)
-   defines the window and disk-space safeguards.
+   defines the window, contention-free ledger serialization and coalesced
+   flushing, and disk-space safeguards.
 
    ```sh
    darkbloom cache set --daily-write-gb 100

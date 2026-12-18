@@ -1,6 +1,6 @@
 # SSD KV cache reference
 
-> Last updated: 2026-12-16
+> Last updated: 2026-12-17
 
 Exact on-disk format, paths, identity binding, environment knobs, size and
 eviction rules, and per-family reuse capability of the provider's encrypted SSD
@@ -25,8 +25,13 @@ never use the shared tier or SSD. The isolated pool is demand charged, capped
 at `min(8 GiB, fleet headroom / 4)` and off below 1 GiB. `=0` on the memory
 switch retains eligible isolated and SSD service; `DARKBLOOM_PREFIX_CACHE=0`
 disables all. Refresh the service environment and reload slots after changes.
-`EngineV2Bridge+SSDPrefixCache.swift` refreshes local SSD observations every
-15 s by default (`DARKBLOOM_PREFIX_CACHE_STATS_INTERVAL_SECS`, `0` disables).
+`EngineV2Bridge+SSDPrefixCache.swift` publishes local SSD telemetry
+immediately on write/eviction completions and refreshes every 15 s as a
+periodic fallback (`DARKBLOOM_PREFIX_CACHE_STATS_INTERVAL_SECS`, `0` disables).
+`EngineV2Bridge+Submission.swift` emits `prefix_cache_lookup_v2` at prefill
+completion (Token 1, via `EngineV2RequestUsageSignal.recordPrefillCompletion`)
+so `PrefixCacheEvidenceSequencer` unlocks `prefix_cache_ready_v2` receipts
+immediately instead of waiting for end-of-decode.
 
 ## Paths
 
@@ -158,6 +163,17 @@ coverage (`SSDNoFollowIOSpecialFileTests`, `EngineV2BridgeTests`). A complete
 checkpoint that the startup scan finds past its TTL is expiry, not corruption
 either: it is removed like any expired file and is not counted in
 `corrupt_drops_total` (`SSDHybridCheckpointStore.scanOnDisk`).
+
+During clean model unloads (`ProviderLoop+ModelLoading.swift`,
+`ProviderLoop+NemotronSuper.swift`, `ProviderLoop+NativeMiMo.swift`),
+`publishLoadedPrefixCacheSnapshot()` filters out `modelsUnloading` before
+`bridge.shutdown()` closes the slot's SSD cache store so concurrent heartbeats
+never emit false `.error / .cacheInitFailed / .cacheClosed` statuses. On
+attention-only reload, `SSDPrefixCache.scanOnDisk()` notifies registered
+scan-ready observers (`addOnScanReadyObserver`, `EngineV2Runtime.prefixCacheReadyUpdates`)
+when `scanReady` flips `false -> true`, immediately refreshing bridge telemetry
+and firing an event heartbeat instead of waiting up to 5 s for the next baseline
+heartbeat.
 
 ## Bounded attention-block staging
 
@@ -423,7 +439,7 @@ delta-checkpoint rollback `DARKBLOOM_PREFIX_CACHE_SSD_INCREMENTAL_CHECKPOINTS`,
 | `DARKBLOOM_PREFIX_CACHE_SSD_STRICT_FSYNC` | fsync every block write (GCM auth otherwise catches torn writes) | `SSDPrefixCachePolicy.swift` (`strictFsync`) |
 | `DARKBLOOM_PREFIX_CACHE_SSD_INCREMENTAL_CHECKPOINTS` | A negative value writes complete checkpoints whole instead of as [deltas](#delta-complete-checkpoints) | `SSDPrefixCachePolicy.swift` (`incrementalCheckpoints`) |
 | `DARKBLOOM_PREFIX_CACHE_SSD_DUPLICATE_IDENTITY_CACHE` | Off by default; affirmative (`1`, `true`, `yes`, `on`) enables. When on, a repeated un-staged duplicate donation of an unchanged durable complete checkpoint reuses the metadata-only identity proof recorded by a previous full duplicate validation instead of decrypting the file again. Only a successful `validateDurableCheckpoint` populates the bounded (128 entries) store cache; staging reads, fresh writes and failed validations never do, an identity mismatch (device, inode, size, mtime or ctime) forces full validation again, and a delta is cached only with its non-nil parent chain and requires the same fresh parent chain at lookup. The cache is cleared on close, scan, removal and retirement, while an epoch mismatch rejects a cached proof. Off (unset or any other value) keeps full reauthentication for every duplicate; non-complete donation paths are untouched. Forwarded to the launchd provider job | `SSDPrefixCachePolicy.swift` (`duplicateIdentityCache`), `SSDHybridCheckpointStore+DuplicateValidation.swift`, `SSDHybridCheckpointStore+Write.swift` |
-| `DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION` | Affirmative: an unseeded donor's response ends before its complete checkpoint is durable, except on Nemotron Super and on a native-tracked engine ([write queue](#size-and-eviction-rules)); capacity is still released at retirement. Forwarded to the launchd provider job. Each request that retires at least 1 ms after its answer is [marked](telemetry-schema.md#provider-early-terminal) with that time, in the provider log only; the 1 ms floor is a timing heuristic (below the table) | `SSDPrefixCachePolicy.swift` (`terminalBeforePublication`), `EngineV2Bridge+Submission.swift`, `EngineV2Bridge+PrefixCacheTelemetry.swift` (`noteRetirementAfterTerminal`) |
+| `DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION` | Default on for unseeded donors on non-native-tracked engines (`0`, `false`, `no`, or `off` disables): the donor's response ends before its complete checkpoint is durable, except on Nemotron Super and on a native-tracked engine ([write queue](#size-and-eviction-rules)); capacity is still released at retirement. Forwarded to the launchd provider job. Each request that retires at least 1 ms after its answer is [marked](telemetry-schema.md#provider-early-terminal) with that time, in the provider log only; the 1 ms floor is a timing heuristic (below the table) | `SSDPrefixCachePolicy.swift` (`terminalBeforePublication`), `EngineV2Bridge+Submission.swift`, `EngineV2Bridge+PrefixCacheTelemetry.swift` (`noteRetirementAfterTerminal`) |
 | `DARKBLOOM_PREFIX_CHECKPOINT_GENERATED` | Affirmative (`1`, `true`, `yes`, `on`, trimmed any case): opt-in terminal generated-token complete checkpoints and ready-receipt proof extension (see [complete payload](#complete-checkpoint-payload)); off by default. Part of the complete-checkpoint numerics identity: an on value changes `numericsFingerprint`, so a switch-off process does not restore terminal checkpoints written while it was on (unset or off adds nothing, leaving the parent identity unchanged). Forwarded to the launchd provider job. Qualification gates remain open | `SSDPrefixCachePolicy.swift` (`terminalGeneratedCheckpoint`), `PrefixCachePolicy+CheckpointIdentity.swift` (`completeCheckpointIdentity`), `SSDHybridCheckpointStore+Maintenance.swift` (`extendReadyReceipt`), `PrefixCacheEvidenceSequencer.swift` (`handleReady`) |
 | `DARKBLOOM_PREFIX_CACHE_ALLOW_EPHEMERAL`, `DARKBLOOM_PREFIX_CACHE_TEST_ROOT` | Permit an in-memory KEK fallback and an isolated payload root; an accepted test root normally forces an ephemeral key. A release build does not honor either from its process environment (`SSDPrefixCacheFactory.sanitizedProcessEnvironment`), and its `darkbloom` refuses to start while either is set (`PrefixCacheTestEnvironmentGate`); debug builds and builds compiled with `-Xswiftc -DDARKBLOOM_ALLOW_PREFIX_CACHE_TEST_ENV` honor them, and explicit in-process `environment:` dictionaries work in every build | `SSDPrefixCacheFactory.swift` |
 | `DARKBLOOM_PREFIX_CACHE_TEST_PERSISTENT_KEY` | Exactly `1` requests the normal persistent KEK within an accepted test root; benchmark-only and not forwarded to LaunchAgents; a release build refuses to start while it is set, as for the two keys above | `SSDPrefixCacheFactory.swift` (`forceEphemeralKey`) |
@@ -489,14 +505,20 @@ All constants are code constants of `SSDPrefixCachePolicy` and
 | Payload/staging cap | `defaultMaxStageBytes = 1024 * 1_048_576`; `defaultMaxStageMillis = 1000` at `conservativeStageBytesPerSecond = 1_500_000_000`. Complete checkpoints on Macs with at least `largeMemoryThresholdBytes = 48 << 30` physical memory default to `largeMemoryCompleteCheckpointStageBytes = 7168 * 1_048_576` and `largeMemoryCompleteCheckpointStageMillis = 15_000`; a full-size file estimates about 5 s at the planning rate, so the byte cap binds. Macs with at least `elevatedMemoryThresholdBytes = 128 << 30` can opt in with `DARKBLOOM_PREFIX_CACHE_SSD_ELEVATED_STAGE=1` to `elevatedMemoryCompleteCheckpointStageBytes = 16 * 1_073_741_824` (16 GiB, enough for a ~15 GiB 400K Qwen4-35B-A3B checkpoint with MTP) under the same 15 s cap, which estimates about 11.5 s at the planning rate, so the byte cap still binds; a restore reserves its destination bytes on the shared ledger and stays cold when they do not fit. Both caps gate capture and read. Measured Qwen 3.8 MTP checkpoint files grow about 76 KB per token over a 154 MB base ([publication cost](../reports/2026-09-05-ssd-prefix-cache-model-check.md#publication-cost-and-memory)), so on the 4,096-token prefill grid 1 GiB fits 8,192 restored tokens and 7 GiB about 94,000. Explicit settings win where the process receives them; the daily write cap is unchanged | `SSDPrefixCachePolicy.swift` (`completeCheckpointMaxStageBytes`), `SSDHybridCheckpointStoreFactory.swift`, `SSDHybridCheckpointStore.swift` (`acceptsCheckpoint`) |
 | Attention donation floor | `prefixTokens > adoptionBoundTokens + minEffectiveTokens`, whole blocks only; `defaultMinEffectiveTokens = 1024`, raised to 1_536 for `.frozenFullReplay` with bound ≥ 25_600 | `SSDPrefixCache.swift` (`donate`), `PrefixCachePolicy.swift` |
 | Write-behind queue | Attention blocks: `writeQueueMaxJobs = 6` jobs may wait behind the one being written, and their host bytes must fit `max(writeQueueMaxBytes, maxStageBytes + writeQueueSlackBytes)`, with `writeQueueMaxBytes = 512 * 1_048_576` and `writeQueueSlackBytes = 256 * 1_048_576` (1,280 MiB at the default stage cap). The job being written leaves both counts. Overflow drops the donation as `write_queue_full` | `SSDPrefixCachePolicy.swift`, `provider-swift/Sources/ProviderCore/KVCacheSSD/SSDWriteBehind.swift` (`submitWithResult`), `SSDPrefixCache.swift` (`init`) |
-| Complete-checkpoint write queue | At most `writeQueueMaxJobs` unsettled checkpoint jobs, the one being written included; another settles `write_queue_full`. There is no queued-byte cap: a queued job references donor state that stays charged to the engine admission ledger until the donor's checkpoints settle, and a process-memory-owner or diffusion-layout donation first reserves `ioScratchBytes` (`maximumProviderScratchBytes = 20 << 20`) of host I/O in the process ledger, settling `host_memory_unavailable` when refused. The engine delivers the donor's terminal after its checkpoints settle, so a write backlog delays stream end instead of dropping the checkpoint. With `DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION` (default off), an unseeded donor's terminal comes first: the bridge submits it with a retirement acknowledgement and releases the KV reservation, service allowance and staging only at retirement, after the write settles. A follow-up that arrives before then can't use this checkpoint yet: it restores an earlier one, if any, and prefills the rest. A seeded donor, every Nemotron Super donor, and every donor on a native-tracked engine (GLM-5.3-Flash, MiMo V2.6), whose loop ignores the request's early-terminal flag, still get their terminal after their checkpoints settle. Seeded requests keep that order because their sampling reuses a stable engine ID; Super's binding answers only after the request's cleanup, so its bridge never sets the flag (`NemotronSuperLocalBridgeBuilder.swift`) | `provider-swift/Sources/ProviderCore/KVCacheSSD/SSDHybridCheckpointStore+Write.swift` (`donate`, `prepareWriteJob`), `SSDHybridCheckpointStore.swift` (`init`), `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/EngineLoopV2.swift` (`retire`, `finishRequest`) |
+| Complete-checkpoint write queue | At most `writeQueueMaxJobs` unsettled checkpoint jobs, the one being written included; another settles `write_queue_full`. There is no queued-byte cap: a queued job references donor state that stays charged to the engine admission ledger until the donor's checkpoints settle, and a process-memory-owner or diffusion-layout donation first reserves `ioScratchBytes` (`maximumProviderScratchBytes = 20 << 20`) of host I/O in the process ledger, settling `host_memory_unavailable` when refused. The engine delivers the donor's terminal after its checkpoints settle when early terminal is disabled, so a write backlog delays stream end instead of dropping the checkpoint. With `DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION` (default on; `0`/`false`/`no`/`off` disables), an unseeded donor's terminal on a non-native-tracked engine comes first: the bridge submits it with a retirement acknowledgement and releases the KV reservation, service allowance and staging only at retirement, after the write settles. A follow-up that arrives before then can't use this checkpoint yet: it restores an earlier one, if any, and prefills the rest. A seeded donor, every Nemotron Super donor, and every donor on a native-tracked engine (GLM-5.3-Flash, MiMo V2.6), whose loop ignores the request's early-terminal flag, still get their terminal after their checkpoints settle. Seeded requests keep that order because their sampling reuses a stable engine ID; Super's binding answers only after the request's cleanup, so its bridge never sets the flag (`NemotronSuperLocalBridgeBuilder.swift`) | `provider-swift/Sources/ProviderCore/KVCacheSSD/SSDHybridCheckpointStore+Write.swift` (`donate`, `prepareWriteJob`), `SSDHybridCheckpointStore.swift` (`init`), `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/EngineLoopV2.swift` (`retire`, `finishRequest`) |
 | Staging RAM | Reserved per staged entry in `GlobalKVCacheBudget`; the engine keeps its full slot grant | `provider-swift/Sources/ProviderCore/Inference/Memory/GlobalKVCacheBudget.swift` |
 
 The production factories attach one persistent, root-wide rolling-day accounting
 domain through `provider-swift/Sources/ProviderCore/KVCacheSSD/SSDWriteBudget.swift`.
 Its 25 hourly buckets retain each charge for at least 24 hours, with up to one
 extra hour of conservatism at bucket boundaries. Cache reconstruction and process
-restart do not replenish this budget. Charges
+restart do not replenish this budget. In-process callers sharing one ledger inode
+serialize via a process-wide registry lock, advisory checks (`consume: false`)
+serve from a short-TTL in-memory rolling-hour snapshot after stat verification
+(zero `flock` or disk reads), cross-process coordination uses bounded-retry
+`flock`, and `F_FULLFSYNC` barriers are coalesced outside both locks (1 s cadence
+or 512 MiB dirty threshold) while preserving exact hourly accounting and
+fail-closed corruption/symlink checks. Charges
 precede writes and are not refunded on failure or eviction. Attention blocks,
 window sidecars and complete checkpoints charge their complete serialized DBK3
 size, not just plaintext. An attention donation of several blocks reserves their

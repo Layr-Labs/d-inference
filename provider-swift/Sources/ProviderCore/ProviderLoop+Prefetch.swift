@@ -388,7 +388,9 @@ extension ProviderLoop {
             }
         }
         if autopilotNeedsInventoryRefresh {
-            clearAutopilotControl()
+            if clearAutopilotControl(relaxReserveAsync: false) {
+                await relaxAutopilotReserveAfterWithdrawal()
+            }
             await updateAggregateCapacity()
             // Publish the opt-in suspension before advertising the successor:
             // legacy coordinators must not apply their cached-selection fence.

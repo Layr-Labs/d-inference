@@ -126,17 +126,23 @@ extension ProviderLoop {
         }
 
         syncWarmModelState()
-        await updateAggregateCapacity()
-
+        // Cancel the inflight Task BEFORE scheduling the capacity refresh so
+        // cancellation stops generation promptly and the refreshed snapshot
+        // reflects the cancelled state rather than sampling running=1 and
+        // consuming the heartbeat throttle window while the GPU keeps running.
+        // Preserves the native handoff & erasure-hook ordering above.
         if let task = inflightTasks.removeValue(forKey: requestId) {
             task.cancel()
         }
+        scheduleAggregateCapacityUpdate()
     }
 
     /// The connection to the coordinator dropped.
     internal func handleCoordinatorDisconnected() async {
         modelSwitchTask?.cancel()
-        clearAutopilotControl()
+        if clearAutopilotControl(relaxReserveAsync: false) {
+            await relaxAutopilotReserveAfterWithdrawal()
+        }
         logger.warning(.coordinatorDisconnected)
         // Cancel all in-flight requests on disconnect -- the coordinator
         // will not route responses for a dead connection.

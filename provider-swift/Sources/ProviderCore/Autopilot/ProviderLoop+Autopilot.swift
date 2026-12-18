@@ -174,8 +174,11 @@ extension ProviderLoop {
     private func runModelAutopilot(_ command: ModelAutopilotCommand, send: SendHandle) async {
         let operationStart = ContinuousClock.now
         autopilotLastReleaseMs = 0; autopilotLastLoadMs = 0
+        var withdrewOnFinish = false
+        await syncIdleResidencyHeartbeatSuppression()
         do {
             await updateAggregateCapacity()
+            await coordinatorClient?.sendEventHeartbeat()
             // The loader handles optional cached MTP with target-only fallback;
             // preflight proves the independently serveable target fits first.
             let available = await availableMemoryGb()
@@ -237,13 +240,17 @@ extension ProviderLoop {
                 recordAutopilotPlacement(command)
             }
             autopilotLastElapsedMs = (ContinuousClock.now - operationStart).autopilotMilliseconds
-            finishModelAutopilot(command, status: .succeeded, send: send)
+            withdrewOnFinish = finishModelAutopilot(command, status: .succeeded, send: send)
         } catch {
             autopilotLastElapsedMs = (ContinuousClock.now - operationStart).autopilotMilliseconds
             let stalled = autopilotStalledCommandId == command.commandId && error is CancellationError
-            finishModelAutopilot(command, status: .failed,
+            withdrewOnFinish = finishModelAutopilot(command, status: .failed,
                 error: stalled ? Self.transitionStalledError : error.localizedDescription,
                 detail: (error as? AutopilotFailure)?.detail, send: send)
+        }
+        await syncIdleResidencyHeartbeatSuppression()
+        if withdrewOnFinish {
+            await relaxAutopilotReserveAfterWithdrawal()
         }
         // Terminal snapshot is rebuilt WITH backend capacity before the forced
         // heartbeat; coordinator must reconcile the pair, not trust status alone.
@@ -253,11 +260,13 @@ extension ProviderLoop {
         await retryReserveDeferredPrefetches()
     }
 
+    @discardableResult
     private func finishModelAutopilot(_ command: ModelAutopilotCommand,
-        status: ModelAutopilotStatus.State, error: String? = nil, detail: String? = nil, send: SendHandle) {
+        status: ModelAutopilotStatus.State, error: String? = nil, detail: String? = nil, send: SendHandle) -> Bool {
+        var withdrewAny = false
         if autopilotCommand?.commandId == command.commandId {
             autopilotCommand = nil
-            withdrawInactiveAutopilotModels()
+            withdrewAny = withdrawInactiveAutopilotModels()
             autopilotMutationStarted = false
             autopilotTask = nil
             state.refusingNewWork = isShuttingDown || isDraining || isReconnectingAfterRetirement
@@ -275,6 +284,7 @@ extension ProviderLoop {
         autopilotLastCommandStatus = status
         publishModelAutopilotSnapshot()
         emitModelAutopilotStatus(command, status: status, error: error, detail: detail, send: send)
+        return withdrewAny
     }
 
     /// `detail` is consented detail: an operation that outlived revoked

@@ -375,7 +375,9 @@ extension ProviderLoop {
                 case .drainAck(let id):
                     await coordinator.completeDrainAcknowledgement(id)
                 case .connected:
-                    clearAutopilotControl()
+                    if clearAutopilotControl(relaxReserveAsync: false) {
+                        await relaxAutopilotReserveAfterWithdrawal()
+                    }
                     logger.info(.coordinatorConnected)
                     // The post-retirement reconnect's admission barrier
                     // (see `requestPlannedReconnect`) lifts with the new

@@ -381,6 +381,24 @@ extension ProviderLoop {
             return
         }
 
+        // Fast-path Autopilot swap reject: skip NaCl decrypt + JSON decode
+        // while an Autopilot placement owns residency. Re-checked
+        // authoritatively at step 4.
+        if autopilotCommand != nil {
+            lookupReceiptFinalizer.sendTerminal(
+                .inferenceError(
+                    requestId: requestId,
+                    failure: CapacityRejectionEnrichment.enrich(
+                        InferenceFailure(code: .capacity, statusCode: 503),
+                        modelId: nil,
+                        published: state.publishedCapacity,
+                        fallbackReason: .slotState),
+                    profile: profile),
+                fallbackFailure: .capacity,
+                send: send)
+            return
+        }
+
         // 1. Decrypt the request body. Both `ciphertext` and
         // `senderPublicKey` are already base64-decoded by CoordinatorClient,
         // so we hand the raw bytes straight to NodeKeyPair.decrypt.
@@ -1072,7 +1090,20 @@ extension ProviderLoop {
         // chunk back from its JSON delta.
         let me = self
         let terminalMemory = terminalMemoryForTesting
-        let refreshOnCleanupOnly = coalesceTerminalCapacity && !isClusterMember
+        let clusterMemberRequest = isClusterMember
+        let localUsageHistory = usageHistory
+        let sessionStartedAt = startedAtEpoch
+        let needsNativeMiMoLease = slot.modelContainer.clusterPair == nil
+            && (modelType == "mimo_v2" || Self.nativeMiMoLoad(in: slot.modelContainer) != nil)
+        let nativeLeaseProvider: (@Sendable (String, MultiModelBatchSchedulerEngine.ModelRegistryEntry) async throws -> NativeLocalConsumerLease?)?
+        if needsNativeMiMoLease {
+            nativeLeaseProvider = { [weak me] modelID, entry in
+                guard let me else { throw MultiModelBatchSchedulerEngineError.modelNotLoaded(modelID) }
+                return try await me.nativeMiMoConsumerLease(modelID: modelID, entry: entry)
+            }
+        } else {
+            nativeLeaseProvider = nil
+        }
         #if DEBUG
         let usageSealFails = usageSealFailsForTesting
         let blindUsageSigningFails = blindUsageSigningFailsForTesting
@@ -1275,10 +1306,7 @@ extension ProviderLoop {
                 profile: profile,
                 serviceReservationID: serviceReservationID,
                 serviceReservation: serviceReservation,
-                nativeConsumerLeaseProvider: { [weak me] modelID, entry in
-                    guard let me else { throw MultiModelBatchSchedulerEngineError.modelNotLoaded(modelID) }
-                    return try await me.nativeMiMoConsumerLease(modelID: modelID, entry: entry)
-                },
+                nativeConsumerLeaseProvider: nativeLeaseProvider,
                 promptWork: servedPromptWork
             )
             }
@@ -2032,8 +2060,10 @@ extension ProviderLoop {
                     ttftMs: ttftMs)
             }
 
-            // Cleanup refreshes again after removing this task, including on seal failure.
-            if !refreshOnCleanupOnly || cancelledMidStream {
+            // Single-Mac requests refresh capacity once in `finishInflightRequest`
+            // (after `sendTerminal` and task removal) to avoid pre-terminal
+            // actor-hop latency and double-refresh throttle contention.
+            if clusterMemberRequest {
                 await me.updateAggregateCapacity()
             }
 
@@ -2111,11 +2141,6 @@ extension ProviderLoop {
             let localCachedTokens = min(usageInfo.promptTokens, usageInfo.cachedTokens ?? UInt64(max(0, v2UsageSignal.prefixCacheHitTokens ?? 0)))
             providerStats.addCachedInputTokens(localCachedTokens)
             providerStats.addReasoningTokens(min(usageInfo.reasoningTokens, usageInfo.completionTokens))
-            await me.recordLocalUsage(ProviderUsageRecord(
-                id: requestId, sessionStartedAt: me.startedAtEpoch, model: modelId,
-                inputTokens: usageInfo.promptTokens, outputTokens: usageInfo.completionTokens,
-                cachedInputTokens: localCachedTokens, reasoningTokens: usageInfo.reasoningTokens,
-                exact: !usageRecovered))
             finalizeProfile(framesEmitted, bytesEmitted, usageRecovered, seSignDuration)
             lookupReceiptFinalizer.sendTerminal(
                 .inferenceComplete(
@@ -2128,6 +2153,13 @@ extension ProviderLoop {
                     blindUsage: blindUsage),
                 fallbackFailure: .policy,
                 send: send)
+            // Fire-and-forget onto the thread-safe journal queue: never hop
+            // onto the ProviderLoop actor or block terminal wire delivery.
+            localUsageHistory.enqueue(ProviderUsageRecord(
+                id: requestId, sessionStartedAt: sessionStartedAt, model: modelId,
+                inputTokens: usageInfo.promptTokens, outputTokens: usageInfo.completionTokens,
+                cachedInputTokens: localCachedTokens, reasoningTokens: usageInfo.reasoningTokens,
+                exact: !usageRecovered))
 
             let withheldSummary = firstContentWithheldMs > 0
                 ? String(format: ", withheld=%.1fms", firstContentWithheldMs)

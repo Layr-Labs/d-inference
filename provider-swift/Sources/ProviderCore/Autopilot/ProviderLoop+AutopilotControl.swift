@@ -63,13 +63,33 @@ extension ProviderLoop {
     /// Connection loss and lease expiry both restore the saved idle policy.
     /// The idle tick still defers to accepted commands; explicit pause retains
     /// residency ownership even while the coordinator is unavailable.
-    func clearAutopilotControl() {
-        guard autopilotControl != nil else { return }
+    /// Returns `true` when clearing control withdrew at least one non-ordinary
+    /// inventory model from `advertisedModels`.
+    @discardableResult
+    func clearAutopilotControl(relaxReserveAsync: Bool = true) -> Bool {
+        guard autopilotControl != nil else { return false }
         autopilotControl = nil
-        withdrawInactiveAutopilotModels()
+        let withdrew = withdrawInactiveAutopilotModels()
         autopilotGeneration &+= 1
         startIdleMonitor()
         publishModelAutopilotSnapshot()
+        if withdrew && relaxReserveAsync && !isShuttingDown {
+            Task { [weak self] in
+                await self?.relaxAutopilotReserveAfterWithdrawal()
+            }
+        }
+        return withdrew
+    }
+
+    /// Relaxes the process activation reserve and regrows surviving slots' KV
+    /// grants after non-ordinary Autopilot inventory models leave
+    /// `advertisedModels` (e.g. failed target cleanup or control lease clear).
+    func relaxAutopilotReserveAfterWithdrawal() async {
+        guard !isShuttingDown else { return }
+        await refreshActivationReserve()
+        if autopilotCommand == nil {
+            await resliceGrowSurvivors()
+        }
     }
 
     /// Only the daemon started with this config path reads live policy changes.
@@ -102,19 +122,26 @@ extension ProviderLoop {
             autopilotSuccessorNeedsInventoryRefresh = false
         }
         autopilotControl = nil
-        withdrawInactiveAutopilotModels()
+        let withdrew = withdrawInactiveAutopilotModels()
         dropAutopilotCachedBuildsWithoutConsent()
         autopilotGeneration &+= 1
         // Disabling / pausing does not cancel an accepted mutation. Its owner
         // finishes and publishes actual capacity before ordinary changes resume.
         if hadControl || previouslyManaged != autopilotManagesResidency { startIdleMonitor() }
         publishModelAutopilotSnapshot()
+        if withdrew && !isShuttingDown {
+            Task { [weak self] in
+                await self?.relaxAutopilotReserveAfterWithdrawal()
+            }
+        }
     }
 
     func handleAutopilotControl(_ control: ModelAutopilotControl) async {
         refreshAutopilotSettings()
         if autopilotNeedsInventoryRefresh {
-            clearAutopilotControl()
+            if clearAutopilotControl(relaxReserveAsync: false) {
+                await relaxAutopilotReserveAfterWithdrawal()
+            }
             return
         }
         let now = Int64(Date().timeIntervalSince1970 * 1_000)
@@ -122,17 +149,21 @@ extension ProviderLoop {
               !control.sessionId.isEmpty, control.sessionId.utf8.count <= 128,
               control.expiresAtMs <= now + 200_000 else { return }
         let previouslyManaged = autopilotManagesResidency
+        var withdrew = false
         if control.enabled && control.expiresAtMs > now && !autopilotSettings.paused {
             autopilotControl = control
             autopilotGeneration &+= 1
             if previouslyManaged != autopilotManagesResidency
                 || (!autopilotManagesResidency && idleMonitorTask == nil) { startIdleMonitor() }
         } else {
-            clearAutopilotControl()
+            withdrew = clearAutopilotControl(relaxReserveAsync: false)
         }
-        withdrawInactiveAutopilotModels()
+        if withdrawInactiveAutopilotModels() { withdrew = true }
         restoreAutopilotResidentModels()
         await refreshActivationReserve()
+        if withdrew && autopilotCommand == nil {
+            await resliceGrowSurvivors()
+        }
         await updateAggregateCapacity()
         await coordinatorClient?.sendEventHeartbeat()
         writeDaemonState()

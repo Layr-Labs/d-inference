@@ -74,10 +74,10 @@ struct CancelledSettlementLifecycleTests {
             engine.emit(.delta(text: "a", tokens: [5], logprobs: nil))
             _ = await iterator.next()
 
-            // The earlier coordinator-id miss keeps its original accounting-only
-            // semantics. Cancellation is sent by the later settlement operation.
-            #expect(await bridge.cancelIfOwned(requestId: "coordinator-row", profile: profile) == false)
-            #expect(engine.cancelCount == 0)
+            // Profile-matched coordinator-id cancel immediately owns and cancels
+            // the active engine row; settlement also cancels idempotently.
+            #expect(await bridge.cancelIfOwned(requestId: "coordinator-row", profile: profile) == true)
+            #expect(engine.cancelCount == 1)
             let waiting = CancelledPrefixBarrier()
             await bridge._testInstallCancelledSettlementHooks(
                 beforeNativeTerminal: { _ in }, onSettlementWait: { waiting.signal() })
@@ -88,7 +88,7 @@ struct CancelledSettlementLifecycleTests {
             }
             settlement.cancel()
             #expect(await waiting.wait())
-            #expect(engine.cancelCount == 1)
+            #expect(engine.cancelCount == 2)
             switch exit {
             case "native_miss":
                 engine.emit(.finished(reason: .cancelled, usage: CBv2Usage(

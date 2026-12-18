@@ -433,6 +433,7 @@ extension ProviderLoop {
         // No suspension separates this fence from taking the load gate.
         if let refusal = addonHoldLoadRefusal(for: modelId) { throw refusal }
         isLoadingAny = true
+        await syncIdleResidencyHeartbeatSuppression()
         transitionGenerations.begin(.modelLoading)
         let deviceActivity = kvBudget.serviceBudget.beginUnboundedActivity()
         var retainGLMActivity = false
@@ -449,6 +450,7 @@ extension ProviderLoop {
             if evictable.isEmpty || !allowEviction {
                 isLoadingAny = false
                 releaseLoadGateWaiters()
+                await syncIdleResidencyHeartbeatSuppression()
                 // Both messages contain "slot" so loadErrorStatusCode maps
                 // them to 503 (transient capacity, coordinator reroutes).
                 throw InferenceError.invalidModelDirectory(
@@ -462,6 +464,7 @@ extension ProviderLoop {
                 guard await unloadModel(lru.key, forEviction: true) else {
                     isLoadingAny = false
                     releaseLoadGateWaiters()
+                    await syncIdleResidencyHeartbeatSuppression()
                     throw InferenceError.invalidModelDirectory(
                         "Selected model slot became unavailable for eviction; retry loading '\(modelId)'")
                 }
@@ -1061,6 +1064,7 @@ extension ProviderLoop {
                 isLoadingAny = false
                 for waiter in loadingWaiters.removeValue(forKey: modelId) ?? [] { waiter.resume(throwing: error) }
                 releaseLoadGateWaiters()
+                await syncIdleResidencyHeartbeatSuppression()
                 throw error
             }
             if glmPlan != nil, let glmNewcomer { await glmNewcomer.releaseAfterExternalResources() }
@@ -1093,6 +1097,7 @@ extension ProviderLoop {
                 waiter.resume(throwing: loadError)
             }
             releaseLoadGateWaiters()
+            await syncIdleResidencyHeartbeatSuppression()
             // The load is over (failed): builds deferred behind it are
             // re-offered now — the box's arithmetic is back to pre-load.
             await retryReserveDeferredPrefetches()
@@ -1131,6 +1136,7 @@ extension ProviderLoop {
             waiter.resume()
         }
         releaseLoadGateWaiters()
+        await syncIdleResidencyHeartbeatSuppression()
         // A fast target may have retired while the load gate still prevented
         // its callback from scheduling another resident engine.
         if startupPreloadTask == nil { await refreshModelCalibration() }
@@ -1172,6 +1178,27 @@ extension ProviderLoop {
         loadGateWaiters.removeAll()
         for waiter in waiters {
             waiter.resume()
+        }
+        if idleResidencyHeartbeatsSuppressed && autopilotCommand == nil && !isLoadingAny {
+            Task { [weak self] in
+                await self?.syncIdleResidencyHeartbeatSuppression()
+            }
+        }
+    }
+
+    /// Suppresses surviving slots' idle Metal residency heartbeats whenever
+    /// an Autopilot command or model load transition owns memory reclamation,
+    /// and resumes them cleanly once both clear.
+    internal func syncIdleResidencyHeartbeatSuppression() async {
+        let suppress = autopilotCommand != nil || isLoadingAny
+        guard suppress != idleResidencyHeartbeatsSuppressed else { return }
+        idleResidencyHeartbeatSuppressionGeneration &+= 1
+        let generation = idleResidencyHeartbeatSuppressionGeneration
+        idleResidencyHeartbeatsSuppressed = suppress
+        let bridges = modelSlots.values.map(\.engineV2)
+        for bridge in bridges {
+            await bridge.setIdleResidencyHeartbeatPaused(suppress)
+            guard generation == idleResidencyHeartbeatSuppressionGeneration else { return }
         }
     }
 
@@ -1225,6 +1252,10 @@ extension ProviderLoop {
         let isQwen4 = Qwen4SupportPolicy.isQwen4ModelType(advertisedModels[modelId]?.modelType)
             || Qwen4SupportPolicy.isOwnedModelID(modelId)
         modelsUnloading.insert(modelId)
+        // Drop the unloading slot from the published prefix-cache snapshot
+        // BEFORE `bridge.shutdown()` closes its checkpoint store so concurrent
+        // heartbeats never emit false `.error / .cacheInitFailed / .cacheClosed`.
+        publishLoadedPrefixCacheSnapshot()
         // Retire the slot's v2 bridge: unregister so heartbeats/cancellation
         // stop fanning out to it, then drain the engine gracefully (running
         // requests finish, new submissions are rejected).

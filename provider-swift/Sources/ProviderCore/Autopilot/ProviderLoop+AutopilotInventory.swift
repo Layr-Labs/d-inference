@@ -5,16 +5,32 @@ extension ProviderLoop {
         advertisedModels[id] ?? autopilotInventoryModels[id]
     }
 
-    /// Revocation only removes loadability. Actual resident ownership remains
-    /// in the capacity snapshot and memory reserve until normal cleanup.
-    /// Validly adopted inventory keeps serving without a lease.
-    func withdrawInactiveAutopilotModels() {
-        guard !modelAutopilotEnabled else { return }
+    /// Withdraws non-ordinary Autopilot inventory models from `advertisedModels`:
+    ///   * Without a live control lease (`!modelAutopilotEnabled`), any
+    ///     non-ordinary inventory model that is neither the active command's
+    ///     load target, awaiting startup relaunch settlement, nor a validly
+    ///     adopted resident slot is withdrawn.
+    ///   * Even WITH a live control lease (`modelAutopilotEnabled == true`),
+    ///     any non-ordinary inventory model with no resident slot
+    ///     (`modelSlots[id] == nil`) that is neither the active command's load
+    ///     target nor awaiting startup relaunch settlement is withdrawn so
+    ///     unloaded or failed-load targets never leak in `advertisedModels`
+    ///     (which would disable warm-direct WorkFIFO and inflate
+    ///     `resolvedActivationReserveBytes`).
+    /// Returns `true` when at least one model was removed from `advertisedModels`.
+    @discardableResult
+    func withdrawInactiveAutopilotModels() -> Bool {
+        var withdrewAny = false
         for id in Array(advertisedModels.keys)
         where autopilotInventoryModels[id] != nil && !ordinaryServingModelIDs.contains(id)
-            && autopilotCommand?.loadModelId != id && !autopilotAdoptionIsValid(id) {
-            advertisedModels.removeValue(forKey: id)
+            && autopilotCommand?.loadModelId != id
+            && !autopilotRelaunchKept.contains(id) {
+            if modelSlots[id] == nil || (!modelAutopilotEnabled && !autopilotAdoptionIsValid(id)) {
+                advertisedModels.removeValue(forKey: id)
+                withdrewAny = true
+            }
         }
+        return withdrewAny
     }
 
     /// A new lease may resume already resident models. These IDs already belong

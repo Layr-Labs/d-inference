@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-12
+> Last updated: 2026-12-18
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -4984,6 +4984,23 @@ Resolution happens before submit so a bad parser name never orphans a request.
 
 `.kimiK2` and `.minimaxM2` exist but are selectable only explicitly.
 
+A Qwen 3.5, Qwen 4 (`qwen4_exp*`, `qwen4_moe*`) or Gemma 4 build serves only a
+requested parser that reads its own calls, under every `tool_choice` that
+reads calls: `.qwen35` or `.xmlFunction` for the Qwen types, `.gemma` for
+Gemma 4. Any other requested parser is refused before submit
+(`ToolChoiceEnforcementPolicy.validateRequestedParser`, called from
+`ToolStreamPreparation.makeHandler`); `auto`, no parser and other model types
+are unchanged.
+
+The argument reader of every parser (`ToolArgumentNormalization`) tests a
+schema `pattern` against a value's text only when the schema admits a JSON
+literal beside a string. Those tests are budgeted per value
+(`ToolPatternWork`, mlx-swift-lm): 8 units, one per test and one per progress
+report of `NSRegularExpression` (every 10,000 backtracking steps, and each start
+an unanchored pattern tries), patterns of at most 1,024 code points and texts of
+at most 1 KiB. A test the budget cannot finish, a
+backreference and a cancelled task are undecided, so the value keeps its text.
+
 Every parsed call's arguments are read by the declared parameter types
 (`ToolCallProcessor`, `ToolArgumentNormalization.normalize`): textual values,
 such as Qwen XML parameters, become numbers, booleans, objects or arrays where
@@ -5292,7 +5309,11 @@ their negations (ASCII digits and word characters, JavaScript's white space),
 `\b \B`, `^ $`, alternation, groups and counted repeats. Lookaround,
 backreferences, named groups, `\p{...}`, every pattern `u` mode refuses as a
 syntax error, and a pattern or check past its bounds (1,024 code points, 2,048
-instructions, 4 million steps) stay undecided. Like V8 and JavaScriptCore, it
+instructions, 32,768 nodes compiled, 4 million steps per check and 16 million
+across one verdict's checks, each check paying its pattern's compilation, a
+cancelled task) stay undecided. A repeated body
+that adds no instruction (`()`, `a{0}`) is compiled once, and concurrent checks
+of one pattern share one compilation. Like V8 and JavaScriptCore, it
 also tries a start between the two halves of an astral code point, where only
 zero-width steps can match. It agreed with JavaScriptCore on every one of 2.7
 million generated pattern and value pairs, and with V8 (node 24, cfworker's

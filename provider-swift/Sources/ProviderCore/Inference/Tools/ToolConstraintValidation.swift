@@ -35,6 +35,10 @@ enum ToolConstraintValidation {
     private static let maxSafePatternBytes = 128
     private static let maxSafePatternCount = 32
     private static let maxSafePatternInputBytes = 16 * 1024
+    /// The `JSPatternRegex` steps one verdict spends across all of its
+    /// pattern checks, compilation included; a check past what is left is
+    /// undecided.
+    static let maxVerdictPatternSteps = 4 * JSPatternRegex.maxSteps
     private static let maxMetadataWalkDepth = 32
     private static let exactDoubleIntegerLimit = 9_007_199_254_740_992.0
 
@@ -439,11 +443,15 @@ enum ToolConstraintValidation {
     }
 
     /// The broad check's verdict (`schemaTriState` as set), local `$ref`s
-    /// inlined when on.
-    static func jsonSchemaVerdict(_ value: MLXLMCommon.JSONValue, jsonSchema: MLXLMCommon.JSONValue) -> SchemaVerdict {
+    /// inlined when on; its pattern checks share `patternSteps`.
+    static func jsonSchemaVerdict(
+        _ value: MLXLMCommon.JSONValue, jsonSchema: MLXLMCommon.JSONValue,
+        patternSteps budget: Int = maxVerdictPatternSteps
+    ) -> SchemaVerdict {
         let triState = schemaTriState
+        var patternSteps = budget
         return evaluateJSONSchema(value, schema: triState ? inlinedForCheck(jsonSchema) : jsonSchema,
-            depth: 0, triState: triState)
+            depth: 0, triState: triState, patternSteps: &patternSteps)
     }
 
     /// `schema` with its local `$ref`s inlined; as written when the inliner
@@ -472,7 +480,8 @@ enum ToolConstraintValidation {
         _ value: ToolArgumentJSONValue,
         schema: ToolArgumentJSONValue,
         depth: Int,
-        triState: Bool
+        triState: Bool,
+        patternSteps: inout Int
     ) -> SchemaVerdict {
         guard depth <= 32 else { return triState ? .undecided : .fail }
         if case .bool(let accepts) = schema { return accepts ? .pass : .fail }
@@ -492,7 +501,8 @@ enum ToolConstraintValidation {
         // Set by an assertion this check cannot decide (tri-state only).
         var undecided = false
         func sub(_ child: ToolArgumentJSONValue, _ childSchema: ToolArgumentJSONValue) -> SchemaVerdict {
-            evaluateJSONSchema(child, schema: childSchema, depth: depth + 1, triState: triState)
+            evaluateJSONSchema(child, schema: childSchema, depth: depth + 1, triState: triState,
+                patternSteps: &patternSteps)
         }
         /// False on a decisive fail; an undecided verdict is noted.
         func holds(_ verdict: SchemaVerdict) -> Bool {
@@ -705,7 +715,7 @@ enum ToolConstraintValidation {
                 if enforcePatterns {
                     for (pattern, patternSchema) in patterns {
                         guard let matched = patternAssertionSatisfied(
-                            name, pattern: pattern)
+                            name, pattern: pattern, patternSteps: &patternSteps)
                         else {
                             patternUnknown = true
                             possible.append(patternSchema)
@@ -815,7 +825,7 @@ enum ToolConstraintValidation {
                 return .fail
             }
             if case .string(let pattern)? = object["pattern"] {
-                switch patternAssertionSatisfied(string, pattern: pattern) {
+                switch patternAssertionSatisfied(string, pattern: pattern, patternSteps: &patternSteps) {
                 case false?: return .fail
                 case nil: if triState { undecided = true }
                 case true?: break
@@ -865,8 +875,9 @@ enum ToolConstraintValidation {
     /// directly; any other pattern goes to `JSPatternRegex` (a backtracking-free
     /// JavaScript `u`-mode subset, as OpenRouter's validator reads `pattern`)
     /// when `DARKBLOOM_TOOL_PATTERN_REGEX` is on (opt-in). A pattern outside that
-    /// subset, any non-literal pattern with the switch off, and any oversized
-    /// input is undecided rather than failed.
+    /// subset, any non-literal pattern with the switch off, any oversized
+    /// input, and a check past the verdict's `patternSteps` is undecided
+    /// rather than failed.
     ///
     /// Comparison is by Unicode scalar sequence: Swift `String` equality and
     /// prefix/suffix/contains use canonical equivalence, but JSON Schema regex
@@ -874,11 +885,12 @@ enum ToolConstraintValidation {
     /// generated decomposed `e\u{301}`.
     private static func patternAssertionSatisfied(
         _ value: String,
-        pattern: String
+        pattern: String,
+        patternSteps: inout Int
     ) -> Bool? {
         guard value.utf8.count <= maxSafePatternInputBytes else { return nil }
         guard let components = safePatternComponents(pattern) else {
-            return JSPatternRegex.enabled ? JSPatternRegex.test(pattern, value) : nil
+            return JSPatternRegex.enabled ? JSPatternRegex.test(pattern, value, steps: &patternSteps) : nil
         }
         let candidate = unicodeScalarIdentity(value)
         let literal = unicodeScalarIdentity(components.literal)

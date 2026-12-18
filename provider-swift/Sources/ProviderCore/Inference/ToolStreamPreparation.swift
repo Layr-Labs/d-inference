@@ -182,6 +182,8 @@ enum ToolStreamPreparation {
             mode: prepared.mode, modelContext: context)
         try ToolChoiceEnforcementPolicy.validateParser(
             format, strategy: strategy, modelContext: context)
+        // After the forced-choice check, so its more specific refusal comes first.
+        try ToolChoiceEnforcementPolicy.validateRequestedParser(format, modelType: modelType)
         return BatchedToolStreamHandler(format: format,
             tools: ToolArgumentSchemas.parserSpecs(
                 isMiMo && prepared.mode == .none ? request.tools : prepared.argumentTools ?? prepared.tools,

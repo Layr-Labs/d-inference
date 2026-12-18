@@ -145,6 +145,7 @@ jobs:
               'scripts/run-provider-tests.sh',
               'scripts/run-nested-suite.sh',
               'scripts/run-provider-test-watchdog.py',
+              'scripts/ci-test-products.py',
           ]
 
           data = json.load(open(sys.argv[1], encoding='utf-8'))

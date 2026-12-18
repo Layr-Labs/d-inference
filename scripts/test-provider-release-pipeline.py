@@ -272,7 +272,7 @@ class ReleasePipelineTests(unittest.TestCase):
         # The build stays on Blacksmith in the credentialed workflow; the
         # shards read their lane in the workflow that gets no secrets.
         lanes = [(RELEASE, 'build-provider', 'release', 'resolve-env', 'blacksmith-12vcpu-macos-27'),
-                 (QUALIFY, 'qualify-sdk-shard', 'qualification', 'route',
+                 (QUALIFY, 'qualify-sdk-shard', 'qualification', r'\[route, qualify-sdk-build\]',
                   "${{ fromJSON(needs.route.outputs.routes)['release-qualify'] }}")]
         for workflow, name, lane, needed, runner in lanes:
             content = job(workflow, name)
@@ -855,7 +855,7 @@ class ReleasePipelineTests(unittest.TestCase):
         for runner in re.findall(r'(?m)^    runs-on: (.+)$', RELEASE):
             self.assertRegex(runner, r'^(blacksmith-[a-z0-9-]+|ubuntu-24\.04)$')
         self.assertEqual(set(re.findall(r'(?m)^  ([a-z][a-z0-9-]*):\n', QUALIFY.split('\njobs:\n', 1)[1])),
-                         {'route', 'qualify-sdk-shard', 'qualify-sdk'})
+                         {'route', 'qualify-sdk-build', 'qualify-sdk-shard', 'qualify-sdk'})
         # Qualification builds and tests on the release toolchain, as before.
         self.assertIn("  DARKBLOOM_PROVIDER_TOOLCHAIN: release\n", QUALIFY)
         self.assertIn("  MLX_METALLIB_DEPLOYMENT_TARGET: '26.2'\n", QUALIFY)

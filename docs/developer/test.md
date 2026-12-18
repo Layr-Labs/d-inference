@@ -1420,9 +1420,10 @@ are not successful physical runs.
 
 Release SDK qualification uses SDK 27.2 / Swift 6.4.2 (Xcode 27.2, the
 [`release` toolchain](build.md#sdk-27-release-builds-and-caches)) and runs before
-optimized compilation, in `release-qualify.yml`. The `qualify-sdk-shard` jobs
-run the provider suite in five shards on separate Macs, with the shard plan of
-CI (`scripts/provider-test-shards.py`). The shards run on Darkbloom Sandboxes
+optimized compilation, in `release-qualify.yml`. Its `qualify-sdk-build` job
+builds the debug test products once, and the `qualify-sdk-shard` jobs run them
+with `--skip-build`: the provider suite in five shards on separate Macs, with
+the shard plan of CI (`scripts/provider-test-shards.py`). The shards run on Darkbloom Sandboxes
 when the plane grants lane `release-qualify`
 ([Release qualification on Darkbloom](build.md#release-qualification-on-darkbloom)).
 Shard 2 also runs Prompt Parity, and the last shard runs the isolated processes

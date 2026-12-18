@@ -854,8 +854,9 @@ off and use **Re-run all jobs** to move a run back to Blacksmith. See the
 The plane refuses a routable job inside a reusable workflow call that passes
 secrets, and it requires read-only permissions on the calling job. So the
 release's SDK qualification is a workflow of its own, `release-qualify.yml`:
-the five `qualify-sdk-shard` jobs, their `route` job and the gate
-`qualify-sdk` ("Qualify provider with SDK 27", `ubuntu-24.04`). Each caller,
+the build job `qualify-sdk-build`, the five `qualify-sdk-shard` jobs, their
+`route` job and the gate `qualify-sdk` ("Qualify provider with SDK 27",
+`ubuntu-24.04`). Each caller,
 `release-dev-branch.yml` and `release-swift.yml`, calls it from one job,
 `qualify`, with `permissions: contents: read` and no `secrets`. Each caller's
 credentialed `release-provider.yml` call needs `qualify`. A resume skips
@@ -864,17 +865,28 @@ and the gate passes before the source gate, the build and signing start.
 
 - The route asks for lane `release-qualify` (profile `macos_arm64`, count 5,
   `balanced`, size 12x32). That is the size of the qualification lane of
-  `provider-release-cache.yml`'s warm: each shard compiles the suite cold, and
-  shard 1 runs the parallel class, which needs 12x32 as `test-provider-1` does
+  `provider-release-cache.yml`'s warm: shard 1 runs the parallel class, which
+  needs 12x32 as `test-provider-1` does
   ([Job sizes](#job-sizes)). A tag run (prod) asks for nothing. Recovery of a failed tag run
   takes its retained unsigned artifact by name
   (`scripts/provider_release_resume/identity.py`), so a tag run never has a
   routed job. The plane does not admit tags either.
 - A lane the plane does not grant keeps `blacksmith-12vcpu-macos-27`. An
   approval that lists lanes refuses an unlisted one with `lane_not_enabled`.
+- `qualify-sdk-build` ("Build SDK 27 qualification test products") builds the
+  debug test products and the source-matched Metal library once, on
+  `blacksmith-12vcpu-macos-27`, at the fixed build path
+  (`.github/actions/provider-release-build` with `test-products: pack`,
+  `scripts/ci-test-products.py`). It uploads one archive, kept for one day, and
+  exports its `artifact-id` and SHA-256. Each shard downloads that ID, checks
+  the SHA-256 before it unpacks, and runs the products with `--skip-build`
+  (`test-products: unpack`); the unpack refuses products of another commit or
+  toolchain version. No shard compiles.
 - A shard tests an unsigned build at the run's commit. It gets no secret, no
   OIDC token, only `contents: read`, and no signing keychain.
-  `.github/actions/provider-release-build` reads no secret.
+  `.github/actions/provider-release-build` reads no secret. The qualification
+  products never reach the release: `release-provider.yml` builds, signs and
+  notarizes its own optimized build on Blacksmith.
 
 A shard on a host we do not own could upload anything under any artifact name.
 So no job that signs, notarizes, stages, publishes or smoke-tests signed bytes

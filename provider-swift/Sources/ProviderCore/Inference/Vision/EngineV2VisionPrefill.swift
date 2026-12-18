@@ -592,9 +592,7 @@ public enum EngineV2VisionPrefill {
     /// The image placeholder token of a loaded Gemma 4 or Qwen wrapper.
     static func imagePlaceholderTokenId(of model: any LanguageModel) -> Int? {
         if let gemma = model as? MLXVLM.Gemma4 { return gemma.imagePlaceholderTokenId }
-        if let qwen = model as? MLXVLM.Qwen3VL { return qwen.imagePlaceholderTokenId }
-        if let qwen = model as? any QwenVisionSeamModel { return qwen.imagePlaceholderTokenId }
-        return nil
+        return qwenPlaceholderTokenIds(of: model)?.image
     }
 
     /// Qwen's image and video placeholder tokens, when `model` is a Qwen wrapper.

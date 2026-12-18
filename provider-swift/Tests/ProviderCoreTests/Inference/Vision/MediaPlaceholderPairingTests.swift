@@ -63,15 +63,14 @@ struct MediaPlaceholderPairingTests {
         _ = LiveInferenceFixtures.ensureMetallibColocated()
     }
 
-    /// One user message with one image, prepared through the serving entry point.
-    private func prepare(runs: Int) async throws -> EngineV2VisionPrefill.PreparedSubmission {
-        let wrapper = try gemmaMediaPrepStreamWrapper()
-        eval(wrapper)
+    /// One user message with one image for `model` as `id`, prepared through
+    /// the serving entry point.
+    private func prepareImageRequest(
+        model: any LanguageModel, processor: any UserInputProcessor, id: String, modelType: String
+    ) async throws -> EngineV2VisionPrefill.PreparedSubmission {
         let container = ModelContainer(
             context: ModelContext(
-                configuration: ModelConfiguration(id: "tiny/gemma-placeholders"),
-                model: wrapper,
-                processor: PlaceholderRunsProcessor(placeholder: wrapper.imagePlaceholderTokenId, runs: runs),
+                configuration: ModelConfiguration(id: id), model: model, processor: processor,
                 tokenizer: StubBridgeTokenizer()))
         let imagePart: [String: Any] = [
             "type": "image_url", "image_url": ["url": gemmaMediaPrepStreamPNGDataURI],
@@ -80,11 +79,22 @@ struct MediaPlaceholderPairingTests {
             "role": "user", "content": [["type": "text", "text": "describe"], imagePart] as [Any],
         ]
         let body = try JSONSerialization.data(withJSONObject: [
-            "model": "tiny/gemma-placeholders", "max_tokens": 4, "messages": [message],
+            "model": id, "max_tokens": 4, "messages": [message],
         ] as [String: Any])
-        let request = try ProviderLoop.decodeOpenAIRequest(body, modelType: "gemma4")
+        let request = try ProviderLoop.decodeOpenAIRequest(body, modelType: modelType)
         return try await EngineV2VisionPrefill.prepare(
             container: container, request: request, environment: [:])
+    }
+
+    /// One image request on the tiny Gemma 4 wrapper whose prompt has `runs`
+    /// image placeholder runs.
+    private func prepare(runs: Int) async throws -> EngineV2VisionPrefill.PreparedSubmission {
+        let wrapper = try gemmaMediaPrepStreamWrapper()
+        eval(wrapper)
+        return try await prepareImageRequest(
+            model: wrapper,
+            processor: PlaceholderRunsProcessor(placeholder: wrapper.imagePlaceholderTokenId, runs: runs),
+            id: "tiny/gemma-placeholders", modelType: "gemma4")
     }
 
     private struct PreparedUnexpectedly: Error {}
@@ -140,22 +150,9 @@ struct MediaPlaceholderPairingTests {
             patchWidth: vision.patchSize * vision.patchSize * vision.temporalPatchSize
                 * vision.inChannels,
             trailing: strayVideo ? [wrapper.videoPlaceholderTokenId] : [])
-        let container = ModelContainer(
-            context: ModelContext(
-                configuration: ModelConfiguration(id: "tiny/qwen-placeholders"),
-                model: wrapper, processor: processor, tokenizer: StubBridgeTokenizer()))
-        let imagePart: [String: Any] = [
-            "type": "image_url", "image_url": ["url": mediaPrepStreamPNGDataURI],
-        ]
-        let message: [String: Any] = [
-            "role": "user", "content": [["type": "text", "text": "describe"], imagePart] as [Any],
-        ]
-        let body = try JSONSerialization.data(withJSONObject: [
-            "model": "tiny/qwen-placeholders", "max_tokens": 4, "messages": [message],
-        ] as [String: Any])
-        let request = try ProviderLoop.decodeOpenAIRequest(body, modelType: "qwen3_5_moe")
-        return try await EngineV2VisionPrefill.prepare(
-            container: container, request: request, environment: [:])
+        return try await prepareImageRequest(
+            model: wrapper, processor: processor, id: "tiny/qwen-placeholders",
+            modelType: "qwen3_5_moe")
     }
 
     @Test("a Qwen video placeholder in an image request is a 400 before the tower")

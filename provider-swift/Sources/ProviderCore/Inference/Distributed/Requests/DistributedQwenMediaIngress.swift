@@ -114,12 +114,13 @@ public struct DistributedQwenMediaIngress: Sendable {
         let imageCounts = try counts(imageGrids), videoCounts = try counts(videoGrids)
         // The processor writes exactly each item's tokens; any other count is a
         // placeholder the request's own text carries, refused before any tower work.
-        for (kind, id, expected) in [(EngineV2VisionPrefill.SpanKind.image, c.imageTokenIndex, imageCounts),
-            (.video, c.videoTokenIndex, videoCounts)] {
-            let found = tokens.reduce(0) { $0 + ($1 == id ? 1 : 0) }
-            guard found == expected.reduce(0, +) else {
-                throw EngineV2VisionPrefillError.placeholderMismatch(
-                    kind: kind, expected: expected.reduce(0, +), found: found)
+        for (kind, id, lengths) in [
+            (EngineV2VisionPrefill.SpanKind.image, c.imageTokenIndex, imageCounts),
+            (.video, c.videoTokenIndex, videoCounts),
+        ] {
+            let expected = lengths.reduce(0, +), found = tokens.count(where: { $0 == id })
+            guard found == expected else {
+                throw EngineV2VisionPrefillError.placeholderMismatch(kind: kind, expected: expected, found: found)
             }
         }
         let spans = try EngineV2VisionPrefill.carveSpans(tokens: tokens,

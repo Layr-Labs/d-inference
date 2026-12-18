@@ -19,7 +19,7 @@ import Testing
 // A real, round-trip-verified 1x1 PNG (red pixel), as in MediaIngestTests. The
 // recording processor below replaces the processed media, so the image only
 // has to decode.
-let mediaPrepStreamPNGDataURI =
+private let mediaPrepStreamPNGDataURI =
     "data:image/png;base64,"
     + "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAAAXNSR0IArs4c6QAAAERl"
     + "WElmTU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAAB"

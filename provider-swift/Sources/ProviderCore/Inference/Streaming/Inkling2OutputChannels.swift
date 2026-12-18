@@ -581,10 +581,14 @@ struct Inkling2OutputChannels {
     /// Exactly two keys, `name` and ONE of `args` / `arguments`, holding an
     /// object; anything else (both, neither, another key, arguments that are
     /// not an object) is `wrongShape`. Only a native call frame reaches this;
-    /// answer text shaped like a call stays text. Nesting is bounded before
-    /// this runs.
+    /// answer text shaped like a call stays text. The frame bounds nesting by
+    /// counting bytes as it streams. Foundation may read a body holding a NUL as
+    /// UTF-16 or UTF-32, which that count misreads, so `JSONNestingLimit` refuses it.
     static func parseCall(body: [UInt8], header: [UInt8]) -> Result<ToolCall, Inkling2ToolFrameFailure> {
-        guard let object = try? JSONSerialization.jsonObject(with: Data(body)) else {
+        let data = Data(body)
+        guard !JSONNestingLimit.refuses(data),
+            let object = try? JSONSerialization.jsonObject(with: data)
+        else {
             return .failure(.invalidJSON)
         }
         guard let root = object as? [String: Any], root.count == 2,

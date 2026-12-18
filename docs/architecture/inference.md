@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-12
+> Last updated: 2026-12-18
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -4917,6 +4917,21 @@ A tool call's `arguments` is JSON inside a string, which the scan skips and
 template rendering decodes and walks, so after decoding each one is checked
 against the same limit and refused as `invalid_tool_arguments`. The local API
 applies the same limits ([direct mode](../provider/direct-mode.md)).
+
+JSON the model generates is held to the same 64 levels, since it is read on
+the request's forwarding task with the same stack. The SDK's tool parsers count
+a call's levels before `JSONSerialization` or `JSONDecoder` reads it
+(`GeneratedJSON` in mlx-swift-lm), `JSONValue` refuses to decode arrays and
+objects nested more than 64 levels deep, counted from its document's root
+(`JSONValue.maximumDecodingDepth`), and Gemma 4's strict argument reader opens
+at most 63 levels inside a call's arguments. A deeper call is handled as any
+call that does not parse, for that request alone. The provider's own readings
+of generated JSON check `JSONNestingLimit` first: GPT-OSS answer recovery
+(`GPTOSSToolCallRecovery`) reads no call from a deeper answer, the JSON
+answer checks (`JSONAnswerFormat`, `GLM5NextResponseFormat`) fail it, and an
+Inkling 2 call frame, whose nesting the frame bounds as it streams, is also
+refused when its body holds a NUL, as `invalidJSON`
+(`provider-swift/Tests/ProviderCoreTests/Inference/Tools/GeneratedJSONNestingTests.swift`).
 
 Tool-schema normalization (`ToolSchemaNormalization.ensureParameterTypes`)
 rewrites at most 100,000 schema nodes per request

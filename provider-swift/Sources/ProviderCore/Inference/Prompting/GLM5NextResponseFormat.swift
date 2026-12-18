@@ -78,6 +78,7 @@ struct GLM5NextResponseFormat: Sendable {
         // keys, so they are replaced by fixed ones.
         let checked = try? OpenAIResponseFormatSupport.normalizedContent(content, for: format)
         guard let text = checked ?? (releases ? releasableCandidate(content) : nil),
+            !JSONNestingLimit.refuses(Data(text.utf8)),
             let value = try? JSONDecoder().decode(MLXLMCommon.JSONValue.self, from: Data(text.utf8))
         else { throw mismatch }
         if finishReason == "length" {

@@ -1,6 +1,6 @@
 # Release A Provider Version
 
-> Last updated: 2026-12-15
+> Last updated: 2026-12-18
 
 Build, sign, notarize and publish an explicitly authorized provider artifact.
 The pipeline registers its exact official identity through the external platform
@@ -118,6 +118,11 @@ establish that every optional feature or environment has been activated.
   [GitHub environment](#github-environments). Do not change the shared signing
   or publication settings or provision new keys as part of this procedure
   without separate approval.
+- The lane's release OIDC audience: the repository variable
+  `<LANE>_RELEASE_OIDC_AUDIENCE`, equal to the lane coordinator's
+  `EIGENINFERENCE_RELEASE_OIDC_AUDIENCE` ([release OIDC token](#release-oidc-token)).
+  The coordinator qualifies the build only with the token that
+  `publish-release` mints with it.
 
 Resolution executes trusted `master` policy and pins downstream checkouts to the
 verified SHA. Production publication rechecks the signed tag, target and current
@@ -728,7 +733,8 @@ version is `ProviderCore.version` plus `-pentest.<run number>`. The lane:
    that bucket. Because GitHub Actions checks reusable-workflow permissions
    statically at startup, every caller of `release-provider.yml`
    (`release-swift.yml` and `release-dev-branch.yml`) grants `id-token: write`,
-   while every other job inside `release-provider.yml` narrows its job
+   while every other job inside `release-provider.yml` but `publish-release`
+   (the [release OIDC token](#release-oidc-token)) narrows its job
    permissions without `id-token`. The Terraform root `pentest` of
    darkbloom-platform makes the bucket, the provider and the grant.
 
@@ -736,7 +742,9 @@ The lane makes no tag, no GitHub release and no R2 object, and it registers
 nothing (`stage-release` and `publish-release` do not run;
 `scripts/provider-release-publication.py` refuses R2, registration and GitHub
 for `pentest`). The pen-test's register Job registers the release with the
-pen-test's own release key, which stays in the pen-test's Secret Manager. No
+pen-test's own release key, which stays in the pen-test's Secret Manager. It
+holds no [release OIDC token](#release-oidc-token), so an administrator of the
+pen-test coordinator approves the build before the Job runs. No
 production key signs or registers a pen-test build, so production's catalog
 never holds it.
 
@@ -900,7 +908,9 @@ scripts against a recording stand-in for `security`.
 
 The workflow token is read-only (at most `contents: read` and `actions: read`)
 in every job except `publish-release`, which has `contents: write` to create the
-GitHub release.
+GitHub release and `id-token: write` to mint the
+[release OIDC token](#release-oidc-token) of the registration, and
+`stage-pentest`, which has `id-token: write` for the pen-test bucket.
 
 The Linux `stage-release` job downloads the exact artifact named by signing,
 verifies identity/digest and uploads only the immutable bundle-digest R2 path.
@@ -924,7 +934,7 @@ staging and performs these operations in order:
 | Order | Operation |
 |---|---|
 | 1 | Download/verify the retained signed artifact with its original producing run/attempt |
-| 2 | Recheck signed tag, source/run/version/origin and bundle digest, then submit the retained `POST /v1/releases` payload |
+| 2 | Recheck signed tag, source/run/version/origin and bundle digest, mint the [release OIDC token](#release-oidc-token), then submit the retained `POST /v1/releases` payload with it |
 | 3 | Wait boundedly for `/v1/releases/latest` to report that committed official build or a newer release, not an older cached response |
 | 4 | Only if still latest, update both `releases/latest/darkbloom-bundle-macos-arm64.tar.gz` and the legacy `eigeninference-bundle` alias |
 | 5 | For prod/tag, create or resume a GitHub draft with the [release notes](#github-release-notes), upload a missing asset, verify downloaded bytes and publish |
@@ -955,6 +965,65 @@ Runtime Apple verification and matching official hashes remain required.
 After commit, the platform refreshes binary/runtime policy and release caches.
 Active releases retain their hashes during adoption; deactivation removes them
 from the catalog. See the [runtime manifest](../architecture/security/attestation.md#runtime-manifest).
+
+#### Release OIDC token
+
+The coordinator qualifies a build (records it as an official build approved by
+`release-ci`) only when the registration carries a GitHub Actions OIDC token of
+this workflow for that exact release, in the `X-GitHub-OIDC-Token` header. The
+release key alone publishes only a build that an administrator approved
+first. `publish-release` mints the token just before the registration
+(`scripts/provider-release-publication.py`, `release_oidc_token`):
+
+| Step | Rule |
+|---|---|
+| Audience | `<lane audience>:<release binding>`. The lane audience is the repository variable of the lane, passed as `RELEASE_OIDC_AUDIENCE` to the registration step only |
+| Release binding | Lowercase hex SHA-256 over `darkbloom-release-oidc-v1`, `version`, `platform`, `backend`, `binary_hash`, `bundle_hash`, `metallib_hash`, `code_directory_hash`, `source_commit`, `ci_run_id` and `url` of the payload, in this order, each as a 4-byte big-endian length followed by its UTF-8 bytes; an absent field is empty (`release_binding`) |
+| Request | `ACTIONS_ID_TOKEN_REQUEST_URL` with `&audience=` and the URL-encoded audience, authorized by `ACTIONS_ID_TOKEN_REQUEST_TOKEN`; HTTPS only, no redirect, 10 seconds, one retry after a transient failure, a reply of at most 32 KiB holding a three-part token of at most 16 KiB |
+| Log | The script prints `::add-mask::` for the token before anything else can, and never prints the token or the request token |
+| Header | Only `POST /v1/releases` sends it; the readiness reads do not |
+
+The coordinator checks the token's signature against GitHub's keys, its
+issuer, repository, workflow ref and the run's own ref, event and age, that
+its audience is exactly the one above, and that its `sha` and `run_id` are the
+payload's `source_commit` and `ci_run_id`. It can also require the token's
+`environment` claim, the GitHub environment of `publish-release` (`prod`,
+`staging` or `dev`), which GitHub sets only after that environment's branch and
+tag policy and reviewers admitted the job. A token for one release qualifies no
+other build, version or lane.
+
+The fixed vector of both sides: `version=1.2.3`, `platform=macos-arm64`,
+`backend=mlx-swift`, `binary_hash` 64 × `1`, `bundle_hash` 64 × `2`,
+`metallib_hash` 64 × `3`, `code_directory_hash` 64 × `4`, `source_commit`
+40 × `5`, `ci_run_id=1234567890`,
+`url=https://cdn.example/releases/v1.2.3/darkbloom-bundle-macos-arm64.tar.gz`
+give `5b6bef55a415876037ad68f502973d9c2dadfebc132f89f27547e3678fe62254`
+(`scripts/test-provider-release-publication.py`, `ReleaseOIDCTests`).
+
+| Repository variable | Lane |
+|---|---|
+| `DEV_RELEASE_OIDC_AUDIENCE` | dev branch (`release-dev-branch.yml`, dispatched on `dev`) |
+| `STAGING_RELEASE_OIDC_AUDIENCE` | staging (`release-swift.yml`, `master` push or dispatch) |
+| `PROD_RELEASE_OIDC_AUDIENCE` | prod (`release-swift.yml`, tag `v<VERSION>`) |
+
+Each value must equal the `EIGENINFERENCE_RELEASE_OIDC_AUDIENCE` of the lane's
+coordinator, and the coordinator must allow the lane's ref (the tag of the
+release for prod, `refs/heads/dev` for the dev branch, `refs/heads/master` for
+staging) and, when it checks one, the lane's GitHub environment. These are
+variables, not secrets. The registration carries no token,
+with a notice or warning in the job log, when the lane's variable is unset, or
+when the run did not build the release it registers (its commit or run is not
+the payload's `source_commit` or `ci_run_id`, as in a
+[resumed signing](#resume-signing-from-a-retained-unsigned-build)); the
+coordinator then publishes the release only after an administrator approved
+its build. A set variable in a job that cannot request a token fails before
+the registration.
+
+| Answer | Meaning |
+|---|---|
+| 403 `release_oidc_rejected` | The token fails a check: compare the lane's variable and ref with the coordinator's settings |
+| 409 `app_attest_qualification_required` | No token and no approval of this build, an incomplete, conflicting or revoked build identity, or a CodeDirectory hash that differs |
+| 503 `qualification_unavailable` | GitHub's keys are unavailable to the coordinator: rerun the failed publication job |
 
 ### GitHub Release Notes
 
@@ -1597,7 +1666,10 @@ identity; download verifies the GitHub ZIP digest before archive/inventory/sourc
 version/entitlement checks.
 
 Recovery skips compilation and SDK qualification, not signing, notarization,
-packaged smoke, R2 staging or official registration. `release-provenance.json`
+packaged smoke, R2 staging or official registration. The recovery run's commit
+is not the release's source commit, so its registration carries no
+[release OIDC token](#release-oidc-token): an administrator approves the exact
+build at the coordinator before the publication job runs. `release-provenance.json`
 distinguishes original build source/run from current signing workflow source/run.
 The unsigned artifact expires after three days. Missing/expired bytes or changed
 candidate source require a new build and reviewed tag. This path does not move

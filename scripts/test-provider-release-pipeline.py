@@ -1202,6 +1202,35 @@ class ReleasePipelineTests(unittest.TestCase):
             with self.subTest(job=name):
                 self.assertIn('    permissions:\n      contents: read\n', job(QUALIFY, name))
 
+    def test_only_the_registration_and_the_pentest_upload_request_an_oidc_token(self):
+        # publish-release mints the release OIDC token of the registration; stage-pentest
+        # exchanges one for the pen-test bucket. No other job of the lane can request one,
+        # and every caller grants the union of the jobs' permissions.
+        jobs = re.findall(r'(?m)^  ([A-Za-z0-9_-]+):\n', RELEASE.split('\njobs:\n', 1)[1])
+        with_token = [name for name in jobs if 'id-token: write' in job(RELEASE, name)]
+        self.assertEqual(with_token, ['publish-release', 'stage-pentest'])
+        self.assertNotIn('id-token', RELEASE.split('\njobs:\n', 1)[0].split('\npermissions:', 1)[1].split('\nenv:', 1)[0])
+        self.assertIn('    permissions:\n      contents: write   # gh release create; no other job of this workflow writes\n'
+                      '      actions: read\n      id-token: write   ', job(RELEASE, 'publish-release'))
+        self.assertIn('\n  id-token: write   # publish-release and stage-pentest OIDC', CALLER.split('\njobs:\n', 1)[0])
+        self.assertIn('    permissions:\n      contents: write\n      actions: read\n      id-token: write\n',
+                      job(DEV_CALLER, 'dev'))
+
+    def test_the_registration_mints_its_token_with_the_lanes_audience_variable(self):
+        # The audience is each lane's repository variable, never a secret, and the
+        # registration step alone reads it; the script mints and masks the token.
+        publish = job(RELEASE, 'publish-release')
+        register = dict(named_steps(publish))['Register release with coordinator and publish aliases']
+        self.assertIn("          RELEASE_OIDC_AUDIENCE: >-\n"
+                      "            ${{ (needs.resolve-env.outputs.environment == 'prod' && vars.PROD_RELEASE_OIDC_AUDIENCE) ||\n"
+                      "                (needs.resolve-env.outputs.environment == 'staging' && vars.STAGING_RELEASE_OIDC_AUDIENCE) ||\n"
+                      "                (needs.resolve-env.outputs.environment == 'dev' && vars.DEV_RELEASE_OIDC_AUDIENCE) || '' }}\n",
+                      register)
+        self.assertIn('provider-release-publication.py publish', register)
+        self.assertEqual(RELEASE.count('RELEASE_OIDC_AUDIENCE: >-'), 1)
+        self.assertNotRegex(RELEASE, r'secrets\.[A-Z_]*OIDC')
+        self.assertNotIn('ACTIONS_ID_TOKEN_REQUEST', RELEASE)
+
     def test_the_provider_build_list_is_prepared_after_publication_without_credentials(self):
         # The next signed provider build list adds this release's build, read
         # from the publication artifact by ID and digest. It holds no secret,

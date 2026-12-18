@@ -147,6 +147,10 @@ jobs:
         with:
           path: .git
           key: ${{ steps.git-cache.outputs.cache-primary-key }}
+      # Report-only (scripts/ci-disk-use.sh): what the job has on disk after
+      # its checkout; the same report at its end shows what the job added.
+      - name: Report disk use at the start
+        run: bash scripts/ci-disk-use.sh start
       - name: Start the resource sampler
         run: python3 scripts/ci-resource-sampler.py start "$RUNNER_TEMP/resource-samples"
       - name: Build cluster test products
@@ -164,6 +168,15 @@ jobs:
         with:
           lane: cluster
           direction: upload
+      - name: Upload worker test products
+        if: ${{ inputs.cluster == 'true' }}
+        uses: ./.github/actions/provider-ci-products
+        with:
+          lane: worker
+          direction: upload
+      - name: Report disk use at the end
+        if: ${{ always() }}
+        run: bash scripts/ci-disk-use.sh end
       # Report-only (scripts/ci-resource-sampler.py): it never fails the job.
       - name: Report the resource samples
         if: ${{ always() }}
@@ -262,6 +275,10 @@ jobs:
         with:
           path: .git
           key: ${{ steps.git-cache.outputs.cache-primary-key }}
+      # Report-only (scripts/ci-disk-use.sh): what the job has on disk after
+      # its checkout; the same report at its end shows what the job added.
+      - name: Report disk use at the start
+        run: bash scripts/ci-disk-use.sh start
       - name: Start the resource sampler
         run: python3 scripts/ci-resource-sampler.py start "$RUNNER_TEMP/resource-samples"
       - name: Build provider test products
@@ -279,6 +296,9 @@ jobs:
         with:
           lane: provider
           direction: upload
+      - name: Report disk use at the end
+        if: ${{ always() }}
+        run: bash scripts/ci-disk-use.sh end
       # Report-only (scripts/ci-resource-sampler.py): it never fails the job.
       - name: Report the resource samples
         if: ${{ always() }}
@@ -402,6 +422,10 @@ jobs:
         with:
           path: .git
           key: ${{ steps.git-cache.outputs.cache-primary-key }}
+      # Report-only (scripts/ci-disk-use.sh): what the job has on disk after
+      # its checkout; the same report at its end shows what the job added.
+      - name: Report disk use at the start
+        run: bash scripts/ci-disk-use.sh start
       - name: Start the resource sampler
         run: python3 scripts/ci-resource-sampler.py start "$RUNNER_TEMP/resource-samples"
       - name: Download provider test products
@@ -411,14 +435,15 @@ jobs:
           lane: provider
           direction: download
       # The provider lane builds with --enable-code-coverage. Every provider
-      # process after this step writes its own profile here, and the report
-      # step at the end of this job merges them.
+      # process after this step merges its counters here into a pool of at
+      # most 4 profiles per binary (LLVM's %4m, not one profile per process),
+      # and the report step at the end of this job merges them.
       - name: Collect provider coverage profiles
         run: |
           profiles="$RUNNER_TEMP/provider-profiles"
           mkdir -p "$profiles"
           echo "PROVIDER_COVERAGE_DIR=$profiles" >> "$GITHUB_ENV"
-          echo "LLVM_PROFILE_FILE=$profiles/%p-%m.profraw" >> "$GITHUB_ENV"
+          echo "LLVM_PROFILE_FILE=$profiles/%4m.profraw" >> "$GITHUB_ENV"
       # The pinned metadata downloads, named by their SHA-256; each script
       # uses an entry only if its bytes still have the pinned digest.
       - name: Restore verified MiMo metadata downloads
@@ -584,6 +609,9 @@ jobs:
             ${{ runner.temp }}/provider-unit-shard/provider.profdata
           if-no-files-found: error
           retention-days: 14
+      - name: Report disk use at the end
+        if: ${{ always() }}
+        run: bash scripts/ci-disk-use.sh end
       # Report-only (scripts/ci-resource-sampler.py): it never fails the job.
       - name: Report the resource samples
         if: ${{ always() }}
@@ -697,6 +725,10 @@ jobs:
         with:
           path: .git
           key: ${{ steps.git-cache.outputs.cache-primary-key }}
+      # Report-only (scripts/ci-disk-use.sh): what the job has on disk after
+      # its checkout; the same report at its end shows what the job added.
+      - name: Report disk use at the start
+        run: bash scripts/ci-disk-use.sh start
       - name: Start the resource sampler
         run: python3 scripts/ci-resource-sampler.py start "$RUNNER_TEMP/resource-samples"
       # The 1.87 GB codec is fetched only when the audio gate's inputs changed
@@ -732,14 +764,15 @@ jobs:
           lane: provider
           direction: download
       # The provider lane builds with --enable-code-coverage. Every provider
-      # process after this step writes its own profile here, and the report
-      # step at the end of this job merges them.
+      # process after this step merges its counters here into a pool of at
+      # most 4 profiles per binary (LLVM's %4m, not one profile per process),
+      # and the report step at the end of this job merges them.
       - name: Collect provider coverage profiles
         run: |
           profiles="$RUNNER_TEMP/provider-profiles"
           mkdir -p "$profiles"
           echo "PROVIDER_COVERAGE_DIR=$profiles" >> "$GITHUB_ENV"
-          echo "LLVM_PROFILE_FILE=$profiles/%p-%m.profraw" >> "$GITHUB_ENV"
+          echo "LLVM_PROFILE_FILE=$profiles/%4m.profraw" >> "$GITHUB_ENV"
       - name: Test Qwen resources in a relocated app
         run: python3 scripts/test-qwen4-packaged-resources.py
       - name: Test SwiftPM resource bundle staging
@@ -888,6 +921,9 @@ jobs:
             ${{ runner.temp }}/provider-coverage/provider.profdata
           if-no-files-found: error
           retention-days: 14
+      - name: Report disk use at the end
+        if: ${{ always() }}
+        run: bash scripts/ci-disk-use.sh end
       # Report-only (scripts/ci-resource-sampler.py): it never fails the job.
       - name: Report the resource samples
         if: ${{ always() }}
@@ -1014,44 +1050,44 @@ jobs:
         with:
           path: .git
           key: ${{ steps.git-cache.outputs.cache-primary-key }}
+      # Report-only (scripts/ci-disk-use.sh): what the job has on disk after
+      # its checkout; the same report at its end shows what the job added.
+      - name: Report disk use at the start
+        run: bash scripts/ci-disk-use.sh start
       - name: Start the resource sampler
         run: python3 scripts/ci-resource-sampler.py start "$RUNNER_TEMP/resource-samples"
-      # The worker package's own request lifecycle tests (WorkerTests,
-      # WorkerLaneTests: the coordinator over its real pipes with a fake
-      # runtime, CPU only), which no other job runs: among them D6's no-exit
-      # path, a running request ended alone for a rank's memory while the
-      # worker serves the next. They need no test products, so shard 6, the
-      # shortest runtime shard, builds and runs them (a debug build of their
-      # own, outside the checkout, on the runner's 4 vCPUs) while it waits for
-      # the cluster build (scripts/ci-background-step.py).
-      - name: Select SDK 27 provider toolchain
-        id: toolchain
-        if: ${{ matrix.shard == 6 }}
-        run: ./scripts/prepare-provider-release-toolchain.sh
-      - name: Start the worker's request lifecycle tests
-        id: worker-lifecycle
-        if: ${{ matrix.shard == 6 && steps.toolchain.outcome == 'success' }}
-        env:
-          DARKBLOOM_WORKER_TEST_JOBS: '4'
-          DARKBLOOM_WORKER_TEST_SCRATCH: ${{ runner.temp }}/worker-lifecycle-build
-        run: python3 scripts/ci-background-step.py start "$RUNNER_TEMP/worker-lifecycle" bash libs/darkbloom-cluster-worker/Tests/LifecycleChecks/run.sh
       - name: Download cluster test products
         id: test-products
         uses: ./.github/actions/provider-ci-products
         with:
           lane: cluster
           direction: download
-      # Fails the job when they failed. It ends before the runtime tests start,
-      # which then have the Mac to themselves, and they run either way.
-      - name: Wait for the worker's request lifecycle tests
-        if: ${{ !cancelled() && steps.worker-lifecycle.outcome == 'success' }}
-        run: python3 scripts/ci-background-step.py wait "$RUNNER_TEMP/worker-lifecycle"
+      # The worker package's own request lifecycle tests (WorkerTests,
+      # WorkerLaneTests: the coordinator over its real pipes with a fake
+      # runtime, CPU only), which no other job runs: among them D6's no-exit
+      # path, a running request ended alone for a rank's memory while the
+      # worker serves the next. Build cluster test products builds their test
+      # bundle; shard 6, the shortest runtime shard, runs it before the runtime
+      # tests, which run either way. It fails the job when they fail.
+      - name: Download worker test products
+        id: worker-products
+        if: ${{ matrix.shard == 6 }}
+        uses: ./.github/actions/provider-ci-products
+        with:
+          lane: worker
+          direction: download
+      - name: Run the worker's request lifecycle tests
+        if: ${{ !cancelled() && steps.worker-products.outcome == 'success' }}
+        run: bash libs/darkbloom-cluster-worker/Tests/LifecycleChecks/run.sh --skip-build
       - name: Run cluster runtime tests
         if: ${{ !cancelled() && steps.test-products.outcome == 'success' }}
         timeout-minutes: 40
         env:
           SHARD: ${{ matrix.shard }}
         run: python3 scripts/cluster-test-plan.py run blocking "$SHARD"
+      - name: Report disk use at the end
+        if: ${{ always() }}
+        run: bash scripts/ci-disk-use.sh end
       # Report-only (scripts/ci-resource-sampler.py): it never fails the job.
       - name: Report the resource samples
         if: ${{ always() }}
@@ -1165,6 +1201,10 @@ jobs:
         with:
           path: .git
           key: ${{ steps.git-cache.outputs.cache-primary-key }}
+      # Report-only (scripts/ci-disk-use.sh): what the job has on disk after
+      # its checkout; the same report at its end shows what the job added.
+      - name: Report disk use at the start
+        run: bash scripts/ci-disk-use.sh start
       - name: Start the resource sampler
         run: python3 scripts/ci-resource-sampler.py start "$RUNNER_TEMP/resource-samples"
       - name: Download cluster test products
@@ -1180,6 +1220,9 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
         run: python3 scripts/cluster-test-plan.py run nonblocking "$SHARD"
+      - name: Report disk use at the end
+        if: ${{ always() }}
+        run: bash scripts/ci-disk-use.sh end
       # Report-only (scripts/ci-resource-sampler.py): it never fails the job.
       - name: Report the resource samples
         if: ${{ always() }}
@@ -1279,6 +1322,10 @@ jobs:
         with:
           path: .git
           key: ${{ steps.git-cache.outputs.cache-primary-key }}
+      # Report-only (scripts/ci-disk-use.sh): what the job has on disk after
+      # its checkout; the same report at its end shows what the job added.
+      - name: Report disk use at the start
+        run: bash scripts/ci-disk-use.sh start
       - name: Start the resource sampler
         run: python3 scripts/ci-resource-sampler.py start "$RUNNER_TEMP/resource-samples"
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -1357,6 +1404,9 @@ jobs:
         with:
           path: ${{ runner.temp }}/cluster-native-metadata
           key: ${{ steps.cluster-build-key.outputs.key }}
+      - name: Report disk use at the end
+        if: ${{ always() }}
+        run: bash scripts/ci-disk-use.sh end
       # Report-only (scripts/ci-resource-sampler.py): it never fails the job.
       - name: Report the resource samples
         if: ${{ always() }}
@@ -1463,6 +1513,10 @@ jobs:
         with:
           path: .git
           key: ${{ steps.git-cache.outputs.cache-primary-key }}
+      # Report-only (scripts/ci-disk-use.sh): what the job has on disk after
+      # its checkout; the same report at its end shows what the job added.
+      - name: Report disk use at the start
+        run: bash scripts/ci-disk-use.sh start
       - name: Start the resource sampler
         run: python3 scripts/ci-resource-sampler.py start "$RUNNER_TEMP/resource-samples"
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -1502,6 +1556,9 @@ jobs:
         if: ${{ !cancelled() && matrix.shard == 1 && steps.toolchain.outcome == 'success' }}
         timeout-minutes: 40
         run: python3 scripts/cluster-test-plan.py run focused 1
+      - name: Report disk use at the end
+        if: ${{ always() }}
+        run: bash scripts/ci-disk-use.sh end
       # Report-only (scripts/ci-resource-sampler.py): it never fails the job.
       - name: Report the resource samples
         if: ${{ always() }}

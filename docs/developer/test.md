@@ -2012,14 +2012,16 @@ CI (`.github/workflows/provider-tests.yml`) runs them in four places. The job
 release build of the cluster runtime. Shard 6 of Cluster Runtime Tests runs
 `libs/darkbloom-cluster-worker/Tests/LifecycleChecks/run.sh`: the worker
 package's own request lifecycle tests (`WorkerTests` and `WorkerLaneTests`, the
-worker coordinator over its real pipes with a fake runtime, in a debug build
-with `DARKBLOOM_WORKER_TEST_JOBS` jobs, 4 by default and in CI), among them
-a running request that a rank's memory refused ending alone while the worker
-serves the next. They need no test products, so the shard starts them in the
-background (`scripts/ci-background-step.py`) while it waits for the cluster
-build, builds them in `DARKBLOOM_WORKER_TEST_SCRATCH` outside the checkout,
-and waits for their result before its runtime tests start; the runtime tests
-run either way. No other job runs that package's tests. Shard 2 of
+worker coordinator over its real pipes with a fake runtime, in a debug build),
+among them a running request that a rank's memory refused ending alone while
+the worker serves the next. Build cluster test products builds their test
+bundle (`DarkbloomClusterWorkerPackageTests`) beside the cluster products and
+hands it over as the `worker` lane (`scripts/ci-test-products.py`). The shard
+downloads it after the cluster products and runs it with `run.sh
+--skip-build` before its runtime tests, which run either way; no test job
+compiles. Run locally, the script builds the package with
+`DARKBLOOM_WORKER_TEST_JOBS` jobs (4 by default), in
+`DARKBLOOM_WORKER_TEST_SCRATCH` when set. No other job runs that package's tests. Shard 2 of
 `test-cluster-focused` (Cluster Focused Checks) runs
 `libs/darkbloom-cluster/Tests/StageMetadataChecks/run.py`,
 `libs/darkbloom-cluster/Tests/GPTOSSStageChecks/run.sh`,

@@ -25,6 +25,13 @@ another commit or of another Swift, Xcode or SDK version, and warns when only
 the builds of that version differ (the runner images of Blacksmith and
 Darkbloom can carry different builds of one Xcode version).
 
+Identical files (the staged `mlx.metallib` and its two copies in the test
+bundle) become hard links of one file before the archive is made, so tar
+stores and extracts their content once: each test job writes one copy.
+
+The worker lane holds the worker package's test bundle, which the cluster
+build job builds beside the cluster products; one runtime shard runs it.
+
 The test jobs do not need their build job: they start beside it, so their
 runner, checkout and toolchain are ready when the products are, and `wait`
 holds the download until the build job has ended. Its products are those of
@@ -42,6 +49,7 @@ Subcommands:
 """
 
 import argparse
+import hashlib
 import http.client
 import json
 import os
@@ -57,7 +65,8 @@ import urllib.request
 
 
 FIXED_ROOT = Path("/private/tmp/dinf")
-LANES = {"provider": "provider-swift", "cluster": "libs/darkbloom-cluster"}
+LANES = {"provider": "provider-swift", "cluster": "libs/darkbloom-cluster",
+         "worker": "libs/darkbloom-cluster-worker"}
 # Directories inside .build/<triple>/<configuration>/ that only the compiler
 # reads. `unread` drops `Modules-tool` with the host tools, by their `-tool`
 # suffix.
@@ -74,7 +83,12 @@ MANIFEST = "ci-test-products.json"
 STAMP = "CI_TEST_PRODUCTS_STARTED"
 # The build job of each lane, by its name in provider-tests.yml. The API names
 # a called workflow's job after its caller's job too ("Tests / Build ...").
-BUILD_JOBS = {"provider": "Build provider test products", "cluster": "Build cluster test products"}
+BUILD_JOBS = {"provider": "Build provider test products", "cluster": "Build cluster test products",
+              "worker": "Build cluster test products"}
+# Files from this size on are compared for hard links: the 213 MiB metallib
+# copies. Smaller files cost little, and SwiftPM rewrites some of its build
+# records in place, which a link would carry over to their identical twins.
+LINK_MIN_BYTES = 64 << 20
 # A cold provider build took up to 9 minutes on Darkbloom. The wait counts
 # against the test job's own 60-minute timeout (provider-tests.yml), so the
 # limit ends it with a message first. Each poll is one request of the
@@ -167,6 +181,38 @@ def product_paths(directory):
     return paths
 
 
+def link_duplicates(directory, paths):
+    """Replace each regular file that repeats another's content and mode with a hard link to it.
+
+    Returns the number of files linked and the bytes no longer stored twice.
+    """
+    by_size = {}
+    for path in paths:
+        entry = os.lstat(directory / path)
+        if stat.S_ISREG(entry.st_mode) and entry.st_size >= LINK_MIN_BYTES:
+            by_size.setdefault((entry.st_size, entry.st_mode), []).append(path)
+    linked = saved = 0
+    for (size, _), group in by_size.items():
+        if len(group) < 2:
+            continue
+        first_by_digest = {}
+        for path in group:
+            digest = hashlib.sha256()
+            with open(directory / path, "rb") as handle:
+                for chunk in iter(lambda: handle.read(1 << 20), b""):
+                    digest.update(chunk)
+            digest = digest.hexdigest()
+            first = first_by_digest.setdefault(digest, path)
+            if first == path or os.lstat(directory / first).st_ino == os.lstat(directory / path).st_ino:
+                continue
+            staged = (directory / path).with_name(f".{(directory / path).name}.link")
+            os.link(directory / first, staged)
+            os.replace(staged, directory / path)
+            linked += 1
+            saved += size
+    return linked, saved
+
+
 def commit(root):
     return command("git", "rev-parse", "HEAD", cwd=root)
 
@@ -206,9 +252,15 @@ def pack(root, lane, archive):
     directory = package(root, lane)
     started = time.monotonic()
     paths = product_paths(directory)
-    # Regular files only: a link or a directory adds its entry, not its target.
-    files = sum(entry.st_size for entry in (os.lstat(directory / path) for path in paths)
-                if stat.S_ISREG(entry.st_mode))
+    linked, saved = link_duplicates(directory, paths)
+    # Regular files only, each inode once: a link or a directory adds its
+    # entry, not its target, and a hard link adds no content.
+    inodes = {}
+    for path in paths:
+        entry = os.lstat(directory / path)
+        if stat.S_ISREG(entry.st_mode):
+            inodes[entry.st_ino] = entry.st_size
+    files = sum(inodes.values())
     manifest = {"lane": lane, "commit": commit(root), "toolchain": toolchain(), "entries": len(paths)}
     (directory / ".build" / MANIFEST).write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     paths.append(Path(".build") / MANIFEST)
@@ -220,7 +272,8 @@ def pack(root, lane, archive):
                ["zstd", "-T0", *COMPRESSION, "-q", "-f", "-o", str(archive)])
     start_clock()
     print(f"{lane} test products: {len(paths)} entries, {files / 2**20:.1f} MiB of files, "
-          f"{mebibytes(archive)} compressed, packed in {time.monotonic() - started:.1f} s")
+          f"{mebibytes(archive)} compressed, packed in {time.monotonic() - started:.1f} s; "
+          f"{linked} identical files hard-linked, {saved / 2**20:.1f} MiB stored once")
 
 
 def uploaded(archive):

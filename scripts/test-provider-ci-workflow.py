@@ -42,12 +42,17 @@ BUILD_JOBS = {"build-provider": "provider", "build-cluster": "cluster"}
 # The jobs that run each lane's products, and the build job each needs.
 PRODUCT_JOBS = {"test-provider": "build-provider", "test-provider-gates": "build-provider",
                 "test-cluster": "build-cluster", "test-cluster-gpu": "build-cluster"}
+# The lanes each build job uploads, in order: the cluster build job also builds
+# the worker package's test bundle, which runtime shard 6 runs.
+UPLOADED_LANES = {"build-provider": ["provider"], "build-cluster": ["cluster", "worker"]}
 FIXED_PATH_STEP = "Work at the fixed build path"
 FIXED_PATH = "\n".join(('cd /', 'rm -rf /private/tmp/dinf /private/tmp/dinf-ci "$GITHUB_WORKSPACE"',
                         'mkdir -p /private/tmp/dinf /private/tmp/dinf-ci', 'ln -s /private/tmp/dinf "$GITHUB_WORKSPACE"'))
 # Where those jobs keep every cache outside the workspace (FIXED_PATH's comment).
 CI_CACHE_ROOT = "/private/tmp/dinf-ci"
 SAMPLER_STEPS = ("Start the resource sampler", "Report the resource samples", "Upload the resource samples")
+# Report-only, like the sampler (scripts/ci-disk-use.sh).
+DISK_USE_STEPS = ("Report disk use at the start", "Report disk use at the end")
 # Every macOS job: the build jobs, the test jobs and the release build checks.
 MAC_JOBS = (*BUILD_JOBS, *PRODUCT_JOBS, "cluster-release-checks", "test-cluster-focused")
 BLACKSMITH_MAC = "blacksmith-12vcpu-macos-27"
@@ -253,10 +258,10 @@ def checkout_options(step):
 
 
 def work_steps(job):
-    """The steps besides the fixed path, the shared .git cache and checkout steps and the sampler."""
+    """The steps besides the fixed path, the shared .git cache and checkout steps, the sampler and the disk use."""
     return [step for step in step_blocks(job)
             if field(step, "name", indent=6) not in (CACHE_GATE_STEP, FIXED_PATH_STEP, *GIT_CACHE_STEPS, SUBMODULES_STEP,
-                                                    *SAMPLER_STEPS)]
+                                                    *SAMPLER_STEPS, *DISK_USE_STEPS)]
 
 
 def continues_on_error(job):
@@ -534,7 +539,7 @@ class ProviderCIWorkflowTests(unittest.TestCase):
         # each shard merges them after every test step, which cannot change
         # the test results, and uploads them with its executed counts.
         self.assertEqual(collect, build + 1)
-        self.assertIn('echo "LLVM_PROFILE_FILE=$profiles/%p-%m.profraw" >> "$GITHUB_ENV"', steps[collect])
+        self.assertIn('echo "LLVM_PROFILE_FILE=$profiles/%4m.profraw" >> "$GITHUB_ENV"', steps[collect])
         self.assertIn('echo "PROVIDER_COVERAGE_DIR=$profiles" >> "$GITHUB_ENV"', steps[collect])
         self.assertGreater(merge, max(tests))
         self.assertGreater(shard_upload, merge)
@@ -1079,49 +1084,41 @@ class ProviderCIWorkflowTests(unittest.TestCase):
         self.assertIn('task_jobs="${DARKBLOOM_CLUSTER_METADATA_BUILD_JOBS:-4}"', support)
         self.assertIn('--jobs "$task_jobs"', support)
 
-    def test_runtime_shard_six_runs_the_worker_lifecycle_tests_while_it_waits(self):
+    def test_runtime_shard_six_runs_the_worker_lifecycle_tests_from_the_cluster_build(self):
         # The worker package's own tests (D6's no-exit path among them), which
-        # no other job runs, need no test products: shard 6 builds and runs
-        # them in the background while it waits for the cluster build. They
-        # fail the job, end before the runtime tests start, and the runtime
-        # tests run whatever their result.
+        # no other job runs: Build cluster test products builds their test
+        # bundle, and shard 6 downloads and runs it with --skip-build after
+        # the cluster products, before the runtime tests, which run whatever
+        # its result. No test job builds them.
         job = self.jobs["test-cluster"]
         self.assertIn("          - {shard: 6, lane: test-cluster-2}\n", job)
         steps = step_blocks(job)
         named = {field(step, "name", indent=6): step for step in steps}
         order = [field(step, "name", indent=6) for step in steps]
-        toolchain, start, wait = (named[name] for name in (
-            "Select SDK 27 provider toolchain", "Start the worker's request lifecycle tests",
-            "Wait for the worker's request lifecycle tests"))
-        self.assertEqual(field(toolchain, "id"), "toolchain")
-        self.assertEqual(field(toolchain, "if"), "${{ matrix.shard == 6 }}")
-        self.assertEqual(run_command(toolchain), "./scripts/prepare-provider-release-toolchain.sh")
-        self.assertEqual(field(start, "id"), "worker-lifecycle")
-        self.assertEqual(field(start, "if"), "${{ matrix.shard == 6 && steps.toolchain.outcome == 'success' }}")
-        self.assertEqual(run_command(start), 'python3 scripts/ci-background-step.py start "$RUNNER_TEMP/worker-lifecycle" '
-                                             "bash libs/darkbloom-cluster-worker/Tests/LifecycleChecks/run.sh")
-        self.assertEqual(field(start, "DARKBLOOM_WORKER_TEST_JOBS", indent=10), "'4'")
-        # Built outside the checkout, beside which the cluster products unpack.
-        self.assertEqual(field(start, "DARKBLOOM_WORKER_TEST_SCRATCH", indent=10),
-                         "${{ runner.temp }}/worker-lifecycle-build")
-        self.assertEqual(field(wait, "if"), "${{ !cancelled() && steps.worker-lifecycle.outcome == 'success' }}")
-        self.assertEqual(run_command(wait), 'python3 scripts/ci-background-step.py wait "$RUNNER_TEMP/worker-lifecycle"')
-        for step in (toolchain, start, wait):
+        products, run = (named[name] for name in ("Download worker test products",
+                                                   "Run the worker's request lifecycle tests"))
+        self.assertEqual(field(products, "id"), "worker-products")
+        self.assertEqual(field(run, "if"), "${{ !cancelled() && steps.worker-products.outcome == 'success' }}")
+        self.assertEqual(run_command(run), "bash libs/darkbloom-cluster-worker/Tests/LifecycleChecks/run.sh --skip-build")
+        for step in (products, run):
             self.assertNotIn("continue-on-error:", step)
-        download = next(step for step in steps if field(step, "uses") == PRODUCTS_ACTION)
-        sequence = [order.index(name) for name in (
-            "Select SDK 27 provider toolchain", "Start the worker's request lifecycle tests")]
-        sequence += [steps.index(download)]
-        sequence += [order.index(name) for name in (
-            "Wait for the worker's request lifecycle tests", "Run cluster runtime tests")]
-        self.assertEqual(sequence, sorted(sequence))
+        self.assertEqual([order.index(name) for name in ("Download cluster test products", "Download worker test products",
+                                                          "Run the worker's request lifecycle tests",
+                                                          "Run cluster runtime tests")],
+                         sorted(order.index(name) for name in ("Download cluster test products",
+                                                                "Download worker test products",
+                                                                "Run the worker's request lifecycle tests",
+                                                                "Run cluster runtime tests")))
         self.assertEqual(field(named["Run cluster runtime tests"], "if"),
                          "${{ !cancelled() && steps.test-products.outcome == 'success' }}")
-        script = ROOT / "libs/darkbloom-cluster-worker/Tests/LifecycleChecks/run.sh"
-        self.assertIn('task_jobs="${DARKBLOOM_WORKER_TEST_JOBS:-4}"', script.read_text())
-        self.assertIn('--scratch-path "$DARKBLOOM_WORKER_TEST_SCRATCH"', script.read_text())
+        script = (ROOT / "libs/darkbloom-cluster-worker/Tests/LifecycleChecks/run.sh").read_text()
+        self.assertIn('task_jobs="${DARKBLOOM_WORKER_TEST_JOBS:-4}"', script)
+        self.assertIn('--scratch-path "$DARKBLOOM_WORKER_TEST_SCRATCH"', script)
         self.assertEqual([job_id for job_id, text in self.jobs.items() if "LifecycleChecks/run.sh" in text],
                          ["test-cluster"])
+        cluster = next(step for step in step_blocks(ACTION.read_text(), indent=4)
+                       if field(step, "id", indent=6) == "cluster-build")
+        self.assertIn("--package-path ../darkbloom-cluster-worker --product DarkbloomClusterWorkerPackageTests", cluster)
 
     def test_each_lane_builds_once_and_its_test_jobs_run_its_products(self):
         # Each lane builds once, on a large runner (its lane asks with its
@@ -1145,11 +1142,13 @@ class ProviderCIWorkflowTests(unittest.TestCase):
                 self.assertEqual(len(builds), 1)
                 self.assertEqual(field(builds[0], "lane", indent=10), lane)
                 self.assertIsNone(field(builds[0], "if"))
-                upload, = [step for step in steps if field(step, "uses") == PRODUCTS_ACTION]
-                self.assertEqual(steps.index(upload), steps.index(builds[0]) + 1)
-                self.assertEqual(field(upload, "if"), f"${{{{ inputs.{lane} == 'true' }}}}")
-                self.assertEqual(field(upload, "lane", indent=10), lane)
-                self.assertEqual(field(upload, "direction", indent=10), "upload")
+                uploads = [step for step in steps if field(step, "uses") == PRODUCTS_ACTION]
+                self.assertEqual([field(upload, "lane", indent=10) for upload in uploads], UPLOADED_LANES[job_id])
+                self.assertEqual([steps.index(upload) for upload in uploads],
+                                 list(range(steps.index(builds[0]) + 1, steps.index(builds[0]) + 1 + len(uploads))))
+                for upload in uploads:
+                    self.assertEqual(field(upload, "if"), f"${{{{ inputs.{lane} == 'true' }}}}")
+                    self.assertEqual(field(upload, "direction", indent=10), "upload")
                 self.assertEqual(continues_on_error(job), [SAMPLER_STEPS[-1]])
         # The test jobs never build their products: each starts beside its
         # lane's build job (no `needs`, so its Mac, checkout and toolchain are
@@ -1164,9 +1163,13 @@ class ProviderCIWorkflowTests(unittest.TestCase):
                 self.assertIn("    permissions:\n      contents: read\n      actions: read\n", job)
                 self.assertNotIn(build, self.jobs["provider-test-gate"])
                 self.assertNotIn(BUILD_ACTION, job)
-                download, = [step for step in step_blocks(job) if field(step, "uses") == PRODUCTS_ACTION]
+                download, *worker = [step for step in step_blocks(job) if field(step, "uses") == PRODUCTS_ACTION]
                 self.assertEqual(field(download, "lane", indent=10), BUILD_JOBS[build])
                 self.assertEqual(field(download, "direction", indent=10), "download")
+                # Only runtime shard 6 also runs the worker's test bundle.
+                self.assertEqual([(field(step, "lane", indent=10), field(step, "direction", indent=10), field(step, "if"))
+                                  for step in worker],
+                                 [("worker", "download", "${{ matrix.shard == 6 }}")] if job_id == "test-cluster" else [])
         # A called workflow's job gets only what its caller's job grants;
         # GitHub refuses a run whose called job asks for more.
         for caller in (DEV_WORKFLOW, MASTER_WORKFLOW):
@@ -1606,7 +1609,7 @@ class ProviderCIWorkflowTests(unittest.TestCase):
 
     def test_cold_retry_deletes_only_a_loose_tier_build(self):
         helper = ROOT / "scripts/provider-ci-cold-retry.sh"
-        builds = ("provider-swift/.build", "libs/darkbloom-cluster/.build")
+        builds = ("provider-swift/.build", "libs/darkbloom-cluster/.build", "libs/darkbloom-cluster-worker/.build")
         for matched, retries in (("", False), ("strict-abc-commit", False), ("strict-abc-day-2026-11-04", False),
                                  ("strict-other-commit", True)):
             with self.subTest(matched=matched), tempfile.TemporaryDirectory() as work:

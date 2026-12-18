@@ -8,6 +8,19 @@ or console deployment, feature activation, model promotion or hardware
 qualification. Sections marked historical retain the original candidate's
 qualification, opt-in and deployment limits rather than claiming activation.
 
+## v0.10.28 — candidate (unpublished)
+
+Prepared on 2026-12-17; tagging and publication are separate steps.
+
+### Upgrade and rollout notes
+
+- A final format mismatch no longer interrupts a network Chat stream after output starts. The provider preserves the generated text, finish reason, usage and `[DONE]`, and logs only the failed rule category. Non-streaming requests still reject invalid completed answers. Token-limit cuts keep `length`.
+- JSON schema validation accepts `null` for `nullable: true` fields unless `enum` or `const` excludes it.
+
+### Pin
+
+- MLX Swift LM SDK `2e91426e`.
+
 ## v0.10.27 — candidate (unpublished)
 
 Prepared on 2026-12-16, updated on 2026-12-17; tagging and publication are separate steps.

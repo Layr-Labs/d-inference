@@ -49,7 +49,10 @@ struct JSONAnswerFormat: Sendable {
     func validate(content: String, finishReason: String) throws {
         guard checksOutput else { return }
         let truncated = finishReason == "length"
-        guard let value = try? JSONDecoder().decode(MLXLMCommon.JSONValue.self, from: Data(content.utf8)) else {
+        // Generated JSON is read only as deep as a request body may nest.
+        let data = Data(content.utf8)
+        guard !JSONNestingLimit.refuses(data),
+              let value = try? JSONDecoder().decode(MLXLMCommon.JSONValue.self, from: data) else {
             throw failure(truncated
                 ? "output budget ended before the JSON value was complete"
                 : "content is not a single JSON value")

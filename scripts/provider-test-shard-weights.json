@@ -799,6 +799,7 @@
 "ProviderCoreTests.GemmaVLMSharedTowerMemoryLiveTests": 0.0,
 "ProviderCoreTests.GemmaVLMVideoEngineV2LiveTests": 0.0,
 "ProviderCoreTests.GemmaVLMVisionEngineV2LiveTests": 0.0,
+"ProviderCoreTests.GeneratedJSONNestingTests": 0.2,
 "ProviderCoreTests.GenerationLoopDetectorTests": 0.337,
 "ProviderCoreTests.GenerationLoopExitThinkingHarmonyRealTokenizerTests": 0.0,
 "ProviderCoreTests.GenerationLoopExitThinkingHarmonyTests": 3.354,

@@ -380,6 +380,19 @@ struct Inkling2OutputChannelsTests {
         #expect(lexer.toolFailures == [.nestingTooDeep])
     }
 
+    /// Foundation reads a body holding NUL bytes as UTF-16 or UTF-32, whose
+    /// levels the frame's byte count misreads; such a body is refused unread.
+    @Test func bodyHoldingANULIsNotParsed() async {
+        let utf16 = "[\"\u{2200}\"," + String(repeating: "[", count: 5_000) + "\""
+        let body = String(decoding: utf16.data(using: .utf16LittleEndian)!, as: UTF8.self)
+        let (calls, failures) = await Task.detached {
+            let (reading, lexer) = Self.read(Self.call("f", body))
+            return (reading.calls.count, lexer.toolFailures)
+        }.value
+        #expect(calls == 0)
+        #expect(failures == [.invalidJSON])
+    }
+
     @Test func oversizedBodyEndsTheOutput() {
         let limits = Inkling2OutputChannels.Limits(toolBodyBytes: 32)
         let body = #"{"name":"f","args":{"text":""# + String(repeating: "x", count: 64) + #""}}"#

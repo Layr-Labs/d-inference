@@ -344,7 +344,7 @@ next request reads it again, with no restart.
   with no recorded origin, counts as no key: the router sends nothing upstream
   (no inference request, model list or catalog read), answers
   `account_key_needed` as above, and logs ``… needs an account key, and the
-  saved one was saved for another coordinator (`darkbloom route key` saves
+  saved one isn't saved for this coordinator (`darkbloom route key` saves
   one)``. The upstream request attaches the key only when its URL has the
   recorded origin (`LocalRouterConfig.effectiveRoute`,
   `LocalRouterAccountKey.issued(to:)`).

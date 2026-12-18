@@ -2,11 +2,11 @@
 
 - The provider token saved by `darkbloom login` is now used only with the
   coordinator origin (scheme, host and port) that issued it. When the provider
-  configuration names another coordinator, the desktop app's cloud view,
+  configuration names another coordinator, `darkbloom start` registers without
+  it and says how to link this Mac there, and the desktop app's cloud view,
   insights, request history and earnings backfill, and `darkbloom waitlist`, no
-  longer send it there; sign in to that coordinator instead. A token saved by an
-  older build has no recorded issuer, so the desktop app asks you to sign in
-  again.
+  longer send it there. A token saved before issuer records were kept counts as
+  issued by the build's own coordinator.
 - `darkbloom route key` now saves the account API key for the coordinator it was
   checked with, and the local API sends it only there. After changing
   coordinators, or after updating from an older build, run
@@ -14,5 +14,5 @@
   answer says why.
 - Credentialed desktop account reads no longer follow redirects.
 - `darkbloom login` opens the sign-in link in the browser only when it is an
-  `https` link on the coordinator's own site. Any other link is still shown, to
-  open yourself.
+  `https` link on the coordinator's own host, or, for the build's own
+  coordinator, on its domain. Any other link is still shown, to open yourself.

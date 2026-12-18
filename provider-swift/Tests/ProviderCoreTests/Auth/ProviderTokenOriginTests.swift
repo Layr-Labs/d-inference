@@ -26,16 +26,32 @@ import Testing
         }
     }
 
-    /// A token saved without an issuer (by an older build) is never handed out: the owner signs in again.
-    @Test func aTokenWithoutAnIssuerGoesNowhere() async {
+    /// A token saved before issuer records were kept counts as the build's own coordinator's: it still goes there, and
+    /// nowhere else.
+    @Test func aTokenWithoutAnIssuerGoesOnlyToTheBuildsCoordinator() async {
         await #expect(processExitsWith: .success) {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent("token-origin-\(UUID())")
             defer { try? FileManager.default.removeItem(at: root) }
             setenv("DARKBLOOM_AUTH_TOKEN_PATH", root.appendingPathComponent("auth_token").path, 1)
             try AuthTokenStore.save("unrecorded-token")
             #expect(AuthTokenStore.load() == "unrecorded-token")
+            #expect(AuthTokenStore.load(forOrigin: BuildEnvironment.current.coordinatorHTTPURL) == "unrecorded-token")
+            #expect(AuthTokenStore.load(forOrigin: BuildEnvironment.current.coordinatorWebSocketURL) == "unrecorded-token")
             #expect(AuthTokenStore.load(forOrigin: "https://coordinator.invalid") == nil)
-            #expect(AuthTokenStore.load(forOrigin: BuildEnvironment.current.coordinatorHTTPURL) == nil)
+            #expect(AuthTokenStore.load(forOrigin: "wss://coordinator.invalid/ws/provider") == nil)
+        }
+    }
+
+    /// Registration (`darkbloom start`) asks with the provider socket URL (`wss://…/ws/provider`).
+    @Test func registrationUsesTheTokenOnlyWithItsIssuer() async {
+        await #expect(processExitsWith: .success) {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent("token-origin-\(UUID())")
+            defer { try? FileManager.default.removeItem(at: root) }
+            setenv("DARKBLOOM_AUTH_TOKEN_PATH", root.appendingPathComponent("auth_token").path, 1)
+            try AuthTokenStore.save("issued-token", coordinatorURL: "https://coordinator.invalid/v1/device/token")
+            #expect(AuthTokenStore.load(forOrigin: "wss://coordinator.invalid/ws/provider") == "issued-token")
+            #expect(AuthTokenStore.load(forOrigin: "wss://other-coordinator.invalid/ws/provider") == nil)
+            #expect(AuthTokenStore.load(forOrigin: "wss://[::1]/ws/provider") == nil)
         }
     }
 

@@ -2,21 +2,27 @@ import Foundation
 import Testing
 @testable import ProviderCore
 
-/// `login` opens the coordinator's sign-in link by itself only when it is an `https` URL on the coordinator's host or
-/// a sibling under its parent domain; anything else is only shown.
+/// `login` opens the coordinator's sign-in link by itself only when it is an `https` URL on the coordinator's host, or,
+/// for the build's own coordinator, on its domain; anything else is only shown.
 struct DeviceLoginBrowserLinkTests {
-    static let coordinator = "https://api.example.test"
+    /// Stands in for the build's own coordinator.
+    static let build = "https://api.example.test"
+
+    static func openable(_ link: String, coordinator: String = build) -> String? {
+        DeviceLoginBrowserLink.openable(link, coordinatorURL: coordinator, buildCoordinatorURL: build)
+    }
 
     @Test(arguments: [
         "https://api.example.test/link",
         "https://console.example.test/link?purpose=desktop_account",
         "https://example.test/link",
-        "https://CONSOLE.Example.Test/link",
+        "https://console.dev.example.test/link",
+        "HTTPS://CONSOLE.Example.Test/link",
         "https://console.example.test./link",
         "https://console.example.test:8443/link",
     ])
-    func aLinkOnTheCoordinatorsSiteOpens(_ link: String) {
-        #expect(DeviceLoginBrowserLink.openable(link, coordinatorURL: Self.coordinator) != nil)
+    func aLinkOnTheBuildCoordinatorsSiteOpens(_ link: String) {
+        #expect(Self.openable(link) != nil)
     }
 
     @Test(arguments: [
@@ -29,8 +35,10 @@ struct DeviceLoginBrowserLinkTests {
         "https://elsewhere.test/link",
         "https://notexample.test/link",
         "https://user@console.example.test/link",
+        "https://@console.example.test/link",
         "https://user:pass@console.example.test/link",
         "https://console.example.test\\@elsewhere.test/link",
+        "https://elsewhere;.example.test/link",
         "https://console.example.test/link with space",
         "https://console.example.test/li\nnk",
         "https://consolé.example.test/link",
@@ -41,22 +49,24 @@ struct DeviceLoginBrowserLinkTests {
         "",
     ])
     func anyOtherLinkIsOnlyShown(_ link: String) {
-        #expect(DeviceLoginBrowserLink.openable(link, coordinatorURL: Self.coordinator) == nil, "\(link)")
+        #expect(Self.openable(link) == nil, "\(link)")
     }
 
-    /// A coordinator on a two-label name or an address allows its own host only.
-    @Test func aShortOrAddressCoordinatorAllowsOnlyItself() {
-        #expect(DeviceLoginBrowserLink.openable("https://example.test/link", coordinatorURL: "https://example.test") != nil)
-        #expect(DeviceLoginBrowserLink.openable("https://other.test/link", coordinatorURL: "https://example.test") == nil)
-        #expect(DeviceLoginBrowserLink.openable("https://10.0.0.5/link", coordinatorURL: "https://10.0.0.5:8443") != nil)
-        #expect(DeviceLoginBrowserLink.openable("https://9.0.0.5/link", coordinatorURL: "https://10.0.0.5") == nil)
-        #expect(DeviceLoginBrowserLink.openable("https://x.0.0.5/link", coordinatorURL: "https://10.0.0.5") == nil)
+    /// Another coordinator's parent domain may be shared by unrelated sites: only its own host opens.
+    @Test func anotherCoordinatorAllowsOnlyItsOwnHost() {
+        let custom = "https://coordinator.hosting.test"
+        #expect(Self.openable("https://coordinator.hosting.test/link", coordinator: custom) != nil)
+        #expect(Self.openable("https://coordinator.hosting.test:8443/link", coordinator: custom) != nil)
+        #expect(Self.openable("https://other-tenant.hosting.test/link", coordinator: custom) == nil)
+        #expect(Self.openable("https://hosting.test/link", coordinator: custom) == nil)
+        #expect(Self.openable("https://console.example.test/link", coordinator: custom) == nil)
+        #expect(Self.openable("https://10.0.0.5/link", coordinator: "https://10.0.0.5:8443") != nil)
+        #expect(Self.openable("https://10.0.0.6/link", coordinator: "https://10.0.0.5") == nil)
     }
 
     /// What opens is the link as parsed, so the browser gets the URL that was checked.
     @Test func theOpenedLinkIsTheCheckedOne() {
-        #expect(DeviceLoginBrowserLink.openable("https://console.example.test/link?purpose=desktop_account",
-                                                coordinatorURL: Self.coordinator)
+        #expect(Self.openable("https://console.example.test/link?purpose=desktop_account")
             == "https://console.example.test/link?purpose=desktop_account")
     }
 }

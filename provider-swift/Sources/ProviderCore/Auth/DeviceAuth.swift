@@ -59,17 +59,20 @@ public enum AuthTokenStore: Sendable {
         readIssuer(for: token, from: readOnlyTokenPath(home: home, overridePath: overridePath))
     }
 
-    /// The saved provider token, only for a request to `destination`: the coordinator recorded as its issuer must have
-    /// the same origin (scheme, host and effective port). A token saved without an issuer record goes nowhere, so a
-    /// newly configured coordinator never receives the token another one issued.
+    /// The saved provider token, only for a request to `destination`: the coordinator that issued it must have the same
+    /// origin (scheme, host and effective port), so a newly configured coordinator never receives the token another one
+    /// issued.
     public static func load(forOrigin destination: String) -> String? {
         guard let token = load() else { return nil }
         return issued(token, to: destination) ? token : nil
     }
 
-    /// Whether the coordinator recorded as `token`'s issuer has `destination`'s origin.
+    /// Whether the coordinator that issued `token` has `destination`'s origin. That is the coordinator its issuer record
+    /// names; a token without a matching record (saved before records were kept) counts as the build's own
+    /// coordinator's, the one such a login used unless the configuration named another.
     public static func issued(_ token: String, to destination: String) -> Bool {
-        guard let issuer = issuer(for: token), let issued = normalizedOrigin(of: issuer) else { return false }
+        let issuer = issuer(for: token) ?? BuildEnvironment.current.coordinatorHTTPURL
+        guard let issued = normalizedOrigin(of: issuer) else { return false }
         return normalizedOrigin(of: destination) == issued
     }
 

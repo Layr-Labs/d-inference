@@ -49,9 +49,9 @@ struct DesktopAccountOriginTests {
             #expect(!(await backend.accountReadStill(base: Self.base, token: "eigeninference-pt-issued")),
                     "a read already under way stops when the coordinator changes")
 
-            // A token an older build saved, with no issuer, goes nowhere.
+            // A token an older build saved, with no issuer record, counts as the build's own coordinator's only.
             try Self.configure(sandbox, coordinator: Self.base)
-            try sandbox.writeToken("eigeninference-pt-unrecorded")
+            try sandbox.writeToken("eigeninference-pt-unrecorded", issuedBy: nil)
             #expect(await backend.accountRead() == nil)
             #expect(CoordinatorStub.requests.isEmpty)
         }
@@ -73,6 +73,10 @@ struct DesktopAccountOriginTests {
             #expect(await backend.accountRead()?.token == "eigeninference-pt-issued")
             try DesktopAccountCredential.remove(base: Self.base)
             #expect(await backend.accountRead() == nil)
+            // The usage history keeps the provider token after a sign-out, still with its issuer only.
+            #expect(await backend.usageRead() == DesktopAccountRead(base: Self.base, token: "eigeninference-pt-issued"))
+            try Self.configure(sandbox, coordinator: "https://other.invalid")
+            #expect(await backend.usageRead() == nil)
         }
     }
 

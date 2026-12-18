@@ -48,7 +48,7 @@ struct LocalRouterAccountKeyTests {
         #expect(throws: LocalRouterAccountKeyError.keychain(operation: "save", status: errSecMissingEntitlement)) {
             try store.save("sk-new", issuer: Self.coordinator)
         }
-        #expect(keychain.log == ["copy dp", "copy login", "copy dp", "update dp"])
+        #expect(keychain.log == ["copy dp", "copy login", "copy dp", "copy dp", "update dp"])
         #expect(keychain.loginItems["svc.test/acct"] == Data("sk-legacy".utf8))
         #expect(keychain.dataProtectionItems.isEmpty && keychain.sharedItems.isEmpty)
     }
@@ -157,7 +157,7 @@ struct LocalRouterAccountKeyTests {
             #expect(throws: LocalRouterAccountKeyError.keychain(operation: "save", status: status)) {
                 try store.save("k", issuer: Self.coordinator)
             }
-            #expect(keychain.log == ["copy dp", "update dp"])
+            #expect(keychain.log == ["copy dp", "copy dp", "update dp"])
             #expect(throws: LocalRouterAccountKeyError.keychain(operation: "remove", status: status)) { try store.remove() }
             #expect(keychain.log.suffix(3) == ["delete dp", "delete shared", "delete login"])
         }
@@ -304,6 +304,24 @@ struct LocalRouterAccountKeyTests {
         #expect(try store.load() == Self.key("sk-replaced"))
     }
 
+    /// A key that can't be written leaves the saved key and its coordinator as they were: `route key` said "Not saved".
+    @Test func aKeyThatCantBeWrittenLeavesTheSavedOneAsItWas() throws {
+        let keychain = FakeKeychain(entitled: true)
+        let store = KeychainLocalRouterAccountKeyStore(service: "svc.test", account: "acct", calls: keychain.calls)
+        keychain.failingItem = ("svc.test/acct", errSecAuthFailed)
+        #expect(throws: LocalRouterAccountKeyError.keychain(operation: "save", status: errSecAuthFailed)) {
+            try store.save("sk-first", issuer: Self.coordinator)
+        }
+        keychain.failingItem = nil
+        #expect(keychain.dataProtectionItems.isEmpty, "no record is left without its key")
+        try store.save("sk-first", issuer: Self.coordinator)
+        keychain.failingItem = ("svc.test/acct", errSecAuthFailed)
+        #expect(throws: LocalRouterAccountKeyError.self) { try store.save("sk-first", issuer: Self.other) }
+        keychain.failingItem = nil
+        #expect(try store.load() == Self.key("sk-first", issuer: Self.coordinator))
+        #expect(keychain.announced == ["svc.test-key-changed"], "only the save that took is announced")
+    }
+
     /// A record that can't be read now is a failed read, not a key for nowhere: the router tries again later.
     @Test func aRecordThatCantBeReadFailsTheRead() throws {
         let keychain = FakeKeychain(entitled: true)
@@ -327,7 +345,7 @@ final class FakeKeychain: @unchecked Sendable {
     var dataProtectionItems: [String: Data] = [:]
     var sharedItems: [String: Data] = [:]
     var addFailure: OSStatus?
-    /// When set, data-protection calls for this one item (service/account) fail with this status.
+    /// When set, reads and writes of this one item (service/account) fail with this status.
     var failingItem: (id: String, status: OSStatus)?
     var competingKey: Data?
     var loginItems: [String: Data] = [:]
@@ -410,6 +428,7 @@ final class FakeKeychain: @unchecked Sendable {
                     let (name, refusal) = self.keychain(item)
                     self.log.append("add \(name)")
                     if let refusal { return refusal }
+                    if let failing = self.failingItem, failing.id == self.id(item) { return failing.status }
                     if let failure = self.addFailure { return failure }
                     if let competingKey = self.competingKey {
                         self.setItem(name, self.id(item), competingKey)
@@ -426,6 +445,7 @@ final class FakeKeychain: @unchecked Sendable {
                     let (name, refusal) = self.keychain(query)
                     self.log.append("update \(name)")
                     if let refusal { return refusal }
+                    if let failing = self.failingItem, failing.id == self.id(query) { return failing.status }
                     guard self.items(name)[self.id(query)] != nil else { return errSecItemNotFound }
                     if let refusal = self.approval(name) { return refusal }
                     self.setItem(name, self.id(query), attributes[kSecValueData as String] as? Data)

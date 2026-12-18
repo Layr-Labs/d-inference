@@ -53,15 +53,22 @@ extension DesktopBackend {
   /// The configured coordinator's dashboard session, else the saved provider token: only while no dashboard sign-in
   /// or sign-out there has turned that fallback off, and only when that coordinator's origin issued it. Callers send
   /// to `base` alone, and resolve again after any suspension before sending (`readUsageJSON` also checks).
-  func accountRead() -> DesktopAccountRead? {
+  func accountRead() -> DesktopAccountRead? { accountRead(providerTokenAfterSignOut: false) }
+  /// As `accountRead`, for the usage history and its settlement join, which keep using the provider token after a
+  /// dashboard sign-out, as they always did, but still only with the coordinator that issued it.
+  func usageRead() -> DesktopAccountRead? { accountRead(providerTokenAfterSignOut: true) }
+  /// Whether `token` is still the credential `accountRead` gives for `base`.
+  func accountReadStill(base: String, token: String) -> Bool { accountRead() == DesktopAccountRead(base: base, token: token) }
+  /// Whether `token` is still the credential `usageRead` gives for `base`.
+  func usageReadStill(base: String, token: String) -> Bool { usageRead() == DesktopAccountRead(base: base, token: token) }
+  private func accountRead(providerTokenAfterSignOut: Bool) -> DesktopAccountRead? {
     guard let config = try? configuration().config else { return nil }
     let base = coordinatorHTTPBase(config.coordinator.url)
     if let credential = DesktopAccountCredential.load(base: base) { return DesktopAccountRead(base: base, token: credential.token) }
-    guard DesktopAccountCredential.legacyAllowed(base: base), let token = AuthTokenStore.load(forOrigin: base) else { return nil }
+    guard providerTokenAfterSignOut || DesktopAccountCredential.legacyAllowed(base: base),
+      let token = AuthTokenStore.load(forOrigin: base) else { return nil }
     return DesktopAccountRead(base: base, token: token)
   }
-  /// Whether `token` is still the credential `accountRead` gives for `base`.
-  func accountReadStill(base: String, token: String) -> Bool { accountRead() == DesktopAccountRead(base: base, token: token) }
   func accountStatus() -> JSONValue {
     guard let config = try? configuration().config,
       let credential = DesktopAccountCredential.load(base: coordinatorHTTPBase(config.coordinator.url))
@@ -82,6 +89,6 @@ extension DesktopBackend {
     guard let url = URL(string: "\(base)/v1/device/token") else { throw URLError(.badURL) }
     var request = URLRequest(url: url); request.httpMethod = "DELETE"; request.timeoutInterval = 5
     request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-    _ = try await CoordinatorURLSession.shared.data(for: request)
+    _ = try await CoordinatorURLSession.shared.data(for: request, delegate: NoRedirects())
   }
 }

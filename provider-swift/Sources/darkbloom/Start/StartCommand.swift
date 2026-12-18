@@ -718,6 +718,18 @@ struct Start: AsyncParsableCommand {
             + "`\(BuildEnvironment.current.cliName) local` for local only."
     }
 
+    /// The saved provider token for registering with `coordinatorURL`: only when that coordinator issued it
+    /// (`AuthTokenStore.load(forOrigin:)`). Otherwise this Mac registers unlinked, and says how to link it there.
+    static func providerToken(for coordinatorURL: String, say: (String) -> Void = { print($0) }) -> String? {
+        if let token = AuthTokenStore.load(forOrigin: coordinatorURL) { return token }
+        if AuthTokenStore.load() != nil {
+            let cli = BuildEnvironment.current.cliName
+            say("  The saved login is for another coordinator, so this Mac registers without it. To link this Mac to "
+                + "the configured coordinator: \(cli) logout, then \(cli) login.")
+        }
+        return nil
+    }
+
     /// Whether the local router's account key is in this Mac's Keychain. Never prints it.
     static func accountKeySaved(_ store: any LocalRouterAccountKeyStore = KeychainLocalRouterAccountKeyStore()) -> Bool {
         (try? store.load())?.secret.isEmpty == false

@@ -183,6 +183,7 @@
 "DarkbloomCLITests.StartFlowSimplerTests": 0.016,
 "DarkbloomCLITests.StartLaunchdGuardTests": 0.873,
 "DarkbloomCLITests.StartLocalFirstTests": 3.353,
+"DarkbloomCLITests.StartProviderTokenTests": 0.5,
 "DarkbloomCLITests.StartServiceLaunchTests": 0.024,
 "DarkbloomCLITests.StartServingGuardTests": 1.029,
 "DarkbloomCLITests.StartSoloModeFlagTests": 0.125,

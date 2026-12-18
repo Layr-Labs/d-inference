@@ -143,7 +143,7 @@ struct LocalRouterEffectiveRoute: Sendable {
     /// The route that would pass the request on, but no account key is saved: a saved `my-macs` or `my-macs-first`,
     /// or, with no route saved, `my-macs` once a key read while this router ran was removed. nil otherwise.
     var routeNeedingKey: LocalSettings.Route?
-    /// The saved key was saved for another coordinator (or records none), so it isn't sent here.
+    /// The saved key was saved for another coordinator, or by a build that recorded none, so it isn't sent here.
     var keyForAnotherCoordinator = false
 
     static let thisMacOnly = LocalRouterEffectiveRoute(route: .thisMac)

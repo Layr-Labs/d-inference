@@ -414,7 +414,7 @@ public final class LocalRouter: Sendable {
         let route = Self.effectiveClientRoute(wanted, request: request)
         let cli = BuildEnvironment.current.cliName
         if config.keyCache.missingKeyNoted() {
-            let missing = forAnotherCoordinator ? "the saved one was saved for another coordinator" : "none is saved"
+            let missing = forAnotherCoordinator ? "the saved one isn't saved for this coordinator" : "none is saved"
             log("a request this Mac can't take stays on this Mac: reaching \(Self.reach(route)) needs an account key, "
                 + "and \(missing) (`\(cli) route key` saves one)")
         }

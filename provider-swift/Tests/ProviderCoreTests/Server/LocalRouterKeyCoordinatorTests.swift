@@ -48,7 +48,7 @@ struct LocalRouterKeyCoordinatorTests {
             }
         }
         #expect(fixture.upstream.requests.isEmpty, "\(fixture.upstream.requests.map(\.url))")
-        #expect(fixture.log.lines.filter { $0.contains("saved for another coordinator") }.count == 1,
+        #expect(fixture.log.lines.filter { $0.contains("the saved one isn't saved for this coordinator") }.count == 1,
                 "\(fixture.log.lines)")
         #expect(!fixture.log.lines.joined(separator: "\n").contains(RouterFixture.accountKey))
     }

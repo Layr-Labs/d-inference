@@ -1754,12 +1754,16 @@ SDK validation does not change coordinator normalization or model numerics
 (`provider-swift/Sources/ProviderCore/Auth/DeviceAuth.swift`): `POST
 /v1/device/code`, print URL and code, poll `POST /v1/device/token`, write
 `~/.darkbloom/auth_token`. It also records the successful token response's issuer
-in owner-only `auth_token.issuer.json`, bound to a hash of that token. Account reads
-that use the saved token (the desktop app's fallback, `darkbloom waitlist`) send it
-only to that issuer's origin (`AuthTokenStore.load(forOrigin:)`); a token without a
-matching record is sent nowhere. `login` opens the coordinator's sign-in link in the
-browser only when it is an `https` link, without user info, on the coordinator's host
-or a host under its parent domain; any other link is only printed
+in owner-only `auth_token.issuer.json`, bound to a hash of that token. Everything
+that sends the saved token (`darkbloom start`'s registration, the desktop app's
+account fallback, `darkbloom waitlist`) sends it only to that issuer's origin
+(`AuthTokenStore.load(forOrigin:)`); a token without a matching record, saved before
+records were kept, counts as the build's own coordinator's. With another coordinator
+configured, `start` registers without the token and prints ``The saved login is for
+another coordinator, so this Mac registers without it. …`` (`Start.providerToken`).
+`login` opens the coordinator's sign-in link in the browser only when it is an
+`https` link, without user info, on the coordinator's host, or, for the build's own
+coordinator, on its domain; any other link is only printed
 (`DeviceLoginBrowserLink`). The provider
 token is not a consumer API key. A failed save removes newly written credential
 files so login can be retried instead of leaving a partial local login.

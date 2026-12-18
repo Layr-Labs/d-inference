@@ -199,7 +199,7 @@ public struct KeychainLocalRouterAccountKeyStore: LocalRouterAccountKeyStore {
     private func migrate(_ key: String, from fallback: [String: Any], to primary: [String: Any]) -> String? {
         guard accessGroup != KeychainAccessGroup.shared else { return key }
         // A concurrent save in the current epoch must keep its newer value.
-        switch calls.add(item(primary, data: Data(key.utf8), label: "Darkbloom account API key (local router)")) {
+        switch calls.add(item(primary, data: Data(key.utf8), label: Self.keyLabel)) {
         case errSecSuccess:
             _ = calls.delete(fallback)
         case errSecDuplicateItem:
@@ -212,17 +212,30 @@ public struct KeychainLocalRouterAccountKeyStore: LocalRouterAccountKeyStore {
     }
 
     /// Saves the key and its coordinator record in the current epoch and posts `changeNotification`. The record goes
-    /// first: if the key then fails, the record names a key that isn't saved, so no key is sent anywhere it wasn't
-    /// checked.
+    /// first, so a key is never read with a record it wasn't saved with; if the key then can't be written, the previous
+    /// record is put back and nothing changes.
     public func save(_ key: String, issuer: AuthTokenStore.Origin) throws {
         guard accessGroup != KeychainAccessGroup.shared else {
             throw LocalRouterAccountKeyError.keychain(operation: "save", status: errSecMissingEntitlement)
         }
+        let previous = try? readIssuerRecord()
         try saveItem(LocalRouterAccountKeyIssuer(issuer: issuer, key: key).record, account: issuerAccount,
-                     label: "Darkbloom account API key coordinator (local router)")
-        try saveItem(key, account: account, label: "Darkbloom account API key (local router)")
+                     label: Self.issuerLabel)
+        do {
+            try saveItem(key, account: account, label: Self.keyLabel)
+        } catch {
+            if let previous {
+                try? saveItem(previous, account: issuerAccount, label: Self.issuerLabel)
+            } else {
+                _ = calls.delete(identity(dataProtection: true, accessGroup: accessGroup, account: issuerAccount))
+            }
+            throw error
+        }
         calls.announceChange(changeNotification)
     }
+
+    private static let keyLabel = "Darkbloom account API key (local router)"
+    private static let issuerLabel = "Darkbloom account API key coordinator (local router)"
 
     private func saveItem(_ value: String, account: String, label: String) throws {
         let query = identity(dataProtection: true, accessGroup: accessGroup, account: account)

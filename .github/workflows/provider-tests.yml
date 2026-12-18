@@ -141,6 +141,10 @@ jobs:
       # What `submodules: recursive` does, with one parallel fetch per submodule.
       - name: Check out the submodules
         run: python3 scripts/ci-checkout-submodules.py
+      # Report-only (scripts/ci-disk-use.sh): what the job has on disk after
+      # its checkout; the same report at its end shows what the job added.
+      - name: Report disk use at the start
+        run: bash scripts/ci-disk-use.sh start
       - name: Save .git for later runs
         if: env.CI_ACTIONS_CACHE != 'off' && env.SAVE_CACHES == 'true' && steps.git-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
@@ -164,6 +168,9 @@ jobs:
         with:
           lane: cluster
           direction: upload
+      - name: Report disk use at the end
+        if: ${{ always() }}
+        run: bash scripts/ci-disk-use.sh end
       # Report-only (scripts/ci-resource-sampler.py): it never fails the job.
       - name: Report the resource samples
         if: ${{ always() }}
@@ -256,6 +263,10 @@ jobs:
       # What `submodules: recursive` does, with one parallel fetch per submodule.
       - name: Check out the submodules
         run: python3 scripts/ci-checkout-submodules.py
+      # Report-only (scripts/ci-disk-use.sh): what the job has on disk after
+      # its checkout; the same report at its end shows what the job added.
+      - name: Report disk use at the start
+        run: bash scripts/ci-disk-use.sh start
       - name: Save .git for later runs
         if: env.CI_ACTIONS_CACHE != 'off' && env.SAVE_CACHES == 'true' && steps.git-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
@@ -279,6 +290,9 @@ jobs:
         with:
           lane: provider
           direction: upload
+      - name: Report disk use at the end
+        if: ${{ always() }}
+        run: bash scripts/ci-disk-use.sh end
       # Report-only (scripts/ci-resource-sampler.py): it never fails the job.
       - name: Report the resource samples
         if: ${{ always() }}
@@ -396,6 +410,10 @@ jobs:
       # What `submodules: recursive` does, with one parallel fetch per submodule.
       - name: Check out the submodules
         run: python3 scripts/ci-checkout-submodules.py
+      # Report-only (scripts/ci-disk-use.sh): what the job has on disk after
+      # its checkout; the same report at its end shows what the job added.
+      - name: Report disk use at the start
+        run: bash scripts/ci-disk-use.sh start
       - name: Save .git for later runs
         if: env.CI_ACTIONS_CACHE != 'off' && env.SAVE_CACHES == 'true' && steps.git-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
@@ -584,6 +602,9 @@ jobs:
             ${{ runner.temp }}/provider-unit-shard/provider.profdata
           if-no-files-found: error
           retention-days: 14
+      - name: Report disk use at the end
+        if: ${{ always() }}
+        run: bash scripts/ci-disk-use.sh end
       # Report-only (scripts/ci-resource-sampler.py): it never fails the job.
       - name: Report the resource samples
         if: ${{ always() }}
@@ -691,6 +712,10 @@ jobs:
       # What `submodules: recursive` does, with one parallel fetch per submodule.
       - name: Check out the submodules
         run: python3 scripts/ci-checkout-submodules.py
+      # Report-only (scripts/ci-disk-use.sh): what the job has on disk after
+      # its checkout; the same report at its end shows what the job added.
+      - name: Report disk use at the start
+        run: bash scripts/ci-disk-use.sh start
       - name: Save .git for later runs
         if: env.CI_ACTIONS_CACHE != 'off' && env.SAVE_CACHES == 'true' && steps.git-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
@@ -888,6 +913,9 @@ jobs:
             ${{ runner.temp }}/provider-coverage/provider.profdata
           if-no-files-found: error
           retention-days: 14
+      - name: Report disk use at the end
+        if: ${{ always() }}
+        run: bash scripts/ci-disk-use.sh end
       # Report-only (scripts/ci-resource-sampler.py): it never fails the job.
       - name: Report the resource samples
         if: ${{ always() }}
@@ -1008,6 +1036,10 @@ jobs:
       # What `submodules: recursive` does, with one parallel fetch per submodule.
       - name: Check out the submodules
         run: python3 scripts/ci-checkout-submodules.py
+      # Report-only (scripts/ci-disk-use.sh): what the job has on disk after
+      # its checkout; the same report at its end shows what the job added.
+      - name: Report disk use at the start
+        run: bash scripts/ci-disk-use.sh start
       - name: Save .git for later runs
         if: env.CI_ACTIONS_CACHE != 'off' && env.SAVE_CACHES == 'true' && steps.git-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
@@ -1052,6 +1084,9 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
         run: python3 scripts/cluster-test-plan.py run blocking "$SHARD"
+      - name: Report disk use at the end
+        if: ${{ always() }}
+        run: bash scripts/ci-disk-use.sh end
       # Report-only (scripts/ci-resource-sampler.py): it never fails the job.
       - name: Report the resource samples
         if: ${{ always() }}
@@ -1159,6 +1194,10 @@ jobs:
       # What `submodules: recursive` does, with one parallel fetch per submodule.
       - name: Check out the submodules
         run: python3 scripts/ci-checkout-submodules.py
+      # Report-only (scripts/ci-disk-use.sh): what the job has on disk after
+      # its checkout; the same report at its end shows what the job added.
+      - name: Report disk use at the start
+        run: bash scripts/ci-disk-use.sh start
       - name: Save .git for later runs
         if: env.CI_ACTIONS_CACHE != 'off' && env.SAVE_CACHES == 'true' && steps.git-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
@@ -1180,6 +1219,9 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
         run: python3 scripts/cluster-test-plan.py run nonblocking "$SHARD"
+      - name: Report disk use at the end
+        if: ${{ always() }}
+        run: bash scripts/ci-disk-use.sh end
       # Report-only (scripts/ci-resource-sampler.py): it never fails the job.
       - name: Report the resource samples
         if: ${{ always() }}
@@ -1273,6 +1315,10 @@ jobs:
       # What `submodules: recursive` does, with one parallel fetch per submodule.
       - name: Check out the submodules
         run: python3 scripts/ci-checkout-submodules.py
+      # Report-only (scripts/ci-disk-use.sh): what the job has on disk after
+      # its checkout; the same report at its end shows what the job added.
+      - name: Report disk use at the start
+        run: bash scripts/ci-disk-use.sh start
       - name: Save .git for later runs
         if: env.CI_ACTIONS_CACHE != 'off' && env.SAVE_CACHES == 'true' && steps.git-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
@@ -1357,6 +1403,9 @@ jobs:
         with:
           path: ${{ runner.temp }}/cluster-native-metadata
           key: ${{ steps.cluster-build-key.outputs.key }}
+      - name: Report disk use at the end
+        if: ${{ always() }}
+        run: bash scripts/ci-disk-use.sh end
       # Report-only (scripts/ci-resource-sampler.py): it never fails the job.
       - name: Report the resource samples
         if: ${{ always() }}
@@ -1457,6 +1506,10 @@ jobs:
       # What `submodules: recursive` does, with one parallel fetch per submodule.
       - name: Check out the submodules
         run: python3 scripts/ci-checkout-submodules.py
+      # Report-only (scripts/ci-disk-use.sh): what the job has on disk after
+      # its checkout; the same report at its end shows what the job added.
+      - name: Report disk use at the start
+        run: bash scripts/ci-disk-use.sh start
       - name: Save .git for later runs
         if: env.CI_ACTIONS_CACHE != 'off' && env.SAVE_CACHES == 'true' && steps.git-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
@@ -1502,6 +1555,9 @@ jobs:
         if: ${{ !cancelled() && matrix.shard == 1 && steps.toolchain.outcome == 'success' }}
         timeout-minutes: 40
         run: python3 scripts/cluster-test-plan.py run focused 1
+      - name: Report disk use at the end
+        if: ${{ always() }}
+        run: bash scripts/ci-disk-use.sh end
       # Report-only (scripts/ci-resource-sampler.py): it never fails the job.
       - name: Report the resource samples
         if: ${{ always() }}

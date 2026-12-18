@@ -65,8 +65,8 @@ struct SpecDecArtifact: Sendable, Equatable {
     /// Immutable inspection-time digests for every local weight file. Catalog
     /// artifacts use their signed manifest instead.
     let localWeightSHA256: [String: String]?
-    /// Full local config digest retained separately from the display revision;
-    /// the revision intentionally contains only a short, non-secret prefix.
+    /// Full local config digest. The display revision is a short prefix of
+    /// the config-and-weights identity (`SpecDecStore.localIdentityDigest`).
     let localConfigSHA256: String?
     /// Digest of the combined checkpoint's safetensors index for an inline
     /// assistant. The target artifact's ordinary integrity verification owns

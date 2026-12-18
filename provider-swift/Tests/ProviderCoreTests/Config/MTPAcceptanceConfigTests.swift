@@ -166,4 +166,32 @@ struct MTPAcceptanceConfigTests {
             MTPAcceptancePolicy.benchmarkOverride(
                 environment: ["DARKBLOOM_MTP_ACCEPTANCE": "tokenv3"]) == nil)
     }
+
+    @Test("coordinator serving reads no drafter path or acceptance setting and keeps the rest")
+    func coordinatorServingClearsLocalOnlySettings() {
+        let backend = BackendSettings(
+            maxModelSlots: 3, mtpMode: .on, mtpDrafterPath: "/drafters/gemma",
+            mtpAcceptance: "typical", mtpAcceptanceByModel: ["gemma-4-26b-qat-4bit": "typical"])
+        let served = MTPServingPolicy.coordinatorServing(backend)
+        #expect(served.mtpDrafterPath == nil)
+        #expect(served.mtpAcceptance == nil)
+        #expect(served.mtpAcceptanceByModel.isEmpty)
+        var expected = backend
+        expected.mtpDrafterPath = nil
+        expected.mtpAcceptance = nil
+        expected.mtpAcceptanceByModel = [:]
+        #expect(served == expected)
+    }
+
+    @Test("the startup warning names a drafter path and each typical value, never exact or unset")
+    func ignoredSettingsNameTheLocalOnlyValues() {
+        #expect(MTPServingPolicy.ignoredSettings(BackendSettings()).isEmpty)
+        #expect(MTPServingPolicy.ignoredSettings(BackendSettings(
+            mtpDrafterPath: "  ", mtpAcceptance: "exact", mtpAcceptanceByModel: ["a": "EXACT", "b": "tokenv3"])).isEmpty)
+        #expect(MTPServingPolicy.ignoredSettings(BackendSettings(
+            mtpDrafterPath: "~/drafter", mtpAcceptance: " Typical ",
+            mtpAcceptanceByModel: ["z-model": "typical", "a-model": "typical", "m-model": "exact"]))
+            == ["mtp_drafter_path", "mtp_acceptance",
+                "mtp_acceptance_by_model.a-model", "mtp_acceptance_by_model.z-model"])
+    }
 }

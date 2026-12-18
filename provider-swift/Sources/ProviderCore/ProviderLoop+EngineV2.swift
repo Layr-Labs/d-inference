@@ -844,8 +844,8 @@ extension ProviderLoop {
                 kvQuantizationConfigByModel: loopConfig.config.backend.engineV2KVQuantizationByModel,
                 checkpointQuantizationConfig: loopConfig.config.backend.engineV2KVCheckpointQuantization,
                 checkpointQuantizationConfigByModel: loopConfig.config.backend.engineV2KVCheckpointQuantizationByModel,
-                mtpAcceptanceConfig: loopConfig.config.backend.mtpAcceptance,
-                mtpAcceptanceConfigByModel: loopConfig.config.backend.mtpAcceptanceByModel,
+                mtpAcceptanceConfig: mtpServingBackend.mtpAcceptance,
+                mtpAcceptanceConfigByModel: mtpServingBackend.mtpAcceptanceByModel,
                 prefillDeadlineMode:
                     loopConfig.config.backend.prefillDeadlineMode,
                 // The loaded artifact's profile identity is independent of

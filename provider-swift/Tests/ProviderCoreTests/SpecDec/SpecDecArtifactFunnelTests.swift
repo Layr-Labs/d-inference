@@ -189,6 +189,21 @@ struct SpecDecArtifactFunnelTests {
             catalog: catalog)
     }
 
+    @Test("a local assistant's label covers its weights, not only its config")
+    func localLabelCoversWeights() throws {
+        let root = try makeLocalAssistant()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let before = try #require(SpecDecStore.inspectLocalArtifact(path: root.path))
+        try Data(repeating: 0xa5, count: 4096).write(to: root.appendingPathComponent("model.safetensors"))
+        let after = try #require(SpecDecStore.inspectLocalArtifact(path: root.path))
+        #expect(after.localConfigSHA256 == before.localConfigSHA256)
+        #expect(after.revision != before.revision)
+        for artifact in [before, after] {
+            let identity = try #require(ServingMTPConfiguration.artifactDigest(artifact))
+            #expect(artifact.revision == "local-\(identity.prefix(16))")
+        }
+    }
+
     @Test("local override takes precedence and never reads catalog")
     func localPrecedence() async throws {
         let local = try makeLocalAssistant()

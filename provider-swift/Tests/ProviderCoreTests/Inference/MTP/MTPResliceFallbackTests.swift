@@ -256,8 +256,7 @@ private struct MTPFloorFailingAssistantLoader: ProviderMTPAssistantLoading {
 
 func mtpFloorLoop(
     models: [ModelInfo] = [],
-    mtpDrafterPath: String? = nil,
-    mtpMode: MTPMode? = nil
+    mtpMode: MTPMode = .off
 ) throws -> ProviderLoop {
     let budget = ScriptedProviderMemory.budget(physicalBytes: mtpFloorPhysical, modelIDs: models.map(\.id))
     return try ProviderLoop(
@@ -275,8 +274,7 @@ func mtpFloorLoop(
                 backend: .init(
                     idleTimeoutMins: 0,
                     maxModelSlots: 3,
-                    mtpMode: mtpMode ?? (mtpDrafterPath != nil ? .on : .off),
-                    mtpDrafterPath: mtpDrafterPath),
+                    mtpMode: mtpMode),
                 coordinator: .init(heartbeatIntervalSecs: 60))),
         attestationSigner: nil,
         kvBudgetForTesting: budget)
@@ -698,8 +696,8 @@ struct MTPResliceFallbackTests {
 
     @Test("target-only slot cannot activate an available assistant during recovery")
     func recoveryPreservesTargetOnlyPosture() async throws {
-        let artifact = try mtpFloorArtifact()
-        defer { try? FileManager.default.removeItem(at: artifact.directory) }
+        let assistant = try CatalogAssistantFixture.publish(modelID: mtpFloorNewID)
+        defer { assistant.remove() }
         let counter = MTPFloorAssistantLoadCounter()
         let factory = MTPRecoveryEngineFactory()
         let model = ModelInfo(
@@ -707,8 +705,8 @@ struct MTPResliceFallbackTests {
             modelType: "gemma4",
             sizeBytes: 1,
             estimatedMemoryGb: 1)
-        let loop = try mtpFloorLoop(
-            models: [model], mtpDrafterPath: artifact.directory.path)
+        let loop = try mtpFloorLoop(models: [model], mtpMode: .on)
+        await loop.setSpecDecFunnelForTesting(assistant.funnel)
         let runtime = EngineV2Runtime()
         await loop.setEngineV2RuntimeForTesting(runtime)
         await loop.setEngineV2SlotHooksForTesting(.init(

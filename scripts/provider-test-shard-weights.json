@@ -484,6 +484,7 @@
 "ProviderCoreTests.CoordinatorIntegrationTests": 11.012,
 "ProviderCoreTests.CoordinatorLifecycleBarrierTests": 0.165,
 "ProviderCoreTests.CoordinatorLinkLivenessTests": 0.002,
+"ProviderCoreTests.CoordinatorMTPServingTests": 0.05,
 "ProviderCoreTests.CoordinatorModelSwitchTests": 1.203,
 "ProviderCoreTests.CoordinatorReconnectPolicyTests": 0.001,
 "ProviderCoreTests.CoordinatorReconnectStormTests": 0.017,

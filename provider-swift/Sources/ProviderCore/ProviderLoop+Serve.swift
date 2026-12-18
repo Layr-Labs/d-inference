@@ -108,7 +108,10 @@ extension ProviderLoop {
         // can perform the first normal cold target load. This never downloads
         // assistant bytes and fails open on timeout. A control-only member
         // serves no solo target, so it fetches no catalog and upgrades nothing.
-        if !isClusterMember { await prewarmSpecDecCatalog() }
+        if !isClusterMember {
+            warnAboutLocalOnlyMTPSettings()
+            await prewarmSpecDecCatalog()
+        }
         if Task.isCancelled || servingDrain.refusingForServiceChange {
             guard await shutdownBeforeRegistration() else {
                 throw InferenceError.modelLoadFailed("Native MiMo startup shutdown remains pending or requires process restart")

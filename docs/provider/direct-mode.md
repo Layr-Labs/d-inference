@@ -24,6 +24,10 @@ as a pair's local API. Capture still depends on the selected native
 runtime: an unsupported cluster mode returns `logprob_capture_unsupported`
 before reservation. Shared API tests do not establish native feature support.
 See [inference and logprob admission](../architecture/inference.md).
+A pair's local API does not start when the pinned tokenizer assigns a token
+id at or past the pair's vocabulary, and every API refuses a prompt whose
+token ids fall outside the model's token tables before the model runs
+([token id bounds](../architecture/inference.md)).
 
 ## Prerequisites
 

@@ -38,53 +38,79 @@ public struct LocalTokenizerLoader: TokenizerLoader, Sendable {
         // A Qwen4 MoE snapshot without its compat tokenizer and template
         // fails here, before a remote-code class name reaches the tokenizer.
         try Qwen4CompatTokenizer.requireFiles(in: directory, modelType: modelType)
-        let upstream: any Tokenizers.Tokenizer
-        var configurations: PromptTokenCache.Configurations?
-        var incrementalDecodeConfiguration: IncrementalByteLevelDecodeConfiguration?
-        var qwen4Segments: Qwen4DualSegmentTokenizer?
-        var gemma4BosToken: String?
-        if let inputs = try DiffusionGemmaTokenizerConfiguration.load(from: directory) {
-            upstream = try PreTrainedTokenizer(
-                tokenizerConfig: .init(inputs.configurationDictionary()),
-                tokenizerData: .init(inputs.dataDictionary()))
-        } else {
-            // The steps of `AutoTokenizer.from(modelFolder:)`, with decode cleanup
-            // resolved and the configurations kept for the prompt token cache.
-            let hub = LanguageModelConfigurationFromHub(modelFolder: directory)
-            guard let published = try await hub.tokenizerConfig else {
-                throw Tokenizers.TokenizerError.missingConfig
-            }
-            let tokenizerConfig = Qwen4CompatTokenizer.resolvingTokenizerClass(
-                Self.resolvingDecodeCleanup(published), modelType: modelType)
-            let tokenizerData = try await hub.tokenizerData
-            upstream = try PreTrainedTokenizer(tokenizerConfig: tokenizerConfig, tokenizerData: tokenizerData)
-            if Qwen4NativeChatEncoding.applies(modelType: modelType) {
-                qwen4Segments = try Qwen4NativeChatEncoding.segmentTokenizer(
-                    structure: upstream, tokenizerConfig: tokenizerConfig, tokenizerData: tokenizerData)
-            }
-            if Gemma4NativeChatEncoding.mode(environment: environment) != .off,
-                Gemma4NativeChatEncoding.applies(modelType: modelType, enabled: true)
-            {
-                gemma4BosToken = Self.gemma4BosToken(from: tokenizerConfig)
-            }
-            if PromptTokenCachePolicy.isEnabled(environment: environment) {
-                configurations = .init(tokenizerConfig: tokenizerConfig, tokenizerData: tokenizerData)
-            }
-            if IncrementalDetokenizerPolicy.enabled(environment: environment) {
-                incrementalDecodeConfiguration = IncrementalByteLevelDecodeConfiguration(
-                    tokenizerConfig: tokenizerConfig, tokenizerData: tokenizerData)
-            }
-        }
         let templateURL = directory.appendingPathComponent("chat_template.jinja")
-        let chatTemplate: String?
-        if FileManager.default.fileExists(atPath: templateURL.path) {
-            chatTemplate = try String(contentsOf: templateURL, encoding: .utf8)
-        } else {
-            chatTemplate = nil
+        let template = FileManager.default.fileExists(atPath: templateURL.path)
+            ? try String(contentsOf: templateURL, encoding: .utf8) : nil
+        let configFiles = try Self.configFiles(
+            configJSON: Self.optionalFile("config.json", in: directory), directory: directory)
+        if let inputs = try DiffusionGemmaTokenizerConfiguration.load(from: directory) {
+            return try bridgeDiffusion(config: .init(inputs.configurationDictionary()),
+                                       data: .init(inputs.dataDictionary()), template: template, modelType: modelType,
+                                       configFiles: configFiles)
         }
+        // The steps of `AutoTokenizer.from(modelFolder:)`, with decode cleanup
+        // resolved and the configurations kept for the prompt token cache.
+        let hub = LanguageModelConfigurationFromHub(modelFolder: directory)
+        guard let config = try await hub.tokenizerConfig else {
+            throw Tokenizers.TokenizerError.missingConfig
+        }
+        return try bridge(config: config, data: await hub.tokenizerData, template: template, modelType: modelType,
+                          configFiles: configFiles)
+    }
+
+    /// The config files whose token ids bound the model's tables beside the
+    /// tokenizer's: `config.json` as given, and `generation_config.json` from
+    /// `directory`, where the provider reads it.
+    private static func configFiles(configJSON: Data?, directory: URL?) throws -> [(name: String, data: Data)] {
+        let generation = try directory.flatMap { try optionalFile("generation_config.json", in: $0) }
+        return [("config.json", configJSON), ("generation_config.json", generation)]
+            .compactMap { name, data in data.map { (name, $0) } }
+    }
+
+    private static func optionalFile(_ name: String, in directory: URL) throws -> Data? {
+        let url = directory.appendingPathComponent(name)
+        return FileManager.default.fileExists(atPath: url.path) ? try Data(contentsOf: url) : nil
+    }
+
+    private func bridgeDiffusion(
+        config: Config, data: Config, template: String?, modelType: String?,
+        configFiles: [(name: String, data: Data)]
+    ) throws -> LocalTokenizerBridge {
+        let ids = try TokenIDs(config: config, data: data, configFiles: configFiles)
+        return try LocalTokenizerBridge(PreTrainedTokenizer(tokenizerConfig: config, tokenizerData: data),
+                                        chatTemplate: template, modelType: modelType, tokenIDs: ids,
+                                        promptCacheConfigurations: nil, environment: environment)
+    }
+
+    private func bridge(
+        config: Config, data: Config, template: String?, modelType: String?,
+        configFiles: [(name: String, data: Data)]
+    ) throws -> LocalTokenizerBridge {
+        let tokenizerConfig = Qwen4CompatTokenizer.resolvingTokenizerClass(
+            Self.resolvingDecodeCleanup(config), modelType: modelType)
+        let ids = try TokenIDs(config: tokenizerConfig, data: data, configFiles: configFiles)
+        let upstream = try PreTrainedTokenizer(tokenizerConfig: tokenizerConfig, tokenizerData: data)
+        let qwen4Segments: Qwen4DualSegmentTokenizer? =
+            Qwen4NativeChatEncoding.applies(modelType: modelType)
+            ? try Qwen4NativeChatEncoding.segmentTokenizer(
+                structure: upstream, tokenizerConfig: tokenizerConfig, tokenizerData: data)
+            : nil
+        let gemma4BosToken: String? =
+            Gemma4NativeChatEncoding.mode(environment: environment) != .off
+            && Gemma4NativeChatEncoding.applies(modelType: modelType, enabled: true)
+            ? Self.gemma4BosToken(from: tokenizerConfig)
+            : nil
+        let configurations: PromptTokenCache.Configurations? =
+            qwen4Segments == nil && PromptTokenCachePolicy.isEnabled(environment: environment)
+            ? .init(tokenizerConfig: tokenizerConfig, tokenizerData: data) : nil
+        let incrementalDecodeConfiguration: IncrementalByteLevelDecodeConfiguration? =
+            IncrementalDetokenizerPolicy.enabled(environment: environment)
+            ? IncrementalByteLevelDecodeConfiguration(
+                tokenizerConfig: tokenizerConfig, tokenizerData: data)
+            : nil
         return LocalTokenizerBridge(
-            upstream, chatTemplate: chatTemplate, modelType: modelType,
-            promptCacheConfigurations: qwen4Segments == nil ? configurations : nil, environment: environment,
+            upstream, chatTemplate: template, modelType: modelType, tokenIDs: ids,
+            promptCacheConfigurations: configurations, environment: environment,
             qwen4Segments: qwen4Segments, gemma4BosToken: gemma4BosToken,
             gemma4OracleHooks: gemma4OracleHooks,
             incrementalDecodeConfiguration: incrementalDecodeConfiguration)
@@ -284,13 +310,31 @@ private enum Gemma4NativeOracle {
     }
 }
 
+/// The ids a tokenizer's files and its model's config files assign, read from the
+/// same parsed `Config` objects the tokenizer is built from.
+private struct TokenIDs {
+    let assigned: Result<ClosedRange<Int>?, EngineV2TokenIDBounds.Refusal>
+    /// The ids a unigram tokenizer can decode; nil when it looks ids up.
+    let unigramPieces: Range<Int>?
+
+    /// Build before the tokenizer: construction indexes a unigram's unknown piece unchecked.
+    init(config: Config, data: Config, configFiles: [(name: String, data: Data)]) throws {
+        unigramPieces = try EngineV2TokenIDBounds.unigramPieceIDs(tokenizerData: data)
+        assigned = EngineV2TokenIDBounds.assignedTokenIDs(
+            tokenizerConfig: config, tokenizerData: data, configFiles: configFiles)
+    }
+}
+
 /// Adapter that satisfies `MLXLMCommon.Tokenizer` by forwarding to the
 /// `swift-transformers` Tokenizer. The underlying type is a class instance
 /// from a third-party library that doesn't conform to `Sendable`; we wrap
 /// it as `@unchecked Sendable` because every concrete tokenizer in the
 /// library is internally thread-safe (read-only after construction).
-private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer, PromptTokenCaching {
+private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer, PromptTokenCaching,
+    EngineV2AssignedTokenIDs
+{
     private let upstream: any Tokenizers.Tokenizer
+    private let tokenIDs: TokenIDs
     private let chatTemplate: String?
     /// Linear-time rewritten form of `chatTemplate` (`ChatTemplateLoopRewrites`)
     /// used on unscoped/cold renders so requests with `promptCacheScope == nil`
@@ -323,7 +367,7 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
     private let incrementalDecodeConfiguration: IncrementalByteLevelDecodeConfiguration?
 
     init(
-        _ upstream: any Tokenizers.Tokenizer, chatTemplate: String?, modelType: String?,
+        _ upstream: any Tokenizers.Tokenizer, chatTemplate: String?, modelType: String?, tokenIDs: TokenIDs,
         promptCacheConfigurations: PromptTokenCache.Configurations?, environment: [String: String],
         qwen4Segments: Qwen4DualSegmentTokenizer? = nil, gemma4BosToken: String? = nil,
         gemma4OracleHooks: Gemma4NativeOracleHooks? = nil,
@@ -331,6 +375,7 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
     ) {
         self.upstream = upstream
         self.environment = environment
+        self.tokenIDs = tokenIDs
         self.qwen4Segments = qwen4Segments
         self.gemma4BosToken = gemma4BosToken
         self.gemma4OracleHooks = gemma4OracleHooks
@@ -417,11 +462,20 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
         upstream.encode(text: text, addSpecialTokens: addSpecialTokens)
     }
 
+    var assignedTokenIDs: Result<ClosedRange<Int>?, EngineV2TokenIDBounds.Refusal>? { tokenIDs.assigned }
+
+    /// A unigram tokenizer indexes its pieces without a check, and the logits can be
+    /// wider than its vocabulary: an id it does not hold decodes to nothing.
+    private func decodable(_ tokenIds: [Int]) -> [Int] {
+        tokenIDs.unigramPieces.map { pieces in tokenIds.filter(pieces.contains) } ?? tokenIds
+    }
+
     /// swift-transformers' `ByteFallbackDecoder` releases `<0xHH>` tokens only when a later
     /// token arrives, so a decode ending in them drops them and shows nothing pending: Gemma 4
     /// lost a reply's last character outside its vocabulary, and `DetokenizerV2` could restart
     /// its segment inside one. A partial run reads as U+FFFD, which `DetokenizerV2` holds back.
     func decode(tokenIds: [Int], skipSpecialTokens: Bool) -> String {
+        let tokenIds = decodable(tokenIds)
         let text = upstream.decode(tokens: tokenIds, skipSpecialTokens: skipSpecialTokens)
         guard !heldBackBytes.isEmpty else { return text }
         var bytes: [UInt8] = []
@@ -459,7 +513,7 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
     }
 
     func convertIdToToken(_ id: Int) -> String? {
-        upstream.convertIdToToken(id)
+        decodable([id]).isEmpty ? nil : upstream.convertIdToToken(id)
     }
 
     var bosToken: String? { upstream.bosToken }

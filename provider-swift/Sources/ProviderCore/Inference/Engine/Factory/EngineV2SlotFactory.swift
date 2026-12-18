@@ -271,6 +271,11 @@ enum EngineV2SlotFactory {
         }
         let snapshot = prepared.snapshot
         let servingModel = prepared.servingModel
+        // Prompt and sampled ids index the model's token tables directly: the
+        // tokenizer and the logits must fit them before anything is served. A
+        // scripted engine runs no weights, so it has no tables to fit.
+        let tokenTableRowCount: Int? = try makeEngineOverride != nil ? nil
+            : EngineV2TokenIDBounds.validateLoadedModel(servingModel, tokenizer: tokenizer.inner)
         // Flint's decoded configuration validates the artifact context bound.
         // Keep backend sizing and pre-submit admission on that same authority,
         // even when the generic sizing snapshot is absent or stale.
@@ -689,6 +694,7 @@ enum EngineV2SlotFactory {
             // GPT-OSS's `vocab_size`: its `auto` tool grammar admits every id
             // below the vocabulary's size (`GPTOSSAutoToolGrammar`).
             logitsWidth: (servingModel as? GPTOSSModel)?.vocabularySize,
+            tokenTableRowCount: tokenTableRowCount,
             emitTelemetry: emitTelemetry,
             makeEngine: makeEngine)
         await bridge.installGLM5NextStepSetup(bytes: glm5NextStepSetupBytes)

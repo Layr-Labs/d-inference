@@ -153,7 +153,9 @@ public enum DistributedEngineFactory {
             clusterGLMMediaIngress: clusterGLMMediaIngress,
             clusterQwenMediaIngress: clusterQwenMediaIngress,
             clusterQwenMediaHostBudget: clusterQwenMediaIngress == nil ? nil
-                : (mediaHostBudget ?? DistributedMediaHostBudget.shared))
+                : (mediaHostBudget ?? DistributedMediaHostBudget.shared),
+            // Each rank's worker holds its loaded token tables to this vocabulary.
+            tokenTableRowCount: profile.vocabularySize)
     }
 
     /// Registry construction for a successfully started installed

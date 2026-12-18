@@ -185,6 +185,7 @@ public enum EngineV2Factory {
         prefixCacheConstructionFailure: SSDPrefixCacheConstructionFailure? = nil,
         terminalBeforeCheckpointPublication: Bool? = nil,
         logitsWidth: Int? = nil,
+        tokenTableRowCount: Int? = nil,
         emitTelemetry: (@Sendable (TelemetryEvent) -> Void)? = nil,
         makeEngine: () throws -> EngineV2Factory.ProductionBuild
     ) throws -> EngineV2Bridge {
@@ -275,6 +276,7 @@ public enum EngineV2Factory {
                 terminalBeforeCheckpointPublication: terminalBeforeCheckpointPublication,
                 glm5NextNativeOwner: glmOwner,
                 logitsWidth: logitsWidth,
+                tokenTableRowCount: tokenTableRowCount,
                 emitTelemetry: emitTelemetry
             )
             try glmOwner?.bind(to: bridge)

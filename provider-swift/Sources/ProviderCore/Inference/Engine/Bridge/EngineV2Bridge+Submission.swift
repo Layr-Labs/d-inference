@@ -256,6 +256,11 @@ extension EngineV2Bridge {
         /// (`GenerationLoopGuardPolicy`); nil leaves it unguarded.
         loopGuard: GenerationLoopGuard? = nil
     ) async throws -> AsyncStream<GenerationEvent> {
+        // Before anything narrows an id or builds an index array from it.
+        do { try CBv2TokenIDBounds.validate(promptTokens, limit: tokenIDLimit) } catch {
+            usageSignal?.finalizeLookup(failure: .policy, fallbackTier: prefixCacheFallbackTier)
+            throw error
+        }
         if let bounds = BlindRequestBounds.current, !bounds.admit(promptTokens: promptTokens.count) {
             usageSignal?.finalizeLookup(failure: .policy, fallbackTier: prefixCacheFallbackTier)
             throw BlindRequestBounds.PromptBoundExceeded()

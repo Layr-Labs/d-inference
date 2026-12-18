@@ -196,8 +196,10 @@ extension EngineV2SlotFactory {
                     mtpArtifact: nil)
             }
             do {
-                assistant = try await assistantLoader.loadAndBind(
+                let loaded = try await assistantLoader.loadAndBind(
                     artifact: artifact, target: servingModel)
+                try loaded.requireTokenTables(fitting: servingModel)
+                assistant = loaded
                 assistant?.bind(
                     sourceTarget: snapshot.model, servingTarget: servingModel)
                 mtpStatus = mtpStatus.activated(assistantBytes: artifact.residentBytes)

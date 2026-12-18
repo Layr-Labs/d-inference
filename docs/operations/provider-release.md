@@ -1,6 +1,6 @@
 # Release A Provider Version
 
-> Last updated: 2026-12-17
+> Last updated: 2026-12-18
 
 Build, sign, notarize and publish an explicitly authorized provider artifact.
 The pipeline registers its exact official identity through the external platform
@@ -27,6 +27,27 @@ runs the SDK qualification with no secrets first; then the reusable
 `.github/workflows/release-provider.yml` runs the resolve, build, signing, R2
 staging and publication chain for one environment. To find the newest dev release, read
 `https://api.dev.darkbloom.dev/v1/releases/latest`.
+
+For `0.11.0` over `v0.10.28`, review the [changelog](../../CHANGELOG.md) and
+[provider v0.11.0 release notes](../releases/provider-v0.11.0.md). Before tagging
+`v0.11.0`:
+
+- Deploy coordinator `v9`+`v10` prompt normalization support before promoting
+  `v0.11.0` providers so `darkbloom-request-normalization-v10` and existing `v9`
+  providers earn prefix-cache credit across the rollout window.
+- Pin `libs/mlx-swift-lm` to the qualified `release/sdk-0.11.0` revision
+  (`>= 80b18f42`, preserving `2e91426e` `#678` committed structured-stream
+  handling and `nullable: true` JSON schema support alongside `#594` token-ID
+  bounds, `#623` embedded Metal sources, and qualified SDK optimizations), and
+  confirm the pinned commit is reachable upstream.
+- Complete the full `0.11.0` verification gates (`DevNet` `v9`/`v10` 3-cell
+  matrix, Studio `G`, `G-MAIN`, `S`, `P`, `G12`, `Watchdog`, and signed
+  `validation_only=true` build on the merged `master` commit).
+- Land the dedicated dual-certificate signing-pin commit (appending the
+  replacement Developer ID Application 40-hex SHA-1 alongside
+  `95b67556e04653f56ba5411d20d33dd263ef6e2a` and bumping
+  `FanIPC.helperVersion` to `"4"`) before signing the production release; keep
+  signing `v0.11.0` with the current certificate and never revoke it.
 
 For `0.10.28` over `v0.10.27`, review the [structured Chat release notes](../releases/provider-v0.10.28.md).
 Before tagging, verify that SDK `2e91426ed71a802ff7dd13d636df59b861c16201` is available upstream

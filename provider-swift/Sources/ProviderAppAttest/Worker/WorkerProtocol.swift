@@ -111,8 +111,11 @@ struct WorkerExchangeOrder: Sendable {
 
 public enum WorkerRequestValidation {
     static func validate(_ request: AppAttestShadowPayload, status: AppAttestStatus) throws {
+        // Version 3 only. Version 4 signs the serving mode and coordinator
+        // peer of the parent process, which this worker learns from frames
+        // whose sender it does not authenticate.
         guard ["prepare", "attest", "assert"].contains(request.action),
-              AppAttestTranscript.isSupported(request.protocolVersion),
+              request.protocolVersion == AppAttestTranscript.v3,
               canonical32(request.session),
               let account = request.accountScope, account.count == 64,
               account.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),

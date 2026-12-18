@@ -330,9 +330,9 @@ restarts. Their results are not signed-runtime or hosted-routing evidence.
 separately exercises the ordinary provider handler and actual encrypted WebSocket
 traffic with a fixture coordinator and tenant, not production identity approval.
 
-## Provider prefill fairness gate (default off)
+## Provider prefill fairness gate
 
-`DARKBLOOM_PROVIDER_SCHED_FAIRNESS` adds an opt-in admission gate at the
+`DARKBLOOM_PROVIDER_SCHED_FAIRNESS` (default on; `0`/`false`/`no`/`off` disables) adds an admission gate at the
 `EngineV2Bridge.submitTokenizedAttempt` submission boundary
 (`EngineV2Bridge+SchedulingFairness.swift`, `ProviderSchedulingFairness.swift`).
 With the switch off, `schedulingFairness` is nil: no gate wait, permit or

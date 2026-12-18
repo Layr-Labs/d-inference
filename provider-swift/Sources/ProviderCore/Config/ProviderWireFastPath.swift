@@ -1,12 +1,12 @@
 import Foundation
 
-/// Opt-in fast path for the provider's outbound encrypted response frame path.
+/// Default-on fast path for the provider's outbound encrypted response frame path.
 ///
-/// `DARKBLOOM_PROVIDER_WIRE_FAST_PATH=1` (surrounding whitespace trimmed) selects
-/// the allocation-reduced seal and JSON encode path, which emits byte-for-byte
-/// the same WebSocket frames as the parent path. Any other value, or unset,
-/// keeps the parent path unchanged. Forwarded to the installed LaunchAgent at
-/// its exact value.
+/// Unset (or any value other than `0`, `false`, `no`, `off`, trimmed,
+/// case-insensitive) selects the allocation-reduced seal and JSON encode path,
+/// which emits byte-for-byte the same WebSocket frames as the parent path.
+/// Setting an off word restores the parent path unchanged. Forwarded to the
+/// installed LaunchAgent at its exact value.
 public enum ProviderWireFastPath {
     public static let environmentKey = "DARKBLOOM_PROVIDER_WIRE_FAST_PATH"
 

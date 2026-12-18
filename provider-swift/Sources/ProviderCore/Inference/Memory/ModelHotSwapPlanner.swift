@@ -1,8 +1,8 @@
 import Foundation
 
-/// Opt-in switch for the model load/unload/hot-swap planner and transactional
-/// selection path. Unset, empty and every non-affirmative value keep the parent
-/// code path byte for byte.
+/// Default-on switch for the model load/unload/hot-swap planner and transactional
+/// selection path. Setting `0`, `off`, `false`, or `no` (trimmed,
+/// case-insensitive) restores the parent code path byte for byte.
 enum ModelHotSwapSwitch {
     static let environmentKey = "DARKBLOOM_MODEL_HOTSWAP_ARCH"
     private static let offWords: Set<String> = ["0", "off", "false", "no"]

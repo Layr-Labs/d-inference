@@ -2448,7 +2448,7 @@ submission, as before. Atomic
 deadline admission passes its retirement acknowledgement to the event pump;
 an early terminal returns to the caller while the service and KV reservations
 remain owned until that acknowledgement completes. With
-`DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION` (default off), an unseeded request on
+`DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION` (default on; `0`/`false`/`no`/`off` disables), an unseeded request on
 the ordinary path also submits through `EngineV2.submitWithRetirement` and sets
 `CBv2Request.terminalPrecedesCheckpointPublication`:
 its client terminal does not wait for its complete-checkpoint write, while the
@@ -2896,7 +2896,7 @@ A donor's stream retires only after its complete checkpoint is published
 (`EngineLoopV2.finishAfterCompletePrefixPublication`), so export time holds the
 donor's rows and reservations. It is added to the response's end only where the
 terminal follows publication: seeded donors, Nemotron Super, native-tracked engines, and every
-donor unless `DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION` is affirmative
+donor when `DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION` is disabled (`0`/`false`/`no`/`off`)
 ([early terminal](#prompt-completion-measurements-and-qualified-profiles)).
 At a quantized checkpoint precision, export encodes each older attention row
 on the CPU and writes the scalar codec's exact

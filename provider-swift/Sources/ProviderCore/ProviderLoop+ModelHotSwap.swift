@@ -75,7 +75,10 @@ extension ProviderLoop {
                 guard wasResident || wasUnloading else { continue }
                 _ = await unloadModel(modelID)
                 if modelsUnloading.contains(modelID) {
-                    await waitForModelUnload(modelID)
+                    do { try await waitForModelUnload(modelID) } catch {
+                        throw ModelSelectionFailure(
+                            "\(modelID) could not be unloaded; it stays resident until the provider restarts.")
+                    }
                 }
                 if wasResident, modelSlots[modelID] == nil {
                     retiredResidents.append(modelID)

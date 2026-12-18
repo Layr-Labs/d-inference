@@ -108,7 +108,7 @@ startup, while idle outside its schedule, or while reconnecting) can be drained 
 
 ## Local batched provider diagnostics
 
-`DARKBLOOM_PROVIDER_TELEMETRY_BATCH` (default off) opts `TelemetryClient` into
+`DARKBLOOM_PROVIDER_TELEMETRY_BATCH` (default on; `0`/`false`/`no`/`off` disables) wires `TelemetryClient` into
 `provider-swift/Sources/ProviderCore/Telemetry/ProviderTelemetryBatch.swift`,
 which projects the closed operational diagnostic kinds onto a fixed label
 allowlist and writes aggregated, bounded NDJSON batch lines to the owner-only

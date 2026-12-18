@@ -12,7 +12,7 @@ arrivals, while the coordinator's shared-Mac routing (BIG-04) only decides which
 
 ## Mechanism
 
-`DARKBLOOM_PROVIDER_SCHED_FAIRNESS` is an opt-in, default-off admission gate in `EngineV2Bridge`:
+`DARKBLOOM_PROVIDER_SCHED_FAIRNESS` is a default-on (`0`/`false`/`no`/`off` disables) admission gate in `EngineV2Bridge`:
 
 - `ProviderSchedulingFairness.Controller` classifies each ordinary request by its actual tokenized prompt length:
   interactive (`<= shortPromptTokens`, default `2048`), standard (`< longPromptTokens`, default `8192`) or

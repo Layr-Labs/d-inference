@@ -67,10 +67,10 @@ and the reasoning it counts) is held in storage it owns (`ResponseTextBuffer`),
 zeroed as it grows and when the request ends; the response hash is computed
 from it without another copy. Counting reasoning tokens (and, for a cancelled
 stream, the delivered text) hands the tokenizer a string copy, which is not
-zeroed. The opt-in fast seal (`DARKBLOOM_PROVIDER_WIRE_FAST_PATH`, off by
-default and byte-exact with the parent path) reuses those buffers to cut
+zeroed. The default-on fast seal (`DARKBLOOM_PROVIDER_WIRE_FAST_PATH`, `0`/`false`/`no`/`off` disables
+and byte-exact with the parent path) reuses those buffers to cut
 per-chunk allocations, and digests the raw `nonce ‖ box` directly instead of
-decoding the base64 payload back; rollback is unsetting the switch. Only these
+decoding the base64 payload back; rollback is setting the switch to `0`. Only these
 buffers are zeroed; copies made by other layers are not.
 Consumer-facing verification copy therefore describes process protections.
 [Qualified App Attest serving authorization](../../reference/provider-authorization.md)
@@ -139,8 +139,8 @@ digest, the sealed usage's digest and the usage in the request's
 `blind_usage`, so a client can check that the frames it received are the ones
 the Mac sent.
 
-**Wire v2 streaming session (default off).** With `DARKBLOOM_WIRE_V2=1` on a
-provider and `EIGENINFERENCE_WIRE_V2=1` on the coordinator, a connection can
+**Wire v2 streaming session (default on, negotiated).** With `DARKBLOOM_WIRE_V2` on a
+provider (default on; `0`/`false`/`no`/`off` disables) and `EIGENINFERENCE_WIRE_V2=1` on the coordinator, a connection can
 replace per-request X25519 key agreement for provider → coordinator chunks with
 one authenticated ECDH session: the provider offers a fresh ephemeral X25519 key
 and 16-byte session id in `register` (`wire_protocol: 2`,

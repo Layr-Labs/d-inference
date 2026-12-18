@@ -383,9 +383,9 @@ and continues it bit for bit (`NemotronSuperLocalPrefixCache`, see
 resumes at the restored boundary under ordinary chunking, out of packed
 prefill, exactly as a complete-checkpoint adopter does
 (`EngineV2.hybridPrefixLookup`). Completed `stop`/`length` donors publish after the
-checkpoint and KV have materialized. By default every donor's terminal follows
-that publication; an unseeded donor's precedes it when
-`DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION` is affirmative
+checkpoint and KV have materialized. By default an unseeded non-native-tracked
+donor's terminal precedes that publication (`DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION`,
+default on; `0`/`false`/`no`/`off` disables so every donor's terminal follows publication)
 ([early terminal](inference.md#prompt-completion-measurements-and-qualified-profiles)). The bank
 inherits the earliest checkpoint and the endpoint actually adopted, then rolls
 its newest checkpoint as the continuation advances. It never inherits a donor
@@ -1682,7 +1682,7 @@ The provider already caches rendered-prompt pieces per prefix-cache scope
 the serving Mac before engine submission. The coordinator's prompt sidecar has
 already tokenized the same rendered prompt with the contract tokenizer for exact
 cache planning; when both the coordinator (`DARKBLOOM_PROMPT_TOKEN_CARRY=1`)
-and this provider (`DARKBLOOM_PROMPT_TOKEN_CARRY=1`) have the default-off switch
+and this provider (`DARKBLOOM_PROMPT_TOKEN_CARRY`, default on; `0`/`false`/`no`/`off` disables) have the switch
 on, the coordinator seals the exact token IDs and the SHA-256 of the rendered
 prompt UTF-8 into the request body as `_darkbloom_prompt_tokens`, and the
 provider uses them after verifying the digest against its own render.

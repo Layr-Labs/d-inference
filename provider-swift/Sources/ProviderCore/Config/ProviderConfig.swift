@@ -36,10 +36,11 @@ public struct ProviderSettings: Sendable, Equatable, Codable {
     /// the switch off no pressure fields, capability bytes, event heartbeats
     /// or shedding run and the parent wire/admission path is byte-identical.
     public var pressureSignals: Bool
-    /// Opt-in OOM detection/containment redesign (`oom_containment`, beta id
+    /// OOM detection/containment (`oom_containment`, beta id
     /// `oom-containment`, environment override
-    /// `DARKBLOOM_PROVIDER_OOM_CONTAINMENT`). Default false: with the switch
-    /// off the parent memory-protection path runs unchanged.
+    /// `DARKBLOOM_PROVIDER_OOM_CONTAINMENT`). Default true: setting
+    /// `oom_containment = false` or `DARKBLOOM_PROVIDER_OOM_CONTAINMENT=0`
+    /// restores the parent memory-protection path unchanged.
     public var oomContainment: Bool
 
     public init(

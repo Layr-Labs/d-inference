@@ -108,8 +108,9 @@ enum Gemma4NativeChatEncoding {
     static let verifyEnvironmentKey = "DARKBLOOM_GEMMA4_NATIVE_ENCODER_VERIFY"
     static let defaultVerificationInterval = 256
     static let verifiedFirstPrompts = 4
-    /// Opt-in allocation/latency-reduced native renderer path; unset or off
-    /// keeps the parent renderer byte for byte (`Gemma4NativeChatEncoder.render`).
+    /// Default-on allocation/latency-reduced native renderer path; setting
+    /// `0`/`false`/`no`/`off` restores the parent renderer byte for byte
+    /// (`Gemma4NativeChatEncoder.render`).
     static let fastRenderEnvironmentKey = "DARKBLOOM_GEMMA4_NATIVE_ENCODER_FAST_RENDER"
 
     /// Read once at process start, like `Qwen4NativeChatEncoding`.

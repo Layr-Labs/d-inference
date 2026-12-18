@@ -1,13 +1,13 @@
 import Foundation
 
-/// Opt-in tuning for the provider's coordinator WebSocket transport.
+/// Default-on tuning for the provider's coordinator WebSocket transport.
 ///
-/// `DARKBLOOM_PROVIDER_NET_TUNING=1` (surrounding whitespace trimmed) turns on
-/// the network path tuning: an O(1) inbound flow-control backlog queue, liveness
-/// pings suppressed while the link is already receiving frames, and TLS session
-/// resumption with TCP Fast Open for coordinator reconnects. Any other value,
-/// or unset, keeps the parent path unchanged. Forwarded to the installed
-/// LaunchAgent at its exact value.
+/// Unset (or any value other than `0`, `false`, `no`, `off`, trimmed,
+/// case-insensitive) enables the network path tuning: an O(1) inbound
+/// flow-control backlog queue, liveness pings suppressed while the link is
+/// already receiving frames, and TLS session resumption with TCP Fast Open for
+/// coordinator reconnects. Setting an off word restores the parent path
+/// unchanged. Forwarded to the installed LaunchAgent at its exact value.
 public enum ProviderNetworkingTuning {
     public static let environmentKey = "DARKBLOOM_PROVIDER_NET_TUNING"
 

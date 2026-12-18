@@ -208,6 +208,13 @@ actor PrefixCacheEvidenceSequencer {
         return live == context.capability
     }
 
+    /// Keep dropping unmeasured (`nil`) or recomputed SSD checkpoint timings
+    /// while flooring measured sub-ms (`0 <= stageMs < 1.0`) values to >= 1 ms.
+    private func checkpointSSDStageMs(requiredRecomputeTokens: Int, stageMs: Double?) -> Double? {
+        guard requiredRecomputeTokens == 0, let rawStageMs = stageMs else { return nil }
+        return max(1.0, rawStageMs)
+    }
+
     private func handleLookup(
         _ context: Context,
         result: PrefixCacheLookupResult,
@@ -227,10 +234,11 @@ actor PrefixCacheEvidenceSequencer {
         var emittedStageMs = result.stageMs
         if result.outcome == .hit {
             if checkpointSSD {
-                // Keep dropping unmeasured (`nil`) SSD checkpoint hits while
-                // flooring measured sub-ms (`0 <= stageMs < 1.0`) restores to >= 1 ms.
-                guard result.requiredRecomputeTokens == 0, let rawStageMs = result.stageMs else { return }
-                emittedStageMs = max(1.0, rawStageMs)
+                guard let floored = checkpointSSDStageMs(
+                    requiredRecomputeTokens: result.requiredRecomputeTokens,
+                    stageMs: result.stageMs)
+                else { return }
+                emittedStageMs = floored
             }
             guard let matched = result.matchedAnchor,
                 valid(anchor: matched, capability: context.capability),
@@ -324,10 +332,11 @@ actor PrefixCacheEvidenceSequencer {
             || context.capability.readyBoundaryMode == PrefixCacheV2Capability.checkpointBoundaryMode
         var emittedStageMs = result.stageMs
         if receiptTier == .ssd && explicitCheckpoints {
-            // Keep dropping unmeasured (`nil`) SSD checkpoint ready receipts
-            // while flooring measured sub-ms (`0 <= stageMs < 1.0`) estimates to >= 1 ms.
-            guard result.requiredRecomputeTokens == 0, let rawStageMs = result.stageMs else { return }
-            emittedStageMs = max(1.0, rawStageMs)
+            guard let floored = checkpointSSDStageMs(
+                requiredRecomputeTokens: result.requiredRecomputeTokens,
+                stageMs: result.stageMs)
+            else { return }
+            emittedStageMs = floored
         }
         guard (explicitCheckpoints || finalAnchor.tokenCount >= state.promptAnchor.tokenCount),
             finalAnchor.tokenCount > UInt64(state.highestReadyTokens)

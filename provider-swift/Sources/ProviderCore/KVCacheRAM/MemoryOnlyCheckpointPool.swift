@@ -361,6 +361,15 @@ final class MemoryOnlyCheckpointPool: @unchecked Sendable {
         restorePending(admission.evicted)
     }
 
+    private func takePendingLocked(_ id: ObjectIdentifier, undoLRUEviction: Bool) -> PendingEviction? {
+        guard let item = pendingEvictions.removeValue(forKey: id) else { return nil }
+        pendingBytes -= item.entry.bytes
+        if undoLRUEviction {
+            counts.evictions[.lru, default: 0] = max(0, (counts.evictions[.lru] ?? 0) - 1)
+        }
+        return item
+    }
+
     /// Puts tentatively evicted entries back after a refused or cancelled
     /// admission, with their prior LRU order and their original charges, unless
     /// a release, removal, duplicate or TTL expiry took their place meanwhile.
@@ -371,9 +380,7 @@ final class MemoryOnlyCheckpointPool: @unchecked Sendable {
             var release: [Entry] = []
             var changed = false
             for item in pending {
-                guard pendingEvictions.removeValue(forKey: ObjectIdentifier(item.entry)) != nil else { continue }
-                pendingBytes -= item.entry.bytes
-                counts.evictions[.lru, default: 0] = max(0, (counts.evictions[.lru] ?? 0) - 1)
+                guard takePendingLocked(ObjectIdentifier(item.entry), undoLRUEviction: true) != nil else { continue }
                 changed = true
                 let expired = isExpiredLocked(item.entry, now: now)
                 guard entries[item.key] == nil, !expired else {
@@ -401,9 +408,8 @@ final class MemoryOnlyCheckpointPool: @unchecked Sendable {
         let released = lock.withLock { () -> [Entry] in
             var released: [Entry] = []
             for item in pending {
-                guard pendingEvictions.removeValue(forKey: ObjectIdentifier(item.entry)) != nil else { continue }
-                pendingBytes -= item.entry.bytes
-                released.append(item.entry)
+                guard let taken = takePendingLocked(ObjectIdentifier(item.entry), undoLRUEviction: false) else { continue }
+                released.append(taken.entry)
             }
             if !released.isEmpty { refreshSizeLocked() }
             return released
@@ -511,11 +517,9 @@ final class MemoryOnlyCheckpointPool: @unchecked Sendable {
             var removed: [Entry] = []
             if let entry = removeLocked(key) { removed.append(entry) }
             if let item = pendingEvictions.first(where: { $0.value.key == key })?.value,
-                pendingEvictions.removeValue(forKey: ObjectIdentifier(item.entry)) != nil
+                let taken = takePendingLocked(ObjectIdentifier(item.entry), undoLRUEviction: true)
             {
-                pendingBytes -= item.entry.bytes
-                counts.evictions[.lru, default: 0] = max(0, (counts.evictions[.lru] ?? 0) - 1)
-                removed.append(item.entry)
+                removed.append(taken.entry)
             }
             if !removed.isEmpty { refreshSizeLocked() }
             return removed
@@ -553,12 +557,10 @@ final class MemoryOnlyCheckpointPool: @unchecked Sendable {
                 var pendingReleased = 0
                 for item in ordered {
                     guard freed < wanted,
-                        pendingEvictions.removeValue(forKey: ObjectIdentifier(item.entry)) != nil
+                        let taken = takePendingLocked(ObjectIdentifier(item.entry), undoLRUEviction: true)
                     else { continue }
-                    pendingBytes -= item.entry.bytes
-                    freed += item.entry.bytes
-                    counts.evictions[.lru, default: 0] = max(0, (counts.evictions[.lru] ?? 0) - 1)
-                    released.append(item.entry)
+                    freed += taken.entry.bytes
+                    released.append(taken.entry)
                     pendingReleased += 1
                 }
                 counts.evictions[reason, default: 0] += UInt64(pendingReleased)
@@ -591,9 +593,7 @@ final class MemoryOnlyCheckpointPool: @unchecked Sendable {
             let pendingIDs = pendingEvictions.filter { matches($0.value.key, $0.value.entry) }
                 .map { $0.key }
             for id in pendingIDs {
-                guard let item = pendingEvictions.removeValue(forKey: id) else { continue }
-                pendingBytes -= item.entry.bytes
-                counts.evictions[.lru, default: 0] = max(0, (counts.evictions[.lru] ?? 0) - 1)
+                guard let item = takePendingLocked(id, undoLRUEviction: true) else { continue }
                 releasedPending.append(item.entry)
             }
             counts.evictions[reason, default: 0] += UInt64(evicted.count + releasedPending.count)

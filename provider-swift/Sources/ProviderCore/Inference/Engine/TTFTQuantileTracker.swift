@@ -143,6 +143,11 @@ public final class TTFTQuantileTracker: @unchecked Sendable {
         let cacheTier: CacheTier
     }
 
+    private static func fallbackKeys(for key: Key) -> (ModelWarmKey, ModelTierKey) {
+        (ModelWarmKey(model: key.model, warm: key.warm, cacheTier: key.cacheTier),
+         ModelTierKey(model: key.model, cacheTier: key.cacheTier))
+    }
+
     private let lock = OSAllocatedUnfairLock()
     private var buckets: [Key: Ring] = [:]
     /// Precomputed fallback tiers, appended on the record path (O(1) each)
@@ -202,8 +207,7 @@ public final class TTFTQuantileTracker: @unchecked Sendable {
             promptBucket: Self.promptBucket(forPromptTokens: effectivePromptTokens),
             batchBucket: Self.batchBucket(forActiveRequests: activeRequestsAtDispatch),
             cacheTier: cacheTier)
-        let warmTierKey = ModelWarmKey(model: model, warm: warm, cacheTier: cacheTier)
-        let modelTierKey = ModelTierKey(model: model, cacheTier: cacheTier)
+        let (warmTierKey, modelTierKey) = Self.fallbackKeys(for: key)
         lock.withLock {
             touchCounter &+= 1
             appendToRing(&buckets, key: key, value: ttftMs)
@@ -257,8 +261,7 @@ public final class TTFTQuantileTracker: @unchecked Sendable {
             model: model, warm: warm,
             promptBucket: promptBucket, batchBucket: batchBucket,
             cacheTier: cacheTier)
-        let warmTierKey = ModelWarmKey(model: model, warm: warm, cacheTier: cacheTier)
-        let modelTierKey = ModelTierKey(model: model, cacheTier: cacheTier)
+        let (warmTierKey, modelTierKey) = Self.fallbackKeys(for: key)
         let resolved = lock.withLock {
             () -> ([Double], CapacityQuoteConfidence)? in
             if let ring = buckets[key], !ring.samples.isEmpty {

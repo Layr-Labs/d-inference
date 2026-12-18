@@ -148,6 +148,12 @@ enum ToolConstraintFactory {
               !MediaIngest.hasMedia(request)
         else { return nil }
         let maxTokens = request.maxTokens ?? defaultMaxTokens
+        let uncachedConstraint: () -> GemmaJSONAnswerConstraint? = {
+            GemmaJSONAnswerPolicy.constraint(
+                request: request, tokenizer: tokenizer, modelType: modelType,
+                defaultMaxTokens: defaultMaxTokens, stopTokenIDs: stopTokenIDs,
+                promptTokens: promptTokens)
+        }
         guard tokenizer.toolConstraintContractVerified, maxTokens > 0,
               let promptTokens, !promptTokens.isEmpty,
               let phase = GemmaJSONAnswerPolicy.initialPhase(
@@ -157,10 +163,7 @@ enum ToolConstraintFactory {
               let vocabulary = try? GemmaAnswerPieces.cachedVocabulary(
                   for: tokenizer, stopTokenIDs: stopTokenIDs)
         else {
-            return GemmaJSONAnswerPolicy.constraint(
-                request: request, tokenizer: tokenizer, modelType: modelType,
-                defaultMaxTokens: defaultMaxTokens, stopTokenIDs: stopTokenIDs,
-                promptTokens: promptTokens)
+            return uncachedConstraint()
         }
         let key = partition(cacheScope).flatMap { ResponseFormatKey(format, scope: $0) }
         let compiled: CompiledJSONAnswer
@@ -168,10 +171,7 @@ enum ToolConstraintFactory {
             compiled = cached
         } else {
             guard let answer = GemmaJSONAnswerPolicy.answerFormat(format) else {
-                return GemmaJSONAnswerPolicy.constraint(
-                    request: request, tokenizer: tokenizer, modelType: modelType,
-                    defaultMaxTokens: defaultMaxTokens, stopTokenIDs: stopTokenIDs,
-                    promptTokens: promptTokens)
+                return uncachedConstraint()
             }
             let entry = CompiledJSONAnswer(format: answer.format, heldToObject: answer.heldToObject)
             if let key { gemmaJSONFormatCache.set(key, value: entry) }

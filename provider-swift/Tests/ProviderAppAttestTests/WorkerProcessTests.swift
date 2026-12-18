@@ -4,24 +4,52 @@ import Security
 import XCTest
 @testable import ProviderAppAttest
 
-/// These are real child/socket/kill/reap tests, not Apple qualification. The
-/// unsigned test peer deliberately cannot pass production code authentication.
+/// These are real child, Mach channel, kill and reap tests, not Apple
+/// qualification. The unsigned test peer deliberately cannot pass production
+/// code authentication.
 final class WorkerProcessTests: XCTestCase {
+    /// The peer takes its parent's port as the worker does (`WorkerSpawnHandoff`)
+    /// and builds channel messages by hand (`WorkerMach`: header, 4-byte body
+    /// length, body padded to 4 bytes).
     private let peerProgram = #"""
-import base64, json, os, signal, socket, struct, sys, time
-s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-s.connect(sys.argv[1])
-mode = sys.argv[2]
+import base64, ctypes, json, os, signal, struct, sys, time
+system = ctypes.CDLL('/usr/lib/libSystem.B.dylib')
+task = ctypes.c_uint.in_dll(system, 'mach_task_self_').value
+
+def handoff():
+    ports, count = ctypes.POINTER(ctypes.c_uint)(), ctypes.c_uint(0)
+    if system.mach_ports_lookup(task, ctypes.byref(ports), ctypes.byref(count)) != 0 or count.value < 3 or ports[2] == 0:
+        sys.exit(3)
+    return ports[2]
+
+def send(destination, body, reply=0):
+    padded = (len(body) + 3) & ~3
+    size = 28 + padded
+    bits = 19 | (20 << 8 if reply else 0)  # COPY_SEND; MAKE_SEND for the reply right
+    message = struct.pack('<IIIIIiI', bits, size, destination, reply, 0, 0x44424157, len(body)) + body.ljust(padded, b'\0')
+    if system.mach_msg(ctypes.create_string_buffer(message, size), 1, size, 0, 0, 0, 0) != 0:
+        sys.exit(4)
+
+def sender_of_next(port):
+    buffer = ctypes.create_string_buffer(4096)
+    if system.mach_msg(buffer, 2 | (3 << 24), 0, 4096, port, 0, 0) != 0:  # MACH_RCV_MSG with the audit trailer
+        sys.exit(5)
+    size = struct.unpack_from('<I', buffer.raw, 4)[0]
+    return buffer.raw[size + 20:size + 52]  # mach_msg_audit_trailer_t.msgh_audit
+
+parent = handoff()
+mode = sys.argv[1]
 if mode == "reply":
-    header = os.read(3, 4)
-    size = struct.unpack('!I', header)[0]
+    size = struct.unpack('!I', os.read(3, 4))[0]
     body = b''
     while len(body) < size:
-        body += os.read(3, size-len(body))
-    s.sendall(header + body)
+        body += os.read(3, size - len(body))
+    send(parent, body)
 elif mode == "parent":
-    body = json.dumps(base64.b64encode(s.getsockopt(0, 6, 32)).decode()).encode()
-    s.sendall(struct.pack('!I', len(body)) + body)
+    port = ctypes.c_uint(0)
+    system.mach_port_allocate(task, 1, ctypes.byref(port))
+    send(parent, b'"hello"', port.value)
+    send(parent, json.dumps(base64.b64encode(sender_of_next(port.value)).decode()).encode())
 elif mode == "stopped":
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     os.kill(os.getpid(), signal.SIGSTOP)
@@ -30,15 +58,13 @@ elif mode == "stopped":
 time.sleep(120)
 """#
 
-    private func launch(_ mode: String, listener: WorkerListener, slot: WorkerProcessSlot,
-                        frame: WorkerFrame? = nil,
-                        verify: (pid_t) throws -> Void = { _ in }) throws -> (WorkerProcess, WorkerDescriptor) {
-        let child = try slot.launch(executable: try python(), arguments: ["-c", peerProgram, listener.path, mode],
+    private func launch(_ mode: String, slot: WorkerProcessSlot, frame: WorkerFrame? = nil, inbox: WorkerPort? = nil,
+                        verify: (pid_t) throws -> Void = { _ in }) throws -> (WorkerProcess, WorkerPort) {
+        let inbox = try inbox ?? WorkerPort()
+        let child = try slot.launch(executable: try python(), arguments: ["-c", peerProgram, mode],
                                     bootstrap: WorkerFraming.encode(frame ?? WorkerFrame(generation: UUID(), sequence: 0, body: .authenticated)),
-                                    epoch: slot.currentEpoch(), verifyLaunched: verify)
-        let socket = try listener.accept(deadline: WorkerDeadline(seconds: 10))
-        try slot.attach(socket, epoch: slot.currentEpoch())
-        return (child, socket)
+                                    inbox: inbox, epoch: slot.currentEpoch(), verifyLaunched: verify)
+        return (child, inbox)
     }
 
     private func python() throws -> URL {
@@ -47,46 +73,54 @@ time.sleep(120)
         return python
     }
 
-    private func launchRefused(_ mode: String, listener: WorkerListener, slot: WorkerProcessSlot,
+    private func launchRefused(_ mode: String, slot: WorkerProcessSlot, inbox: WorkerPort,
                                verify: (pid_t) throws -> Void) throws -> (pid: pid_t, error: AppAttestWorkerError?) {
         var checked: pid_t = 0
         var refusal: AppAttestWorkerError?
         XCTAssertThrowsError(try slot.launch(
-            executable: python(), arguments: ["-c", peerProgram, listener.path, mode],
+            executable: python(), arguments: ["-c", peerProgram, mode],
             bootstrap: WorkerFraming.encode(WorkerFrame(generation: UUID(), sequence: 0, body: .authenticated)),
-            epoch: slot.currentEpoch(), verifyLaunched: { checked = $0; try verify($0) })) { refusal = $0 as? AppAttestWorkerError }
+            inbox: inbox, epoch: slot.currentEpoch(), verifyLaunched: { checked = $0; try verify($0) })) { refusal = $0 as? AppAttestWorkerError }
         XCTAssertNotEqual(checked, 0, "the check ran on the spawned child")
         return (checked, refusal)
     }
 
+    private func frame(from inbox: WorkerPort, seconds: Double) throws -> WorkerFrame {
+        try WorkerFraming.decode(WorkerFrame.self, from: inbox.receive(deadline: WorkerDeadline(seconds: seconds)).body)
+    }
+
+    private func sleeper(_ slot: WorkerProcessSlot, epoch: UInt64) throws -> WorkerProcess {
+        try slot.launch(executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["120"], bootstrap: Data(),
+                        inbox: WorkerPort(), epoch: epoch, verifyLaunched: { _ in })
+    }
+
     func testNeverReturningChildIsReapedBeforeReplacementCanReply() throws {
-        let slot = WorkerProcessSlot(), listener = try WorkerListener()
+        let slot = WorkerProcessSlot()
         defer { try? slot.cancel(permanently: true) }
-        let (stalled, socket) = try launch("never_callback", listener: listener, slot: slot)
-        XCTAssertThrowsError(try WorkerFraming.read(WorkerFrame.self, from: socket, deadline: WorkerDeadline(seconds: 0.03))) {
+        let (stalled, inbox) = try launch("never_callback", slot: slot)
+        XCTAssertThrowsError(try frame(from: inbox, seconds: 0.03)) {
             XCTAssertEqual($0 as? AppAttestWorkerError, .deadlineExceeded)
         }
         // A second process cannot bypass an outstanding owner, even before kill.
-        XCTAssertThrowsError(try slot.launch(executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["120"], bootstrap: Data(),
-                                             epoch: slot.currentEpoch(), verifyLaunched: { _ in }))
+        XCTAssertThrowsError(try sleeper(slot, epoch: slot.currentEpoch()))
         try slot.cancel()
         XCTAssertThrowsError(try stalled.requireAlive())
         var status: Int32 = 0
         XCTAssertEqual(waitpid(stalled.pid, &status, WNOHANG), -1)
         XCTAssertEqual(errno, ECHILD, "the supervisor must reap, not merely signal")
         let expected = WorkerFrame(generation: UUID(), sequence: 1, body: .authenticated)
-        let (replacement, replacementSocket) = try launch("reply", listener: listener, slot: slot, frame: expected)
+        let (replacement, replacementInbox) = try launch("reply", slot: slot, frame: expected)
         try replacement.requireAlive()
-        let actual = try WorkerFraming.read(WorkerFrame.self, from: replacementSocket, deadline: WorkerDeadline(seconds: 5))
+        let actual = try frame(from: replacementInbox, seconds: 10)
         XCTAssertEqual(actual.generation, expected.generation)
         XCTAssertEqual(actual.sequence, expected.sequence)
     }
 
     func testStoppedChildEscalatesToKillAndStaleCancellationCannotKillSuccessor() throws {
-        let slot = WorkerProcessSlot(), listener = try WorkerListener()
+        let slot = WorkerProcessSlot()
         defer { try? slot.cancel(permanently: true) }
         let oldEpoch = try slot.currentEpoch()
-        let (stalled, socket) = try launch("stopped", listener: listener, slot: slot)
+        let (stalled, inbox) = try launch("stopped", slot: slot)
         let stopDeadline = WorkerDeadline(seconds: 5)
         var status: Int32 = 0
         while true {
@@ -98,7 +132,7 @@ time.sleep(120)
             try stopDeadline.check()
             usleep(1_000)
         }
-        XCTAssertThrowsError(try WorkerFraming.read(WorkerFrame.self, from: socket, deadline: WorkerDeadline(seconds: 0.03)))
+        XCTAssertThrowsError(try frame(from: inbox, seconds: 0.03))
         let started = ContinuousClock.now
         try slot.cancel(expectedEpoch: oldEpoch)
         let elapsed = (ContinuousClock.now - started).components
@@ -107,7 +141,7 @@ time.sleep(120)
         XCTAssertThrowsError(try stalled.requireAlive())
         XCTAssertEqual(waitpid(stalled.pid, &status, WNOHANG), -1)
         XCTAssertEqual(errno, ECHILD)
-        let (replacement, _) = try launch("never_callback", listener: listener, slot: slot)
+        let (replacement, _) = try launch("never_callback", slot: slot)
         try slot.cancel(expectedEpoch: oldEpoch)
         XCTAssertNoThrow(try replacement.requireAlive())
     }
@@ -117,15 +151,14 @@ time.sleep(120)
         let epoch = try slot.currentEpoch()
         try slot.cancel(permanently: true)
         XCTAssertThrowsError(try slot.currentEpoch())
-        XCTAssertThrowsError(try slot.launch(executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["120"], bootstrap: Data(),
-                                             epoch: epoch, verifyLaunched: { _ in }))
+        XCTAssertThrowsError(try sleeper(slot, epoch: epoch))
     }
 
     func testQualificationSuspendsOnlyCurrentOwnedWorkerOnce() throws {
-        let slot = WorkerProcessSlot(), listener = try WorkerListener()
+        let slot = WorkerProcessSlot()
         defer { try? slot.cancel(permanently: true) }
         let epoch = try slot.currentEpoch()
-        let (child, _) = try launch("never_callback", listener: listener, slot: slot)
+        let (child, _) = try launch("never_callback", slot: slot)
         try slot.suspendOwnedWorkerForQualification(expectedEpoch: epoch, expectedProcess: child)
         XCTAssertEqual(try processStatus(child), UInt32(SSTOP))
         XCTAssertNoThrow(try child.requireAlive(), "a stopped child is still owned, not reaped")
@@ -138,12 +171,12 @@ time.sleep(120)
     }
 
     func testCancelledQualificationCannotSuspendReplacementOrReapedProcess() throws {
-        let slot = WorkerProcessSlot(), listener = try WorkerListener()
+        let slot = WorkerProcessSlot()
         defer { try? slot.cancel(permanently: true) }
         let oldEpoch = try slot.currentEpoch()
-        let (old, _) = try launch("never_callback", listener: listener, slot: slot)
+        let (old, _) = try launch("never_callback", slot: slot)
         try slot.cancel(expectedEpoch: oldEpoch)
-        let (replacement, _) = try launch("never_callback", listener: listener, slot: slot)
+        let (replacement, _) = try launch("never_callback", slot: slot)
         let newEpoch = try slot.currentEpoch()
         for (epoch, process) in [(oldEpoch, old), (oldEpoch, replacement), (newEpoch, old)] {
             XCTAssertThrowsError(try slot.suspendOwnedWorkerForQualification(expectedEpoch: epoch, expectedProcess: process)) {
@@ -159,10 +192,10 @@ time.sleep(120)
 
     func testConcurrentQualificationAndCancellationSerializeSignalWithReaping() throws {
         for _ in 0..<8 {
-            let slot = WorkerProcessSlot(), listener = try WorkerListener()
+            let slot = WorkerProcessSlot()
             defer { try? slot.cancel(permanently: true) }
             let epoch = try slot.currentEpoch()
-            let (child, _) = try launch("never_callback", listener: listener, slot: slot)
+            let (child, _) = try launch("never_callback", slot: slot)
             let start = DispatchSemaphore(value: 0), ready = DispatchGroup(), finished = DispatchGroup()
             for action in 0..<2 {
                 ready.enter(); finished.enter()
@@ -190,18 +223,18 @@ time.sleep(120)
             var status: Int32 = 0
             XCTAssertEqual(waitpid(child.pid, &status, WNOHANG), -1)
             XCTAssertEqual(errno, ECHILD)
-            let (replacement, _) = try launch("never_callback", listener: listener, slot: slot)
+            let (replacement, _) = try launch("never_callback", slot: slot)
             XCTAssertThrowsError(try slot.suspendOwnedWorkerForQualification(expectedEpoch: epoch, expectedProcess: child))
             XCTAssertNotEqual(try processStatus(replacement), UInt32(SSTOP))
         }
     }
 
     func testChildIsCheckedSuspendedAndRunsOnlyOnceAccepted() throws {
-        let slot = WorkerProcessSlot(), listener = try WorkerListener()
+        let slot = WorkerProcessSlot()
         defer { try? slot.cancel(permanently: true) }
         var observed: (status: UInt32, userTime: UInt64, codeValid: Bool)?
         let expected = WorkerFrame(generation: UUID(), sequence: 2, body: .authenticated)
-        let (child, socket) = try launch("reply", listener: listener, slot: slot, frame: expected) { pid in
+        let (child, inbox) = try launch("reply", slot: slot, frame: expected) { pid in
             // Its code is found by PID while it is suspended, as the production check finds it.
             var code: SecCode?
             let found = SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributePid: NSNumber(value: pid)] as CFDictionary,
@@ -213,30 +246,31 @@ time.sleep(120)
         XCTAssertEqual(observed?.codeValid, true)
         try child.requireAlive()
         // Accepted, it runs and reads the bootstrap written after the check.
-        let echoed = try WorkerFraming.read(WorkerFrame.self, from: socket, deadline: WorkerDeadline(seconds: 5))
+        let echoed = try frame(from: inbox, seconds: 10)
         XCTAssertEqual(echoed.generation, expected.generation)
         XCTAssertEqual(echoed.sequence, expected.sequence)
     }
 
     func testRefusedChildIsKilledUnrunAndNeverGetsItsBootstrap() throws {
-        let slot = WorkerProcessSlot(), listener = try WorkerListener()
+        let slot = WorkerProcessSlot()
         defer { try? slot.cancel(permanently: true) }
-        let refused = try launchRefused("reply", listener: listener, slot: slot) { _ in
+        let inbox = try WorkerPort()
+        let refused = try launchRefused("reply", slot: slot, inbox: inbox) { _ in
             throw AppAttestWorkerError.executableChanged
         }
         XCTAssertEqual(refused.error, .executableChanged)
         Self.assertReaped(refused.pid)
-        XCTAssertThrowsError(try listener.accept(deadline: WorkerDeadline(seconds: 0.5)), "it never ran, so it never connected")
+        XCTAssertThrowsError(try inbox.receive(deadline: WorkerDeadline(seconds: 0.5)), "it never ran, so it never sent a frame")
         // The slot keeps no refused child: a replacement launches.
-        let (replacement, _) = try launch("never_callback", listener: listener, slot: slot)
+        let (replacement, _) = try launch("never_callback", slot: slot)
         XCTAssertNoThrow(try replacement.requireAlive())
     }
 
     func testChildResumedDuringItsCheckIsRefused() throws {
-        let slot = WorkerProcessSlot(), listener = try WorkerListener()
+        let slot = WorkerProcessSlot()
         defer { try? slot.cancel(permanently: true) }
         // Another process of this user resumes the child while it is checked; the check itself passes.
-        let refused = try launchRefused("never_callback", listener: listener, slot: slot) { pid in
+        let refused = try launchRefused("never_callback", slot: slot, inbox: WorkerPort()) { pid in
             XCTAssertEqual(kill(pid, SIGCONT), 0)
             let deadline = WorkerDeadline(seconds: 5)
             while Self.userTime(pid) == 0, deadline.remaining > 0 { usleep(1_000) }
@@ -246,14 +280,15 @@ time.sleep(120)
     }
 
     func testProductionCheckRefusesOtherCodeBeforeItRuns() throws {
-        let slot = WorkerProcessSlot(), listener = try WorkerListener()
+        let slot = WorkerProcessSlot()
         defer { try? slot.cancel(permanently: true) }
         let expected = WorkerCodeIdentity(cdHash: Data(repeating: 1, count: 20), binaryHash: String(repeating: "a", count: 64),
                                           executable: URL(fileURLWithPath: "/not-used"))
-        let refused = try launchRefused("reply", listener: listener, slot: slot, verify: expected.authenticateLaunched(pid:))
+        let inbox = try WorkerPort()
+        let refused = try launchRefused("reply", slot: slot, inbox: inbox, verify: expected.authenticateLaunched(pid:))
         XCTAssertEqual(refused.error, .unauthenticatedPeer)
         Self.assertReaped(refused.pid)
-        XCTAssertThrowsError(try listener.accept(deadline: WorkerDeadline(seconds: 0.5)))
+        XCTAssertThrowsError(try inbox.receive(deadline: WorkerDeadline(seconds: 0.5)))
     }
 
     private static func status(_ pid: pid_t) throws -> UInt32 {
@@ -308,18 +343,39 @@ time.sleep(120)
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: home.path).isEmpty)
     }
 
+    /// The kernel names the sender of each frame: the child for `hello`, this
+    /// process for the frame the child receives, whatever a frame claims.
     func testKernelTokenIdentifiesActualChildAndParentNotClaims() throws {
-        let slot = WorkerProcessSlot(), listener = try WorkerListener()
+        let slot = WorkerProcessSlot()
         defer { try? slot.cancel(permanently: true) }
-        let (child, socket) = try launch("parent", listener: listener, slot: slot)
-        let peer = try WorkerAuditIdentity.peer(socket)
+        let (child, inbox) = try launch("parent", slot: slot)
+        let hello = try inbox.receive(deadline: WorkerDeadline(seconds: 10))
         let own = try WorkerAuditIdentity.current()
-        XCTAssertEqual(peer.pid, child.pid)
-        XCTAssertEqual(peer.uid, geteuid())
-        XCTAssertNotEqual(peer.bytes, own.bytes)
-        let observedParent = try WorkerFraming.read(Data.self, from: socket, deadline: WorkerDeadline(seconds: 5))
-        XCTAssertEqual(observedParent, own.bytes)
-        XCTAssertNoThrow(try peer.code())
+        XCTAssertEqual(hello.sender.pid, child.pid)
+        XCTAssertEqual(hello.sender.uid, geteuid())
+        XCTAssertNotEqual(hello.sender.bytes, own.bytes)
+        let link = WorkerLink(inbox: inbox, peer: try XCTUnwrap(hello.attached), sender: hello.sender)
+        try link.send(WorkerFrame(generation: UUID(), sequence: 0, body: .authenticated), deadline: WorkerDeadline(seconds: 5))
+        let report = try inbox.receive(deadline: WorkerDeadline(seconds: 10))
+        XCTAssertEqual(report.sender, hello.sender, "every later frame names the same task")
+        XCTAssertEqual(Data(base64Encoded: try WorkerFraming.decode(String.self, from: report.body)), own.bytes)
+        XCTAssertNoThrow(try hello.sender.code())
+    }
+
+    /// A process other than the bound peer that holds a send right to the
+    /// inbox (here a second child handed one at spawn) is named as itself by
+    /// the kernel, so the link refuses its frame.
+    func testFrameFromAnotherHolderOfTheRightIsRefused() throws {
+        let slot = WorkerProcessSlot(), other = WorkerProcessSlot()
+        defer { try? slot.cancel(permanently: true); try? other.cancel(permanently: true) }
+        let (_, inbox) = try launch("parent", slot: slot)
+        let hello = try inbox.receive(deadline: WorkerDeadline(seconds: 10))
+        let link = WorkerLink(inbox: inbox, peer: try XCTUnwrap(hello.attached), sender: hello.sender)
+        let (sender, _) = try launch("reply", slot: other, inbox: inbox)
+        XCTAssertThrowsError(try link.receive(deadline: WorkerDeadline(seconds: 10))) {
+            XCTAssertEqual($0 as? AppAttestWorkerError, .unauthenticatedPeer)
+        }
+        XCTAssertNotEqual(sender.pid, hello.sender.pid)
     }
 
     func testUnsignedSelfAndWrongCodePeerNeverPassProductionRequirement() throws {
@@ -327,15 +383,39 @@ time.sleep(120)
         XCTAssertThrowsError(try WorkerCodeIdentity.current()) {
             XCTAssertEqual($0 as? AppAttestWorkerError, .unauthenticatedPeer)
         }
-        let slot = WorkerProcessSlot(), listener = try WorkerListener()
+        let slot = WorkerProcessSlot()
         defer { try? slot.cancel(permanently: true) }
-        let (child, socket) = try launch("never_callback", listener: listener, slot: slot)
-        let peer = try WorkerAuditIdentity.peer(socket)
+        let (child, inbox) = try launch("parent", slot: slot)
+        let peer = try inbox.receive(deadline: WorkerDeadline(seconds: 10)).sender
         let expected = WorkerCodeIdentity(cdHash: Data(repeating: 1, count: 20), binaryHash: String(repeating: "a", count: 64), executable: URL(fileURLWithPath: "/not-used"))
         XCTAssertThrowsError(try expected.authenticate(peer, expectedPID: child.pid)) {
             XCTAssertEqual($0 as? AppAttestWorkerError, .unauthenticatedPeer)
         }
         XCTAssertThrowsError(try expected.authenticate(peer, expectedPID: getpid()))
-        XCTAssertThrowsError(try expected.authenticate(peer, expectedPID: child.pid, expectedAudit: WorkerAuditIdentity.current().bytes))
+        XCTAssertThrowsError(try expected.authenticate(WorkerAuditIdentity.current(), expectedPID: getpid()))
+    }
+
+    /// Only the worker's own spawn sees the handoff, in its slot, and the
+    /// registration this process had before is restored.
+    /// Cancelling while a reader waits on the worker's inbox ends that wait
+    /// with a closed connection at once; the cancel waits only for the worker
+    /// to stop, not for the reader's deadline.
+    func testCancelEndsAReaderBlockedOnTheInbox() throws {
+        final class Outcome: @unchecked Sendable { var error: AppAttestWorkerError? }
+        let slot = WorkerProcessSlot()
+        defer { try? slot.cancel(permanently: true) }
+        let (_, inbox) = try launch("never_callback", slot: slot)
+        let outcome = Outcome()
+        let returned = expectation(description: "the blocked reader returns")
+        DispatchQueue.global().async {
+            do { _ = try inbox.receive(deadline: WorkerDeadline(seconds: 30)) } catch { outcome.error = error as? AppAttestWorkerError }
+            returned.fulfill()
+        }
+        Thread.sleep(forTimeInterval: 0.3)
+        let started = ContinuousClock.now
+        try slot.cancel()
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(5), "TERM, its grace, then KILL")
+        wait(for: [returned], timeout: 5)
+        XCTAssertEqual(outcome.error, .connectionClosed)
     }
 }

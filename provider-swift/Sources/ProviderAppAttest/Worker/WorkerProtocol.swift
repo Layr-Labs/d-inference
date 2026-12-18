@@ -42,16 +42,26 @@ public protocol AppAttestWorkerExchangeClient: Sendable {
     func stop() async throws
 }
 
+/// What the worker reads from its bootstrap pipe before it can authenticate
+/// anyone: the values that let the parent recognise its `hello`, nothing the
+/// worker trusts.
 struct WorkerBootstrap: Codable, Sendable {
-    static let version = 1
+    static let version = 2
     let version: Int
     let generation: UUID
     let secret: Data
-    let parentAuditToken: Data
-    let socketPath: String
+}
+
+/// The parent's `bind`. The worker takes these values only from a frame whose
+/// kernel-named sender it authenticated as its parent.
+struct WorkerBinding: Codable, Sendable {
     let scope: String
     let endpointPublicKey: String
     let qualificationFaultsAllowed: Bool
+
+    var isValid: Bool {
+        !scope.isEmpty && scope.utf8.count <= 2048 && WorkerRequestValidation.canonical32(endpointPublicKey)
+    }
 }
 
 struct WorkerFrame: Codable, Sendable {
@@ -61,6 +71,7 @@ struct WorkerFrame: Codable, Sendable {
 
     enum Body: Codable, Sendable {
         case hello(secret: Data)
+        case bind(WorkerBinding)
         case custodyChallenge(ShadowEncryptedChallenge)
         case custodyAnswer(String)
         case authenticated
@@ -111,11 +122,8 @@ struct WorkerExchangeOrder: Sendable {
 
 public enum WorkerRequestValidation {
     static func validate(_ request: AppAttestShadowPayload, status: AppAttestStatus) throws {
-        // Version 3 only. Version 4 signs the serving mode and coordinator
-        // peer of the parent process, which this worker learns from frames
-        // whose sender it does not authenticate.
         guard ["prepare", "attest", "assert"].contains(request.action),
-              request.protocolVersion == AppAttestTranscript.v3,
+              AppAttestTranscript.isSupported(request.protocolVersion),
               canonical32(request.session),
               let account = request.accountScope, account.count == 64,
               account.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),

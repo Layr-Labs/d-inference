@@ -35,11 +35,12 @@ For `0.11.0` over `v0.10.28`, review the [changelog](../../CHANGELOG.md) and
 - Deploy coordinator `v9`+`v10` prompt normalization support before promoting
   `v0.11.0` providers so `darkbloom-request-normalization-v10` and existing `v9`
   providers earn prefix-cache credit across the rollout window.
-- Pin `libs/mlx-swift-lm` to the qualified `release/sdk-0.11.0` revision
-  (`>= 80b18f42`, preserving `2e91426e` `#678` committed structured-stream
+- Confirm the pinned `libs/mlx-swift-lm` SDK commit
+  `bad10c8e2393d7fe1d6544fdf61e76b1acab4ca6` (`Layr-Labs/mlx-swift-lm#680`,
+  `release/sdk-0.11.0`, preserving `2e91426e` `#678` committed structured-stream
   handling and `nullable: true` JSON schema support alongside `#594` token-ID
-  bounds, `#623` embedded Metal sources, and qualified SDK optimizations), and
-  confirm the pinned commit is reachable upstream.
+  bounds, `#623` embedded Metal sources, and qualified SDK optimizations) is
+  reachable upstream and keep that exact pin.
 - Complete the full `0.11.0` verification gates (`DevNet` `v9`/`v10` 3-cell
   matrix, Studio `G`, `G-MAIN`, `S`, `P`, `G12`, `Watchdog`, and signed
   `validation_only=true` build on the merged `master` commit).

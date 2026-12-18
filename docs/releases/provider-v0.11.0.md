@@ -72,6 +72,10 @@ improvements, token-ID embedding bounds, and cluster/desktop hardening.
     `scripts/rollout-qualification/run.sh`) updated for `0.11.0`
     `LaunchAgentForwardingRegistry`.
 
+## SDK pin
+
+- `libs/mlx-swift-lm`: `bad10c8e2393d7fe1d6544fdf61e76b1acab4ca6` (`Layr-Labs/mlx-swift-lm#680`, `release/sdk-0.11.0`, descending from `origin/main` `80b18f42` / `v0.10.28` `2e91426e`).
+
 ## Operator controls and rollback
 
 Every default-ON feature added in `v0.11.0` has a single-variable `=0` kill

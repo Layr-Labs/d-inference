@@ -20,6 +20,11 @@ Prepared on 2026-12-18; tagging and publication are separate steps.
 - `LaunchAgentForwardingRegistry` forwards 593 unique provider and watchdog environment keys (594 total entries), including all `0.11.0` default-ON kill switches and opt-in SDK switches. Every new default-ON provider feature has a single-variable `=0` rollback switch.
 - Applies 4 behavior-preserving internal refactors (`MemoryOnlyCheckpointPool`, `PrefixCacheEvidenceSequencer`, `TTFTQuantileTracker`, `ToolConstraintFactory`).
 - Signing certificate pins remain unchanged (`95b67556…`) pending the dedicated dual-certificate renewal commit.
+
+### Pin
+
+- MLX Swift LM SDK `bad10c8e` (`Layr-Labs/mlx-swift-lm#680`, `release/sdk-0.11.0`).
+
 ### Shorter prompt preparation during startup warmup
 
 - The provider prepares long synthetic kernel warmup inputs from a short tokenized passage. On Gemma, rendering and tokenizing the full synthetic chat could delay the local listener beyond the warmup budget.

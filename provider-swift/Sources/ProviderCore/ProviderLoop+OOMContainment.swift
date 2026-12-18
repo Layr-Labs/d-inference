@@ -194,11 +194,30 @@ extension ProviderLoop {
     }
 
     /// Cancels every active request once under sustained critical pressure so
-    /// KV/activation buffers free before macOS jetsam kills the process. Each
-    /// partial answer follows the existing stopped-on-this-Mac contract.
+    /// KV/activation buffers free before macOS jetsam kills the process.
+    ///
+    /// Unlike `cancelAllInflight(cause:)` (which wipes every tracking map on
+    /// coordinator connection loss), OOM containment runs on a live WebSocket:
+    /// it snapshots active request IDs across both `inflightTasks` and
+    /// `requestToModel` (excluding engine-v2 recovery pins), marks pre-output
+    /// tokens with `giveWay()` so they emit retryable `503 draining` instead of
+    /// unverified `499` or silently dropping after `ensureModelLoaded`, and
+    /// cancels each request individually without clearing live actor tracking
+    /// maps across suspensions. Requests already past first output refuse
+    /// `giveWay()` and settle partial usage via `inference_complete` under
+    /// `.stoppedOnThisMac`.
     internal func cancelAllInflightForOOMContainment() async {
         logger.error("OOM containment: cancelling active requests under sustained critical memory pressure")
-        await cancelAllInflight(cause: .stoppedOnThisMac)
+        let requestIDs = Set(inflightTasks.keys)
+            .union(requestToModel.keys.filter { !$0.hasPrefix(Self.engineV2RecoveryPinPrefix) })
+        for requestID in requestIDs.sorted() {
+            guard inflightTasks[requestID] != nil || requestToModel[requestID] != nil else { continue }
+            _ = cancellationRegistry.token(for: requestID)?.giveWay()
+            await handleCancellation(
+                requestId: requestID,
+                receivedFromCoordinator: false,
+                localCause: .stoppedOnThisMac)
+        }
     }
 
     /// Admission gate placed after the parent drain and pressure-shedding

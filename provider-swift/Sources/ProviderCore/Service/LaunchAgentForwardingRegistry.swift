@@ -1052,6 +1052,23 @@ public enum LaunchAgentForwardingRegistry {
         "DARKBLOOM_GEMMA4_VISION_POS_GATHER",
         "DARKBLOOM_CBV2_CHAIN_PAST_DEFERRED_WAITERS",
         "DARKBLOOM_CBV2_MTP_MIXED_CARRY_ROUNDS",
+        // 0.11.0 opt-in SDK switches (default OFF: mlx-swift-lm #628, #629,
+        // #635, #652, #653, #666, #670) forwarded at the operator's exact value.
+        "DARKBLOOM_QWEN4_QSA_TOPK_COMPACT_DESC",
+        "DARKBLOOM_CBV2_MTP_WIDTH_LEARNING",
+        "DARKBLOOM_CBV2_MTP_EARLY_DRAFTS",
+        "DARKBLOOM_CBV2_HYBRID_RADIX_SYNTHESIS",
+        "DARKBLOOM_MULTI_MODEL_SPECULATIVE_DRAFTS",
+        "DARKBLOOM_CBV2_PACKED_PREFILL_MIXED_SAMPLE",
+        "DARKBLOOM_CBV2_ENGINE_PROFILE",
+        "DARKBLOOM_DEEPSEEK_V4_SINK_FLAG_CACHE",
+        "DARKBLOOM_GLM5NEXT_DECODE_CB_OPS",
+        "DARKBLOOM_GLM5NEXT_MTP_CB_OPS",
+        "DARKBLOOM_INKLING2_MTP_MAX_DRAFT",
+        "DARKBLOOM_MIMO_V26_DECODE_CB_OPS",
+        "DARKBLOOM_MIMO_V26_MTP_CB_OPS",
+        "DARKBLOOM_MUSE_GLIMMER_DECODE_CB_OPS",
+        "DARKBLOOM_MUSE_GLIMMER_MTP_CB_OPS",
         // Provider /metrics hardware load, power, thermal and fan gauges.
         HardwareTelemetrySwitch.environmentKey,
         // Provider stream error taxonomy/retry/cancel architecture.

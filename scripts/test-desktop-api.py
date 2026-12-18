@@ -222,8 +222,27 @@ idle_timeout_mins = 60
                 assert leaders["entries"][0]["tokens"] == "9007199254740993", leaders
                 initial_account = snapshot["account_revision"]
                 assert request("insights-week")[0] == 401
-                (root / "auth").write_text("fixture-provider-token")
-                (root / "auth").chmod(0o600)
+                base = f"http://127.0.0.1:{server.server_port}"
+
+                def save_token(token, issued_by=base):
+                    """The provider token as `login` saves it, with the record of the coordinator that issued it."""
+                    (root / "auth").write_text(token)
+                    (root / "auth").chmod(0o600)
+                    record = root / "auth.issuer.json"
+                    if issued_by is None:
+                        record.unlink(missing_ok=True)
+                        return
+                    record.write_text(json.dumps({"tokenHash": hashlib.sha256(token.encode()).hexdigest(),
+                                                  "coordinatorURL": issued_by + "/v1/device/token"}))
+                    record.chmod(0o600)
+
+                # A token with no issuer record counts as the build's own coordinator's: linked, but no account read
+                # sends it to this one.
+                save_token("fixture-provider-token", issued_by=None)
+                unrecorded = request()[1]
+                assert unrecorded["linked"] and unrecorded["account_revision"] == initial_account, unrecorded
+                assert request("insights-week")[0] == 401
+                save_token("fixture-provider-token")
                 linked_snapshot = request()[1]
                 assert linked_snapshot["account_revision"] != initial_account
                 assert "fixture-provider-token" not in json.dumps(linked_snapshot)
@@ -231,7 +250,7 @@ idle_timeout_mins = 60
                     code, insights = request(resource)
                     assert code == 200 and insights["window"] == window, insights
                     assert insights["lifetime"]["completion_tokens"] == "9007199254740993"
-                (root / "auth").write_text("fixture-provider-token-2")
+                save_token("fixture-provider-token-2")
                 server.hold_insights = True
                 inflight_result = []
                 inflight = threading.Thread(target=lambda: inflight_result.append(request("insights-week")))
@@ -245,8 +264,7 @@ idle_timeout_mins = 60
                 assert request()[1]["account_revision"] != linked_snapshot["account_revision"]
                 assert request("insights-week")[0] == 401
                 # Native dashboard sign-out must leave provider linkage intact.
-                (root / "auth").write_text("fixture-provider-token")
-                base = f"http://127.0.0.1:{server.server_port}"
+                save_token("fixture-provider-token")
                 account_file = root / "desktop" / ("account-" + hashlib.sha256(base.encode()).hexdigest() + ".json")
                 account_file.write_text(json.dumps({"base":base,"token":"darkbloom-at-" + "a" * 64,"expiresAt":time.time()+86400-978307200}))
                 account_file.chmod(0o600)

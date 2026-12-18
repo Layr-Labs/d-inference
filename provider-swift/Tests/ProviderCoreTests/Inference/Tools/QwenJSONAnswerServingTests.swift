@@ -282,6 +282,41 @@ struct QwenJSONAnswerServingTests {
     private let modelID = "EigenLabs/Qwen3.5-9B-MLX-4bit-mtp"
     private static let tokenizer = TokenizerHandle(QwenByteTestTokenizer())
 
+    #if DEBUG
+    @Test(arguments: [true, false])
+    func finalSchemaMissUsesClientStreamFlag(_ stream: Bool) async throws {
+        let model = "qwen3.5-35b-a3b"
+        let logs = RefusalLogRecorder()
+        // The grammar can widen minLength, but the SDK sees the original schema.
+        let schema = #"{"type":"object","properties":{"city":{"type":"string","minLength":10}},"required":["city"]}"#
+        let output = try await ScriptedCoordinatorRelay.run(modelID: model, modelType: "qwen3_5_moe",
+            tokenizer: Self.tokenizer, containerTokenizer: QwenByteTestTokenizer(), eosTokenIds: QwenAnswerFixture.stops,
+            requestID: "format-stop", fields: [
+                #""model":"\#(model)""#, #""messages":[{"role":"user","content":"hi"}]"#,
+                #""max_tokens":4096"#, #""stream":\#(stream)"#,
+                #""response_format":"# + QwenAnswerFixture.schemaFormat(schema),
+            ], logSink: logs.append) { continuation, _ in
+                let text = #"{"city":"SF"}"#
+                continuation.yield(.delta(text: text, tokens: QwenByteTestTokenizer.tokens(text), logprobs: nil))
+                continuation.yield(.finished(reason: .stop, usage: .init(promptTokens: 7, completionTokens: 13)))
+                continuation.finish()
+            }
+        let notices = logs.entries.filter { $0.message == ProviderOperationalMessage.formatMissLength.rawValue }
+        #expect(notices.count == (stream ? 1 : 0))
+        #expect(output.terminals.count == 1)
+        if stream {
+            #expect(output.sealedUsage != nil)
+            #expect(output.frames.joined().contains("[DONE]"))
+        } else {
+            guard case .inferenceError(_, let failure, _)? = output.terminals.first else {
+                Issue.record("expected a format refusal for collected Chat")
+                return
+            }
+            #expect(failure.statusCode == 422 && failure.toolCheck == .responseFormat)
+        }
+    }
+    #endif
+
     private func serve(_ engine: QwenScriptedEngine, modelType: String = "qwen3_5", fields: String) async throws
         -> QwenAnswerOutcome {
         let bridge = EngineV2Bridge(engine: engine, modelId: modelID, tokenizer: Self.tokenizer,

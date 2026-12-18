@@ -49,6 +49,8 @@ run_swift -parse-as-library -emit-module -emit-object -module-name MLXLMCommon \
   -emit-module-path "$B/MLXLMCommon.swiftmodule" "$Q/StubMLXLMCommon.swift" -o "$B/MLXLMCommon.o"
 run_swift -parse-as-library -emit-module -emit-object -module-name ProviderAppAttest \
   -emit-module-path "$B/ProviderAppAttest.swiftmodule" "$Q/StubProviderAppAttest.swift" -o "$B/ProviderAppAttest.o"
+run_swift -parse-as-library -emit-module -emit-object -module-name ProviderHardwareTelemetry \
+  -emit-module-path "$B/ProviderHardwareTelemetry.swiftmodule" "$Q/StubProviderHardwareTelemetry.swift" -o "$B/ProviderHardwareTelemetry.o"
 run_swift -parse-as-library -emit-module -emit-object -module-name DarkbloomClusterSecurity \
   -emit-module-path "$B/DarkbloomClusterSecurity.swiftmodule" "$Q/StubDarkbloomClusterSecurity.swift" \
   -o "$B/DarkbloomClusterSecurity.o"
@@ -57,10 +59,12 @@ run_swift -O -parse-as-library -I "$B" -module-name LaunchAgentHarness \
   "$SRC/ProviderBuildEnvironment/BuildEnvironment.swift" \
   "$SRC/ProviderBuildEnvironment/Identity.generated.swift" \
   "$SRC/ProviderCore/Service/LaunchctlControl.swift" \
+  "$SRC/ProviderCore/Service/EngineRollbackForwarding.swift" \
+  "$SRC/ProviderCore/Service/LaunchAgentForwardingRegistry.swift" \
   "$SRC/ProviderCore/Service/LaunchAgent.swift" \
   "$Q/LaunchAgentStubs.swift" \
   "$Q/LaunchAgentHarness.swift" \
-  "$B/MLXLMCommon.o" "$B/ProviderAppAttest.o" \
+  "$B/MLXLMCommon.o" "$B/ProviderAppAttest.o" "$B/ProviderHardwareTelemetry.o" \
   -o "$B/LaunchAgentHarness"
 
 run_swift -parse-as-library -I "$B" -module-name UpdateRollbackHarness \

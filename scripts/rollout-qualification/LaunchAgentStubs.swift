@@ -1,6 +1,7 @@
 import Foundation
 enum ChatTemplateLoopRewrites {
   static let environmentKey = "DUMMY"
+  static let unscopedKey = "DUMMY"
 }
 enum ClusterJournalAutoRecover {
   static let environmentKey = "DUMMY"
@@ -43,12 +44,14 @@ enum EngineV2Factory {
   static let reviewedPrefillStripes: Set<String> = ["0","2048","4096","8192"]
   static let gemma4DecodeStepsKey = "DUMMY"
   static let glm5NextDecodeStepsKey = "DUMMY"
+  static let gptossDecodeStepsKey = "DUMMY"
   static let maxPartialPrefillsKey = "DUMMY"
   static let prefillChunkKey = "DUMMY"
   static let qwen35MoEDemandedLatestCheckpointKey = "DUMMY"
   static let qwen35MoEDemandedShortCheckpointKey = "DUMMY"
   static let qwen38PrefillChunkKey = "DUMMY"
   static let qwen4DecodeStepsKey = "DUMMY"
+  static let qwen4NearEndCheckpointKey = "DUMMY"
   static let segmentHostZerosEnvironmentKey = "DUMMY"
   static let segmentRetentionEnvironmentKey = "DUMMY"
   static let stepTokenBudgetKey = "DUMMY"
@@ -121,6 +124,7 @@ enum Gemma4MTPCoupledPolicy {
   static let coupledKey = "DUMMY"
 }
 enum Gemma4NativeChatEncoding {
+  static let fastRenderEnvironmentKey = "DUMMY"
   static let verifyEnvironmentKey = "DUMMY"
 }
 enum GemmaAutoCallCheck {
@@ -339,6 +343,7 @@ enum PrefixCacheAdvertisementCoalescer {
 }
 enum PrefixCachePolicy {
   static let mimoCompletePrefixEnvironmentFlag = "DARKBLOOM_PREFIX_CACHE_MIMO_COMPLETE_PREFIX"
+  static let statsIntervalEnvironmentFlag = "DARKBLOOM_PREFIX_CACHE_STATS_INTERVAL_SECS"
 }
 enum PromptContractIdentity {
   static let gemma4NativeEncoderEnvironmentKey = "DUMMY"
@@ -449,9 +454,13 @@ enum SDKFeatureDefaults {
   static let qwen36StopStringMTPKey = "DUMMY"
 }
 enum SSDPrefixCachePolicy {
+  static let duplicateIdentityCacheFlag = "DUMMY"
+  static let elevatedStageFlag = "DUMMY"
   static let exactBudgetAdmissionFlag = "DUMMY"
+  static let fastCheckpointCodecFlag = "DUMMY"
   static let incrementalCheckpointsFlag = "DUMMY"
   static let parallelStageFlag = "DUMMY"
+  static let pinnedRecoveryScanFlag = "DUMMY"
   static let readyFullAnchorsFlag = "DUMMY"
   static let sharedWriteBudgetFlag = "DUMMY"
   static let ssdHitStageFloorFlag = "DUMMY"
@@ -523,6 +532,67 @@ enum UnauthorizedConnectionRecovery {
 }
 enum WorkFIFOPolicy {
   static let coldLoadReleaseEnvironmentKey = "DUMMY"
+}
+
+enum CapacityHeartbeatThrottle {
+  static let environmentKey = "DARKBLOOM_CAPACITY_HEARTBEAT_MS"
+  static func overrideMillis(_ raw: String?) -> Int? {
+    guard let raw, let value = Int(raw), String(value) == raw, (150...2000).contains(value) else { return nil }
+    return value
+  }
+}
+enum CoResidencyMemoryPolicy {
+  static let environmentKey = "DUMMY"
+  static let mmapWeightsEnvironmentKey = "DUMMY"
+}
+enum IdleResidencyHeartbeat {
+  static let environmentKey = "DUMMY"
+}
+enum IncrementalDetokenizerPolicy {
+  static let environmentKey = "DUMMY"
+}
+enum ModelHotSwapSwitch {
+  static let environmentKey = "DUMMY"
+}
+enum OOMContainment {
+  static let environmentKey = "DUMMY"
+}
+enum PromptTokenCarryPolicy {
+  static let environmentKey = "DUMMY"
+}
+enum ProviderAdmissionControlPolicy {
+  static let environmentKey = "DUMMY"
+}
+enum ProviderLoop {
+  static let coalesceAdmitCapacityKey = "DUMMY"
+  static let coalesceTerminalCapacityKey = "DUMMY"
+}
+enum ProviderNetworkingTuning {
+  static let environmentKey = "DUMMY"
+}
+enum ProviderSchedulingFairness {
+  static let longPromptTokensKey = "DUMMY"
+  static let maxLongPrefillsKey = "DUMMY"
+  static let shortPromptTokensKey = "DUMMY"
+  static let switchKey = "DUMMY"
+}
+enum ProviderStreamErrorArchitecture {
+  static let environmentKey = "DUMMY"
+}
+enum ProviderTelemetryBatch {
+  static let environmentKey = "DUMMY"
+}
+enum ProviderWireFastPath {
+  static let environmentKey = "DUMMY"
+}
+enum ShortColdPrefillFilter {
+  static let environmentKey = "DUMMY"
+}
+enum ToolConstraintFactory {
+  static let cacheEnvironmentKey = "DUMMY"
+}
+enum WireV2 {
+  static let providerEnvironmentKey = "DUMMY"
 }
 
 enum ProviderLogFile {

@@ -458,6 +458,8 @@ struct LaunchAgentQualification {
             sourceRoot: sourceRoot,
             sourceFiles: [
                 "provider-swift/Sources/ProviderCore/Service/LaunchAgent.swift": fileSha(sourceRoot + "/provider-swift/Sources/ProviderCore/Service/LaunchAgent.swift"),
+                "provider-swift/Sources/ProviderCore/Service/LaunchAgentForwardingRegistry.swift": fileSha(sourceRoot + "/provider-swift/Sources/ProviderCore/Service/LaunchAgentForwardingRegistry.swift"),
+                "provider-swift/Sources/ProviderCore/Service/EngineRollbackForwarding.swift": fileSha(sourceRoot + "/provider-swift/Sources/ProviderCore/Service/EngineRollbackForwarding.swift"),
                 "provider-swift/Sources/ProviderCore/Service/LaunchctlControl.swift": fileSha(sourceRoot + "/provider-swift/Sources/ProviderCore/Service/LaunchctlControl.swift"),
             ],
             scenarios: receipts,

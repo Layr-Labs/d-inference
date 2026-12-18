@@ -39,13 +39,15 @@
 //
 // FAIL-LOUD CONTRACT (v0.7.5): every throw out of `prepare` lands in the
 // scheduler engine's catch → ERROR `engine_v2_vision_refusal` telemetry +
-// a retriable 503 (`constructionRefusal(for:mediaKind:)`: `.requestRejected`,
-// or `.mediaMemoryUnavailable` for a transient reader fault) so the
+// a retriable 503 (`constructionRefusal(for:mediaKind:)`:
+// `.mediaPreparationRefused`, or `.mediaMemoryUnavailable` for a transient
+// reader fault, neither a verdict on the slot's text/KV capacity) so the
 // coordinator's pre-content failover reroutes the request invisibly. There is
 // NO legacy fallback for media on a v2-bridged slot (the pre-release `engine_v2_vision_fallback` WARN
 // is gone with it). Deterministic input faults (`MediaError` — malformed/
-// oversized media, or an intentionally unsupported family/media pairing) keep
-// their 4xx mapping and are not refusals.
+// oversized media, or an intentionally unsupported family/media pairing — and
+// the media faults `clientFault(for:)` names) keep their 4xx mapping and are
+// not refusals.
 //
 // FAIL-LOUD REQUIRES SURVIVING: a refusal contract is only worth what the
 // process is worth, and MLX's default error handler is `fatalError` — a C++
@@ -107,8 +109,9 @@ public enum EngineV2MediaKind: String, Sendable {
 /// Construction failures of the v2 media-prefill submission. Every case is
 /// caught by the scheduler engine and REFUSED loudly (ERROR telemetry + a
 /// retriable 503; the coordinator reroutes) except deterministic request
-/// shapes (`noProcessedMedia`, `mediaRoleNotRendered` and `unsupportedMedia`),
-/// which map to 400 (`EngineV2VisionPrefill.clientFault(for:)`).
+/// shapes (`noProcessedMedia`, `mediaRoleNotRendered`, `unsupportedMedia` and
+/// `placeholderMismatch`), which map to 400
+/// (`EngineV2VisionPrefill.clientFault(for:)`).
 /// Messages are operator-facing and must never embed prompt or media content.
 enum EngineV2VisionPrefillError: Error, CustomStringConvertible {
     /// The slot's loaded module is not a supported Gemma 4 or Qwen wrapper.
@@ -130,6 +133,12 @@ enum EngineV2VisionPrefillError: Error, CustomStringConvertible {
     /// 400 (`MultiModelBatchSchedulerEngineError.mediaRoleNotRendered`), as the
     /// reference server refuses an item without a placeholder.
     case mediaRoleNotRendered
+    /// The rendered prompt's `kind` placeholders do not pair with the
+    /// request's media: its own text carries a placeholder, or the template
+    /// did not place an item. `expected` and `found` count runs on one Mac and
+    /// expanded tokens on a pair. Deterministic for the request on every
+    /// provider, so a 400 before any tower work.
+    case placeholderMismatch(kind: EngineV2VisionPrefill.SpanKind, expected: Int, found: Int)
     /// The tower/projector seam returned zero feature arrays for media the
     /// processor did produce pixels for.
     case emptyVisionFeatures(kind: EngineV2VisionPrefill.SpanKind)
@@ -189,6 +198,9 @@ enum EngineV2VisionPrefillError: Error, CustomStringConvertible {
         case .mediaRoleNotRendered:
             return
                 "engine_v2 media prefill: the chat template did not render media in its message role"
+        case .placeholderMismatch(let kind, let expected, let found):
+            return "engine_v2 media prefill: \(found) \(kind.rawValue) placeholder(s) where the media "
+                + "pairs with \(expected)"
         case .emptyVisionFeatures(let kind):
             return "engine_v2 media prefill: vision tower returned no \(kind.rawValue) features"
         case .misalignedDeepstack(let index):
@@ -563,20 +575,14 @@ public enum EngineV2VisionPrefill {
         }
     }
 
-    /// Qwen's processor finding a different number of vision placeholders
-    /// than media (`QwenVL.replacePaddingTokens`, before any tower work).
-    static let qwenPlaceholderCountMismatch =
-        "Number of placeholder tokens does not match number of frames"
-
     /// Whether the processor refused a request with media outside user
     /// messages because the template did not place that media: the template's
     /// own media refusal (Qwen 3.5-3.8: "System message cannot contain
-    /// images." / "... videos.") or Qwen's placeholder count check. Any other
-    /// template or processor error keeps its existing mapping.
+    /// images." / "... videos.") or the processor's placeholder pairing check
+    /// (`VLMError.mediaPlaceholderMismatch`). Any other template or processor
+    /// error keeps its existing mapping.
     static func isTemplatePlacementRefusal(_ error: Error) -> Bool {
-        if let processorError = error as? VLMError, case .processing(let detail) = processorError {
-            return detail == qwenPlaceholderCountMismatch
-        }
+        if case .mediaPlaceholderMismatch? = error as? VLMError { return true }
         guard classifyInferenceErrorReason(error) == .jinjaTemplate else { return false }
         let described = String(describing: error) + "\n" + error.localizedDescription
         return described.contains("cannot contain images")
@@ -586,9 +592,34 @@ public enum EngineV2VisionPrefill {
     /// The image placeholder token of a loaded Gemma 4 or Qwen wrapper.
     static func imagePlaceholderTokenId(of model: any LanguageModel) -> Int? {
         if let gemma = model as? MLXVLM.Gemma4 { return gemma.imagePlaceholderTokenId }
-        if let qwen = model as? MLXVLM.Qwen3VL { return qwen.imagePlaceholderTokenId }
-        if let qwen = model as? any QwenVisionSeamModel { return qwen.imagePlaceholderTokenId }
+        return qwenPlaceholderTokenIds(of: model)?.image
+    }
+
+    /// Qwen's image and video placeholder tokens, when `model` is a Qwen wrapper.
+    static func qwenPlaceholderTokenIds(of model: any LanguageModel) -> (image: Int, video: Int)? {
+        if let qwen = model as? MLXVLM.Qwen3VL {
+            return (qwen.imagePlaceholderTokenId, qwen.videoPlaceholderTokenId)
+        }
+        if let qwen = model as? any QwenVisionSeamModel {
+            return (qwen.imagePlaceholderTokenId, qwen.videoPlaceholderTokenId)
+        }
         return nil
+    }
+
+    /// Refuses a Qwen prompt that carries a placeholder of a kind the request
+    /// has no media of, such as a video placeholder written in an image
+    /// request's text. Qwen's position seam would refuse it after the tower;
+    /// Gemma 4 ignores such a token, so only Qwen wrappers check it.
+    static func rejectPlaceholdersWithoutMedia(
+        ids: (image: Int, video: Int), tokens: [Int], hasImage: Bool, hasVideo: Bool
+    ) throws {
+        for (kind, id, present) in [(SpanKind.image, ids.image, hasImage), (.video, ids.video, hasVideo)]
+        where !present {
+            let runs = placeholderRuns(in: tokens, of: id)
+            guard runs == 0 else {
+                throw EngineV2VisionPrefillError.placeholderMismatch(kind: kind, expected: 0, found: runs)
+            }
+        }
     }
 
     /// The number of maximal runs of `id` in `tokens`: one per expanded image.
@@ -649,13 +680,21 @@ public enum EngineV2VisionPrefill {
         // [1, L] → [Int]. Forces evaluation of the (tiny, host-built)
         // token array only.
         let promptTokens = lmInput.text.tokens.asArray(Int32.self).map(Int.init)
-        // Media outside user messages: every image must have its placeholder
-        // before any tower work (Gemma 4's processor does not count them).
-        if placementCheck, lmInput.image != nil,
-            let imageId = imagePlaceholderTokenId(of: ctx.model),
-            placeholderRuns(in: promptTokens, of: imageId) != userInput.images.count
-        {
-            throw EngineV2VisionPrefillError.mediaRoleNotRendered
+        // Every image must have exactly its own placeholder run before any
+        // tower work (Gemma 4's processor does not count them). With media
+        // outside user messages a mismatch is `mediaRoleNotRendered`.
+        if lmInput.image != nil, let imageId = imagePlaceholderTokenId(of: ctx.model) {
+            let runs = placeholderRuns(in: promptTokens, of: imageId)
+            guard runs == userInput.images.count else {
+                if placementCheck { throw EngineV2VisionPrefillError.mediaRoleNotRendered }
+                throw EngineV2VisionPrefillError.placeholderMismatch(
+                    kind: .image, expected: userInput.images.count, found: runs)
+            }
+        }
+        if let ids = qwenPlaceholderTokenIds(of: ctx.model) {
+            try rejectPlaceholdersWithoutMedia(
+                ids: ids, tokens: promptTokens,
+                hasImage: lmInput.image != nil, hasVideo: lmInput.video != nil)
         }
 
         if let wrapper = ctx.model as? MLXVLM.Inkling2VLM {
@@ -1236,10 +1275,14 @@ public enum EngineV2VisionPrefill {
     /// `patch_size × merge_size` or aspect ratio over 200:1; a video without a
     /// decodable track; a video or audio track whose reader failed twice
     /// without a transient decoder fault; a media count the processor does
-    /// not take). nil for any other throw, which the caller refuses as a
-    /// construction failure.
-    /// Processor text carries media dimensions, so the messages are fixed.
+    /// not take; media placeholders in the prompt that do not pair with the
+    /// media; messages or tool calls Qwen4's native encoder cannot encode).
+    /// nil for any other throw, which the caller refuses as a construction
+    /// failure.
+    /// Processor and encoder text carries media dimensions or request text, so
+    /// the messages are fixed.
     static func clientFault(for error: Error) -> MultiModelBatchSchedulerEngineError? {
+        if error is Qwen4ChatEncoderError { return chatEncodingRejection }
         if let readerFailure = error as? VideoReaderFailure {
             return readerFailure.isTransient
                 ? nil
@@ -1257,6 +1300,8 @@ public enum EngineV2VisionPrefill {
                 return .mediaRoleNotRendered
             case .unsupportedMedia(let detail):
                 return .multimodalRejected("multimodal_rejected: \(detail)")
+            case .placeholderMismatch:
+                return placeholderMismatchRejection
             default:
                 return nil
             }
@@ -1274,21 +1319,35 @@ public enum EngineV2VisionPrefill {
             return .multimodalRejected(
                 "multimodal_rejected: the model's processor does not take this number or mix of media"
             )
+        case .mediaPlaceholderMismatch:
+            return placeholderMismatchRejection
         case .maskRequired, .processing:
             // Processor configuration or internal agreement, not the media.
             return nil
         }
     }
 
+    /// The 400 for messages or tool calls the model's native chat encoder
+    /// refuses, such as tool-call arguments that are not a JSON object.
+    static let chatEncodingRejection = MultiModelBatchSchedulerEngineError.invalidToolPayload(
+        "invalid_request: this model cannot encode the request's messages or tool calls")
+
+    /// The 400 for a prompt whose media placeholders do not pair with its
+    /// media: a placeholder written in the request's text, or one too few.
+    static let placeholderMismatchRejection = MultiModelBatchSchedulerEngineError.multimodalRejected(
+        "multimodal_rejected: the prompt's media placeholders do not match its media; "
+            + "remove placeholder tokens from message text")
+
     /// The retryable 503 for a media preparation throw that `clientFault(for:)`
     /// leaves to this provider. A reader that failed twice with a transient
-    /// decoder fault is `mediaMemoryUnavailable`: this machine's media decode,
-    /// not its text/KV capacity. Any other throw is the construction refusal.
+    /// decoder fault is `mediaMemoryUnavailable`: this machine's media decode.
+    /// Any other throw is the construction refusal `mediaPreparationRefused`.
+    /// Neither says anything about the slot's text/KV capacity.
     static func constructionRefusal(for error: Error, mediaKind: EngineV2MediaKind)
         -> MultiModelBatchSchedulerEngineError
     {
         if (error as? VideoReaderFailure)?.isTransient == true { return .mediaMemoryUnavailable }
-        return .requestRejected(
+        return .mediaPreparationRefused(
             "engine_v2 media prefill construction failed "
                 + "(media=\(mediaKind.rawValue)): "
                 + refusalDetail(for: error)

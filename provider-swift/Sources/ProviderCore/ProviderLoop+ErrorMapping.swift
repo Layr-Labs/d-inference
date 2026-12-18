@@ -88,6 +88,8 @@ extension ProviderLoop {
             return boundedCapacityReason(from: message, fallback: .tokenBudgetExhausted, qwen4MoE: qwen4MoE)
         case .mediaMemoryUnavailable:
             return .mediaMemoryUnavailable
+        case .mediaPreparationRefused:
+            return .mediaPreparationRefused
         case .requestRejected(let message):
             let lower = message.lowercased()
             if lower.contains("duplicate request id") {
@@ -148,6 +150,7 @@ extension ProviderLoop {
             || errorReason == .queueFull
             || errorReason == .tokenBudgetExhausted
             || errorReason == .mediaMemoryUnavailable
+            || errorReason == .mediaPreparationRefused
             || errorReason == .requestExceedsContext
             || errorReason == .requestExceedsNode
             || errorReason == .requestExceedsNodeBudget
@@ -189,7 +192,8 @@ extension ProviderLoop {
                 return .invalidRequest
             case .toolChoiceViolation, .generationFailed:
                 return .generationFailure
-            case .queueFull, .tokenBudgetExhausted, .mediaMemoryUnavailable, .requestRejected:
+            case .queueFull, .tokenBudgetExhausted, .mediaMemoryUnavailable, .mediaPreparationRefused,
+                .requestRejected:
                 return .capacity
             case .mediaUnsupportedByModel:
                 return .unsupportedMedia
@@ -305,7 +309,7 @@ extension ProviderLoop {
                 return 429
             case .tokenBudgetExhausted:
                 return 503
-            case .mediaMemoryUnavailable:
+            case .mediaMemoryUnavailable, .mediaPreparationRefused:
                 return 503
             case .requestRejected:
                 return 503
@@ -323,8 +327,8 @@ extension ProviderLoop {
                 // `EngineV2VisionPrefill.clientFault(for:)`). Deterministic
                 // for this request/engine pairing — 400, never a retry signal.
                 // (Other provider-side construction failures refuse loudly
-                // as `.requestRejected` → 503 so the coordinator reroutes;
-                // the pre-release legacy fallback is gone.)
+                // as `.mediaPreparationRefused` → 503 so the coordinator
+                // reroutes; the pre-release legacy fallback is gone.)
                 return 400
             case .generationFailed:
                 return 500

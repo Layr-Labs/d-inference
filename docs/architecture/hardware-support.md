@@ -772,6 +772,14 @@ paged pool full through its requeues) gets the same 503: a streamed request's
 head waits until the engine admits it
 (`provider-swift/Sources/ProviderCore/Inference/Engine/Bridge/EngineV2Bridge+HeadHold.swift`).
 
+Media preparation is not the grant. Its retryable 503s, `media_memory_unavailable`
+(no memory for the media reservation, a transient decoder fault) and
+`media_preparation_refused` (the vision tower's budget on this GPU, an MLX
+allocation, a span disagreement), carry no capacity enrichment: no
+`rejection_reason`, `available_token_budget` or `feasible_after_ms`, since they
+say nothing about the slot's text/KV room
+(`provider-swift/Sources/ProviderCore/Inference/Memory/CapacityRejectionEnrichment.swift`).
+
 Loads and serving-set reserve raises must preserve each resident bridge's total
 `minimumServiceableGrantBytes`
 (`provider-swift/Sources/ProviderCore/Inference/Engine/Bridge/EngineV2Bridge+MemoryConcurrency.swift`).

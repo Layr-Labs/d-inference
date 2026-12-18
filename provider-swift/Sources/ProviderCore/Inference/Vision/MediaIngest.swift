@@ -1004,7 +1004,8 @@ public enum MediaIngest {
     /// The payload must be base64 (`;base64`); anything else is
     /// `malformedDataURI`. Bytes that are no ISO BMFF file at all (WebM,
     /// Matroska, MPEG streams) are `unsupportedMedia`; a damaged ISO BMFF
-    /// file is `malformedDataURI`.
+    /// file is `malformedDataURI`; a reference movie, whose sample data is not
+    /// in its own bytes, is `unsupportedMedia`.
     /// Anything but a `data:` URI is REJECTED for the same reason as
     /// `decodeImage`: accepting an arbitrary `http(s)://`/`file://` URL would
     /// hand a crafted request an SSRF / local-file-read primitive via
@@ -1055,6 +1056,13 @@ public enum MediaIngest {
             throw CancellationError()
         } catch {
             throw MediaError.mediaTooLarge("video metadata is unreadable")
+        }
+        // A reference movie's tracks keep their samples in other files or at
+        // URLs, which the in-memory asset never reads: every provider would
+        // fail it the same way, so it is the request's fault, not a retry.
+        guard metadata.isSelfContained else {
+            throw MediaError.unsupportedMedia(
+                "inline video must contain its own sample data; reference movies are not supported")
         }
         let framePixels = try enforceVideoLimits(
             metadata, data: data, maxFramePixels: maxFramePixels,

@@ -6405,8 +6405,11 @@ requests 1 %), so `auto` requests, which return calls as generated, are left as 
   anything else) are `MediaError.unsupportedMedia`, failure code
   `unsupported_media` (415 at the coordinator; the local API answers 400 with
   its fixed message); a damaged ISO BMFF file, or an empty payload, stays
-  `malformedDataURI`, `invalid_media` (400). Nemotron Super's binding still
-  admits only the two canonical labels before it calls `decodeVideo`.
+  `malformedDataURI`, `invalid_media` (400). A reference movie, whose tracks
+  keep their samples in other files or at URLs, is `unsupportedMedia` too
+  (`VideoMetadata.isSelfContained`): the memory-backed asset forbids every
+  external reference, so no provider could read it. Nemotron Super's binding
+  still admits only the two canonical labels before it calls `decodeVideo`.
 - **Qwen video.** `Qwen3VLProcessor` follows Transformers' `Qwen3VLVideoProcessor`
   (`libs/mlx-swift-lm/Libraries/MLXVLM/Models/Qwen3VL.swift`,
   `Qwen4ExpVideoPreparation`): frames sampled at 2 FPS (at least 4, the reference's
@@ -12590,11 +12593,24 @@ configuration declares, and answers each request shape as one Mac does.
    deterministic preparation shapes and the processor's `VLMError` media cases
    (geometry it cannot resize, such as Qwen's side below
    `patch_size × merge_size` or aspect ratio above 200:1; a video without a
-   decodable track; a media count it does not take) into the
+   decodable track or whose frames the in-order reader did not produce; a
+   media count it does not take; media placeholders that do not pair with the
+   media, `VLMError.mediaPlaceholderMismatch`) into the
    `multimodalRejected` 400 in the single-Mac preparation and in both pairs'
-   media ingress (`prepareClusterGLMMedia`, `prepareClusterQwenMedia`). Only
+   media ingress (`prepareClusterGLMMedia`, `prepareClusterQwenMedia`); Qwen4's
+   native chat encoder refusing the request's messages or tool calls
+   (`Qwen4ChatEncoderError`) is the fixed `invalid_request` 400. Before any
+   tower work the single-Mac preparation also counts the prompt's image
+   placeholder runs: another count than the request's images is
+   `placeholderMismatch` (a 400), or `mediaRoleNotRendered` when media sits
+   outside user messages. On Qwen, a placeholder of a kind the request has no
+   media of (`rejectPlaceholdersWithoutMedia`) is the same 400, and the Qwen
+   pair's ingress requires each kind's placeholder tokens to number exactly
+   what its media expanded to (`DistributedQwenMediaIngress.describe`). Only
    construction faults (processor configuration, MLX, tower budget, span
-   agreement) remain the retriable 503 refusal. Wire and HTTP details:
+   agreement) remain the retriable 503 refusal, error reason
+   `media_preparation_refused`: it says nothing about the slot's text/KV
+   capacity. Wire and HTTP details:
    [protocol messages](../reference/protocol-messages.md#unserved-content-part-types),
    [the local API](../provider/direct-mode.md#refused-request-shapes).
 

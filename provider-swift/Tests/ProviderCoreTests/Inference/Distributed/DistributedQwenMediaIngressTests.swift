@@ -137,6 +137,32 @@ struct DistributedQwenMediaIngressTests {
         #expect(await budget.outstandingReservedBytes() == 0)
     }
 
+    /// A placeholder the processor did not expand (a lone image or video
+    /// placeholder in the rendered text) is the request's fault: the pair
+    /// refuses it before any tower work with the invalid-media 400.
+    @Test func placeholderTheProcessorDidNotExpandIsTheInvalidMedia400() async throws {
+        for (extra, kind) in [(60, EngineV2VisionPrefill.SpanKind.image), (61, .video)] {
+            let budget = budget()
+            var tokenizer = QwenIngressTokenizer()
+            tokenizer.trailingTemplateTokens = [extra]
+            do {
+                _ = try await ingress().prepare(request: request([("image", QwenIngressFixtures.red)]),
+                    controls: .init(), tokenizer: tokenizer, hostBudget: budget)
+                Issue.record("token \(extra): prepared")
+            } catch let error as EngineV2VisionPrefillError {
+                guard case .placeholderMismatch(kind, let expected, let found) = error else {
+                    Issue.record("token \(extra): \(error)")
+                    continue
+                }
+                #expect(found == expected + 1, "token \(extra)")
+                let answer = try #require(EngineV2VisionPrefill.clientFault(for: error))
+                let failure = ProviderLoop.sanitizedInferenceFailure(from: answer, phase: .streamStart)
+                #expect(failure.statusCode == 400 && failure.code == .invalidMedia)
+            }
+            #expect(await budget.outstandingReservedBytes() == 0)
+        }
+    }
+
     @Test func hostMemoryRefusesBeforeDecodeAndWrongIdentityCannotPrepare() async throws {
         let budget = budget(total: 1 << 20), ingress = try ingress()
         await #expect(throws: (any Error).self) {

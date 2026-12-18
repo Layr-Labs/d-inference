@@ -70,6 +70,13 @@ public enum MultiModelBatchSchedulerEngineError: Error, LocalizedError, Equatabl
     /// `media_memory_unavailable`, which the coordinator re-routes without a
     /// capacity strike or a budget clamp.
     case mediaMemoryUnavailable
+    /// Media preparation failed on this machine for a cause that is not the
+    /// request's media and not this slot's text/KV capacity: the vision tower's
+    /// budget on this GPU, an MLX allocation or fault, a processor or span
+    /// mismatch (`EngineV2VisionPrefill.constructionRefusal`). Another provider
+    /// may prepare the same media, so 503 with error reason
+    /// `media_preparation_refused`. `message` holds content-free detail for logs.
+    case mediaPreparationRefused(String)
     /// Pending request queue is full. Surfaces as 429 so clients can
     /// honour a retry-after.
     case queueFull(String)
@@ -157,6 +164,8 @@ public enum MultiModelBatchSchedulerEngineError: Error, LocalizedError, Equatabl
             return message
         case .mediaMemoryUnavailable:
             return "Media preparation is temporarily unavailable on this provider"
+        case .mediaPreparationRefused(let message):
+            return message
         case .queueFull(let message):
             return message
         case .requestRejected(let message):

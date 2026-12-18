@@ -35,12 +35,17 @@ for path in "${paths[@]}"; do
   size=$(du -sk "$path" 2>/dev/null | tail -n 1 | cut -f1)
   printf 'disk-use %s %12s KiB  %s\n' "$label" "${size:-?}" "$path"
 done
-# At the end, the largest directories under the home directory's Developer
-# and Caches folders, and any file system mounted under the home directory.
+# At the end, the largest directories under the job's temporary directory, the
+# .build directories and the home directory's Caches folder, and any file
+# system mounted under the home directory (~/Library/Developer holds the
+# read-only Metal toolchain image, which du counts but the job never writes).
 if [ "$label" = end ]; then
-  for root in "$HOME/Library/Developer" "$HOME/Library/Caches"; do
-    [ -d "$root" ] || continue
-    du -k -d 3 "$root" 2>/dev/null | sort -rn | head -n 8 | sed "s|^|disk-use $label detail |"
+  shopt -s nullglob
+  roots=("${RUNNER_TEMP:-}" "${GITHUB_WORKSPACE:-.}/provider-swift/.build" "${GITHUB_WORKSPACE:-.}"/libs/*/.build "$HOME/Library/Caches")
+  shopt -u nullglob
+  for root in "${roots[@]}"; do
+    [ -n "$root" ] && [ -d "$root" ] || continue
+    du -k -d 4 "$root" 2>/dev/null | sort -rn | head -n 10 | sed "s|^|disk-use $label detail |"
   done
   mount | grep -F " on $HOME/" | sed "s|^|disk-use $label mount |" || true
 fi

@@ -68,11 +68,19 @@ public enum AuthTokenStore: Sendable {
     }
 
     /// Whether the coordinator that issued `token` has `destination`'s origin. That is the coordinator its issuer record
-    /// names; a token without a matching record (saved before records were kept) counts as the build's own
-    /// coordinator's, the one such a login used unless the configuration named another.
+    /// names. A token with no record at all (saved before records were kept) counts as the build's own coordinator's,
+    /// the one such a login used unless the configuration named another. A record that is there but can't be read, or
+    /// names another token, gives no issuer, so the token goes nowhere.
     public static func issued(_ token: String, to destination: String) -> Bool {
-        let issuer = issuer(for: token) ?? BuildEnvironment.current.coordinatorHTTPURL
-        guard let issued = normalizedOrigin(of: issuer) else { return false }
+        let issuerURL: String
+        if let recorded = issuer(for: token) {
+            issuerURL = recorded
+        } else if (try? FileManager.default.attributesOfItem(atPath: issuerPath().path)) == nil {
+            issuerURL = BuildEnvironment.current.coordinatorHTTPURL
+        } else {
+            return false
+        }
+        guard let issued = normalizedOrigin(of: issuerURL) else { return false }
         return normalizedOrigin(of: destination) == issued
     }
 
@@ -126,8 +134,10 @@ public enum AuthTokenStore: Sendable {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    /// Save an auth token to disk with restricted permissions (owner read/write only).
+    /// Save an auth token to disk with restricted permissions (owner read/write only). The token is saved, and its
+    /// issuer record bound, exactly as `load` will return it (without surrounding whitespace).
     public static func save(_ token: String, coordinatorURL: String? = nil) throws {
+        let token = token.trimmingCharacters(in: .whitespacesAndNewlines)
         let path = tokenPath()
         let dir = path.deletingLastPathComponent()
         try FileManager.default.createDirectory(

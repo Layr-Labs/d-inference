@@ -64,6 +64,24 @@ struct DeviceLoginBrowserLinkTests {
         #expect(Self.openable("https://10.0.0.6/link", coordinator: "https://10.0.0.5") == nil)
     }
 
+    /// The domain allowance needs the build coordinator's exact `https` origin: not plain `http`, not another port.
+    @Test func theDomainNeedsTheBuildCoordinatorsExactOrigin() {
+        for coordinator in ["http://api.example.test", "ws://api.example.test", "https://api.example.test:8443"] {
+            #expect(Self.openable("https://console.example.test/link", coordinator: coordinator) == nil, "\(coordinator)")
+            #expect(Self.openable("https://api.example.test/link", coordinator: coordinator) != nil, "\(coordinator)")
+        }
+        for coordinator in ["https://API.example.test:443/", "wss://api.example.test/ws/provider"] {
+            #expect(Self.openable("https://console.example.test/link", coordinator: coordinator) != nil, "\(coordinator)")
+        }
+    }
+
+    /// The link and code as printed: anything outside printable ASCII is shown as `?`, so no control sequence runs.
+    @Test func printedTextIsPlain() {
+        #expect(DeviceLoginBrowserLink.displayable("https://console.example.test/link?purpose=desktop_account")
+            == "https://console.example.test/link?purpose=desktop_account")
+        #expect(DeviceLoginBrowserLink.displayable("ab\u{1B}]8;;file:///x\u{07}cd\n\u{FC}") == "ab?]8;;file:///x?cd??")
+    }
+
     /// What opens is the link as parsed, so the browser gets the URL that was checked.
     @Test func theOpenedLinkIsTheCheckedOne() {
         #expect(Self.openable("https://console.example.test/link?purpose=desktop_account")

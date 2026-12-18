@@ -1,4 +1,7 @@
 import Foundation
+import HTTPTypes
+import Hummingbird
+import Logging
 import Testing
 @testable import ProviderCore
 
@@ -103,5 +106,45 @@ struct DeviceCodeLoginTests {
         onDisplayCode: { _, _, _ in }, purpose: "desktop_account")
     }
     #expect(calls.count == 0)
+  }
+  /// The device-login calls follow no redirect, so a token comes only from the coordinator the login was configured
+  /// with (the provider flow records that one as the issuer): a poll answered with a redirect yields no token. A local
+  /// coordinator answers the poll with a redirect to a path that would serve one.
+  @Test(.timeLimit(.minutes(1))) func theTokenPollFollowsNoRedirect() async throws {
+    let json: HTTPFields = [.contentType: "application/json"]
+    let router = Router()
+    router.post("/v1/device/code") { _, _ -> Response in
+      Response(status: .ok, headers: json, body: .init(byteBuffer: ByteBuffer(string: """
+        {"device_code":"legacy-code","user_code":"TEST-CODE","verification_uri":"https://device-login.test/link","expires_in":2,"interval":1}
+        """)))
+    }
+    router.post("/v1/device/token") { _, _ -> Response in
+      Response(status: .temporaryRedirect, headers: [.location: "/followed/v1/device/token"])
+    }
+    router.post("/followed/v1/device/token") { _, _ -> Response in
+      Response(status: .ok, headers: json, body: .init(byteBuffer: ByteBuffer(string: #"{"status":"authorized","token":"eigeninference-pt-test"}"#)))
+    }
+    let (ports, ready) = AsyncStream.makeStream(of: Int.self)
+    var logger = Logger(label: "DeviceLoginRedirectFixture")
+    logger.logLevel = .critical
+    let app = Application(router: router, configuration: .init(address: .hostname("127.0.0.1", port: 0)),
+      onServerRunning: { channel in ready.yield(channel.localAddress?.port ?? 0); ready.finish() }, logger: logger)
+    let server = Task {
+      defer { ready.finish() }
+      try await app.runService(gracefulShutdownSignals: [])
+    }
+    defer { server.cancel() }
+    var iterator = ports.makeAsyncIterator()
+    let port = try #require(await iterator.next())
+    try #require(port > 0)
+    do {
+      let token = try await client(LoginCalls()).login(coordinatorURL: "http://127.0.0.1:\(port)",
+        onDisplayCode: { _, _, _ in }, purpose: "desktop_account", allowLegacyAccountFlow: true)
+      Issue.record("followed a redirect to a token: \(token)")
+    } catch DeviceAuthError.deviceCodeExpired {
+      // The redirect wasn't followed, so the poll never saw a token before the code expired.
+    }
+    server.cancel()
+    _ = try? await server.value
   }
 }

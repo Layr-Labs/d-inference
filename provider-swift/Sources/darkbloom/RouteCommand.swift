@@ -49,6 +49,13 @@ struct RouteKey: AsyncParsableCommand {
     func run() async throws {
         Darkbloom.ensureLogging()
         let loaded = try? loadRuntimeConfiguration(configPath: configOptions.config)
+        if loaded == nil, !remove {
+            // The key is checked with, and saved for, the configured coordinator; without the configuration there is
+            // no telling which one that is.
+            printError("✗ Not saved: the provider configuration can't be read, so the coordinator to save the key for "
+                + "is unknown.")
+            throw ExitCode(1)
+        }
         let upstream = LocalRouterPolicy.upstreamBaseURL(coordinatorURL: loaded?.config.coordinator.url)
         var flow = RouteKeyFlow(
             store: KeychainLocalRouterAccountKeyStore(),

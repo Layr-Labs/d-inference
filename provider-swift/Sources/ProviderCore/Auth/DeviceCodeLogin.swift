@@ -53,7 +53,7 @@ struct DeviceLoginClient {
         let codeData: Data
         let codeResponse: URLResponse
         do {
-            (codeData, codeResponse) = try await session.data(for: codeRequest)
+            (codeData, codeResponse) = try await session.data(for: codeRequest, delegate: RefuseRedirects())
         } catch {
             throw DeviceAuthError.coordinatorUnreachable(error.localizedDescription)
         }
@@ -74,8 +74,9 @@ struct DeviceLoginClient {
         }
 
         let scope = try DeviceLoginScope.negotiate(purpose: purpose, response: dc, allowLegacyAccountFlow: allowLegacyAccountFlow)
-        // Display the code to the user.
-        onDisplayCode(dc.user_code, dc.verification_uri, dc.expires_in)
+        // Display the code to the user, in plain printable characters only.
+        onDisplayCode(DeviceLoginBrowserLink.displayable(dc.user_code), DeviceLoginBrowserLink.displayable(dc.verification_uri),
+                      dc.expires_in)
 
         if automaticallyOpenBrowser,
            let link = DeviceLoginBrowserLink.openable(dc.verification_uri, coordinatorURL: baseURL) {
@@ -103,7 +104,8 @@ struct DeviceLoginClient {
             let tokenData: Data
             let tokenResponse: URLResponse
             do {
-                (tokenData, tokenResponse) = try await session.data(for: tokenRequest)
+                // No redirect: the issuer recorded below is the coordinator this login was configured with.
+                (tokenData, tokenResponse) = try await session.data(for: tokenRequest, delegate: RefuseRedirects())
             } catch {
                 // Network error -- retry on next tick.
                 onPollTick?()

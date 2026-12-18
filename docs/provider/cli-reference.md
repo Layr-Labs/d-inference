@@ -1374,7 +1374,9 @@ the key; the local API sends the key to that origin only, so after changing
 coordinators run `route key` again. The success line names it: ``✓ Account key
 saved in this Mac's Keychain. It goes to https://<host>:<port> only. …``. A
 coordinator URL with user info gets no key (`✗ Not saved: the configured
-coordinator URL can't be used with an account key.`, exit 1, nothing checked).
+coordinator URL can't be used with an account key.`, exit 1, nothing checked),
+and neither does a provider configuration that can't be read (`✗ Not saved: the
+provider configuration can't be read, …`, exit 1).
 After it saves or removes the key, it
 posts the Darwin notification `<keychain prefix>.route-key-changed`: a running
 local API keeps the key in memory and reads it again on its next request that
@@ -1753,17 +1755,21 @@ SDK validation does not change coordinator normalization or model numerics
 `login` takes `--config` only and runs `performDeviceCodeLogin`
 (`provider-swift/Sources/ProviderCore/Auth/DeviceAuth.swift`): `POST
 /v1/device/code`, print URL and code, poll `POST /v1/device/token`, write
-`~/.darkbloom/auth_token`. It also records the successful token response's issuer
-in owner-only `auth_token.issuer.json`, bound to a hash of that token. Everything
-that sends the saved token (`darkbloom start`'s registration, the desktop app's
-account fallback, `darkbloom waitlist`) sends it only to that issuer's origin
-(`AuthTokenStore.load(forOrigin:)`); a token without a matching record, saved before
-records were kept, counts as the build's own coordinator's. With another coordinator
+`~/.darkbloom/auth_token`. Neither device call follows a redirect, so the token
+response's URL, recorded in owner-only `auth_token.issuer.json` and bound to a hash
+of the token as saved (without surrounding whitespace), is the configured
+coordinator's. Everything that sends the saved token (`darkbloom start`'s
+registration, the desktop app's account fallback, `darkbloom waitlist`) sends it only
+to that issuer's origin (`AuthTokenStore.load(forOrigin:)`). A token with no record
+file at all, saved before records were kept, counts as the build's own
+coordinator's; a record that can't be read or names another token sends it nowhere.
+`logout` and `report` use the token only with a matching record. With another coordinator
 configured, `start` registers without the token and prints ``The saved login is for
 another coordinator, so this Mac registers without it. …`` (`Start.providerToken`).
 `login` opens the coordinator's sign-in link in the browser only when it is an
-`https` link, without user info, on the coordinator's host, or, for the build's own
-coordinator, on its domain; any other link is only printed
+`https` link, without user info, on the coordinator's host, or, when the coordinator
+is the build's own `https` origin, on its domain; any other link is only printed.
+The printed link and code show anything outside printable ASCII as `?`
 (`DeviceLoginBrowserLink`). The provider
 token is not a consumer API key. A failed save removes newly written credential
 files so login can be retried instead of leaving a partial local login.

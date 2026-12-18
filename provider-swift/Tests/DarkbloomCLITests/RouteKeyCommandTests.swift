@@ -96,6 +96,18 @@ struct RouteKeyCommandTests {
         #expect(lines.all == ["✗ Not saved: the configured coordinator URL can't be used with an account key."])
     }
 
+    /// Without a readable configuration there is no telling which coordinator the key is for, so nothing is checked or
+    /// saved.
+    @Test func anUnreadableConfigurationSavesNoKey() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("route-key-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let config = directory.appendingPathComponent("provider.toml")
+        try Data("[coordinator\nurl = ".utf8).write(to: config)
+        let command = try RouteKey.parse(["--config", config.path, "--stdin"])
+        await #expect(throws: ExitCode(1)) { try await command.run() }
+    }
+
     @Test func removingTheKeyKeepsRequestsOnThisMac() throws {
         let store = InMemoryLocalRouterAccountKeyStore(Self.key)
         let (flow, lines) = flow(.accepted(models: 0), store: store)

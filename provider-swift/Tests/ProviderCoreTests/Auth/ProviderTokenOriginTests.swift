@@ -47,6 +47,39 @@ import Testing
         }
     }
 
+    /// A record that is there but names another token, or can't be read, gives no issuer: the token goes nowhere, not
+    /// even to the build's coordinator. Only a token with no record at all counts as the build coordinator's.
+    @Test func anUnusableRecordSendsTheTokenNowhere() async {
+        await #expect(processExitsWith: .success) {
+            let root = Self.useTokenPathOfItsOwn()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let build = BuildEnvironment.current.coordinatorHTTPURL
+            try AuthTokenStore.save("first-token", coordinatorURL: build + "/v1/device/token")
+            try Data("second-token\n".utf8).write(to: root.appendingPathComponent("auth_token"))
+            #expect(AuthTokenStore.load() == "second-token")
+            #expect(AuthTokenStore.load(forOrigin: build) == nil, "the record names another token")
+            let record = root.appendingPathComponent("auth_token.issuer.json")
+            try Data(repeating: 0x20, count: 9000).write(to: record)
+            #expect(AuthTokenStore.load(forOrigin: build) == nil, "the record is too large to read")
+            try FileManager.default.removeItem(at: record)
+            #expect(AuthTokenStore.load(forOrigin: build) == "second-token", "no record at all")
+        }
+    }
+
+    /// The token is saved, and bound to its issuer, as `load` returns it, even when the coordinator's answer had
+    /// whitespace around it.
+    @Test func aTokenIsBoundAsItIsRead() async {
+        await #expect(processExitsWith: .success) {
+            let root = Self.useTokenPathOfItsOwn()
+            defer { try? FileManager.default.removeItem(at: root) }
+            try AuthTokenStore.save(" padded-token\n", coordinatorURL: "https://coordinator.invalid/v1/device/token")
+            #expect(AuthTokenStore.load() == "padded-token")
+            #expect(AuthTokenStore.issuer(for: "padded-token") == "https://coordinator.invalid/v1/device/token")
+            #expect(AuthTokenStore.load(forOrigin: "https://coordinator.invalid") == "padded-token")
+            #expect(AuthTokenStore.load(forOrigin: BuildEnvironment.current.coordinatorHTTPURL) == nil)
+        }
+    }
+
     /// Registration (`darkbloom start`) asks with the provider socket URL (`wss://…/ws/provider`).
     @Test func registrationUsesTheTokenOnlyWithItsIssuer() async {
         await #expect(processExitsWith: .success) {

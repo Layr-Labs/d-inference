@@ -15,4 +15,8 @@
 - Credentialed desktop account reads no longer follow redirects.
 - `darkbloom login` opens the sign-in link in the browser only when it is an
   `https` link on the coordinator's own host, or, for the build's own
-  coordinator, on its domain. Any other link is still shown, to open yourself.
+  coordinator, on its domain. Any other link is still shown, to open yourself,
+  with anything outside printable ASCII shown as `?`. Its device calls follow no
+  redirect.
+- `darkbloom route key` saves nothing when the provider configuration can't be
+  read.

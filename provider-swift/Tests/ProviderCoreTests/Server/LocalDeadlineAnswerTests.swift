@@ -109,7 +109,8 @@ struct LocalDeadlineAnswerTests {
         let upstream = RouterStubUpstream { _ in .json(200, #"{"id":"chatcmpl-up","object":"chat.completion","choices":[]}"#) }
         let router = LocalRouterConfig(settings: LocalSettings(route: route),
             upstreamBaseURL: URL(string: "http://coordinator.invalid")!, takesCoordinatorWork: false,
-            accountKeys: InMemoryLocalRouterAccountKeyStore("sk-synthetic-deadline-fixture"),
+            accountKeys: InMemoryLocalRouterAccountKeyStore("sk-synthetic-deadline-fixture",
+                                                            issuer: RouterFixture.issuer("http://coordinator.invalid")),
             makeTransport: { upstream }, log: { _ in })
         let answer = try await Self.answer(Self.deadlineEnds[1], stream: false, router: router)
         #expect(answer.status == .serviceUnavailable, "\(answer.body.prefix(300))")

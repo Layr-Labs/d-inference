@@ -17,7 +17,7 @@ extension DesktopBackend {
     if let task = resourceTasks[hash] {
       let value = try await task.value
       guard generation == resourceGeneration else { throw URLError(.cancelled) }
-      if let token, accountReadToken() != token { throw URLError(.userAuthenticationRequired) }
+      if let token, !accountReadStill(base: base, token: token) { throw URLError(.userAuthenticationRequired) }
       return value
     }
     let task = Task { try await self.readRemoteResource(name, base: base, token: token) }
@@ -36,7 +36,7 @@ extension DesktopBackend {
       }
       throw error
     }
-    if let token, accountReadToken() != token { throw URLError(.userAuthenticationRequired) }
+    if let token, !accountReadStill(base: base, token: token) { throw URLError(.userAuthenticationRequired) }
     guard generation == resourceGeneration else { throw URLError(.cancelled) }
     // Bound retained caches even if accounts or coordinator URLs change repeatedly.
     if resourceCache.count > 32 { resourceCache = [:] }

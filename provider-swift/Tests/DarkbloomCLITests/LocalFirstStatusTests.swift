@@ -267,6 +267,28 @@ struct LocalFirstStatusTests {
             == "Your requests: this Mac only ([local] route = \"this-mac\") · account key saved")
         #expect(Status.requestsLine(route: .myMacs, accountKeySaved: false)
             == "Your requests: this Mac only · no account key (`darkbloom route key` saves one)")
+        // A key `route key` saved for another coordinator isn't sent to this one: said so, with the step.
+        #expect(Status.requestsLine(route: .myMacs, accountKeySaved: false, forAnotherCoordinator: true)
+            == "Your requests: this Mac only · the saved account key is for another coordinator, so it isn't sent to "
+                + "this one (`\(BuildEnvironment.current.cliName) route key` saves one for it)")
+    }
+
+    @Test("status and local say a key saved for another coordinator isn't sent, asking only when none is usable")
+    func aKeyForAnotherCoordinator() {
+        let cli = BuildEnvironment.current.cliName
+        let elsewhere = " · the saved account key is for another coordinator, so it isn't sent to this one "
+            + "(`\(cli) route key` saves one for it)"
+        let status = Status.servingLines(state: F.state(), liveEndpoint: F.endpoint(), route: .myMacs,
+                                         accountKeySaved: { false }, accountKeyForAnotherCoordinator: { true }, now: F.now)
+        #expect(status.last == "Your requests: this Mac only" + elsewhere)
+        #expect(Status.servingLines(state: F.state(), liveEndpoint: F.endpoint(), route: .myMacs,
+                                    accountKeySaved: { true },
+                                    accountKeyForAnotherCoordinator: { Issue.record("asked with a usable key"); return true },
+                                    now: F.now).last?.hasSuffix("· account key saved") == true)
+        #expect(Local.servingLines(info: F.endpoint(), state: F.state(), route: .myMacs, accountKeySaved: { false },
+                                   accountKeyForAnotherCoordinator: { true }).last
+            == "  requests: this Mac only (the saved account key is for another coordinator, so it isn't sent to this "
+                + "one (`\(cli) route key` saves one for it))")
     }
 
     @Test("local adds how its server serves and where your requests go, and names --me-first beside --local")

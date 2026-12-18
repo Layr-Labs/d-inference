@@ -128,6 +128,12 @@ struct StartLocalFirstTests {
         defer { keyless.remove() }
         let alone = try ScriptedTerminal().resolve(try keyless.start([]), keySaved: false)
         #expect(LocalFirstWords.requests(route: alone.route, accountKeySaved: false) == "this Mac only")
+        // A key saved for another coordinator isn't sent to this one, and the summary says so.
+        var elsewhere = alone
+        elsewhere.accountKeyForAnotherCoordinator = true
+        #expect(elsewhere.summaryLines.last == "           (`\(BuildEnvironment.current.cliName) local` shows the key; "
+            + "the saved account key is for another coordinator, so it isn't sent to this one "
+            + "(`\(BuildEnvironment.current.cliName) route key` saves one for it))")
     }
 
     /// Owner's rule: a saved choice is never changed silently. Only a Mac with no saved mode takes the default.

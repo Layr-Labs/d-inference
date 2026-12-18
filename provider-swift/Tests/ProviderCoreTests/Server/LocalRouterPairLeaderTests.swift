@@ -23,7 +23,8 @@ struct LocalRouterPairLeaderTests {
         var router = LocalRouterConfig.pairLeaderOutsideDarkbloom(local: LocalSettings(route: .myMacs), settingsFile: nil,
                                                                   coordinatorURL: "ws://127.0.0.1:1/ws/provider")
         #expect(!router.takesCoordinatorWork)
-        router.accountKeys = InMemoryLocalRouterAccountKeyStore(RouterFixture.accountKey)
+        router.accountKeys = InMemoryLocalRouterAccountKeyStore(
+            RouterFixture.accountKey, issuer: AuthTokenStore.normalizedOrigin(of: router.upstreamBaseURL))
         router.makeTransport = { factory.make() }
         router.log = { _ in }
         let app = RouterFixture.makeApp(router: router, engine: RouterStubEngine(), localModels: RouterStubEngine.servedModels)

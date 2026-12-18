@@ -85,7 +85,10 @@ export interface Snapshot {
   version: string;
   observed_at: number;
   installation_id: string;
+  // Linked to the configured coordinator. `linked_elsewhere`: the saved login is another
+  // coordinator's, so it isn't sent to this one; unlink, then link again. Absent from older runtimes.
   linked: boolean;
+  linked_elsewhere?: boolean;
   account_revision?: string;
   resource_revision?: string;
   capabilities?: string[];

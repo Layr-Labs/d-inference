@@ -133,10 +133,12 @@ actor DesktopBackend {
       } else if ["account-signin", "account-signout"].contains(request.action) {
         try await executeAccountAction(request)
       } else if request.action == "link" {
-        guard AuthTokenStore.load() == nil else {
-          throw ValidationError("This Mac is already linked")
-        }
         let config = try loadRuntimeConfiguration(configPath: configPath).config
+        switch Self.providerLink(coordinatorURL: config.coordinator.url) {
+        case .linked: throw ValidationError("This Mac is already linked")
+        case .linkedElsewhere: throw ValidationError(Self.linkedElsewhereRefusal)
+        case .unlinked: break
+        }
         _ = try await performDeviceCodeLogin(
           coordinatorURL: config.coordinator.url,
           onDisplayCode: { [weak self] code, url, seconds in

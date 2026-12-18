@@ -527,7 +527,7 @@ struct LocalMemoryWaitTests {
             }
             let router = LocalRouter(config: LocalRouterConfig(
                 settings: LocalSettings(route: route), upstreamBaseURL: URL(string: "http://coordinator.invalid")!,
-                takesCoordinatorWork: coordinatorWork, accountKeys: CountingAccountKeyStore(key),
+                takesCoordinatorWork: coordinatorWork, accountKeys: CountingAccountKeyStore(key, issuer: RouterFixture.issuer("http://coordinator.invalid")),
                 makeTransport: { upstream }, log: { _ in }), localModels: { [Self.model] })
             return await LocalHTTPClient.$paidNetworkFallbackPermitted.withValue(directLocal) {
                 await LocalHTTPClient.$fromAnotherMachine.withValue(!directLocal) {

@@ -103,8 +103,11 @@ struct CLICommandSandbox {
         return modelDirectory
     }
 
-    func writeToken(_ token: String) throws {
-        try Data((token + "\n").utf8).write(to: tokenFile)
+    /// The provider token as `login` saves it, issued by `issuer` (the sandbox's coordinator); nil saves it with no
+    /// issuer record, as a build from before those records left it.
+    func writeToken(_ token: String, issuedBy issuer: String? = Self.coordinatorURL) throws {
+        guard let issuer else { return try Data((token + "\n").utf8).write(to: tokenFile) }
+        try AuthTokenStore.save(token, coordinatorURL: issuer + "/v1/device/token")
     }
 
     func writeState(_ state: DaemonState) {

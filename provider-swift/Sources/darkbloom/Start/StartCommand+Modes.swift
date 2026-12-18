@@ -291,7 +291,7 @@ extension Start {
                 + (autopilotStart.catalog == nil ? " (catalog unavailable: recorded downloads only)" : ""))
         }
         let runtimeHashes = (try? RuntimeHashReporter().report().coordinatorRuntimeHashes)
-        let authToken = AuthTokenStore.load()
+        let authToken = Self.providerToken(for: coordinatorURL)
         Self.confirmRunningRelease(coordinatorURL: coordinatorURL)
 
         if config.provider.autoUpdate {

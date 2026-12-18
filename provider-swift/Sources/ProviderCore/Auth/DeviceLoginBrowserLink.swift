@@ -14,10 +14,14 @@ enum DeviceLoginBrowserLink {
               components.scheme?.lowercased() == "https",
               components.user == nil, components.password == nil,
               let host = hostName(components.percentEncodedHost),
-              let coordinator = hostName(URLComponents(string: coordinatorURL)?.percentEncodedHost),
-              accepts(host, from: coordinator, build: hostName(URLComponents(string: buildCoordinatorURL)?.percentEncodedHost))
+              let coordinator = hostName(of: coordinatorURL),
+              accepts(host, from: coordinator, build: hostName(of: buildCoordinatorURL))
         else { return nil }
         return components.url?.absoluteString
+    }
+
+    private static func hostName(of url: String) -> String? {
+        hostName(URLComponents(string: url)?.percentEncodedHost)
     }
 
     /// The coordinator's host; for the build's own coordinator, also its domain (its last two labels) and every host

@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import LocalAuthentication
 import Security
@@ -50,7 +49,7 @@ struct LocalRouterAccountKeyIssuer: Codable, Equatable {
 
     /// The record as the Keychain item holds it.
     var record: String {
-        // Encoding two strings and an integer cannot fail.
+        // Encoding strings and an integer cannot fail.
         String(decoding: (try? JSONEncoder().encode(self)) ?? Data(), as: UTF8.self)
     }
 
@@ -61,9 +60,7 @@ struct LocalRouterAccountKeyIssuer: Codable, Equatable {
         return value.issuer
     }
 
-    private static func digest(_ key: String) -> String {
-        SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
-    }
+    private static func digest(_ key: String) -> String { sha256Hex(Data(key.utf8)) }
 }
 
 public enum LocalRouterAccountKeyError: Error, Equatable, CustomStringConvertible {

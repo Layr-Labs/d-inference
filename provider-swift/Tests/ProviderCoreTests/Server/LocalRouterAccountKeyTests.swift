@@ -282,7 +282,7 @@ struct LocalRouterAccountKeyTests {
     // MARK: - The coordinator a key was saved for
 
     @Test func aKeyIsSentOnlyToTheOriginItWasSavedFor() {
-        let key = Self.key("sk-fake", issuer: AuthTokenStore.normalizedOrigin(of: "https://coordinator.invalid"))
+        let key = Self.key("sk-fake", issuer: Self.coordinator)
         #expect(key.issued(to: URL(string: "https://coordinator.invalid")!))
         #expect(key.issued(to: URL(string: "https://Coordinator.Invalid:443/v1/models")!))
         for other in ["http://coordinator.invalid", "https://coordinator.invalid:8443", "https://other-coordinator.invalid",

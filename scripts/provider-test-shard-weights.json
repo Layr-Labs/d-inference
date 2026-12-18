@@ -857,6 +857,7 @@
 "ProviderCoreTests.JSONAnswerCoverageGuardTests": 0.155,
 "ProviderCoreTests.JSONAnswerFamilyServingTests": 0.001,
 "ProviderCoreTests.JSONAnswerFamilyTests": 3.445,
+"ProviderCoreTests.JSONAnswerStopSequenceTests": 1.291,
 "ProviderCoreTests.JSPatternRegexTests": 0.041,
 "ProviderCoreTests.JinjaSanitizationLiveTests": 0.0,
 "ProviderCoreTests.JinjaSanitizationTests": 0.008,

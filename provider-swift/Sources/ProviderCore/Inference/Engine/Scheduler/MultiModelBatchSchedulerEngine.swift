@@ -2522,13 +2522,18 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 var answerTail = answerStops?.finish()
                 // Text the GPT-OSS header filter still holds leaves with that tail.
                 if var filter = finalHeaders { answerTail = filter.ingest(answerTail ?? "") + filter.finish() }
-                let cutAtLimit = prepared.cutAtLimit(finishReason: stopReason)
-                    && answerStops?.matchedSequence == nil
+                // Exact Flint matched a client stop in its answer bytes, while
+                // streaming or in the flush above: the stop ended the answer
+                // where the caller asked, possibly before its JSON value was
+                // complete, and what preceded it has left.
+                let endedAtAnswerStop = answerStops?.matchedSequence != nil
+                let cutAtLimit = prepared.cutAtLimit(finishReason: stopReason) && !endedAtAnswerStop
                 /// The answer's own end checks, after the calls': constrained
                 /// response_format (exact Flint, the JSON-answer families) holds
                 /// the completed content, not a truncated or schema-invalid
                 /// prefix, and GLM's withheld JSON answer leaves only once it
-                /// validates; a cut answer leaves as generated.
+                /// validates; a cut answer, or a Flint answer a client stop
+                /// ended, leaves as generated.
                 /// At a cut: a structured answer whose check, which the cut
                 /// skips, would have refused it.
                 var answerLeftUnchecked = false
@@ -2538,7 +2543,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                             (formatOutput.map { (try? $0.validate(finishReason: stopReason)) == nil } ?? false)
                             || (!hasToolCalls && (glmAnswer.map { !$0.answerValidates(finishReason: stopReason) }
                                 ?? false))
-                    } else {
+                    } else if !endedAtAnswerStop {
                         try formatOutput?.validate(finishReason: stopReason)
                     }
                     if let answer = try glmAnswer?.finalAnswer(finishReason: stopReason,

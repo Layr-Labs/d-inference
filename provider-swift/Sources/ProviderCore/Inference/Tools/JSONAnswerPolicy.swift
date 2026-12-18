@@ -90,6 +90,18 @@ enum JSONAnswerPolicy {
         qwenWhitespaceCap(environmentValue: environmentValue)
     }
 
+    /// A client `stop` sequence can end the answer before its JSON value is
+    /// complete, and a streamed answer is checked only when generation ends
+    /// (`JSONAnswerOutput`), after its content has left. Such a request keeps
+    /// prompt-only steering, as a Gemma answer does (`GemmaJSONAnswerPolicy`).
+    /// GLM's answer is withheld until it validates (`GLM5NextResponseFormatOutput`),
+    /// so a stop that cuts it is refused before any of it leaves, with or
+    /// without the grammar, and GLM keeps the grammar. An empty sequence
+    /// matches nothing (the engine drops it).
+    static func stopsDeclineConstraint(_ request: OpenAIChatCompletionRequest, profile: JSONAnswerProfile) -> Bool {
+        profile.family != JSONAnswerProfile.glm5Next.family && request.stop?.contains { !$0.isEmpty } == true
+    }
+
     /// The request renders no tool: none declared and no `tool_choice`, or,
     /// with `toolFreeChoices`, a choice that leaves the prompt tool-free.
     static func rendersNoTools(_ request: OpenAIChatCompletionRequest, toolFreeChoices: Bool) -> Bool {
@@ -202,9 +214,10 @@ enum JSONAnswerPolicy {
     /// `allowsMedia` (the media path, `MediaJSONAnswers`), and a prompt that
     /// opens a thought on a family admitted for its answers alone (Lightning's
     /// default). On Qwen a schema outside the subset is widened first
-    /// (`QwenJSONSchemaRewrite`). An unsupported schema, an unrecognized prompt
-    /// boundary, an unverified tokenizer or a nonpositive budget falls back
-    /// with a content-free log line.
+    /// (`QwenJSONSchemaRewrite`). A client stop sequence outside GLM
+    /// (`stopsDeclineConstraint`), an unsupported schema, an unrecognized
+    /// prompt boundary, an unverified tokenizer or a nonpositive budget falls
+    /// back with a content-free log line.
     static func constraint(
         request: OpenAIChatCompletionRequest,
         tokenizer: TokenizerHandle,
@@ -237,6 +250,7 @@ enum JSONAnswerPolicy {
                 tokenIds: Array(tokens.suffix(ReasoningPromptProbe.tailTokenCount)), skipSpecialTokens: false))
         }
         if phase == .reasoning, !profile.constrainsReasoning { return nil }
+        if stopsDeclineConstraint(request, profile: profile) { return declined(profile, "client stop sequence") }
         guard case let (answer, widening)? = QwenJSONSchemaRewrite.answerFormat(format, profile: profile,
                   widens: widensSchemas) else {
             return declined(profile, "schema outside the constrained subset")

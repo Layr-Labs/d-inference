@@ -1,6 +1,6 @@
 # Provider update/rollback and LaunchAgent rollout qualification
 
-Last updated: 2026-12-16
+> Last updated: 2026-12-18
 
 `scripts/rollout-qualification/run.sh` builds two standalone qualification
 harnesses from the repository's real Swift sources and runs them in an isolated

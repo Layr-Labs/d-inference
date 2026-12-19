@@ -1,0 +1,1652 @@
+diff -ruN a/docs/reference/configuration.md b/docs/reference/configuration.md
+--- a/docs/reference/configuration.md	2026-12-18 13:06:06
++++ b/docs/reference/configuration.md	2026-12-18 14:03:25
+@@ -613,6 +613,7 @@
+ | `DARKBLOOM_CBV2_MIXED_PREFILL_CAP` | nonnegative tokens | reviewed profile cap; otherwise uncapped | `provider-swift/Sources/ProviderCore/Inference/Performance/MixedPrefillPolicy.swift` (`resolve`) | Caps prompt tokens in steps that also decode. Positive Gemma caps have a 128-token minimum; `0` defers prefill while decode is active. Does not change the pure-prefill stripe. Foreground/local only. |
+ | `DARKBLOOM_CBV2_MIXED_PREFILL_CAP_BY_MODEL` | comma-separated `model-id=tokens` | unset | `provider-swift/Sources/ProviderCore/Inference/Performance/MixedPrefillPolicy.swift` (`resolve`) | Exact model-ID overrides take precedence over the global cap, then the reviewed profile. Same nonnegative parsing and Gemma minimum; malformed entries are ignored. Foreground/local only. |
+ | `DARKBLOOM_CBV2_MAX_PARTIAL_PREFILLS` | integer (`0` = unlimited) | `1` | `provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2Factory+Configuration.swift` | Maximum concurrent partial prefills. |
++| `DARKBLOOM_CBV2_PREFILL_HOLD_WAITERS` | trimmed non-negative decimal integer 0...64, or trimmed case-insensitive `on`/`true`/`yes` for 0; unset, `off`, negative, >64 or malformed leaves it off | off | `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2Contracts.swift` (`CBv2SchedulerConfig.prefillHoldWaitersCap`), `SchedulerV2.swift` (`plan`), `EngineV2.swift` (startup log) | Process-wide opt-in scheduler lever distinct from `DARKBLOOM_CBV2_MULTI_DECODE_HOLD_CAP`: when a plan assigns prompt work while any schedulable prompt row is still waiting after admission, the decode-only hold burst owed after that step is capped at `min(decodeOnlyStepsOwed, cap)` instead of the full configured hold, so a queued prompt is not delayed behind co-resident decoders' hold quantum. With no waiter, `layerSlicedPrefillEnabled` or a decode-only plan, existing holds apply; chunk geometry is unchanged and the first-token projection still charges the full configured holds. Read once per process at first config use; default OFF executes no new waiting-queue scan and leaves the historical interleave bit-identical. Forwarded to the launchd provider job at any non-empty value. Setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_CBV2_` override does). |
+ | `DARKBLOOM_GLM_DECODE_STEPS_BETWEEN_CHUNKS` | integer `0`…`64` (surrounding spaces ignored; blank is unset) | `8` (`glm5NextDefaultDecodeStepsBetweenChunks`) | `provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2Factory+Configuration.swift` (`glm5NextDecodeStepsBetweenChunks`) | Decode-only steps after each GLM prompt chunk while other requests decode; a step without decode rows is never held. `0` is the rollback to a chunk in every step. Any other value refuses the GLM load. First-token deadline admission charges the held steps ([deadlines](../architecture/inference.md#deadlines)). Forwarded to the launchd provider job. |
+ | `DARKBLOOM_GEMMA4_DECODE_STEPS_BETWEEN_CHUNKS` | integer `0`…`64` (surrounding spaces ignored; blank is unset) | `2` (`gemma4DefaultDecodeStepsBetweenChunks`) | `provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2Factory+Configuration.swift` (`gemma4DecodeStepsBetweenChunks`, `productionSchedulerConfig`) | Decode-only steps after each Gemma 4 prompt chunk while other requests decode, so a decoding row no longer waits a whole 2,048-token chunk per chunk of an arriving prompt; a step without decode rows is never held, and chunk geometry and tokens are unchanged. `0` is the rollback to a chunk in every step; any other value (an off word, a negative number, more than `64`) also rolls back. First-token deadline admission charges the held steps ([deadlines](../architecture/inference.md#deadlines)). Read at engine construction. Forwarded to the launchd provider job. |
+ | `DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS` | integer `0`…`64` (surrounding spaces ignored; blank is unset); `on`, `true`, `yes` (any case) | `1` (`qwen4DefaultDecodeStepsBetweenChunks`) for Qwen4-35B-A3B (`qwen4_moe_text`, the text configuration's type); `0` for Flash-Next (`qwen4_exp_text`) | `provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2Factory+Configuration.swift` (`qwen4DecodeStepsBetweenChunks`, `qwen4ModelType`, `productionSchedulerConfig`) | Decode-only steps after each native Qwen4 prompt chunk while other requests decode, so a short request beside a long prompt advances two steps per prompt chunk instead of one. The default was `2` before this change. On a bench Mac, beside three decoding requests, one held step brought about 7K- and 15K-token prompts their first token 4.2 % and 5.3 % sooner; modeled from measured rates, a reply streamed in 500 pieces ran 1.7 % slower beside the about 7K-token prompt and at least as fast beside the about 15K-token one. With one held step, beside a very long prompt: untested (tested prompts were about 7K-15K tokens). With two held steps, measured beside a 441K-token Qwen4-35B-A3B prompt, with the SDK keeping the prompt mirror across decode steps (`DARKBLOOM_QWEN4_PREFILL_MIRROR_KEEP`, its default): about 3 → 20.5 tokens/s with MTP (8.7 plain), for 8.0 % more first-token time on the long prompt (5.7 % plain; `0` costs 1.5 %); beside a 129K-token prompt, 21.2 tokens/s with MTP (10.3 plain) for 9.2 % (6.7 %). A held step costs about 10.9 ms with MTP and 6.5-7.0 ms plain, more with more rows decoding. A step without decode rows is never held, and chunk geometry and tokens are unchanged. `0` is the rollback to a chunk in every step; another value from `1` to `64` sets every Qwen4 type, Flash-Next included; an on word gives every Qwen4 type the default; any other value (an off word, a negative number, more than `64`) also rolls back. Other families never read it. First-token deadline admission charges the held steps ([deadlines](../architecture/inference.md#deadlines)). Read at engine construction. Forwarded to the launchd provider job. |
+@@ -691,6 +692,14 @@
+ | `DARKBLOOM_CBV2_FINISHING_PROMPT_LANE_ON_GRID` | trimmed, case-insensitive `1`, `true`, `yes`, `on` enable; any other set value disables | off | `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2Contracts.swift` (`finishingPromptsClaimUnderFixedGrid`), `SchedulerV2.swift` (`admitFixedGridFinishingClaim`) | The finishing lane's counterpart under a fixed prefill chunk grid (Qwen4-35B-A3B), where the lane above does not apply. A waiting text prompt at the head of the queue whose whole remainder fits one grid cell, behind a prompt that is mid-prefill, takes the next step's cell, finishes its prompt there and gets its first token, instead of waiting for the long prompt's whole remainder. The long prompt's next cell waits one step; each long prompt is passed at most twice, one claim at a time. The short prompt is computed alone in its own cell and every prompt keeps the grid cuts it has without the claim, so it is designed to leave tokens unchanged (SDK test `CBv2FixedGridFinishingClaimTests.testTheClaimLeavesEveryPromptsCutsAsWithoutIt`). Read once per process by the SDK; forwarded to the launchd provider job. Setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_CBV2_` override does). |
+ | `DARKBLOOM_CBV2_MULTI_DECODE_HOLD_CAP` | trimmed non-negative decimal integer 0...1,000,000; unset, negative, >1,000,000 or malformed leaves it off | off | `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2Contracts.swift` (`CBv2SchedulerConfig.multiDecodeHoldCap`), `SchedulerV2.swift` (`plan`), `EngineV2.swift` (startup log) | Process-wide opt-in scheduler lever: when a plan assigns prompt work beside two or more schedulable decode-ready RUNNING rows, the decode-only hold burst owed after that step is capped at `min(decodeStepsBetweenPrefillChunks, cap)` instead of the full configured hold. 0 or 1 decoders, paused/cancelled rows and `layerSlicedPrefillEnabled` keep the existing holds; chunk geometry is unchanged and the first-token projection still charges the full configured holds. Read once per process at first config use; default OFF executes no new hold-cap computation and leaves the historical interleave bit-identical. Forwarded to the launchd provider job at any non-empty value. Setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_CBV2_` override does). |
+ | `DARKBLOOM_QWEN4_MTP_COHORT_ROW_BUDGET` | trimmed positive decimal integer (surrounding whitespace ignored); unset, 0, negative, non-numeric or empty leaves it off | off | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpMTP.swift` (`cohortRowBudget`, `cohortMaximumDraftDepth`) | Process-wide opt-in Qwen4 cohort verify-row budget: for exact multirow plans of three or more decode rows, the drafter's shared depth cap is additionally limited so every cohort verify round fits at most N token rows, `decodeRows * (1 + depth) <= N` with depth `max(0, N / decodeRows - 1)`; it combines with `DARKBLOOM_QWEN4_MTP_COHORT_MAX_DEPTH` by the tighter cap and reaches the depth controller's fixed-depth hold, adaptive ceiling and the scheduler's speculation ceiling through `cohortMaximumDraftDepth(decodeRows:)`. One and two decode rows are untouched. Policy only: every token remains the target's own greedy token at any depth; default OFF returns nil and executes no new cap computation. Read once per process by the SDK; forwarded to the launchd provider job at any non-empty value. Setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_QWEN4_` override does). |
++| `DARKBLOOM_CBV2_DECODE_PRIORITY` | trimmed, case-insensitive `1`, `true`, `yes`, `on` enable; any other set value disables | off | `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2Contracts.swift` (`CBv2SchedulerConfig.decodePriorityEnabled`, `CBv2PrefillDecodePolicy`), `SchedulerV2.swift` (`plan`), `EngineV2.swift` (startup log) | Process-wide opt-in scheduler policy: in a mixed prompt/decode plan, schedulable decode rows are visited first and their token width (1+k under the speculation ceiling) is reserved before prompt work, so a co-resident decoder is not delayed behind prompt chunks. Skipped prompt rows keep their queue position; chunk geometry and tokens are unchanged. Default OFF executes no snapshot, filter, reorder, reserve or new arithmetic and keeps the parent plan byte-identical. First-token projection refuses under any prefill/decode policy switch rather than under-counting holds. Read once per process; forwarded to the launchd provider job at any non-empty value; setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_CBV2_` override does). |
++| `DARKBLOOM_CBV2_PREFILL_DECODE_MAX_ROWS` | trimmed integer 1...8; unset, 0, negative, out of range or malformed leaves it off | off | `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2Contracts.swift` (`CBv2SchedulerConfig.prefillDecodeMaxRows`), `SchedulerV2.swift` (`admitsPromptRow`, claim admission) | Process-wide opt-in mixed-step prompt-row ceiling while at least one schedulable decode row is live; combines with `maxPrefillRowsPerStep` by the tighter cap and counts a fixed-grid finishing claim; the one-shot deferred block row stays exempt and counts. Prompt work is only deferred, never re-cut; tokens are unchanged. Default OFF leaves the existing ceiling path unchanged. Read once per process; forwarded to the launchd provider job at any non-empty value; setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_CBV2_` override does). |
++| `DARKBLOOM_CBV2_PREFILL_DECODE_BUDGET` | trimmed integer 1...1,000,000 work units; unset, 0, negative or malformed leaves it off | off | `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2Contracts.swift` (`CBv2SchedulerConfig.prefillDecodeBudget`), `CBv2PrefillDecodeBudget.swift` (pure credit math), `SchedulerV2.swift` (`plan`), `EngineV2.swift` (startup log), `EngineLoopV2.swift` (slice cost wiring) | Process-wide opt-in deterministic work-token-bucket prefill budget while decode rows are live: each plan charges `decodeFixedCost + decodeRowCost * decodeVerifyRows`, accrues `max(0, budget - decodeCost)` credit (capped at one maximum cell plus budget), and admits prompt work only with credit for the actual chunk (`cellTokens * tokenCost`, scaled by `prefillSliceLayers / prefillModelLayerCount` under layer-sliced prefill). While on, the static decode-only hold debt is replaced (0), so `DARKBLOOM_CBV2_MULTI_DECODE_HOLD_CAP` and `DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS` are inert; no live decode rows means uncapped prompt work and credit resets to 0. Policy only: tokens are unchanged. Default OFF executes no credit arithmetic and reads no cost keys. The first-token projection refuses under any prefill/decode policy switch. Read once per process; forwarded to the launchd provider job at any non-empty value; setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_CBV2_` override does). |
++| `DARKBLOOM_CBV2_DECODE_FIXED_COST` | trimmed integer 1...10,000; absent or malformed keeps 41 | 41 | `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2Contracts.swift` (`CBv2PrefillDecodePolicy`), `CBv2PrefillDecodeBudget.swift` | Fixed per-plan decode work cost for `DARKBLOOM_CBV2_PREFILL_DECODE_BUDGET`; read only when the budget key is on. Policy only: tokens unchanged. Forwarded to the launchd provider job at any non-empty value; setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_CBV2_` override does). |
++| `DARKBLOOM_CBV2_DECODE_ROW_COST` | trimmed integer 1...10,000; absent or malformed keeps 16 | 16 | `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2Contracts.swift` (`CBv2PrefillDecodePolicy`), `CBv2PrefillDecodeBudget.swift` | Per decode verification row cost in work units for `DARKBLOOM_CBV2_PREFILL_DECODE_BUDGET`; read only when the budget key is on. Policy only: tokens unchanged. Forwarded to the launchd provider job at any non-empty value; setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_CBV2_` override does). |
++| `DARKBLOOM_CBV2_PREFILL_TOKEN_COST` | trimmed integer 1...10,000; absent or malformed keeps 1 | 1 | `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2Contracts.swift` (`CBv2PrefillDecodePolicy`), `CBv2PrefillDecodeBudget.swift` | Per prompt token work-unit cost for `DARKBLOOM_CBV2_PREFILL_DECODE_BUDGET`; read only when the budget key is on. Policy only: tokens unchanged. Forwarded to the launchd provider job at any non-empty value; setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_CBV2_` override does). |
++| `DARKBLOOM_QWEN4_PREFILL_SLICE_LAYERS` | trimmed positive integer `n` (clamped to 1024); unset, 0, negative or malformed leaves it off | off | `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2LayerSliceEngine.swift` (`CBv2LayerSlicedPrefillConfig.layers`), `CBv2LayerSlicedPrefill.swift`, `EngineLoopV2.swift` | Q14 default-OFF layer-sliced prompt prefill for Qwen4: a prompt chunk keeps its exact fixed-grid token range and its forward is split into slices of `n` model layers, one slice per engine step beside the step's decode rows, so decoders are not parked behind a whole chunk. Eligible only on the plain text prompt path with more than `n` layers; every layer runs parent arithmetic in parent order, so tokens are unchanged. Default OFF executes no slice path. Forwarded to the launchd provider job at any non-empty value (added with this patch); setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_QWEN4_` override does). |
++| `DARKBLOOM_QWEN4_PREFILL_SLICE_PENDING_ROWS` | trimmed positive integer `n` (clamped to 8); absent or malformed keeps 1 | 1 | `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2LayerSliceEngine.swift` (`CBv2LayerSlicedPrefillConfig.maxPendingChunks`), `EngineLoopV2.swift` | Bound on pending Q14 layer-sliced prompt chunks carried across engine steps while slicing is enabled. Policy only: chunk token ranges and tokens are unchanged. Forwarded to the launchd provider job at any non-empty value (added with this patch); setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_QWEN4_` override does). |
+ | `DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS` | case-insensitive `1`, `true`, `yes`, `on` enable (not trimmed); any other set value disables | off on every chip (not in `SDKFeatureDefaults.m5UltraOnly`); `1` turns it on | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Inkling2/Inkling2DSparkDrafter.swift` (`rowBlocksFromEnvironment`) | Inkling 2 Mini only: a DSpark drafting round of several rows runs each row's draft block over its own context instead of padding every row's context to the longest. Drafts can differ across bf16 near-ties; under exact acceptance tokens cannot. Read once per process by the SDK. Forwarded to the LaunchAgent. |
+ | `DARKBLOOM_INKLING_MTP_MAX_DRAFT` | a whole number, clamped to 1 to 7 (surrounding whitespace ignored); other values keep the default and log a warning | `7` | `provider-swift/Sources/ProviderCore/Inference/MTP/Inkling2MTPProfilePolicy.swift` (`maxDraftTokens`) | Inkling 2 Mini only: the most drafts one DSpark round may propose. The adaptive depth policy still picks each round's depth at or below it, down to plain decode, and the verify envelope follows the cap (8 rows × (cap + 1)). Every draft is verified exactly, so tokens are unchanged; only how much a round tries changes. The load warm-up still runs depths 0 to 7. Read when the model loads. Forwarded to the LaunchAgent. |
+ | `DARKBLOOM_INKLING_MTP_COUPLED` | `1`, `true`, `yes`, `on` enable; `0`, `false`, `no`, `off` disable (trimmed, case-insensitive); other values keep the default | off | `provider-swift/Sources/ProviderCore/Inference/MTP/Inkling2MTPProfilePolicy.swift` (`coupledProposals`) | Inkling 2 Mini's served identities only (`Inkling2ModelIdentity.servedModelIDs`): coupled drafting (SDK `CBv2MTPConfig.coupledProposals`). A sampled row under exact acceptance proposes the keyed race its verify draw runs at each output index, instead of the draft's argmax. Output is unchanged, because exact acceptance emits only the target's own draws; only acceptance, and so speed, can move. Greedy rows, rows in a grammar and typical acceptance are unaffected. The `engine_v2: … MTP coupled drafting on` log line reports it. Read when the model loads. Forwarded to the LaunchAgent. |
+diff -ruN a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4Exp.swift b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4Exp.swift
+--- a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4Exp.swift	2026-12-18 13:06:06
++++ b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4Exp.swift	2026-12-18 14:03:25
+@@ -3484,6 +3484,17 @@
+             }
+             return mlp(x)
+         }
++        if Qwen4ExpMultirow.moePerRowEnabled, !replicateLastRow,
++            Qwen4ExpMultirow.moePerRowEligible(
++                rows: x.dim(0), width: x.dim(1), tailRows: tailRows)
++        {
++            var rows: [MLXArray] = []
++            rows.reserveCapacity(x.dim(0))
++            for index in 0 ..< x.dim(0) {
++                rows.append(mlp(x[index ..< index + 1]))
++            }
++            return concatenated(rows, axis: 0)
++        }
+         return SwitchGLUSortScope.$minimumAssignments.withValue(Int.max) { mlp(x) }
+     }
+ 
+diff -ruN a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpBatchedQSA.swift b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpBatchedQSA.swift
+--- a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpBatchedQSA.swift	2026-12-18 13:06:06
++++ b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpBatchedQSA.swift	2026-12-18 14:03:25
+@@ -209,6 +209,27 @@
+         x.ndim >= 2 && (2 ... maximumRows).contains(x.dim(0))
+             && (1 ... maximumWindow).contains(x.dim(1))
+     }
++
++    /// `DARKBLOOM_QWEN4_MULTIROW_MOE_PER_ROW=1` (off by default): an exact
++    /// multirow verify window's sparse MoE block runs once per row through the
++    /// compiled single-window path (width 2 ... 6) instead of one flattened
++    /// folded multirow launch. Each row then takes its width's load-selected
++    /// front and tail kernels and compiled trace, with the same per-row bits.
++    /// Unset, `0`, or any other value keeps the flattened multirow launch
++    /// unchanged (exact rollback). Read once per process.
++    public static let moePerRowKey = "DARKBLOOM_QWEN4_MULTIROW_MOE_PER_ROW"
++    public static let moePerRowMaxWindow = 6
++    static let moePerRowEnvironment = Qwen4ExpEnvironment.snapshot
++    public static let moePerRowEnabled: Bool = moePerRowWanted(environment: moePerRowEnvironment)
++    static func moePerRowWanted(environment: [String: String]) -> Bool {
++        let raw = environment[moePerRowKey]?.trimmingCharacters(in: .whitespacesAndNewlines)
++            .lowercased()
++        return ["1", "true", "yes", "on"].contains(raw ?? "")
++    }
++    static func moePerRowEligible(rows: Int, width: Int, tailRows: Int = 0) -> Bool {
++        tailRows == 0 && (2 ... maximumRows).contains(rows)
++            && (2 ... moePerRowMaxWindow).contains(width)
++    }
+ }
+ 
+ /// The QSA index history (raw index keys and positions) of an exact multirow
+diff -ruN a/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2Contracts.swift b/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2Contracts.swift
+--- a/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2Contracts.swift	2026-12-18 13:06:06
++++ b/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2Contracts.swift	2026-12-18 14:03:25
+@@ -811,6 +811,9 @@
+     /// The scheduler's decode-only step debt before this plan; rollback
+     /// restores it.
+     internal var decodeOnlyStepsOwedBefore = 0
++    /// The scheduler's prefill/decode work-budget credit before this plan;
++    /// rollback restores it.
++    internal var prefillDecodeCreditBefore = 0
+     public init(
+         assignments: [(id: CBv2RequestID, numTokens: Int)] = [],
+         preemptions: [CBv2RequestID] = [],
+@@ -944,6 +947,25 @@
+     /// `DARKBLOOM_CBV2_MULTI_DECODE_HOLD_CAP`: non-negative integer turns it
+     /// on; unset, negative or malformed leaves it disabled. Read once.
+     public var multiDecodeHoldCap: Int? = CBv2SchedulerConfig.envMultiDecodeHoldCap
++    /// OPT-IN decode priority in mixed prompt/decode plans (false = parent).
++    /// `DARKBLOOM_CBV2_DECODE_PRIORITY`: on word turns it on; unset/other off.
++    public var decodePriorityEnabled: Bool = CBv2SchedulerConfig.envDecodePriorityEnabled
++    /// OPT-IN mixed-step prompt-row ceiling while >=1 decode row is schedulable.
++    /// `DARKBLOOM_CBV2_PREFILL_DECODE_MAX_ROWS`: 1...8; unset/0/malformed nil.
++    public var prefillDecodeMaxRows: Int? = CBv2SchedulerConfig.envPrefillDecodeMaxRows
++    /// OPT-IN deterministic work-token-bucket prefill budget while decode rows
++    /// live. `DARKBLOOM_CBV2_PREFILL_DECODE_BUDGET`: 1...1_000_000 units;
++    /// unset/0/malformed nil.
++    public var prefillDecodeBudget: Int? = CBv2SchedulerConfig.envPrefillDecodeBudget
++    /// Cost calibration; defaults 41/16/1 when budget is enabled and keys are
++    /// absent or malformed.
++    public var decodeFixedCost: Int = CBv2SchedulerConfig.envDecodeFixedCost ?? 41
++    public var decodeRowCost: Int = CBv2SchedulerConfig.envDecodeRowCost ?? 16
++    public var prefillTokenCost: Int = CBv2SchedulerConfig.envPrefillTokenCost ?? 1
++    /// Set by the engine loop when layer-sliced prefill is ON and the budget is
++    /// ON, so prompt cost scales with the sliced layer fraction.
++    public var prefillSliceLayers: Int = 0
++    public var prefillModelLayerCount: Int = 0
+     /// A waiting text prompt whose whole remainder fits this step's chunk
+     /// never holds a partial-prefill slot, so it is admitted beside a full
+     /// complement of partial prefills (`maxConcurrentPartialPrefills`)
+@@ -956,6 +978,18 @@
+     /// set it here.
+     public var finishingPromptsPassPartialCap: Bool =
+         CBv2SchedulerConfig.envFinishingPromptsPassPartialCap
++    /// OPT-IN waiter-aware prefill hold suppression (nil = disabled,
++    /// byte-identical to the historical interleave). While a plan assigns
++    /// prompt work and any schedulable prompt row is still waiting, the
++    /// decode-only hold burst owed after that step is capped at this value
++    /// instead of `decodeStepsBetweenPrefillChunks`, so a queued prompt is
++    /// not delayed behind co-resident decoders' hold quantum. Chunk geometry
++    /// and tokens are unchanged; the first-token projection keeps charging
++    /// the full configured holds (conservative upper bound).
++    /// `DARKBLOOM_CBV2_PREFILL_HOLD_WAITERS`: trimmed non-negative integer
++    /// 0...64, or `on`/`true`/`yes` for 0; unset, `off`, negative, above 64
++    /// or malformed leaves it disabled. Read once.
++    public var prefillHoldWaitersCap: Int? = CBv2SchedulerConfig.envPrefillHoldWaitersCap
+     /// The finishing lane's counterpart under a COMPANY-INVARIANT fixed prefill
+     /// chunk grid (`SchedulerV2.fixedPrefillChunkGrid` with `disarmsSoloStripe`,
+     /// e.g. Qwen4-35B-A3B's), where a cell runs whole or waits and the lone
+@@ -1039,6 +1073,65 @@
+             let value = Int(raw), value >= 0, value <= 1_000_000
+         else { return nil }
+         return value
++    }
++
++    /// `DARKBLOOM_CBV2_PREFILL_HOLD_WAITERS`: trimmed non-negative integer
++    /// 0...64, or `on`/`true`/`yes` for 0; unset, `off`, negative, above 64
++    /// or malformed leaves it off. Read once per process.
++    public static let envPrefillHoldWaitersCap = prefillHoldWaitersCap(
++        environment: ProcessInfo.processInfo.environment)
++
++    static func prefillHoldWaitersCap(environment: [String: String]) -> Int? {
++        guard
++            let raw = environment["DARKBLOOM_CBV2_PREFILL_HOLD_WAITERS"]?
++                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
++            !raw.isEmpty
++        else { return nil }
++        if ["on", "true", "yes"].contains(raw) { return 0 }
++        guard let value = Int(raw), value >= 0, value <= 64 else { return nil }
++        return value
++    }
++
++    /// Single resolved policy for the environment; cost keys are read only
++    /// when the budget key is on.
++    public static let envPrefillDecodePolicy = CBv2PrefillDecodePolicy(
++        environment: ProcessInfo.processInfo.environment)
++
++    public static func prefillDecodePolicy(
++        environment: [String: String]
++    ) -> CBv2PrefillDecodePolicy {
++        CBv2PrefillDecodePolicy(environment: environment)
++    }
++
++    public static let envDecodePriorityEnabled = envPrefillDecodePolicy.decodePriorityEnabled
++    public static let envPrefillDecodeMaxRows = envPrefillDecodePolicy.prefillDecodeMaxRows
++    public static let envPrefillDecodeBudget = envPrefillDecodePolicy.prefillDecodeBudget
++    public static let envDecodeFixedCost = envPrefillDecodePolicy.decodeFixedCost
++    public static let envDecodeRowCost = envPrefillDecodePolicy.decodeRowCost
++    public static let envPrefillTokenCost = envPrefillDecodePolicy.prefillTokenCost
++
++    static func decodePriorityEnabled(environment: [String: String]) -> Bool {
++        CBv2PrefillDecodePolicy.decodePriorityEnabled(environment: environment)
++    }
++
++    static func prefillDecodeMaxRows(environment: [String: String]) -> Int? {
++        CBv2PrefillDecodePolicy.prefillDecodeMaxRows(environment: environment)
++    }
++
++    static func prefillDecodeBudget(environment: [String: String]) -> Int? {
++        CBv2PrefillDecodePolicy.prefillDecodeBudget(environment: environment)
++    }
++
++    static func decodeFixedCost(environment: [String: String]) -> Int? {
++        CBv2PrefillDecodePolicy.decodeFixedCost(environment: environment)
++    }
++
++    static func decodeRowCost(environment: [String: String]) -> Int? {
++        CBv2PrefillDecodePolicy.decodeRowCost(environment: environment)
++    }
++
++    static func prefillTokenCost(environment: [String: String]) -> Int? {
++        CBv2PrefillDecodePolicy.prefillTokenCost(environment: environment)
+     }
+ 
+     /// A request's ordinary chunk cap. First-token projection prices a
+diff -ruN a/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2PrefillDecodeBudget.swift b/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2PrefillDecodeBudget.swift
+--- a/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2PrefillDecodeBudget.swift	1969-12-31 16:00:00
++++ b/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2PrefillDecodeBudget.swift	2026-12-18 14:03:25
+@@ -0,0 +1,166 @@
++// Copyright © 2026 Eigen Labs.
++//
++// CBv2 prefill/decode budget & priority policy helpers (default OFF).
++//
++// Pure integer math plus one-shot environment parsing. Nothing here reads a
++// clock, mutates state, or touches MLX. The scheduler only calls into these
++// helpers from ON branches; when every switch is OFF the parent's planning
++// path is unchanged.
++
++import Foundation
++
++/// Parsed form of the CBv2 prefill/decode policy switches. The resolver reads
++/// the three switch keys first; cost keys are read only when the budget key
++/// is on, so an OFF process performs no cost-key lookups.
++public struct CBv2PrefillDecodePolicy: Sendable, Equatable {
++    public let decodePriorityEnabled: Bool
++    public let prefillDecodeMaxRows: Int?
++    public let prefillDecodeBudget: Int?
++    public let decodeFixedCost: Int?
++    public let decodeRowCost: Int?
++    public let prefillTokenCost: Int?
++
++    public var anyEnabled: Bool {
++        decodePriorityEnabled || prefillDecodeMaxRows != nil || prefillDecodeBudget != nil
++    }
++
++    public init(environment: [String: String]) {
++        let priority = Self.decodePriorityEnabled(environment: environment)
++        let maxRows = Self.prefillDecodeMaxRows(environment: environment)
++        let budget = Self.prefillDecodeBudget(environment: environment)
++        self.decodePriorityEnabled = priority
++        self.prefillDecodeMaxRows = maxRows
++        self.prefillDecodeBudget = budget
++        if budget != nil {
++            self.decodeFixedCost = Self.decodeFixedCost(environment: environment)
++            self.decodeRowCost = Self.decodeRowCost(environment: environment)
++            self.prefillTokenCost = Self.prefillTokenCost(environment: environment)
++        } else {
++            self.decodeFixedCost = nil
++            self.decodeRowCost = nil
++            self.prefillTokenCost = nil
++        }
++    }
++
++    static func trimmed(_ raw: String?) -> String? {
++        guard let raw else { return nil }
++        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
++        return value.isEmpty ? nil : value
++    }
++
++    static func integer(_ raw: String?, in range: ClosedRange<Int>) -> Int? {
++        guard let value = trimmed(raw), let parsed = Int(value), range.contains(parsed)
++        else { return nil }
++        return parsed
++    }
++
++    public static func decodePriorityEnabled(environment: [String: String]) -> Bool {
++        guard let value = trimmed(environment["DARKBLOOM_CBV2_DECODE_PRIORITY"]) else {
++            return false
++        }
++        return ["1", "true", "yes", "on"].contains(value.lowercased())
++    }
++
++    public static func prefillDecodeMaxRows(environment: [String: String]) -> Int? {
++        integer(environment["DARKBLOOM_CBV2_PREFILL_DECODE_MAX_ROWS"], in: 1 ... 8)
++    }
++
++    public static func prefillDecodeBudget(environment: [String: String]) -> Int? {
++        integer(environment["DARKBLOOM_CBV2_PREFILL_DECODE_BUDGET"], in: 1 ... 1_000_000)
++    }
++
++    public static func decodeFixedCost(environment: [String: String]) -> Int? {
++        integer(environment["DARKBLOOM_CBV2_DECODE_FIXED_COST"], in: 1 ... 10_000)
++    }
++
++    public static func decodeRowCost(environment: [String: String]) -> Int? {
++        integer(environment["DARKBLOOM_CBV2_DECODE_ROW_COST"], in: 1 ... 10_000)
++    }
++
++    public static func prefillTokenCost(environment: [String: String]) -> Int? {
++        integer(environment["DARKBLOOM_CBV2_PREFILL_TOKEN_COST"], in: 1 ... 10_000)
++    }
++}
++
++/// Deterministic work-token-bucket arithmetic for mixed prompt/decode plans.
++/// `Inputs` describes one plan: live decode verification rows, cost weights,
++/// the per-plan budget, and the prompt work being priced.
++public enum CBv2PrefillDecodeBudget {
++    public struct Inputs: Sendable, Equatable {
++        public var decodeVerifyRows: Int
++        public var fixedCost: Int
++        public var rowCost: Int
++        public var tokenCost: Int
++        public var budget: Int
++        public var promptTokens: Int
++        public var layersPerSlice: Int
++        public var layerCount: Int
++
++        public init(
++            decodeVerifyRows: Int = 0,
++            fixedCost: Int = 41,
++            rowCost: Int = 16,
++            tokenCost: Int = 1,
++            budget: Int = 0,
++            promptTokens: Int = 0,
++            layersPerSlice: Int = 0,
++            layerCount: Int = 0
++        ) {
++            self.decodeVerifyRows = decodeVerifyRows
++            self.fixedCost = fixedCost
++            self.rowCost = rowCost
++            self.tokenCost = tokenCost
++            self.budget = budget
++            self.promptTokens = promptTokens
++            self.layersPerSlice = layersPerSlice
++            self.layerCount = layerCount
++        }
++    }
++
++    static func clampedAdd(_ lhs: Int, _ rhs: Int) -> Int {
++        let (value, overflow) = lhs.addingReportingOverflow(rhs)
++        return overflow ? (rhs >= 0 ? Int.max : Int.min) : value
++    }
++
++    static func clampedMul(_ lhs: Int, _ rhs: Int) -> Int {
++        let (value, overflow) = lhs.multipliedReportingOverflow(by: rhs)
++        return overflow ? (lhs == 0 || rhs == 0 ? 0 : Int.max) : value
++    }
++
++    public static func decodeCost(_ inputs: Inputs) -> Int {
++        clampedAdd(
++            max(0, inputs.fixedCost),
++            clampedMul(max(0, inputs.decodeVerifyRows), max(0, inputs.rowCost)))
++    }
++
++    public static func slack(_ inputs: Inputs) -> Int {
++        max(0, inputs.budget - decodeCost(inputs))
++    }
++
++    public static func promptWorkCost(_ inputs: Inputs) -> Int {
++        let tokens = max(0, inputs.promptTokens)
++        guard tokens > 0 else { return 0 }
++        let whole = clampedMul(tokens, max(0, inputs.tokenCost))
++        guard inputs.layersPerSlice > 0, inputs.layerCount > 0 else { return whole }
++        let scaled = clampedMul(whole, inputs.layersPerSlice)
++        return max(1, scaled / inputs.layerCount)
++    }
++
++    public static func creditCap(_ inputs: Inputs, maxCellTokens: Int) -> Int {
++        var cell = inputs
++        cell.promptTokens = max(0, maxCellTokens)
++        return clampedAdd(promptWorkCost(cell), inputs.budget)
++    }
++
++    public static func accrue(credit: Int, inputs: Inputs, maxCellTokens: Int) -> Int {
++        min(creditCap(inputs, maxCellTokens: maxCellTokens), clampedAdd(max(0, credit), slack(inputs)))
++    }
++
++    public static func canAdmitPrompt(credit: Int, inputs: Inputs) -> Bool {
++        credit >= promptWorkCost(inputs)
++    }
++
++    public static func consume(credit: Int, inputs: Inputs) -> Int {
++        max(0, credit - promptWorkCost(inputs))
++    }
++}
+diff -ruN a/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/EngineLoopV2.swift b/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/EngineLoopV2.swift
+--- a/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/EngineLoopV2.swift	2026-12-18 13:06:06
++++ b/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/EngineLoopV2.swift	2026-12-18 14:03:25
+@@ -1575,6 +1575,13 @@
+         scheduler.layerSlicedPrefillEnabled =
+             slicingLayers > 1 && CBv2LayerSlicedPrefillConfig.layers > 0
+             && CBv2LayerSlicedPrefillConfig.layers < slicingLayers
++        if scheduler.config.prefillDecodeBudget != nil, scheduler.layerSlicedPrefillEnabled {
++            let layers = CBv2LayerSlicedPrefillConfig.layers
++            if layers > 0, slicingLayers > 0 {
++                scheduler.prefillSliceLayers = layers
++                scheduler.prefillModelLayerCount = slicingLayers
++            }
++        }
+         engineQueue.setSpecific(key: nativePrefixQueueKey, value: 1)
+         // MTP: the scheduler consults the loop for 1+k decode assignments.
+         // `unowned` is safe (and cycle-free): the loop owns the scheduler
+diff -ruN a/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/EngineV2.swift b/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/EngineV2.swift
+--- a/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/EngineV2.swift	2026-12-18 13:06:06
++++ b/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/EngineV2.swift	2026-12-18 14:03:25
+@@ -956,6 +956,10 @@
+                 ?? schedulerConfig.prefillChunkSize
+             scheduler.disarmsSoloStripe = true
+         }
++        if let cap = schedulerConfig.prefillHoldWaitersCap {
++            log.info(
++                "CBv2 prefill hold waiters cap: \(cap, privacy: .public) steps")
++        }
+         if schedulerConfig.mixedStepPrefillTokenCap == nil,
+             let raw = ProcessInfo.processInfo.environment[
+                 "DARKBLOOM_CBV2_MIXED_PREFILL_CAP"],
+@@ -968,6 +972,16 @@
+         if let cap = schedulerConfig.multiDecodeHoldCap {
+             log.info(
+                 "CBv2 multi-decode hold cap: \(cap, privacy: .public) steps")
++        }
++        if schedulerConfig.decodePriorityEnabled {
++            log.info(
++                "CBv2 decode priority active: maxRows=\(schedulerConfig.prefillDecodeMaxRows ?? 0, privacy: .public) budget=\(schedulerConfig.prefillDecodeBudget ?? 0, privacy: .public)"
++            )
++        }
++        if let budget = schedulerConfig.prefillDecodeBudget {
++            log.info(
++                "CBv2 prefill-decode budget: budget=\(budget, privacy: .public) fixed=\(schedulerConfig.decodeFixedCost, privacy: .public) row=\(schedulerConfig.decodeRowCost, privacy: .public) token=\(schedulerConfig.prefillTokenCost, privacy: .public)"
++            )
+         }
+         let fullRecurrentCheckpointEligible =
+             modelCapabilities.supportsRecurrentCheckpointReuse
+diff -ruN a/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/FirstTokenDeadlineAdmissionV2.swift b/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/FirstTokenDeadlineAdmissionV2.swift
+--- a/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/FirstTokenDeadlineAdmissionV2.swift	2026-12-18 13:06:06
++++ b/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/FirstTokenDeadlineAdmissionV2.swift	2026-12-18 14:03:25
+@@ -341,7 +341,10 @@
+             config.maxConcurrentRequests > 0,
+             config.maxBatchedTokensPerStep > 0,
+             config.prefillChunkSize > 0,
+-            (config.maxPrefillRowsPerStep ?? 0) <= 0
++            (config.maxPrefillRowsPerStep ?? 0) <= 0,
++            config.prefillDecodeBudget == nil,
++            !config.decodePriorityEnabled,
++            config.prefillDecodeMaxRows == nil
+         else {
+             return .unbounded(reason: .unsupportedScheduler)
+         }
+diff -ruN a/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/SchedulerV2.swift b/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/SchedulerV2.swift
+--- a/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/SchedulerV2.swift	2026-12-18 13:06:06
++++ b/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/SchedulerV2.swift	2026-12-18 14:03:25
+@@ -365,11 +365,21 @@
+     /// (`CBv2SchedulerConfig.decodeStepsBetweenPrefillChunks`). The
+     /// first-token projection starts from it.
+     private(set) var decodeOnlyStepsOwed = 0
++    /// Work-budget credit carried between plans while decode rows live. Only
++    /// read or written when `config.prefillDecodeBudget != nil`.
++    private(set) var prefillDecodeCredit = 0
++    /// Layer-sliced prefill cost fraction for the budget governor; copied
++    /// from `config` at init and set by the engine loop once layer slicing is
++    /// known to be active. Read only when the budget is on.
++    public var prefillSliceLayers: Int = 0
++    public var prefillModelLayerCount: Int = 0
+ 
+     public init(config: CBv2SchedulerConfig, capacity: CBv2StepCapacity? = nil) {
+         self.config = config
+         self.mixedStepPrefillTokenCap = config.mixedStepPrefillTokenCap
+         self.capacity = capacity
++        self.prefillSliceLayers = config.prefillSliceLayers
++        self.prefillModelLayerCount = config.prefillModelLayerCount
+     }
+ 
+     // MARK: Queries
+@@ -709,11 +719,82 @@
+         // the quota they only defer prompt work: no advance, reservation or
+         // preemption for a skipped row, and it keeps its queue position.
+         let decodeOnlyStepsOwedBefore = decodeOnlyStepsOwed
++        var prefillDecodeCreditBefore = 0
++        if config.prefillDecodeBudget != nil {
++            prefillDecodeCreditBefore = prefillDecodeCredit
++            decodeOnlyStepsOwed = 0
++        }
+         let promptWorkHeld = hasDecodeRows && decodeOnlyStepsOwed > 0
++        // Prefill/decode policy (all switches default OFF). Every new snapshot,
++        // allocation and arithmetic below is reached only from an ON branch;
++        // with every switch OFF the parent plan is unchanged.
++        let policyDecodePriority = config.decodePriorityEnabled
++        let policyBudgetActive = config.prefillDecodeBudget != nil
++        let policyDecodeSnapshotNeeded = policyDecodePriority || policyBudgetActive
++        let policyDecodeRows: [CBv2ScheduledRequest]? =
++            policyDecodeSnapshotNeeded
++            ? running.filter { rec in
++                !rec.isPaused && !rec.cancelRequested && rec.isDecodeReady
++                    && rec.remainingTokens > 0
++            }
++            : nil
++        let policyDecodeRowCount = policyDecodeRows?.count ?? 0
++        let policyDecodeRowsLive = policyDecodeRowCount > 0
++        var policyDecodeDepth = 0
++        if policyDecodeRowsLive {
++            if let ceiling = speculationDepthCeiling {
++                policyDecodeDepth = max(0, ceiling(policyDecodeRowCount))
++            } else {
++                policyDecodeDepth = max(0, speculationDraftTokenUpperBound ?? 0)
++            }
++        }
++        let policyDecodeReserveTokens: Int =
++            policyDecodePriority && policyDecodeRowsLive
++            ? policyDecodeRows!.reduce(0) { sum, rec in
++                let width = min(rec.remainingTokens, 1 + policyDecodeDepth)
++                return CBv2PrefillDecodeBudget.clampedAdd(sum, max(0, width))
++            }
++            : 0
++        var policyDecodeTokensAssigned = 0
++        var policyInputs: CBv2PrefillDecodeBudget.Inputs? = nil
++        if let budgetUnits = config.prefillDecodeBudget {
++            let policyMaxCellTokens = max(config.prefillChunkSize, fixedPrefillChunkGrid ?? 0)
++            let verifyRows = policyDecodeRows?.reduce(0) { sum, rec in
++                let width = min(rec.remainingTokens, 1 + policyDecodeDepth)
++                return CBv2PrefillDecodeBudget.clampedAdd(sum, max(0, width))
++            } ?? 0
++            let inputs = CBv2PrefillDecodeBudget.Inputs(
++                decodeVerifyRows: verifyRows,
++                fixedCost: config.decodeFixedCost,
++                rowCost: config.decodeRowCost,
++                tokenCost: config.prefillTokenCost,
++                budget: budgetUnits,
++                layersPerSlice: prefillSliceLayers,
++                layerCount: prefillModelLayerCount)
++            policyInputs = inputs
++            prefillDecodeCredit =
++                policyDecodeRowsLive
++                ? CBv2PrefillDecodeBudget.accrue(
++                    credit: prefillDecodeCredit, inputs: inputs,
++                    maxCellTokens: policyMaxCellTokens)
++                : 0
++        }
+         var prefillRowsAssigned = 0
+         func admitsPromptRow() -> Bool {
+             guard !promptWorkHeld, !slicePendingBlocksPrompt else { return false }
+-            guard let cap = config.maxPrefillRowsPerStep, cap > 0 else { return true }
++            if !hasDecodeRows || config.prefillDecodeMaxRows == nil {
++                guard let cap = config.maxPrefillRowsPerStep, cap > 0 else { return true }
++                return prefillRowsAssigned < cap
++            }
++            let configuredCap = config.maxPrefillRowsPerStep.flatMap { $0 > 0 ? $0 : nil }
++            let decodeCap = config.prefillDecodeMaxRows.flatMap { $0 > 0 ? $0 : nil }
++            let cap: Int?
++            if let configuredCap, let decodeCap {
++                cap = min(configuredCap, decodeCap)
++            } else {
++                cap = configuredCap ?? decodeCap
++            }
++            guard let cap else { return true }
+             return prefillRowsAssigned < cap
+         }
+ 
+@@ -748,7 +829,8 @@
+         // hold or another claim this step; dropped if the row left the queue.
+         if let claimID = fixedGridFinishingClaimID, deferredAdmittedID == nil,
+             deferredRunningID == nil,
+-            !promptWorkHeld, !slicePendingBlocksPrompt, !admissionHoldActive
++            !promptWorkHeld, !slicePendingBlocksPrompt, !admissionHoldActive,
++            admitsPromptRow()
+         {
+             fixedGridFinishingClaimID = nil
+             if let grid = fixedGrid, let wIdx = waiting.firstIndex(where: { $0.id == claimID }) {
+@@ -763,10 +845,21 @@
+                     $0.isDecodeReady && !$0.isPaused && !$0.cancelRequested
+                         && $0.remainingTokens > 0
+                 }.count
+-                if let admitted = admitFixedGridFinishingClaim(
+-                    at: wIdx, grid: grid, decodeReserve: decodeReserve, budget: &budget,
+-                    totalAssignedTokens: &totalAssignedTokens,
+-                    assignments: &assignments, assignmentIndex: &assignmentIndex)
++                var policyClaimAdmitted = true
++                if policyDecodeRowsLive, let inputs = policyInputs {
++                    var priced = inputs
++                    priced.promptTokens = waiting[wIdx].remainingTokens
++                    policyClaimAdmitted =
++                        prefillDecodeCredit >= CBv2PrefillDecodeBudget.promptWorkCost(priced)
++                }
++                let claimReserve =
++                    policyDecodePriority && policyDecodeRowsLive
++                    ? max(decodeReserve, policyDecodeReserveTokens) : decodeReserve
++                if policyClaimAdmitted,
++                    let admitted = admitFixedGridFinishingClaim(
++                        at: wIdx, grid: grid, decodeReserve: claimReserve, budget: &budget,
++                        totalAssignedTokens: &totalAssignedTokens,
++                        assignments: &assignments, assignmentIndex: &assignmentIndex)
+                 {
+                     deferredAdmittedID = admitted
+                     gridChunkAssigned = true
+@@ -782,6 +875,12 @@
+         if let admitted = deferredAdmittedID, let aIdx = assignmentIndex[admitted] {
+             prefillTokensAssigned += assignments[aIdx].numTokens
+             prefillRowsAssigned += 1
++            if policyDecodeRowsLive, let inputs = policyInputs {
++                var priced = inputs
++                priced.promptTokens = assignments[aIdx].numTokens
++                prefillDecodeCredit = max(
++                    0, prefillDecodeCredit - CBv2PrefillDecodeBudget.promptWorkCost(priced))
++            }
+         }
+ 
+         // A claim step arms no further claim, so claim steps never follow
+@@ -817,7 +916,7 @@
+         // Grid: decode rows are planned first, after only the row holding
+         // the claim; the running order is restored after the plan.
+         let runningOrder: [ObjectIdentifier: Int]? =
+-            prefillChunkAlignment == nil
++            prefillChunkAlignment == nil && !policyDecodePriority
+             ? nil
+             : Dictionary(
+                 uniqueKeysWithValues: running.enumerated().map { (ObjectIdentifier($1), $0) })
+@@ -886,6 +985,15 @@
+             if let gridCell,
+                 gridCell > budget
+                     || (rec.id != deferredRunningID && gridCell > prefillHeadroom())
++                    || (policyDecodePriority && rec.id != deferredRunningID
++                        && gridCell
++                            > max(
++                                0,
++                                budget
++                                    - max(
++                                        0,
++                                        policyDecodeReserveTokens
++                                            - policyDecodeTokensAssigned)))
+             {
+                 armGridClaim(rec)
+                 idx += 1
+@@ -927,6 +1035,19 @@
+                 }
+                 n = min(n, headroom)
+             }
++            if isPrefillRow, policyDecodePriority, rec.id != deferredRunningID {
++                let headroom = max(
++                    0,
++                    budget
++                        - max(
++                            0,
++                            policyDecodeReserveTokens - policyDecodeTokensAssigned))
++                if headroom <= 0 {
++                    idx += 1
++                    continue
++                }
++                n = min(n, headroom)
++            }
+             // Vision requests: never split a multimodal block across chunks
+             // (snap to block edges; extend over prefillChunkSize when the
+             // chunk starts at a block, bounded by the step budget). 0 ⇒ the
+@@ -958,6 +1079,17 @@
+                 idx += 1
+                 continue
+             }
++            var policyChargedCost = 0
++            if isPrefillRow, policyDecodeRowsLive, let inputs = policyInputs {
++                var priced = inputs
++                priced.promptTokens = n
++                let cost = CBv2PrefillDecodeBudget.promptWorkCost(priced)
++                if rec.id != deferredRunningID, prefillDecodeCredit < cost {
++                    idx += 1
++                    continue
++                }
++                policyChargedCost = cost
++            }
+ 
+             // Reserve KV headroom; preemption is the backstop.
+             // A striped solo chunk holds capacity it only wants
+@@ -1047,6 +1179,11 @@
+             if isPrefillRow {
+                 prefillTokensAssigned += n
+                 prefillRowsAssigned += 1
++                if policyChargedCost > 0 {
++                    prefillDecodeCredit = max(0, prefillDecodeCredit - policyChargedCost)
++                }
++            } else if policyDecodePriority {
++                policyDecodeTokensAssigned += n
+             }
+             if isPrefillRow, rec.remainingTokens > 1 { midPrefillAssigned += 1 }
+             assignmentIndex[rec.id] = assignments.count
+@@ -1137,6 +1274,15 @@
+                 var chunk = min(
+                     rec.remainingTokens, prefillChunkCap(for: rec), budget,
+                     normalHeadroom, admissionHeadroom)
++                if policyDecodePriority {
++                    let policyPromptReserveHeadroom = max(
++                        0,
++                        budget
++                            - max(
++                                0,
++                                policyDecodeReserveTokens - policyDecodeTokensAssigned))
++                    chunk = min(chunk, policyPromptReserveHeadroom)
++                }
+                 // A grid cell is admitted whole or the pass ends, arming the
+                 // same first claim as a block (FCFS).
+                 let gridCell = prefillGridCell(for: rec)
+@@ -1183,6 +1329,14 @@
+                     wIdx += 1
+                     continue
+                 }
++                var policyChargedCost = 0
++                if policyDecodeRowsLive, let inputs = policyInputs {
++                    var priced = inputs
++                    priced.promptTokens = chunk
++                    let cost = CBv2PrefillDecodeBudget.promptWorkCost(priced)
++                    guard prefillDecodeCredit >= cost else { break }
++                    policyChargedCost = cost
++                }
+                 if let capacity {
+                     // Mirrors the running path's striped shrink: a stripe the
+                     // KV limiter cannot hold falls back to the plain chunk
+@@ -1226,6 +1380,9 @@
+                 totalAssignedTokens += chunk
+                 prefillTokensAssigned += chunk
+                 prefillRowsAssigned += 1
++                if policyChargedCost > 0 {
++                    prefillDecodeCredit = max(0, prefillDecodeCredit - policyChargedCost)
++                }
+                 if rec.remainingTokens > 1 { midPrefillAssigned += 1 }
+                 assignmentIndex[rec.id] = assignments.count
+                 assignments.append((id: rec.id, numTokens: chunk))
+@@ -1243,7 +1400,10 @@
+         if !hasDecodeRows {
+             decodeOnlyStepsOwed = 0
+         } else if prefillRowsAssigned > 0 {
+-            if let cap = config.multiDecodeHoldCap, !layerSlicedPrefillEnabled,
++            if config.prefillDecodeBudget != nil {
++                // The work budget replaces the static hold debt while ON.
++                decodeOnlyStepsOwed = 0
++            } else if let cap = config.multiDecodeHoldCap, !layerSlicedPrefillEnabled,
+                 let schedulableDecodeRowCount, schedulableDecodeRowCount >= 2
+             {
+                 decodeOnlyStepsOwed = min(max(0, config.decodeStepsBetweenPrefillChunks), cap)
+@@ -1255,11 +1415,29 @@
+         } else if promptWorkHeld {
+             decodeOnlyStepsOwed -= 1
+         }
++        // Opt-in only: a schedulable prompt row left waiting after this
++        // plan's admission caps the hold burst. With the switch unset the
++        // guard short-circuits; no waiting scan executes OFF.
++        if hasDecodeRows, prefillRowsAssigned > 0, !layerSlicedPrefillEnabled,
++            let cap = config.prefillHoldWaitersCap,
++            waiting.contains(where: { rec in
++                !rec.isPaused && !rec.cancelRequested && rec.pendingSamples == 0
++                    && rec.remainingTokens > 0
++            })
++        {
++            decodeOnlyStepsOwed = min(decodeOnlyStepsOwed, cap)
++        }
++        if config.prefillDecodeBudget != nil, !policyDecodeRowsLive {
++            prefillDecodeCredit = 0
++        }
+         var result = CBv2StepPlan(
+             assignments: assignments.filter { $0.numTokens > 0 },
+             preemptions: preemptions,
+             speculationFallbacks: speculationFallbacks)
+         result.decodeOnlyStepsOwedBefore = decodeOnlyStepsOwedBefore
++        if config.prefillDecodeBudget != nil {
++            result.prefillDecodeCreditBefore = prefillDecodeCreditBefore
++        }
+         // Commit continuation only for the final accepted range. A KV
+         // fallback or incompatible assigned geometry discards it; a paused
+         // or unscheduled plan does not. Rollback restores the prior state.
+@@ -1423,6 +1601,9 @@
+     /// and unreserved — nothing was marked pending yet).
+     public func rollback(_ plan: CBv2StepPlan) {
+         decodeOnlyStepsOwed = plan.decodeOnlyStepsOwedBefore
++        if config.prefillDecodeBudget != nil {
++            prefillDecodeCredit = plan.prefillDecodeCreditBefore
++        }
+         for (id, n) in plan.assignments {
+             guard let rec = byID[id] else { continue }
+             if let undo = plan.demandedCheckpointContinuationUndo[id] {
+diff -ruN a/libs/mlx-swift-lm/Tests/MLXLMTests/Qwen4ExpW8DMultirowMoePerRowTests.swift b/libs/mlx-swift-lm/Tests/MLXLMTests/Qwen4ExpW8DMultirowMoePerRowTests.swift
+--- a/libs/mlx-swift-lm/Tests/MLXLMTests/Qwen4ExpW8DMultirowMoePerRowTests.swift	1969-12-31 16:00:00
++++ b/libs/mlx-swift-lm/Tests/MLXLMTests/Qwen4ExpW8DMultirowMoePerRowTests.swift	2026-12-18 14:03:25
+@@ -0,0 +1,42 @@
++import Foundation
++import Testing
++
++@testable import MLXLLM
++
++/// W8D multirow cohort-verify MoE per-row decomposition
++/// (`DARKBLOOM_QWEN4_MULTIROW_MOE_PER_ROW`): off unless explicitly enabled
++/// with an on word; applies only to flattened verify windows of 2 ... 8 rows
++/// and width 2 ... 6 with no `tailRows`.
++struct Qwen4ExpW8DMultirowMoePerRowTests {
++    typealias M = Qwen4ExpMultirow
++    static let key = "DARKBLOOM_QWEN4_MULTIROW_MOE_PER_ROW"
++
++    @Test func defaultAndUnknownValuesAreOff() {
++        #expect(M.moePerRowKey == key)
++        for env in [[:], [key: ""], [key: "0"], [key: "false"], [key: "no"], [key: "off"],
++            [key: "2"], [key: "on1"], [key: "please"]] {
++            #expect(M.moePerRowWanted(environment: env) == false)
++        }
++    }
++
++    @Test func onWordsEnable() {
++        for raw in ["1", "true", "TRUE", "yes", "on", " 1 ", "\ttrue\n"] {
++            #expect(M.moePerRowWanted(environment: [key: raw]) == true)
++        }
++    }
++
++    @Test func eligibleOnlyForVerifyWindowsWithinBounds() {
++        for rows in 2 ... M.maximumRows {
++            for width in 2 ... M.moePerRowMaxWindow {
++                #expect(M.moePerRowEligible(rows: rows, width: width))
++            }
++        }
++        #expect(M.moePerRowEligible(rows: 2, width: 2, tailRows: 1) == false)
++        #expect(M.moePerRowEligible(rows: 1, width: 2) == false)
++        #expect(M.moePerRowEligible(rows: 9, width: 2) == false)
++        #expect(M.moePerRowEligible(rows: 3, width: 1) == false)
++        #expect(M.moePerRowEligible(rows: 3, width: 7) == false)
++        #expect(M.moePerRowEligible(rows: 3, width: 0) == false)
++        #expect(M.moePerRowEligible(rows: 0, width: 2) == false)
++    }
++}
+diff -ruN a/libs/mlx-swift-lm/Tests/MLXLMTests/Unit/Scheduling/CBv2PrefillDecodePolicyTests.swift b/libs/mlx-swift-lm/Tests/MLXLMTests/Unit/Scheduling/CBv2PrefillDecodePolicyTests.swift
+--- a/libs/mlx-swift-lm/Tests/MLXLMTests/Unit/Scheduling/CBv2PrefillDecodePolicyTests.swift	1969-12-31 16:00:00
++++ b/libs/mlx-swift-lm/Tests/MLXLMTests/Unit/Scheduling/CBv2PrefillDecodePolicyTests.swift	2026-12-18 14:03:25
+@@ -0,0 +1,332 @@
++import Foundation
++import Testing
++
++@testable import MLXLMCommon
++
++extension UnitTests {
++    /// CBv2 prefill/decode budget & priority policy (default OFF): parsers,
++    /// pure credit math, decode priority, prompt-row ceiling, budget governor,
++    /// hold replacement, projection refusal and rollback parity.
++    struct CBv2PrefillDecodePolicyTests {
++        static func scheduler(
++            decodePriority: Bool = false,
++            maxRows: Int? = nil,
++            budgetUnits: Int? = nil,
++            fixedCost: Int = 41,
++            rowCost: Int = 16,
++            tokenCost: Int = 1,
++            layersPerSlice: Int = 0,
++            modelLayers: Int = 0,
++            decodeSteps: Int = 0,
++            maxPrefillRows: Int? = nil,
++            maxBudget: Int = 64,
++            chunk: Int = 16
++        ) -> SchedulerV2 {
++            var config = CBv2SchedulerConfig(
++                maxConcurrentRequests: 8, maxBatchedTokensPerStep: maxBudget,
++                prefillChunkSize: chunk, maxWaiting: 16)
++            config.decodePriorityEnabled = decodePriority
++            config.prefillDecodeMaxRows = maxRows
++            config.prefillDecodeBudget = budgetUnits
++            config.decodeFixedCost = fixedCost
++            config.decodeRowCost = rowCost
++            config.prefillTokenCost = tokenCost
++            config.prefillSliceLayers = layersPerSlice
++            config.prefillModelLayerCount = modelLayers
++            config.decodeStepsBetweenPrefillChunks = decodeSteps
++            config.maxPrefillRowsPerStep = maxPrefillRows
++            return SchedulerV2(config: config)
++        }
++
++        static func request(_ id: UInt64, prompt: Int, maxTokens: Int = 64) -> CBv2Request {
++            CBv2Request(
++                id: CBv2RequestID(id), promptTokens: Array(repeating: 3, count: prompt),
++                maxTokens: maxTokens)
++        }
++
++        static func confirm(_ scheduler: SchedulerV2, _ plan: CBv2StepPlan) {
++            for (id, _) in plan.assignments {
++                guard let rec = scheduler.record(for: id),
++                    rec.numComputedTokens == rec.effectiveTokenCount
++                else { continue }
++                scheduler.markPendingSamples(ids: [id])
++                scheduler.recordSampled(id: id, token: 5)
++            }
++        }
++
++        static func makeDecodeReady(_ scheduler: SchedulerV2, id: UInt64) throws {
++            try scheduler.enqueue(request(id, prompt: 4))
++            let plan = scheduler.plan()
++            confirm(scheduler, plan)
++            #expect(scheduler.record(for: CBv2RequestID(id))?.isDecodeReady == true)
++        }
++
++        @Test func parsersAcceptExactWordsRangesAndTrimmedIntegers() {
++            #expect(
++                CBv2SchedulerConfig.decodePriorityEnabled(
++                    environment: ["DARKBLOOM_CBV2_DECODE_PRIORITY": "  On\n"]))
++            for word in ["1", "true", "YES", "on"] {
++                #expect(
++                    CBv2SchedulerConfig.decodePriorityEnabled(
++                        environment: ["DARKBLOOM_CBV2_DECODE_PRIORITY": word]), "\(word)")
++            }
++            for word in ["", "0", "false", "off", "2", "on2"] {
++                #expect(
++                    !CBv2SchedulerConfig.decodePriorityEnabled(
++                        environment: ["DARKBLOOM_CBV2_DECODE_PRIORITY": word]), "\(word)")
++            }
++            #expect(
++                CBv2SchedulerConfig.prefillDecodeMaxRows(
++                    environment: ["DARKBLOOM_CBV2_PREFILL_DECODE_MAX_ROWS": " 8 "]) == 8)
++            for raw in ["0", "9", "-1", "x", ""] {
++                #expect(
++                    CBv2SchedulerConfig.prefillDecodeMaxRows(
++                        environment: ["DARKBLOOM_CBV2_PREFILL_DECODE_MAX_ROWS": raw]) == nil,
++                    "\(raw)")
++            }
++            #expect(
++                CBv2SchedulerConfig.prefillDecodeBudget(
++                    environment: ["DARKBLOOM_CBV2_PREFILL_DECODE_BUDGET": "1000000"])
++                    == 1_000_000)
++            for raw in ["0", "1000001", "-5", "1.5", ""] {
++                #expect(
++                    CBv2SchedulerConfig.prefillDecodeBudget(
++                        environment: ["DARKBLOOM_CBV2_PREFILL_DECODE_BUDGET": raw]) == nil,
++                    "\(raw)")
++            }
++            let costParsers: [(String, ([String: String]) -> Int?)] = [
++                ("DARKBLOOM_CBV2_DECODE_FIXED_COST", CBv2PrefillDecodePolicy.decodeFixedCost),
++                ("DARKBLOOM_CBV2_DECODE_ROW_COST", CBv2PrefillDecodePolicy.decodeRowCost),
++                ("DARKBLOOM_CBV2_PREFILL_TOKEN_COST", CBv2PrefillDecodePolicy.prefillTokenCost),
++            ]
++            for (key, parse) in costParsers {
++                #expect(parse([key: "10000"]) == 10_000)
++                #expect(parse([key: "0"]) == nil)
++                #expect(parse([key: "10001"]) == nil)
++                #expect(parse([key: " 7 "]) == 7)
++            }
++        }
++
++        @Test func policyResolverReadsCostKeysOnlyWithBudgetOn() {
++            let off = CBv2SchedulerConfig.prefillDecodePolicy(environment: [
++                "DARKBLOOM_CBV2_DECODE_PRIORITY": "on",
++                "DARKBLOOM_CBV2_DECODE_FIXED_COST": "99",
++            ])
++            #expect(off.decodePriorityEnabled)
++            #expect(off.prefillDecodeBudget == nil)
++            #expect(off.decodeFixedCost == nil)
++            #expect(off.anyEnabled)
++
++            let on = CBv2SchedulerConfig.prefillDecodePolicy(environment: [
++                "DARKBLOOM_CBV2_PREFILL_DECODE_BUDGET": "500",
++                "DARKBLOOM_CBV2_DECODE_FIXED_COST": "7",
++                "DARKBLOOM_CBV2_DECODE_ROW_COST": "bad",
++                "DARKBLOOM_CBV2_PREFILL_TOKEN_COST": "3",
++            ])
++            #expect(on.anyEnabled)
++            #expect(on.prefillDecodeBudget == 500)
++            #expect(on.decodeFixedCost == 7)
++            #expect(on.decodeRowCost == nil)
++            #expect(on.prefillTokenCost == 3)
++
++            let empty = CBv2SchedulerConfig.prefillDecodePolicy(environment: [:])
++            #expect(!empty.anyEnabled)
++        }
++
++        @Test func pureCreditMathClampsAndScalesSlices() {
++            let whole = CBv2PrefillDecodeBudget.Inputs(
++                decodeVerifyRows: 3, fixedCost: 41, rowCost: 16, tokenCost: 1,
++                budget: 100, promptTokens: 2048)
++            #expect(CBv2PrefillDecodeBudget.decodeCost(whole) == 89)
++            #expect(CBv2PrefillDecodeBudget.slack(whole) == 11)
++            #expect(CBv2PrefillDecodeBudget.promptWorkCost(whole) == 2048)
++            #expect(CBv2PrefillDecodeBudget.creditCap(whole, maxCellTokens: 2048) == 2148)
++            #expect(CBv2PrefillDecodeBudget.accrue(credit: 0, inputs: whole, maxCellTokens: 2048) == 11)
++            #expect(CBv2PrefillDecodeBudget.accrue(credit: 2148, inputs: whole, maxCellTokens: 2048) == 2148)
++            #expect(CBv2PrefillDecodeBudget.canAdmitPrompt(credit: 2048, inputs: whole))
++            #expect(!CBv2PrefillDecodeBudget.canAdmitPrompt(credit: 2047, inputs: whole))
++            #expect(CBv2PrefillDecodeBudget.consume(credit: 2048, inputs: whole) == 0)
++
++            var sliced = whole
++            sliced.promptTokens = 16
++            sliced.layersPerSlice = 40
++            sliced.layerCount = 64
++            #expect(CBv2PrefillDecodeBudget.promptWorkCost(sliced) == 10)
++
++            var overflow = whole
++            overflow.fixedCost = Int.max
++            overflow.rowCost = Int.max
++            #expect(CBv2PrefillDecodeBudget.decodeCost(overflow) == Int.max)
++            #expect(CBv2PrefillDecodeBudget.slack(overflow) == 0)
++        }
++
++        @Test func decodePrioritySchedulesDecodeRowsBeforePromptWorkAndRestoresOrder() throws {
++            let scheduler = Self.scheduler(decodePriority: true, maxBudget: 64, chunk: 16)
++            try Self.makeDecodeReady(scheduler, id: 1)
++            try scheduler.enqueue(Self.request(2, prompt: 48))
++            let before = scheduler.running.map(\.id)
++            let plan = scheduler.plan()
++            #expect(plan.assignments.first?.id == CBv2RequestID(1))
++            #expect(plan.assignments.first?.numTokens == 1)
++            let prompt = plan.assignments.first { $0.id == CBv2RequestID(2) }
++            #expect(prompt?.numTokens == 16)
++            #expect(scheduler.running.map(\.id).first == before.first)
++        }
++
++        @Test func decodePriorityReservesDecodeWidthBeforePromptChunks() throws {
++            let scheduler = Self.scheduler(decodePriority: true, maxBudget: 10, chunk: 16)
++            scheduler.speculationDraftTokenUpperBound = 1
++            scheduler.speculationPlanner = { _ in 1 }
++            try Self.makeDecodeReady(scheduler, id: 1)
++            try scheduler.enqueue(Self.request(2, prompt: 32))
++            let plan = scheduler.plan()
++            let decode = plan.assignments.first { $0.id == CBv2RequestID(1) }
++            let prompt = plan.assignments.first { $0.id == CBv2RequestID(2) }
++            #expect(decode?.numTokens == 2)
++            #expect(prompt?.numTokens == 8)
++            #expect((decode?.numTokens ?? 0) + (prompt?.numTokens ?? 0) <= 10)
++        }
++
++        /// OFF purity at the fixed-grid finishing claim: with every policy
++        /// switch off, the parent claim is admitted exactly as before even
++        /// when the parent prompt-row ceiling is set.
++        @Test func offFixedGridFinishingClaimIsUnchangedByRowCeiling() throws {
++            var config = CBv2SchedulerConfig(
++                maxConcurrentRequests: 8, maxBatchedTokensPerStep: 256,
++                prefillChunkSize: 256, maxConcurrentPartialPrefills: 1,
++                maxWaiting: 16)
++            config.finishingPromptsPassPartialCap = true
++            config.finishingPromptsClaimUnderFixedGrid = true
++            config.maxPrefillRowsPerStep = 1
++            config.decodePriorityEnabled = false
++            config.prefillDecodeMaxRows = nil
++            config.prefillDecodeBudget = nil
++            let scheduler = SchedulerV2(config: config)
++            scheduler.fixedPrefillChunkGrid = 256
++            scheduler.disarmsSoloStripe = true
++
++            try scheduler.enqueue(Self.request(1, prompt: 1000, maxTokens: 8))
++            let first = scheduler.plan()
++            #expect(first.assignments.first?.numTokens == 256)
++            Self.confirm(scheduler, first)
++            try scheduler.enqueue(Self.request(2, prompt: 100, maxTokens: 8))
++
++            let arm = scheduler.plan()
++            #expect(arm.assignments.first { $0.id == CBv2RequestID(1) }?.numTokens == 256)
++            #expect(scheduler.fixedGridFinishingClaimID == CBv2RequestID(2))
++            Self.confirm(scheduler, arm)
++
++            let claim = scheduler.plan()
++            #expect(claim.assignments.first { $0.id == CBv2RequestID(2) }?.numTokens == 100)
++            #expect(claim.assignments.first { $0.id == CBv2RequestID(1) } == nil)
++        }
++
++        @Test func promptRowCeilingAppliesOnlyWhileDecodeRowsLive() throws {
++            let scheduler = Self.scheduler(maxRows: 1)
++            try Self.makeDecodeReady(scheduler, id: 1)
++            try scheduler.enqueue(Self.request(2, prompt: 8))
++            try scheduler.enqueue(Self.request(3, prompt: 8))
++            let plan = scheduler.plan()
++            let prompted = plan.assignments.filter { $0.id != CBv2RequestID(1) }
++            #expect(prompted.count == 1)
++
++            let solo = Self.scheduler(maxRows: 1)
++            try solo.enqueue(Self.request(1, prompt: 8))
++            try solo.enqueue(Self.request(2, prompt: 8))
++            let soloPlan = solo.plan()
++            #expect(soloPlan.assignments.count == 2)
++        }
++
++        @Test func budgetGovernorGatesPromptWorkAndDecodeAlwaysRuns() throws {
++            let scheduler = Self.scheduler(
++                budgetUnits: 100, fixedCost: 20, rowCost: 10, tokenCost: 1,
++                maxBudget: 64, chunk: 16)
++            try Self.makeDecodeReady(scheduler, id: 1)
++            try scheduler.enqueue(Self.request(2, prompt: 64))
++            var decodeSteps = 0
++            var promptTokens = 0
++            for _ in 0 ..< 40 {
++                let plan = scheduler.plan()
++                #expect(plan.assignments.contains { $0.id == CBv2RequestID(1) && $0.numTokens == 1 })
++                if plan.assignments.contains(where: { $0.id == CBv2RequestID(1) }) { decodeSteps += 1 }
++                if let p = plan.assignments.first(where: { $0.id == CBv2RequestID(2) }) {
++                    promptTokens += p.numTokens
++                    #expect(p.numTokens <= 16)
++                }
++                Self.confirm(scheduler, plan)
++                if scheduler.record(for: CBv2RequestID(2))?.isDecodeReady == true { break }
++            }
++            #expect(promptTokens == 64)
++            #expect(decodeSteps >= 4)
++        }
++
++        @Test func budgetReplacesStaticHoldDebtAndResetsWithoutDecodeRows() throws {
++            let scheduler = Self.scheduler(
++                budgetUnits: 1000, decodeSteps: 3, maxBudget: 64, chunk: 16)
++            try Self.makeDecodeReady(scheduler, id: 1)
++            try scheduler.enqueue(Self.request(2, prompt: 32))
++            let first = scheduler.plan()
++            #expect(first.assignments.contains { $0.id == CBv2RequestID(2) })
++            Self.confirm(scheduler, first)
++            let second = scheduler.plan()
++            #expect(second.assignments.contains { $0.id == CBv2RequestID(2) })
++            #expect(scheduler.decodeOnlyStepsOwed == 0)
++
++            let solo = Self.scheduler(budgetUnits: 1000, maxBudget: 64, chunk: 16)
++            try solo.enqueue(Self.request(1, prompt: 16))
++            _ = solo.plan()
++            #expect(solo.prefillDecodeCredit == 0)
++        }
++
++        @Test func firstTokenProjectionRefusesUnderAnyPolicySwitch() throws {
++            let configurers: [(inout CBv2SchedulerConfig) -> Void] = [
++                { $0.decodePriorityEnabled = true },
++                { $0.prefillDecodeMaxRows = 1 },
++                { $0.prefillDecodeBudget = 100 },
++            ]
++            for configure in configurers {
++                var config = CBv2SchedulerConfig(
++                    maxConcurrentRequests: 8, maxBatchedTokensPerStep: 64,
++                    prefillChunkSize: 16, maxWaiting: 16)
++                config.maxConcurrentPartialPrefills = 1
++                configure(&config)
++                let scheduler = SchedulerV2(config: config)
++                let request = Self.request(1, prompt: 40)
++                try scheduler.enqueue(request)
++                let projection = scheduler.firstTokenWorkProjection(for: request.id)
++                guard case .unbounded(reason: .unsupportedScheduler) = projection else {
++                    Issue.record("projection did not refuse under policy switch")
++                    continue
++                }
++            }
++        }
++
++        @Test func sliceCostFieldsSetAfterInitPricePromptChunks() throws {
++            let scheduler = Self.scheduler(
++                budgetUnits: 100, fixedCost: 20, rowCost: 10, tokenCost: 1,
++                maxBudget: 64, chunk: 16)
++            scheduler.prefillSliceLayers = 40
++            scheduler.prefillModelLayerCount = 64
++            try Self.makeDecodeReady(scheduler, id: 1)
++            try scheduler.enqueue(Self.request(2, prompt: 16))
++            let plan = scheduler.plan()
++            #expect(plan.assignments.first { $0.id == CBv2RequestID(2) }?.numTokens == 16)
++            #expect(scheduler.prefillDecodeCredit == 60)
++        }
++
++        @Test func rollbackRestoresBudgetCredit() throws {
++            let scheduler = Self.scheduler(
++                budgetUnits: 100, fixedCost: 20, rowCost: 10, tokenCost: 1,
++                maxBudget: 64, chunk: 16)
++            try Self.makeDecodeReady(scheduler, id: 1)
++            try scheduler.enqueue(Self.request(2, prompt: 32))
++            let plan = scheduler.plan()
++            #expect(scheduler.prefillDecodeCredit == 54)
++            scheduler.rollback(plan)
++            #expect(scheduler.prefillDecodeCredit == 0)
++            let retried = scheduler.plan()
++            #expect(retried.assignments.map(\.id) == plan.assignments.map(\.id))
++            #expect(scheduler.prefillDecodeCredit == 54)
++        }
++    }
++}
+diff -ruN a/libs/mlx-swift-lm/Tests/MLXLMTests/Unit/Scheduling/CBv2PrefillHoldWaitersTests.swift b/libs/mlx-swift-lm/Tests/MLXLMTests/Unit/Scheduling/CBv2PrefillHoldWaitersTests.swift
+--- a/libs/mlx-swift-lm/Tests/MLXLMTests/Unit/Scheduling/CBv2PrefillHoldWaitersTests.swift	1969-12-31 16:00:00
++++ b/libs/mlx-swift-lm/Tests/MLXLMTests/Unit/Scheduling/CBv2PrefillHoldWaitersTests.swift	2026-12-18 14:03:25
+@@ -0,0 +1,234 @@
++import Foundation
++import Testing
++
++@testable import MLXLMCommon
++
++extension UnitTests {
++    /// The opt-in waiter-aware prefill hold suppression
++    /// (`DARKBLOOM_CBV2_PREFILL_HOLD_WAITERS`): parser bounds, default-OFF
++    /// parity with waiting rows present, and the cap's scheduler and
++    /// first-token-projection behavior. No MLX arrays, engine or model forward.
++    struct CBv2PrefillHoldWaitersTests {
++        static let key = "DARKBLOOM_CBV2_PREFILL_HOLD_WAITERS"
++
++        static func scheduler(
++            decodeSteps: Int, cap: Int?, budget: Int = 64, chunk: Int = 16,
++            maxConcurrent: Int = 8
++        ) -> SchedulerV2 {
++            var config = CBv2SchedulerConfig(
++                maxConcurrentRequests: maxConcurrent, maxBatchedTokensPerStep: budget,
++                prefillChunkSize: chunk, maxConcurrentPartialPrefills: 1,
++                maxWaiting: 16)
++            config.decodeStepsBetweenPrefillChunks = decodeSteps
++            config.prefillHoldWaitersCap = cap
++            config.finishingPromptsPassPartialCap = false
++            return SchedulerV2(config: config)
++        }
++
++        static func projectionScheduler(decodeSteps: Int, cap: Int?) -> SchedulerV2 {
++            var config = CBv2SchedulerConfig(
++                maxConcurrentRequests: 8, maxBatchedTokensPerStep: 64,
++                prefillChunkSize: 4, maxConcurrentPartialPrefills: 1, maxWaiting: 64)
++            config.decodeStepsBetweenPrefillChunks = decodeSteps
++            config.prefillHoldWaitersCap = cap
++            config.finishingPromptsPassPartialCap = false
++            return SchedulerV2(config: config)
++        }
++
++        static func request(_ id: UInt64, prompt: Int, maxTokens: Int = 500) -> CBv2Request {
++            CBv2Request(
++                id: CBv2RequestID(id), promptTokens: Array(repeating: 3, count: prompt),
++                maxTokens: maxTokens)
++        }
++
++        static func confirm(_ scheduler: SchedulerV2, _ plan: CBv2StepPlan) {
++            for (id, _) in plan.assignments {
++                guard let rec = scheduler.record(for: id),
++                    rec.numComputedTokens == rec.effectiveTokenCount
++                else { continue }
++                scheduler.markPendingSamples(ids: [id])
++                scheduler.recordSampled(id: id, token: 5)
++            }
++        }
++
++        static func holdsPattern(
++            decoders: Int, decodeSteps: Int, cap: Int?, layerSliced: Bool = false,
++            waiters: Int = 0, pausedWaiters: Int = 0, cancelledWaiters: Int = 0,
++            pausedDecoders: Int = 0, cancelledDecoders: Int = 0
++        ) throws -> (pattern: [Int], owedAfterFirstChunk: Int) {
++            let scheduler = Self.scheduler(decodeSteps: decodeSteps, cap: cap)
++            scheduler.layerSlicedPrefillEnabled = layerSliced
++            var decoderIDs: [CBv2RequestID] = []
++            for index in 0 ..< decoders {
++                let request = Self.request(UInt64(100 + index), prompt: 4)
++                try scheduler.enqueue(request)
++                decoderIDs.append(request.id)
++            }
++            if decoders > 0 {
++                Self.confirm(scheduler, scheduler.plan())
++            }
++            for id in decoderIDs.prefix(pausedDecoders) {
++                scheduler.pause(id: id)
++            }
++            for id in decoderIDs.dropFirst(pausedDecoders).prefix(cancelledDecoders) {
++                scheduler.requestCancel(id)
++            }
++            let long = Self.request(200, prompt: 48)
++            try scheduler.enqueue(long)
++            var waiterIDs: [CBv2RequestID] = []
++            for index in 0 ..< waiters {
++                let waiter = Self.request(UInt64(500 + index), prompt: 48)
++                try scheduler.enqueue(waiter)
++                waiterIDs.append(waiter.id)
++            }
++            for id in waiterIDs.prefix(pausedWaiters) { scheduler.pause(id: id) }
++            for id in waiterIDs.dropFirst(pausedWaiters).prefix(cancelledWaiters) {
++                scheduler.requestCancel(id)
++            }
++            var pattern: [Int] = []
++            var owedAfterFirstChunk = 0
++            for step in 0 ..< (3 * (max(decodeSteps, 1) + 2) + 4) {
++                let plan = scheduler.plan()
++                if step == 0 {
++                    owedAfterFirstChunk = scheduler.decodeOnlyStepsOwed
++                }
++                pattern.append(
++                    plan.assignments.first { $0.id == long.id }?.numTokens ?? 0)
++                Self.confirm(scheduler, plan)
++                if pattern.filter({ $0 == 16 }).count == 3 { break }
++            }
++            return (pattern, owedAfterFirstChunk)
++        }
++
++        static func expectedPattern(holds: Int) -> [Int] {
++            [16] + Array(repeating: 0, count: holds) + [16]
++                + Array(repeating: 0, count: holds) + [16]
++        }
++
++        static func bounded(_ projection: CBv2FirstTokenWorkProjection) throws
++            -> CBv2FirstTokenScheduledWork
++        {
++            guard case .bounded(let work, _) = projection else {
++                Issue.record("expected a bounded projection, got \(projection)")
++                throw CBv2PrefillHoldWaitersTestFailure()
++            }
++            return work
++        }
++
++        @Test func parserDefaultsOffForUnsetAndMalformedValues() {
++            #expect(CBv2SchedulerConfig.prefillHoldWaitersCap(environment: [:]) == nil)
++            for raw in [
++                "", "   ", "abc", "1.5", "-1", "-16", "65", "100", "1_0", "0x10",
++                "off", "false", "no",
++            ] {
++                #expect(
++                    CBv2SchedulerConfig.prefillHoldWaitersCap(
++                        environment: [Self.key: raw]) == nil,
++                    "\(raw)")
++            }
++        }
++
++        @Test func parserAcceptsZeroThroughTheMaximumAndOnWordsAsZero() {
++            for (raw, value) in [
++                ("0", 0), ("1", 1), ("16", 16), (" 16 ", 16), ("64", 64),
++                ("on", 0), (" ON ", 0), ("true", 0), ("True", 0), ("yes", 0),
++            ] {
++                #expect(
++                    CBv2SchedulerConfig.prefillHoldWaitersCap(
++                        environment: [Self.key: raw]) == value,
++                    "\(raw)")
++            }
++        }
++
++        @Test func offKeepsTheConfiguredDecodeHoldEvenWithAWaitingPrompt() throws {
++            let off = try Self.holdsPattern(
++                decoders: 2, decodeSteps: 4, cap: nil, waiters: 1)
++            #expect(off.pattern == Self.expectedPattern(holds: 4))
++            #expect(off.owedAfterFirstChunk == 4)
++        }
++
++        @Test func waiterBesideTwoDecodersCapsTheHoldAtTheConfiguredValue() throws {
++            let capped = try Self.holdsPattern(
++                decoders: 2, decodeSteps: 8, cap: 2, waiters: 1)
++            #expect(capped.pattern == Self.expectedPattern(holds: 2))
++            #expect(capped.owedAfterFirstChunk == 2)
++        }
++
++        @Test func singleDecoderBesideAwaiterAlsoCapsTheHold() throws {
++            let capped = try Self.holdsPattern(
++                decoders: 1, decodeSteps: 8, cap: 2, waiters: 1)
++            #expect(capped.pattern == Self.expectedPattern(holds: 2))
++            #expect(capped.owedAfterFirstChunk == 2)
++        }
++
++        @Test func noWaiterKeepsTheConfiguredDecodeHold() throws {
++            let noWaiter = try Self.holdsPattern(
++                decoders: 2, decodeSteps: 8, cap: 0, waiters: 0)
++            #expect(noWaiter.pattern == Self.expectedPattern(holds: 8))
++            #expect(noWaiter.owedAfterFirstChunk == 8)
++        }
++
++        @Test func pausedOrCancelledWaiterDoesNotSuppressTheHold() throws {
++            for (paused, cancelled) in [(1, 0), (0, 1)] {
++                let waiting = try Self.holdsPattern(
++                    decoders: 2, decodeSteps: 8, cap: 0, waiters: 1,
++                    pausedWaiters: paused, cancelledWaiters: cancelled)
++                #expect(waiting.pattern == Self.expectedPattern(holds: 8))
++                #expect(waiting.owedAfterFirstChunk == 8)
++            }
++        }
++
++        @Test func noDecodersKeepNoHold() throws {
++            let none = try Self.holdsPattern(
++                decoders: 0, decodeSteps: 8, cap: 2, waiters: 1)
++            #expect(none.pattern == [16, 16, 16])
++            #expect(none.owedAfterFirstChunk == 0)
++        }
++
++        @Test func layerSlicedPrefillWinsZeroHolds() throws {
++            let sliced = try Self.holdsPattern(
++                decoders: 2, decodeSteps: 8, cap: 2, layerSliced: true, waiters: 1)
++            #expect(sliced.pattern == [16, 16, 16])
++            #expect(sliced.owedAfterFirstChunk == 0)
++        }
++
++        @Test func capAboveTheConfiguredHoldKeepsTheConfiguredHold() throws {
++            let above = try Self.holdsPattern(
++                decoders: 2, decodeSteps: 8, cap: 64, waiters: 1)
++            #expect(above.pattern == Self.expectedPattern(holds: 8))
++            #expect(above.owedAfterFirstChunk == 8)
++        }
++
++        @Test func capZeroRemovesHoldsBesideAWaitingPrompt() throws {
++            let zero = try Self.holdsPattern(
++                decoders: 2, decodeSteps: 8, cap: 0, waiters: 1)
++            #expect(zero.pattern == [16, 16, 16])
++            #expect(zero.owedAfterFirstChunk == 0)
++        }
++
++        @Test func firstTokenProjectionStillChargesTheConfiguredHolds() throws {
++            func projection(cap: Int?) throws -> CBv2FirstTokenScheduledWork {
++                let scheduler = Self.projectionScheduler(decodeSteps: 8, cap: cap)
++                for index in 0 ..< 2 {
++                    try scheduler.enqueue(
++                        Self.request(UInt64(300 + index), prompt: 1, maxTokens: 200))
++                }
++                Self.confirm(scheduler, scheduler.plan())
++                let target = Self.request(400, prompt: 12, maxTokens: 1)
++                try scheduler.enqueue(target)
++                return try Self.bounded(
++                    scheduler.firstTokenWorkProjection(for: target.id))
++            }
++            let off = try projection(cap: nil)
++            let capped = try projection(cap: 0)
++            #expect(capped == off)
++            #expect(capped.scheduledSteps == 19)
++            #expect(capped.prefillTokens == 12)
++            #expect(capped.decodeTokens == 38)
++            #expect(capped.mixedSteps == 3)
++            #expect(capped.decodeSteps == [CBv2DecodeStepShape(rows: 2, width: 1): 19])
++        }
++    }
++}
++
++private struct CBv2PrefillHoldWaitersTestFailure: Error {}
+diff -ruN a/libs/mlx-swift-lm/changelog.d/cbv2-prefill-decode-budget.md b/libs/mlx-swift-lm/changelog.d/cbv2-prefill-decode-budget.md
+--- a/libs/mlx-swift-lm/changelog.d/cbv2-prefill-decode-budget.md	1969-12-31 16:00:00
++++ b/libs/mlx-swift-lm/changelog.d/cbv2-prefill-decode-budget.md	2026-12-18 14:03:25
+@@ -0,0 +1,28 @@
++### CBv2 prefill/decode budget & priority policy (default OFF) and Q14 slice forwarding
++
++- New default-OFF switches: `DARKBLOOM_CBV2_DECODE_PRIORITY`,
++  `DARKBLOOM_CBV2_PREFILL_DECODE_MAX_ROWS` (1...8),
++  `DARKBLOOM_CBV2_PREFILL_DECODE_BUDGET` (1...1,000,000 work units) and its
++  optional calibration `DARKBLOOM_CBV2_DECODE_FIXED_COST` (41),
++  `DARKBLOOM_CBV2_DECODE_ROW_COST` (16) and
++  `DARKBLOOM_CBV2_PREFILL_TOKEN_COST` (1), read once per process through one
++  `CBv2PrefillDecodePolicy` resolver (cost keys are not read unless the budget
++  key is on).
++- Decode priority reserves schedulable decode rows' token width before prompt
++  work; `PREFILL_DECODE_MAX_ROWS` caps mixed-step prompt rows; the work-token
++  bucket accrues `max(0, budget - (fixed + rowCost * verifyRows))` credit per
++  plan and admits prompt work only when credit covers the actual chunk (slice
++  cost scaled by `prefillSliceLayers / prefillModelLayerCount`). The static
++  decode-only hold debt is replaced while the budget is on. Policy only:
++  chunk partition and emitted tokens are unchanged. Default OFF executes no
++  snapshot, filter, reorder, reserve, credit arithmetic, log or cost lookup;
++  unset every switch for the byte-identical parent plan.
++- The first-token deadline projection refuses under any of these policy
++  switches rather than under-counting holds. Startup logs report only when a
++  switch is on.
++- Provider LaunchAgent forwarding added for the six policy keys and for the
++  Q14 slice keys `DARKBLOOM_QWEN4_PREFILL_SLICE_LAYERS` and
++  `DARKBLOOM_QWEN4_PREFILL_SLICE_PENDING_ROWS`; docs updated
++  (`qwen4-kill-switches.md`, `configuration.md`). Forwarding/provider tests:
++  `KillSwitchForwardingTests`, `SDKOptInSpeedSwitchesTests`; scheduler tests:
++  `CBv2PrefillDecodePolicyTests`.
+diff -ruN a/libs/mlx-swift-lm/changelog.d/cbv2-prefill-hold-waiters.md b/libs/mlx-swift-lm/changelog.d/cbv2-prefill-hold-waiters.md
+--- a/libs/mlx-swift-lm/changelog.d/cbv2-prefill-hold-waiters.md	1969-12-31 16:00:00
++++ b/libs/mlx-swift-lm/changelog.d/cbv2-prefill-hold-waiters.md	2026-12-18 14:03:25
+@@ -0,0 +1,16 @@
++### CBv2 waiter-aware prefill hold suppression (opt-in)
++
++- Adds a default-OFF scheduler lever, `DARKBLOOM_CBV2_PREFILL_HOLD_WAITERS`
++  (trimmed non-negative integer 0...64, or `on`/`true`/`yes` for 0, read once
++  per process; unset, `off`, negative, above 64 or malformed stays off). While
++  a plan assigns prompt work and any schedulable prompt row is still waiting
++  (`!isPaused && !cancelRequested && pendingSamples == 0 && remainingTokens >
++  0`), the decode-only hold burst owed after that step is capped at
++  `min(decodeOnlyStepsOwed, cap)` instead of the full configured hold, so a
++  queued prompt is not delayed behind co-resident decoders' hold quantum.
++  With no waiter, `layerSlicedPrefillEnabled` or a decode-only plan, the
++  existing holds apply. Chunk geometry and tokens are unchanged,
++  and the first-token projection still charges the configured holds. The
++  switch is separate from `DARKBLOOM_CBV2_MULTI_DECODE_HOLD_CAP`, is forwarded
++  to the launchd provider job at any non-empty value, and logs
++  `CBv2 prefill hold waiters cap: N steps` at engine start when set.
+diff -ruN a/libs/mlx-swift-lm/docs/qwen4-kill-switches.md b/libs/mlx-swift-lm/docs/qwen4-kill-switches.md
+--- a/libs/mlx-swift-lm/docs/qwen4-kill-switches.md	2026-12-18 13:06:06
++++ b/libs/mlx-swift-lm/docs/qwen4-kill-switches.md	2026-12-18 14:03:25
+@@ -425,7 +425,16 @@
+ | `DARKBLOOM_QWEN4_MTP_BACKLOG_MIRROR_COUPLED` | on (wherever `DARKBLOOM_QWEN4_MTP_BACKLOG_TIGHT` applies; it only narrows it) | `off` | The tight backlog regardless of the target's prompt mirror. A3B's lower line leaves a mirrored prompt's 2,048 B a token per QSA layer to the charged mirror's own reservation (b1 + b3 build: held memory 0.65 GiB above the line for one 128K prompt, 1.8 GiB at a 72 GiB cap, 8.0 GiB at 1M, each covered by that reservation), so the charge's `off` rollback (`DARKBLOOM_QWEN4_PREFILL_MIRROR_CHARGED=0`: an uncharged mirror of up to 1/8 of memory across the 10 QSA layers, or past the rule with `DARKBLOOM_QWEN4_PREFILL_MIRROR=1`) would leave it outside admission. On, the tight backlog applies only while the mirror reserves its own bytes (`Qwen4ExpPrefillMirror.reservesItsBytes`: charged, or no prompt mirror), so that rollback alone declares the partitioned backlog again (A3B's MTP-on line back to 73,908 B a token). Admission only: tokens and allocations are unchanged |
+ | `DARKBLOOM_QWEN4_PREPARE_MTP_KERNELS` | on (`qwen4_moe`) | off: skips bounded Metal warm-ups in `Qwen4ExpTextModel.prepare()` (GDN, PLE, MoE, hyper-connections, prefix QMV and `CBv2TopTwo`) and `Qwen4ExpInlineMTPAssistant.load` (MTP forward, cohort acceptance and draft logits). PLE, MoE and MTP forward cover one through four decode rows; `DARKBLOOM_QWEN4_MULTIROW=0` limits warm-ups to solo shapes. Tokens are unchanged. | `off` | `qwen4_moe` |
+ | `DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR` | off | unset or any value other than an on word (`1`, `true`, `yes`, `on`, trimmed, case-insensitive) | Off restores the parent behavior unchanged: finalize sets a false completion flag and runs an inert defer that never enters the governor, so no step release, lock, MLX snapshot, retained-release request or cache clear runs. On (every CBv2 model and chip), each finalized step releases its lazy graph roots (evaluation targets, sampled/readback arrays, MTP payloads, attention metadata and logprob/diagnostic gathers; native retirement roots stay with native tracking), reads `Memory.snapshot()` / `Memory.numResources` / `Memory.resourceLimit` and `CBv2RetainedKVSegments.retainedBytes`, then clears the unowned freed-buffer cache and requests a retained free paged-KV release only when a high-water is crossed or after a requested retained release drops. Active weights, KV slabs and in-flight graph arrays are untouched; no default-stream sync is added, so chained decode overlap is not stalled; tokens are identical. See `docs/engine-v2/allocator-governor.md` |
++| `DARKBLOOM_CBV2_PREFILL_HOLD_WAITERS` | off | trimmed non-negative decimal integer 0...64, or an on word (`on`, `true`, `yes`) for 0; unset, `off`, negative, above 64 or malformed leaves it off | Off restores the historical interleave (`decodeStepsBetweenPrefillChunks`) and executes no waiting-queue scan. On, while a plan assigns prompt work and any schedulable prompt row is still waiting after admission (`!isPaused && !cancelRequested && pendingSamples == 0 && remainingTokens > 0`), the decode-only hold burst owed after that step is capped at `min(configured holds, cap)` instead of the full configured hold, so a queued prompt is not delayed behind co-resident decoders' hold quantum. With no waiter, `layerSlicedPrefillEnabled` or a decode-only plan, existing holds apply. Chunk geometry and tokens are unchanged; the first-token projection still charges the configured holds. Read once per process; forwarded to the launchd provider job at any non-empty value; setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_CBV2_` override does) |
+ | `DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR_CACHE_HIGH_MB` | 2048 | plain decimal 1...1048576; any other value keeps the default 2048 | Under `DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR`, the freed-buffer cache high-water in MiB (`Memory.cacheMemory >= value`); reaching it makes the next pressure decision clear the cache under the cooldown |
+ | `DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR_RESOURCE_HIGH_PERCENT` | 80 | plain decimal 1...100; any other value keeps the default 80 | Under `DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR`, the Metal resource-count high-water as a percentage of `Memory.resourceLimit`: clear when `Memory.numResources >= floor(limit * value / 100)` (at least 1). Limit 0 (non-Metal) disables the count rule |
+ | `DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR_COOLDOWN_MS` | 1000 | plain decimal 0...600000; any other value keeps the default 1000 | Under `DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR`, the minimum interval between pressure reclaim decisions; 0 permits a decision at every finalized step. The one-time follow-up sweep after a requested retained-KV release drops bypasses the cooldown |
+ | `DARKBLOOM_CBV2_MULTI_DECODE_HOLD_CAP` | off | unset, negative or malformed | Off restores the historical interleave (`decodeStepsBetweenPrefillChunks`) and executes no hold-cap computation. On, a trimmed non-negative integer (0...1,000,000, read once per process) caps the decode-only hold burst to `min(configured holds, cap)` after a step assigning prompt work beside two or more schedulable decode-ready running rows; 0 or 1 decoders, paused/cancelled rows and layer-sliced prefill keep their existing holds. Chunk geometry and tokens are unchanged; the first-token projection still charges the configured holds. Forwarded to the launchd provider job (any non-empty value); setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_CBV2_` override does) |
++| `DARKBLOOM_CBV2_DECODE_PRIORITY` | off | unset or any non-on word (`1`, `true`, `yes`, `on`, trimmed, case-insensitive, enable) | Off leaves every plan exactly as the parent scheduler plans it and executes no snapshot, reorder, reserve or arithmetic. On, a mixed prompt/decode plan visits schedulable decode rows first (one token each, or 1+k under the speculation ceiling) and reserves their tokens before prompt work, so a co-resident decoder's step is not delayed behind a prompt; skipped prompt rows keep their queue position. Chunk geometry and tokens are unchanged. Read once per process; forwarded by the LaunchAgent at any non-empty value; any `DARKBLOOM_CBV2_` override drops the reviewed serving profile |
++| `DARKBLOOM_CBV2_PREFILL_DECODE_MAX_ROWS` | off | trimmed integer 1...8; unset, 0, negative, out of range or malformed leaves it off | Off uses only the existing `DARKBLOOM_CBV2_MAX_PREFILL_ROWS_PER_STEP` ceiling. On, while one or more schedulable decode rows are live, at most this many rows receive prompt work per plan (combined with the existing ceiling by the tighter cap); the one-shot deferred block row stays exempt and counts. Prompt work is only deferred, never re-cut; tokens are unchanged. Read once per process; forwarded by the LaunchAgent at any non-empty value; any `DARKBLOOM_CBV2_` override drops the reviewed serving profile |
++| `DARKBLOOM_CBV2_PREFILL_DECODE_BUDGET` | off | trimmed integer 1...1,000,000 work units; unset, 0, negative or malformed leaves it off | Off keeps parent holds and plans byte-identically and performs no credit arithmetic or cost-key reads. On, while decode rows are live a deterministic work-token bucket charges `decodeFixedCost + decodeRowCost * decodeVerifyRows` per plan, accrues `max(0, budget - decodeCost)` credit (capped at one maximum cell plus the budget), and admits prompt work only with credit for the actual chunk (`cellTokens * tokenCost`, scaled by `prefillSliceLayers / prefillModelLayerCount` under layer-sliced prefill). The static decode-only hold debt is replaced (0) while the budget is on, so `DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS` and `DARKBLOOM_CBV2_MULTI_DECODE_HOLD_CAP` are inert; no decode rows means uncapped prompt work and credit resets to 0. Policy only: tokens are unchanged. The first-token deadline projection refuses under any prefill/decode policy switch instead of under-counting holds. Read once per process; forwarded by the LaunchAgent at any non-empty value; any `DARKBLOOM_CBV2_` override drops the reviewed serving profile |
++| `DARKBLOOM_CBV2_DECODE_FIXED_COST` | 41 when the budget is on | trimmed integer 1...10,000; absent or malformed keeps 41; ignored unless the budget key is on | Fixed per-plan decode cost in work units for `DARKBLOOM_CBV2_PREFILL_DECODE_BUDGET`. Read only when the budget key is on; policy only (tokens unchanged). Forwarded by the LaunchAgent at any non-empty value; any `DARKBLOOM_CBV2_` override drops the reviewed serving profile |
++| `DARKBLOOM_CBV2_DECODE_ROW_COST` | 16 when the budget is on | trimmed integer 1...10,000; absent or malformed keeps 16; ignored unless the budget key is on | Per decode verification row (1+k under the speculation ceiling) cost in work units for `DARKBLOOM_CBV2_PREFILL_DECODE_BUDGET`. Read only when the budget key is on; policy only (tokens unchanged). Forwarded by the LaunchAgent at any non-empty value; any `DARKBLOOM_CBV2_` override drops the reviewed serving profile |
++| `DARKBLOOM_CBV2_PREFILL_TOKEN_COST` | 1 when the budget is on | trimmed integer 1...10,000; absent or malformed keeps 1; ignored unless the budget key is on | Per prompt token work-unit cost for `DARKBLOOM_CBV2_PREFILL_DECODE_BUDGET`. Read only when the budget key is on; policy only (tokens unchanged). Forwarded by the LaunchAgent at any non-empty value; any `DARKBLOOM_CBV2_` override drops the reviewed serving profile |
++| `DARKBLOOM_QWEN4_PREFILL_SLICE_LAYERS` | off | trimmed positive integer `n` (clamped to 1024); unset, 0, negative or malformed leaves it off | Q14 layer-sliced prompt prefill: a prompt chunk keeps its exact fixed-grid token range, and its forward is split into slices of `n` model layers, one slice per engine step beside the step's decode rows, so a long prompt cannot park decoders behind a whole chunk. Eligible only on the plain text prompt path at a Qwen4 model with more than `n` layers; every layer runs the parent arithmetic in the parent order, so tokens are unchanged. Set by the engine (`CBv2LayerSlicedPrefillConfig.layers`), read once per process. Default OFF executes no slice path. Forwarded by the LaunchAgent at any non-empty value (added with this patch); any `DARKBLOOM_QWEN4_` override drops the reviewed serving profile |
++| `DARKBLOOM_QWEN4_PREFILL_SLICE_PENDING_ROWS` | 1 | trimmed positive integer `n` (clamped to 8); absent or malformed keeps 1 | Q14 bound on pending layer-sliced prompt chunks carried across engine steps while slices are enabled (`CBv2LayerSlicedPrefillConfig.maxPendingChunks`). Policy only: chunk token ranges and tokens are unchanged. Read once per process; default OFF. Forwarded by the LaunchAgent at any non-empty value (added with this patch); any `DARKBLOOM_QWEN4_` override drops the reviewed serving profile |
+diff -ruN a/provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2Factory+Configuration.swift b/provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2Factory+Configuration.swift
+--- a/provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2Factory+Configuration.swift	2026-12-18 13:06:06
++++ b/provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2Factory+Configuration.swift	2026-12-18 14:03:25
+@@ -36,6 +36,7 @@
+         environment: [String: String] = ProcessInfo.processInfo.environment
+     ) -> Bool {
+         maxConcurrentPartialPrefills(environment: environment) == 1
++            && !CBv2SchedulerConfig.prefillDecodePolicy(environment: environment).anyEnabled
+     }
+ 
+     /// Absent selects the model default. An explicit value must exceed the plain
+diff -ruN a/provider-swift/Sources/ProviderCore/Service/LaunchAgent.swift b/provider-swift/Sources/ProviderCore/Service/LaunchAgent.swift
+--- a/provider-swift/Sources/ProviderCore/Service/LaunchAgent.swift	2026-12-18 13:06:06
++++ b/provider-swift/Sources/ProviderCore/Service/LaunchAgent.swift	2026-12-18 14:03:25
+@@ -891,6 +891,12 @@
+         // sampled row whose top-k is at most 1,024 sorts only its top-k
+         // candidates; on by default (`SDKFeatureDefaults`), `0` turns it off.
+         "DARKBLOOM_CBV2_TOPK_FIRST",
++        // SDK-read (`CBv2SchedulerConfig.envPrefillHoldWaitersCap`, once per
++        // process): when prompt work is assigned while a schedulable prompt
++        // row still waits, cap the decode-only hold burst at this non-negative
++        // integer (0...64, or an on word for 0); unset, `off`, malformed or
++        // above 64 keeps the configured hold (off by default).
++        "DARKBLOOM_CBV2_PREFILL_HOLD_WAITERS",
+         // SDK-read (`Qwen4ExpPLEResidency.useMmap(forModelType:)`, at each native
+         // Qwen4 load): `1` reads n-gram rows from SSD, `0` keeps them resident,
+         // for every Qwen4 model; unset keeps each type's default
+@@ -920,6 +926,22 @@
+         // drafts so decodeRows * (1 + depth) <= N; unset, zero, negative or
+         // malformed leaves it off (off by default).
+         "DARKBLOOM_QWEN4_MTP_COHORT_ROW_BUDGET",
++        // SDK-read (`CBv2PrefillDecodePolicy`, once per process): default-OFF
++        // prefill/decode policy. Decode priority in mixed plans (`1`, `true`,
++        // `yes`, `on`); mixed-step prompt-row ceiling 1...8; deterministic
++        // work-token budget 1...1_000_000 units; optional cost calibration
++        // 1...10_000. Every value is forwarded verbatim so the SDK validates.
++        "DARKBLOOM_CBV2_DECODE_PRIORITY",
++        "DARKBLOOM_CBV2_PREFILL_DECODE_MAX_ROWS",
++        "DARKBLOOM_CBV2_PREFILL_DECODE_BUDGET",
++        "DARKBLOOM_CBV2_DECODE_FIXED_COST",
++        "DARKBLOOM_CBV2_DECODE_ROW_COST",
++        "DARKBLOOM_CBV2_PREFILL_TOKEN_COST",
++        // SDK-read (`CBv2LayerSlicedPrefillConfig`, once per process): Q14
++        // layer-sliced prefill split layer count and pending-row bound; both
++        // default OFF and forwarded verbatim for validation in the SDK.
++        "DARKBLOOM_QWEN4_PREFILL_SLICE_LAYERS",
++        "DARKBLOOM_QWEN4_PREFILL_SLICE_PENDING_ROWS",
+         // SDK-read (`CBv2LayerSubmission.configuredStride`, once per process):
+         // every CBv2 engine without its own stride submits its decode steps'
+         // graphs every N attention layers; unset or `0` is off.
+diff -ruN a/provider-swift/Tests/ProviderCoreTests/Config/KillSwitchForwardingTests.swift b/provider-swift/Tests/ProviderCoreTests/Config/KillSwitchForwardingTests.swift
+--- a/provider-swift/Tests/ProviderCoreTests/Config/KillSwitchForwardingTests.swift	2026-12-18 13:06:06
++++ b/provider-swift/Tests/ProviderCoreTests/Config/KillSwitchForwardingTests.swift	2026-12-18 14:03:25
+@@ -119,6 +119,16 @@
+         "DARKBLOOM_LIFECYCLE_WRITE_ON_CHANGE",
+         // CBv2 multi-decode hold cap; any non-negative integer is an opt-in.
+         "DARKBLOOM_CBV2_MULTI_DECODE_HOLD_CAP",
++        // CBv2 prefill/decode policy (6 default-OFF switches).
++        "DARKBLOOM_CBV2_DECODE_PRIORITY",
++        "DARKBLOOM_CBV2_PREFILL_DECODE_MAX_ROWS",
++        "DARKBLOOM_CBV2_PREFILL_DECODE_BUDGET",
++        "DARKBLOOM_CBV2_DECODE_FIXED_COST",
++        "DARKBLOOM_CBV2_DECODE_ROW_COST",
++        "DARKBLOOM_CBV2_PREFILL_TOKEN_COST",
++        // Q14 layer-sliced prefill switches (default OFF).
++        "DARKBLOOM_QWEN4_PREFILL_SLICE_LAYERS",
++        "DARKBLOOM_QWEN4_PREFILL_SLICE_PENDING_ROWS",
+     ]
+ 
+     @Test func eachOptInIsForwardedOn() {
+@@ -160,6 +170,50 @@
+         ] {
+             #expect(!LaunchAgent.inferencePassthroughEnvKeys.contains(unlisted), "\(unlisted)")
+             #expect(Self.forwarded(unlisted, "16") == nil, "\(unlisted)")
++        }
++    }
++
++    /// CBv2 prefill/decode policy switches forward their exact names and
++    /// values (off words, integer ranges, and malformed strings the SDK
++    /// rejects) to both foreground and installed-service environments; near
++    /// names are not forwarded.
++    @Test func thePrefillDecodePolicySwitchesAreForwardedExactly() throws {
++        let keys = [
++            "DARKBLOOM_CBV2_DECODE_PRIORITY",
++            "DARKBLOOM_CBV2_PREFILL_DECODE_MAX_ROWS",
++            "DARKBLOOM_CBV2_PREFILL_DECODE_BUDGET",
++            "DARKBLOOM_CBV2_DECODE_FIXED_COST",
++            "DARKBLOOM_CBV2_DECODE_ROW_COST",
++            "DARKBLOOM_CBV2_PREFILL_TOKEN_COST",
++            "DARKBLOOM_QWEN4_PREFILL_SLICE_LAYERS",
++            "DARKBLOOM_QWEN4_PREFILL_SLICE_PENDING_ROWS",
++        ]
++        var environment: [String: String] = [:]
++        for (index, key) in keys.enumerated() {
++            #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key), "\(key)")
++            let value = index == 0 ? "off" : "\(index * 7)"
++            environment[key] = value
++            let foreground = LaunchAgent.passthroughEnvironment(
++                from: environment, injected: [], qwen4ResidencyProjected: false)
++            #expect(foreground[key] == value, "\(key)")
++        }
++        let installed = LaunchAgent.passthroughEnvironment(
++            from: environment, injected: [], qwen4ResidencyProjected: false)
++        #expect(installed == environment)
++        for unlisted in [
++            "DARKBLOOM_CBV2_DECODE_PRIORITY_ON", "DARKBLOOM_CBV2_DECODE_PRIORITY2",
++            "DARKBLOOM_CBV2_PREFILL_DECODE_MAX_ROWS_MAX",
++            "DARKBLOOM_CBV2_PREFILL_DECODE_BUDGET2",
++            "DARKBLOOM_CBV2_DECODE_FIXED_COST_MIN",
++            "DARKBLOOM_CBV2_DECODE_ROW_COST_MAX",
++            "DARKBLOOM_CBV2_PREFILL_TOKEN_COST2",
++            "DARKBLOOM_QWEN4_PREFILL_SLICE_LAYERS_MAX",
++            "DARKBLOOM_QWEN4_PREFILL_SLICE_PENDING_ROWS2",
++            "darkbloom_cbv2_decode_priority",
++            "darkbloom_qwen4_prefill_slice_layers",
++        ] {
++            #expect(!LaunchAgent.inferencePassthroughEnvKeys.contains(unlisted), "\(unlisted)")
++            #expect(Self.forwarded(unlisted, "1") == nil, "\(unlisted)")
+         }
+     }
+ 
+diff -ruN a/provider-swift/Tests/ProviderCoreTests/Config/SDKOptInSpeedSwitchesTests.swift b/provider-swift/Tests/ProviderCoreTests/Config/SDKOptInSpeedSwitchesTests.swift
+--- a/provider-swift/Tests/ProviderCoreTests/Config/SDKOptInSpeedSwitchesTests.swift	2026-12-18 13:06:06
++++ b/provider-swift/Tests/ProviderCoreTests/Config/SDKOptInSpeedSwitchesTests.swift	2026-12-18 14:03:25
+@@ -15,7 +15,15 @@
+         let forwardedOptIns = ["DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS",
+                                "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE_ON_GRID",
+                                "DARKBLOOM_QWEN4_MTP_COHORT_ROW_BUDGET",
+-                               "DARKBLOOM_CBV2_MULTI_DECODE_HOLD_CAP"]
++                               "DARKBLOOM_CBV2_MULTI_DECODE_HOLD_CAP",
++                               "DARKBLOOM_CBV2_DECODE_PRIORITY",
++                               "DARKBLOOM_CBV2_PREFILL_DECODE_MAX_ROWS",
++                               "DARKBLOOM_CBV2_PREFILL_DECODE_BUDGET",
++                               "DARKBLOOM_CBV2_DECODE_FIXED_COST",
++                               "DARKBLOOM_CBV2_DECODE_ROW_COST",
++                               "DARKBLOOM_CBV2_PREFILL_TOKEN_COST",
++                               "DARKBLOOM_QWEN4_PREFILL_SLICE_LAYERS",
++                               "DARKBLOOM_QWEN4_PREFILL_SLICE_PENDING_ROWS"]
+         for key in Self.onKeys + forwardedOptIns {
+             #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key), "\(key)")
+             #expect(LaunchAgent.passthroughEnvironment(from: [key: "0"], injected: [])[key] == "0", "\(key)")
+@@ -49,7 +57,15 @@
+                     "DARKBLOOM_INKLING2_MTP_CB_OPS",
+                     "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE_ON_GRID",
+                     "DARKBLOOM_QWEN4_MTP_COHORT_ROW_BUDGET",
+-                    "DARKBLOOM_CBV2_MULTI_DECODE_HOLD_CAP"] {
++                    "DARKBLOOM_CBV2_MULTI_DECODE_HOLD_CAP",
++                    "DARKBLOOM_CBV2_DECODE_PRIORITY",
++                    "DARKBLOOM_CBV2_PREFILL_DECODE_MAX_ROWS",
++                    "DARKBLOOM_CBV2_PREFILL_DECODE_BUDGET",
++                    "DARKBLOOM_CBV2_DECODE_FIXED_COST",
++                    "DARKBLOOM_CBV2_DECODE_ROW_COST",
++                    "DARKBLOOM_CBV2_PREFILL_TOKEN_COST",
++                    "DARKBLOOM_QWEN4_PREFILL_SLICE_LAYERS",
++                    "DARKBLOOM_QWEN4_PREFILL_SLICE_PENDING_ROWS"] {
+             #expect(!SDKFeatureDefaults.onByDefault.contains(key), "\(key)")
+             #expect(SDKFeatureDefaults.plan(environment: [:]).set[key] == nil, "\(key)")
+         }
+diff -ruN a/provider-swift/Tests/ProviderCoreTests/Config/W9FPrefillHoldWaitersForwardingTests.swift b/provider-swift/Tests/ProviderCoreTests/Config/W9FPrefillHoldWaitersForwardingTests.swift
+--- a/provider-swift/Tests/ProviderCoreTests/Config/W9FPrefillHoldWaitersForwardingTests.swift	1969-12-31 16:00:00
++++ b/provider-swift/Tests/ProviderCoreTests/Config/W9FPrefillHoldWaitersForwardingTests.swift	2026-12-18 14:03:25
+@@ -0,0 +1,37 @@
++// Copyright © 2026 Eigen Labs.
++import Foundation
++import Testing
++
++@testable import ProviderCore
++
++/// The W9F waiter-aware prefill hold switch is an opt-in integer: any
++/// non-empty value reaches the installed service and a near name does not.
++@Suite("W9F prefill hold waiters switch forwarding")
++struct W9FPrefillHoldWaitersForwardingTests {
++    static let key = "DARKBLOOM_CBV2_PREFILL_HOLD_WAITERS"
++
++    static func forwarded(_ key: String, _ value: String) -> String? {
++        LaunchAgent.passthroughEnvironment(
++            from: [key: value], injected: [], qwen4ResidencyProjected: false)[key]
++    }
++
++    @Test func switchIsForwardedAtAnyNonEmptyValue() {
++        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(Self.key))
++        for value in ["0", "1", "2", "64", "on", "bogus"] {
++            #expect(Self.forwarded(Self.key, value) == value, "\(value)")
++        }
++        #expect(Self.forwarded(Self.key, "") == nil)
++    }
++
++    @Test func nearNamesAreNotForwarded() {
++        for unlisted in [
++            "DARKBLOOM_CBV2_PREFILL_HOLD_WAITER",
++            "DARKBLOOM_CBV2_PREFILL_HOLD_WAITERS2",
++            "DARKBLOOM_CBV2_PREFILL_HOLD_WAITERS_MIN",
++            "darkbloom_cbv2_prefill_hold_waiters",
++        ] {
++            #expect(!LaunchAgent.inferencePassthroughEnvKeys.contains(unlisted), "\(unlisted)")
++            #expect(Self.forwarded(unlisted, "1") == nil, "\(unlisted)")
++        }
++    }
++}

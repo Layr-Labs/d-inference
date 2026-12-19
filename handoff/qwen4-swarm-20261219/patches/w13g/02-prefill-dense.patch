@@ -1,0 +1,559 @@
+diff --git a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpPrefillDense.swift b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpPrefillDense.swift
+--- a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpPrefillDense.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpPrefillDense.swift
+@@ -17,11 +17,20 @@
+ ///   `gdn_in`, `gdn_out`, `qsa_q`, `qsa_o` (default: the two
+ ///   wide ones, `gdn_in,qsa_q`).
+ ///
++/// - `DARKBLOOM_QWEN4_PREFILL_DENSE_TALL=0|race|force` (default 0/off): the
++///   same kernel at BM = 128 (256 threads); bit-checked per bank, then raced.
++/// - `DARKBLOOM_QWEN4_PREFILL_DENSE_V2=0|race|force` (default 0/off): swizzled
++///   16 KiB threadgroup tiles + `streamA`; bit-checked per bank, then raced.
++/// - `DARKBLOOM_QWEN4_PREFILL_DENSE_GDN_IN_TILES=0|BMxSM` (default 0/off):
++///   alternate tile for the DeltaNet in-projection (e.g. `128x32`), bit-checked
++///   on every served bank and raced at 512 and 256 rows.
++///
+ /// The kernel is MLX's own text (`Qwen4ExpGDNHalfOut.staged`) with MLX's tile
+-/// sizes. Only the order of the threadgroups changes; each computes and writes
+-/// what it did. At load every bank is compared bit for bit with today's path,
+-/// over the whole 512-row window and over its two halves; a bank that differs,
+-/// or whose launch fails, keeps today's path. Nothing is timed at load.
++/// sizes. Only the order of the threadgroups (and the gated BM/SM/swizzle
++/// variants) changes; each computes and writes what it did. At load every bank
++/// is compared bit for bit with today's path, over the whole 512-row window and
++/// over its two halves; a bank that differs, or whose launch fails, keeps
++/// today's path. Only TALL, V2 and GDN_IN_TILES time at load when enabled.
+ enum Qwen4ExpPrefillDense {
+     static let band: Int = {
+         let raw = Qwen4ExpEnvironment.snapshot["DARKBLOOM_QWEN4_PREFILL_DENSE_BAND"]?
+@@ -31,6 +40,43 @@
+     /// False with `BAND=0`: the only cost of the hooks then.
+     static let active = band > 0
+ 
++    /// Strict mode parser: off unless race/1/true/on/yes/auto or force.
++    static func parseMode(_ raw: String?) -> String {
++        let r = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
++        if r == "force" { return "force" }
++        if ["1", "true", "on", "yes", "race", "auto"].contains(r) { return "race" }
++        return "off"
++    }
++    static let tallMode = parseMode(
++        Qwen4ExpEnvironment.snapshot["DARKBLOOM_QWEN4_PREFILL_DENSE_TALL"])
++    static let v2Mode = parseMode(
++        Qwen4ExpEnvironment.snapshot["DARKBLOOM_QWEN4_PREFILL_DENSE_V2"])
++
++    /// Tile shape of the DeltaNet in-projection (N 12352, K 2048).
++    struct Tile: Equatable {
++        let bm: Int
++        let sm: Int
++        var threads: Int { bm / sm * 32 }
++        var name: String { "\(bm)x\(sm)" }
++    }
++    static let incumbentTile = Tile(bm: 64, sm: 16)
++    private static let tileCandidates = [Tile(bm: 128, sm: 32), Tile(bm: 256, sm: 32)]
++    /// `DARKBLOOM_QWEN4_PREFILL_DENSE_GDN_IN_TILES`: unset/off -> off; race/1 ->
++    /// race both candidates; `BMxSM` forces that candidate.
++    static func parseTileSetting(_ raw: String?) -> String {
++        let r = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
++        if r == "race" || ["1", "true", "on", "yes", "auto"].contains(r) { return "race" }
++        if tileCandidates.contains(where: { $0.name == r }) { return r }
++        return "off"
++    }
++    static let tileSetting = parseTileSetting(
++        Qwen4ExpEnvironment.snapshot["DARKBLOOM_QWEN4_PREFILL_DENSE_GDN_IN_TILES"])
++    static let tileRace = tileSetting != "off"
++    nonisolated(unsafe) private static var gdnInTiles: [Int: Tile] = [:]
++
++    private static let explicitBanks =
++        Qwen4ExpEnvironment.snapshot["DARKBLOOM_QWEN4_PREFILL_DENSE_BANKS"] != nil
++
+     enum Kind: Int, CaseIterable {
+         case gdnIn, gdnOut, qsaQ, qsaO
+ 
+@@ -52,6 +98,8 @@
+     private static let lock = NSLock()
+     /// The bank object is kept with its entry, so its identity stays its own.
+     nonisolated(unsafe) private static var table: [ObjectIdentifier: (kind: Kind, bank: QuantizedLinear)] = [:]
++    nonisolated(unsafe) private static var tallKinds: Set<Kind> = []
++    nonisolated(unsafe) private static var v2Kinds: Set<Kind> = []
+     nonisolated(unsafe) private static var capturing = false
+     nonisolated(unsafe) private static var captured: [Linear] = []
+ 
+@@ -86,16 +134,52 @@
+         return run(e.kind, e.bank, x)
+     }
+ 
+-    /// `x` `[rows, K]` bf16 -> `[rows, N]`.
+-    private static func run(_ kind: Kind, _ bank: QuantizedLinear, _ x: MLXArray) -> MLXArray {
++    /// `x` `[rows, K]` bf16 -> `[rows, N]`. `tall`/`v2` nil: the kind's served form.
++    private static func run(
++        _ kind: Kind, _ bank: QuantizedLinear, _ x: MLXArray, tall: Bool? = nil,
++        v2: Bool? = nil
++    ) -> MLXArray {
+         let rows = x.dim(0)
+-        return kernel(
++        let useTall = tall ?? lock.withLock { tallKinds.contains(kind) }
++        let useV2 = v2 ?? lock.withLock { v2Kinds.contains(kind) }
++        if useTall && !useV2 {
++            return tallKernel(
++                [x, bank.weight, bank.scales, bank.biases!],
++                template: [
++                    ("T", x.dtype), ("K", kind.k), ("N", kind.n), ("BAND", band),
++                ],
++                grid: (kind.n / 64 * 256, (rows + 127) / 128, 1),
++                threadGroup: (256, 1, 1), outputShapes: [[rows, kind.n]],
++                outputDTypes: [x.dtype])[0]
++        }
++        if !useTall && !useV2, kind == .gdnIn,
++            let tile = lock.withLock({ gdnInTiles[rows] }), tile != incumbentTile
++        {
++            return run(kind, bank, x, tile: tile)
++        }
++        let kObj = useV2 ? kernelV2 : kernel
++        return kObj(
+             [x, bank.weight, bank.scales, bank.biases!],
+             template: [
+                 ("T", x.dtype), ("K", kind.k), ("N", kind.n), ("BAND", band),
+             ],
+             grid: (kind.n / 64 * 128, (rows + 63) / 64, 1),
+             threadGroup: (128, 1, 1), outputShapes: [[rows, kind.n]],
++            outputDTypes: [x.dtype])[0]
++    }
++
++    private static func run(_ kind: Kind, _ bank: QuantizedLinear, _ x: MLXArray, tile: Tile)
++        -> MLXArray
++    {
++        let rows = x.dim(0)
++        return tiledKernel(
++            [x, bank.weight, bank.scales, bank.biases!],
++            template: [
++                ("T", x.dtype), ("K", kind.k), ("N", kind.n), ("BAND", band),
++                ("TBM", tile.bm), ("TSM", tile.sm),
++            ],
++            grid: (kind.n / 64 * tile.threads, (rows + tile.bm - 1) / tile.bm, 1),
++            threadGroup: (tile.threads, 1, 1), outputShapes: [[rows, kind.n]],
+             outputDTypes: [x.dtype])[0]
+     }
+ 
+@@ -120,36 +204,296 @@
+         jobs += attention.map { (.qsaQ, $0.qProj) }
+         jobs += attention.map { (.qsaO, $0.oProj) }
+ 
++        lock.withLock {
++            tallKinds = []
++            v2Kinds = []
++            gdnInTiles = [:]
++        }
+         var next = [ObjectIdentifier: (kind: Kind, bank: QuantizedLinear)]()
++        var byKind = [Kind: [(Linear, QuantizedLinear)]]()
+         var same = [Kind: Int]()
+         var different = [Kind: Int]()
+-        for (kind, linear) in jobs where kinds.contains(kind.name) {
++        let raceQsaOV2 = !explicitBanks && v2Mode != "off"
++        for (kind, linear) in jobs
++        where kinds.contains(kind.name) || (raceQsaOV2 && kind == .qsaO) {
+             guard let q = Qwen4ExpGDNHalfOut.supports(linear), q.weight.dim(0) == kind.n,
+                 q.weight.dim(1) * 4 == kind.k
+             else { continue }
+-            if verify(kind, linear, q) {
+-                next[ObjectIdentifier(linear)] = (kind, q)
+-                same[kind, default: 0] += 1
++            if kinds.contains(kind.name) {
++                if verify(kind, linear, q, tall: false, v2: false) {
++                    next[ObjectIdentifier(linear)] = (kind, q)
++                    byKind[kind, default: []].append((linear, q))
++                    same[kind, default: 0] += 1
++                } else {
++                    different[kind, default: 0] += 1
++                }
+             } else {
+-                different[kind, default: 0] += 1
+-            }
+-        }
+-        lock.withLock { table = next }
++                byKind[kind, default: []].append((linear, q))
++            }
++        }
++        var wonV2 = Set<Kind>()
++        var v2Notes = [Kind: String]()
++        if v2Mode != "off" {
++            for kind in Kind.allCases {
++                guard let banks = byKind[kind], !banks.isEmpty else { continue }
++                let vsStock = kind == .qsaO && !kinds.contains(kind.name)
++                let exactFirst =
++                    verify(kind, banks[0].0, banks[0].1, tall: false, v2: true)
++                    && (banks.count == 1
++                        || verify(
++                            kind, banks[banks.count - 1].0, banks[banks.count - 1].1,
++                            tall: false, v2: true))
++                guard exactFirst else {
++                    v2Notes[kind] = "v2=DIFFERENT"
++                    continue
++                }
++                if v2Mode == "force" {
++                    wonV2.insert(kind)
++                    v2Notes[kind] = "v2=forced"
++                    if vsStock {
++                        for (lin, q) in banks { next[ObjectIdentifier(lin)] = (kind, q) }
++                        same[kind] = banks.count
++                    }
++                    continue
++                }
++                let maxCold = 12
++                let step = max(1, banks.count / maxCold)
++                var cold = [(Linear, QuantizedLinear)]()
++                var idx = 0
++                while idx < banks.count && cold.count < maxCold {
++                    cold.append(banks[idx])
++                    idx += step
++                }
++                let px = MLXRandom.normal(
++                    [512, kind.k], key: MLXRandom.key(UInt64(8340 + kind.rawValue))
++                ).asType(.bfloat16)
++                let px3 = px.reshaped([1, 512, kind.k])
++                let _ = try? checkedEval(px, px3)
++                let res = try? withError { err -> (won: Bool, ratio: Double) in
++                    let r = try Qwen4ExpHCPrefillNax.coldRace(pairs: 12, warmup: 2, cutoff: 0.985) {
++                        alt in
++                        var outs = [MLXArray]()
++                        outs.reserveCapacity(cold.count)
++                        for (lin, cq) in cold {
++                            if alt {
++                                outs.append(run(kind, cq, px, tall: false, v2: true))
++                            } else if vsStock {
++                                outs.append(
++                                    Qwen4ExpAffineQMM.apply(lin, px3).reshaped([512, kind.n]))
++                            } else {
++                                outs.append(run(kind, cq, px, tall: false, v2: false))
++                            }
++                        }
++                        try err.check()
++                        return outs
++                    }
++                    try err.check()
++                    return r
++                }
++                if let res {
++                    if res.won {
++                        wonV2.insert(kind)
++                        if vsStock {
++                            for (lin, q) in banks { next[ObjectIdentifier(lin)] = (kind, q) }
++                            same[kind] = banks.count
++                        }
++                    }
++                    v2Notes[kind] = String(
++                        format: "v2=%@(%d cold, %.4f)", res.won ? "on" : "off", cold.count,
++                        res.ratio)
++                }
++            }
++        }
++        let tallChoice = chooseTall(byKind, exclude: wonV2)
++        lock.withLock {
++            table = next
++            v2Kinds = wonV2
++            tallKinds = tallChoice.kinds
++        }
+         let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
+-        let list = Kind.allCases.map { kind -> String in
++        var list = [String]()
++        for kind in Kind.allCases {
+             let bad = different[kind] ?? 0
+-            return "\(kind.name) \(same[kind] ?? 0) of \(jobs.filter { $0.0 == kind }.count)"
+-                + (bad > 0 ? " (\(bad) DIFFERENT, stock)" : "")
+-        }
++            let total = jobs.filter { $0.0 == kind }.count
++            var entry = "\(kind.name) \(same[kind] ?? 0) of \(total)"
++            if bad > 0 { entry += " (\(bad) DIFFERENT, stock)" }
++            if let n = v2Notes[kind] { entry += " [\(n)]" }
++            if let n = tallChoice.notes[kind] { entry += " [\(n)]" }
++            list.append(entry)
++        }
++        let msg =
++            "[qwen4-prefill-dense] band \(band): bit-identical and served: "
++            + list.joined(separator: ", ") + String(format: "; %.0f ms\n", ms)
++        FileHandle.standardError.write(Data(msg.utf8))
++        if tileRace, !wonV2.contains(.gdnIn), !tallChoice.kinds.contains(.gdnIn) {
++            raceTiles(
++                .gdnIn,
++                banks: jobs.compactMap { job in
++                    job.0 == .gdnIn ? next[ObjectIdentifier(job.1)]?.bank : nil
++                })
++        }
++    }
++
++    private static func chooseTall(
++        _ served: [Kind: [(Linear, QuantizedLinear)]], exclude: Set<Kind>
++    ) -> (kinds: Set<Kind>, notes: [Kind: String]) {
++        var chosen = Set<Kind>()
++        var notes = [Kind: String]()
++        guard tallMode != "off" else { return (chosen, notes) }
++        for kind in Kind.allCases where !exclude.contains(kind) {
++            guard let banks = served[kind], !banks.isEmpty else { continue }
++            var exact = true
++            for (linear, q) in banks
++            where !verify(kind, linear, q, tall: true, v2: false) {
++                exact = false
++                break
++            }
++            guard exact else {
++                notes[kind] = "tall DIFFERENT, off"
++                continue
++            }
++            if tallMode == "force" {
++                chosen.insert(kind)
++                notes[kind] = "tall forced"
++                continue
++            }
++            let rows = kind == .gdnIn && Qwen4ExpGDNPrefill.splitRows ? 256 : 512
++            let maxCold = 12
++            let step = max(1, banks.count / maxCold)
++            var cold = [QuantizedLinear]()
++            var index = 0
++            while index < banks.count && cold.count < maxCold {
++                cold.append(banks[index].1)
++                index += step
++            }
++            let px = MLXRandom.normal(
++                [rows, kind.k], key: MLXRandom.key(UInt64(8360 + kind.rawValue))
++            ).asType(.bfloat16)
++            let result = try? withError { error -> (won: Bool, ratio: Double) in
++                try checkedEval(px)
++                let r = try Qwen4ExpPrefillMoEAhead.coldRace(pairs: 12, cutoff: 0.985) { alt in
++                    var outs = [MLXArray]()
++                    outs.reserveCapacity(cold.count)
++                    for q in cold {
++                        outs.append(run(kind, q, px, tall: alt, v2: false))
++                    }
++                    try error.check()
++                    return outs
++                }
++                try error.check()
++                return r
++            }
++            if let result {
++                if result.won { chosen.insert(kind) }
++                notes[kind] = String(
++                    format: "tall %@ (%ld cold, %ld rows, %.4f)", result.won ? "on" : "off",
++                    cold.count, rows, result.ratio)
++            } else {
++                notes[kind] = "tall race failed, off"
++            }
++        }
++        return (chosen, notes)
++    }
++
++    private static func raceTiles(_ kind: Kind, banks: [QuantizedLinear]) {
++        guard !banks.isEmpty else { return }
++        let start = DispatchTime.now().uptimeNanoseconds
++        let forced = tileCandidates.first { $0.name == tileSetting }
++        let wanted = forced.map { [$0] } ?? tileCandidates
++        var passed = [Tile]()
++        var notes = [String]()
++        for tile in wanted {
++            var ok = true
++            for bank in banks where ok {
++                ok = verify(kind, bank, tile: tile)
++            }
++            notes.append("\(tile.name) " + (ok ? "same" : "DIFFERENT or failed"))
++            if ok { passed.append(tile) }
++        }
++        var chosen = [Int: Tile]()
++        var input: MLXArray?
++        if !passed.isEmpty {
++            let flat = (MLXRandom.normal([512, kind.k], key: MLXRandom.key(8400)) * 4)
++                .asType(.bfloat16)
++            if (try? checkedEval([flat])) != nil { input = flat }
++        }
++        for rows in parts {
++            guard let x = input else { break }
++            var best = incumbentTile
++            for tile in passed {
++                if let forced, tile == forced {
++                    best = tile
++                    continue
++                }
++                let challenger = tile
++                let incumbent = best
++                let wins = (try? Qwen4ExpKernelChoice.preferAlternative(
++                    "prefill dense \(kind.name) rows=\(rows) tile \(challenger.name) vs \(incumbent.name)",
++                    outputs: 512 / rows, timeGraphConstruction: false, trials: 16
++                ) { alternative, i in
++                    let bank = banks[(i * 10 + 3) % banks.count]
++                    let tile = alternative ? challenger : incumbent
++                    return stride(from: 0, to: 512, by: rows).map { at in
++                        let part = rows == 512 ? x : x[at ..< at + rows]
++                        return tile == incumbentTile
++                            ? runIncumbent(kind, bank, part)
++                            : run(kind, bank, part, tile: tile)
++                    }
++                }) ?? false
++                if wins { best = challenger }
++            }
++            chosen[rows] = best
++        }
++        lock.withLock { gdnInTiles = chosen }
++        let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
++        let picks = parts.map { "rows=\($0) -> \((chosen[$0] ?? incumbentTile).name)" }
+         FileHandle.standardError.write(
+             Data(
+-                ("[qwen4-prefill-dense] band \(band): "
+-                    + "bit-identical and served: " + list.joined(separator: ", ")
++                ("[qwen4-prefill-dense] \(kind.name) tiles: checked "
++                    + notes.joined(separator: ", ") + "; " + picks.joined(separator: ", ")
+                     + String(format: "; %.0f ms\n", ms)).utf8))
+     }
+ 
++    private static func runIncumbent(_ kind: Kind, _ bank: QuantizedLinear, _ x: MLXArray)
++        -> MLXArray
++    {
++        let rows = x.dim(0)
++        return kernel(
++            [x, bank.weight, bank.scales, bank.biases!],
++            template: [
++                ("T", x.dtype), ("K", kind.k), ("N", kind.n), ("BAND", band),
++            ],
++            grid: (kind.n / 64 * 128, (rows + 63) / 64, 1),
++            threadGroup: (128, 1, 1), outputShapes: [[rows, kind.n]],
++            outputDTypes: [x.dtype])[0]
++    }
++
++    private static func verify(_ kind: Kind, _ q: QuantizedLinear, tile: Tile) -> Bool {
++        (try? withError { error -> Bool in
++            var want = [MLXArray]()
++            var got = [MLXArray]()
++            let h = 256
++            for seed in 0 ..< 2 {
++                let flat = (MLXRandom.normal([512, kind.k], key: MLXRandom.key(UInt64(8300 + seed)))
++                    * Float(seed == 0 ? 1 : 24)).asType(.bfloat16)
++                let stock = runIncumbent(kind, q, flat)
++                want += [stock, stock]
++                got += [
++                    run(kind, q, flat, tile: tile),
++                    concatenated(
++                        [run(kind, q, flat[..<h], tile: tile), run(kind, q, flat[h...], tile: tile)],
++                        axis: 0),
++                ]
++            }
++            try error.check()
++            return try Qwen4ExpGDNPrefill.sameBits(got, want)
++        }) ?? false
++    }
++
+     /// Today's path against this kernel, whole window and both parts.
+-    private static func verify(_ kind: Kind, _ linear: Linear, _ q: QuantizedLinear) -> Bool {
++    private static func verify(
++        _ kind: Kind, _ linear: Linear, _ q: QuantizedLinear, tall: Bool, v2: Bool
++    ) -> Bool {
+         (try? withError { error -> Bool in
+             var want = [MLXArray]()
+             var got = [MLXArray]()
+@@ -161,40 +505,88 @@
+                     .reshaped([512, kind.n])
+                 want += [stock, stock]
+                 got += [
+-                    run(kind, q, flat),
+-                    concatenated([run(kind, q, flat[..<h]), run(kind, q, flat[h...])], axis: 0),
++                    run(kind, q, flat, tall: tall, v2: v2),
++                    concatenated(
++                        [
++                            run(kind, q, flat[..<h], tall: tall, v2: v2),
++                            run(kind, q, flat[h...], tall: tall, v2: v2),
++                        ], axis: 0),
+                 ]
+             }
+             try error.check()
+             return try Qwen4ExpGDNPrefill.sameBits(got, want)
+         }) ?? false
+     }
++
++    private static let bandIndexSource = """
++        uint3 tid = threadgroup_position_in_grid;
++        // Cell i of the grid, counted along x: bands of `width` columns,
++        // row-major inside a band. The last band may be narrower.
++        const uint gx = threadgroups_per_grid.x;
++        const uint gy = threadgroups_per_grid.y;
++        const uint i = tid.y * gx + tid.x;
++        const uint first = i / (uint(BAND) * gy) * uint(BAND);
++        const uint width = min(uint(BAND), gx - first);
++        const uint j = i - first * gy;
++        tid.x = first + j % width;
++        tid.y = j / width;
++        """
++
++    private static let denseHeader = MiMoV26NAXMetalSources.mlxHeader
++        + "\nusing namespace metal;\nusing namespace mlx::steel;\n"
++        + Qwen4ExpGDNHalfOut.staged + "\n"
+ 
+     private static let kernel = MLXFast.metalKernel(
+         name: "qwen4_prefill_dense",
+         inputNames: ["x", "w", "scales", "biases"],
+         outputNames: ["y"],
++        source: "threadgroup T Ws[2 * 64 * (64 + 16 / sizeof(T))];\n" + bandIndexSource
++            + """
++                qmm_t_nax_staged_impl<T, 64, 8, T, 64, 64, 64, 16>(
++                    w, scales, biases, x, y, Ws, K, N, int(x_shape[0]), K,
++                    tid, simdgroup_index_in_threadgroup, thread_index_in_simdgroup);
++                """,
++        header: denseHeader, ensureRowContiguous: true)
++
++    /// BM = 128: 256 threads, the same 18 KiB weight tiles, the same band order.
++    private static let tallKernel = MLXFast.metalKernel(
++        name: "qwen4_prefill_dense_tall",
++        inputNames: ["x", "w", "scales", "biases"],
++        outputNames: ["y"],
++        source: "threadgroup T Ws[2 * 64 * (64 + 16 / sizeof(T))];\n" + bandIndexSource
++            + """
++                qmm_t_nax_staged_impl<T, 64, 8, T, 128, 64, 64, 16>(
++                    w, scales, biases, x, y, Ws, K, N, int(x_shape[0]), K,
++                    tid, simdgroup_index_in_threadgroup, thread_index_in_simdgroup);
++                """,
++        header: denseHeader, ensureRowContiguous: true)
++
++    /// Swizzled 16 KiB tiles + `streamA` (`SWIZ = true`).
++    private static let kernelV2 = MLXFast.metalKernel(
++        name: "qwen4_prefill_dense_v2",
++        inputNames: ["x", "w", "scales", "biases"],
++        outputNames: ["y"],
++        source: "threadgroup T Ws[2 * 64 * 64];\n" + bandIndexSource
++            + """
++                qmm_t_nax_staged_impl<T, 64, 8, T, 64, 64, 64, 16, true>(
++                    w, scales, biases, x, y, Ws, K, N, int(x_shape[0]), K,
++                    tid, simdgroup_index_in_threadgroup, thread_index_in_simdgroup);
++                """,
++        header: denseHeader, ensureRowContiguous: true)
++
++    /// `kernel` with the tile rows as template values (`Tile`).
++    private static let tiledKernel = MLXFast.metalKernel(
++        name: "qwen4_prefill_dense_tiled",
++        inputNames: ["x", "w", "scales", "biases"],
++        outputNames: ["y"],
+         source: """
+             threadgroup T Ws[2 * 64 * (64 + 16 / sizeof(T))];
+-            uint3 tid = threadgroup_position_in_grid;
+-            // Cell i of the grid, counted along x: bands of `width` columns,
+-            // row-major inside a band. The last band may be narrower.
+-            const uint gx = threadgroups_per_grid.x;
+-            const uint gy = threadgroups_per_grid.y;
+-            const uint i = tid.y * gx + tid.x;
+-            const uint first = i / (uint(BAND) * gy) * uint(BAND);
+-            const uint width = min(uint(BAND), gx - first);
+-            const uint j = i - first * gy;
+-            tid.x = first + j % width;
+-            tid.y = j / width;
+-            qmm_t_nax_staged_impl<T, 64, 8, T, 64, 64, 64, 16>(
+-                w, scales, biases, x, y, Ws, K, N, int(x_shape[0]), K,
+-                tid, simdgroup_index_in_threadgroup, thread_index_in_simdgroup);
+-            """,
+-        header: MiMoV26NAXMetalSources.mlxHeader
+-            + "\nusing namespace metal;\nusing namespace mlx::steel;\n"
+-            + Qwen4ExpGDNHalfOut.staged + "\n",
+-        ensureRowContiguous: true)
++            """ + bandIndexSource + """
++                qmm_t_nax_staged_impl<T, 64, 8, T, TBM, 64, 64, TSM>(
++                    w, scales, biases, x, y, Ws, K, N, int(x_shape[0]), K,
++                    tid, simdgroup_index_in_threadgroup, thread_index_in_simdgroup);
++                """,
++        header: denseHeader, ensureRowContiguous: true)
+ }
+ 
+ extension Qwen4ExpTextModel {

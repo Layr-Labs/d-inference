@@ -1,0 +1,15 @@
+--- a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpQSA.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpQSA.swift
+@@ -717,11 +717,11 @@
+             if oldBlocks == maxBlocks {
+                 blockScores = cachedScores
+             } else {
+                 let rows = indexQueries.dim(1)
+                 let pad = broadcast(
+-                    MLXArray([-Float.greatestFiniteMagnitude], dtype: .float32)
++                    MLXArray(-Float.greatestFiniteMagnitude)
+                         .reshaped([1, 1, 1]),
+                     to: [1, rows, maxBlocks - oldBlocks])
+                 blockScores = concatenated([cachedScores, pad], axis: -1)
+             }
+         } else {

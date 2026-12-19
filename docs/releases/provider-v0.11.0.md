@@ -1,5 +1,5 @@
 <!--
-> Last updated: 2026-12-18
+> Last updated: 2026-12-19
 
 The GitHub release notes of provider v0.11.0.
 -->
@@ -74,7 +74,7 @@ improvements, token-ID embedding bounds, and cluster/desktop hardening.
 
 ## SDK pin
 
-- `libs/mlx-swift-lm`: `bad10c8e2393d7fe1d6544fdf61e76b1acab4ca6` (`Layr-Labs/mlx-swift-lm#680`, `release/sdk-0.11.0`, descending from `origin/main` `80b18f42` / `v0.10.28` `2e91426e`).
+- `libs/mlx-swift-lm`: `da5a6ad5539125a4c1e1e3fd34895ceae9003a93` (`Layr-Labs/mlx-swift-lm#680`, `release/sdk-0.11.0`, descending from `origin/main` `80b18f42` / `v0.10.28` `2e91426e`).
 
 ## Operator controls and rollback
 

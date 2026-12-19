@@ -23,7 +23,7 @@ Prepared on 2026-12-18; tagging and publication are separate steps.
 
 ### Pin
 
-- MLX Swift LM SDK `bad10c8e` (`Layr-Labs/mlx-swift-lm#680`, `release/sdk-0.11.0`).
+- MLX Swift LM SDK `da5a6ad5` (`Layr-Labs/mlx-swift-lm#680`, `release/sdk-0.11.0`).
 
 ### Shorter prompt preparation during startup warmup
 

@@ -1,0 +1,309 @@
+--- a/Libraries/MLXLLM/Models/Qwen4Exp.swift
++++ b/Libraries/MLXLLM/Models/Qwen4Exp.swift
+@@ -5587,6 +5587,7 @@
+     /// banks and one attention layer's o_proj cover every layer's shapes, plus
+     /// the target head's), so serving never syncs on a first-use check.
+     public func prepare() throws {
++        Qwen4ExpWeightRequant.apply(to: model, modelType: configuration.modelType)
+         for layer in model.layers {
+             layer.ple?.prepareResidentGather()
+         }
+--- /dev/null
++++ b/Libraries/MLXLLM/Models/Qwen4ExpWeightRequant.swift
+@@ -0,0 +1,250 @@
++// Copyright © 2026 Eigen Labs / Darkbloom.
++//
++// W8C default-OFF L1 weight requantization for `qwen4_moe` on the Apple M5
++// family. `DARKBLOOM_QWEN4_TARGET_GDN_WEIGHT_BITS=6` (or `4`) requantizes the
++// 8-bit affine g64 projections of the 30 GDN layers (`in_proj_qkv`,
++// `in_proj_z`, `in_proj_b`, `in_proj_a`, `out_proj`) once at model prepare:
++// dequantize chunked, `quantized(..., groupSize: 64, bits: bits, mode: .affine)`,
++// eval, and swap the modules through `Module.update(modules:)`.
++//
++// This is a numeric weight change (L1 `modest_weight_quant`), never L0: the
++// effective weights differ from the production pack, so every quality claim
++// needs the Section-1 gate with the weight-lever label. Unset, `0`, `off`,
++// `false`, `no`, any other value, another model type, or another GPU leaves
++// every module on the parent path: no requantization, no extra arrays, no
++// evals, no self-checks. Rollback is unset (or `0`) in a fresh process.
++//
++// All-or-nothing: every expected GDN projection (30 layers x 5 = 150) is
++// requantized into fresh copies before any module is swapped. If any slot is
++// missing or ineligible, nothing is swapped: the parent 8-bit modules stay in
++// place and a `refused` line is logged, so a requested transform can never run
++// as mixed precision.
++//
++// The original modules stay referenced for the life of the process (the
++// parent weights are never mutated), so peak RSS rises by the requantized
++// copy (+821.08 MB for 6-bit) while both exist; measure peak RSS before any
++// memory claim. The parent's 8-bit-specialized GDN kernels
++// (`Qwen4ExpGDNHalfOut`, `Qwen4ExpVerifyTile8`, `Qwen4ExpLocalTileFold`,
++// `Qwen4ExpPrefillDense` and the narrow tile) guard on 8 bits and decline for
++// 6/4-bit modules, so those layers fall back to the generic affine quantized
++// matmul paths (which support bits 6/4); a mechanism cell must measure
++// decode/verify time to establish whether the byte cut survives the loss of
++// the 8-bit kernels.
++//
++// `apply` runs at the top of `Qwen4ExpTextModel.prepare()`, before
++// `prepareGDNPrefillSeqSelfCheck` (`Qwen4ExpGDNHalfOut.preCheck`),
++// `prepareTileSelfChecks` (`Qwen4ExpVerifyTile8`), `Qwen4ExpGDNPromptPlan.prepare`
++// and `prepareNarrowTileSelfChecks`, so every load-time self-check and plan
++// sees the requantized modules and takes its bits==8 fallback consistently.
++//
++// Provider packaging lives in `w8c-gdn-requant-provider.patch` (LaunchAgent
++// passthrough, CBv2 cache-salt binding from `activeTransformID`), root docs in
++// `w8c-gdn-requant-rootdocs.patch`. A successful apply logs the deterministic
++// `effective_weight_pack_sha256` and `effective_pack_label` over the 150 swapped
++// modules (weight, scales, biases) for W9D transform provenance; once per load,
++// only when the candidate is enabled.
++
++import CryptoKit
++import Foundation
++import MLX
++import MLXLMCommon
++import MLXNN
++
++public enum Qwen4ExpWeightRequant {
++    public static let gdnBitsKey = "DARKBLOOM_QWEN4_TARGET_GDN_WEIGHT_BITS"
++    static let groupSize = 64
++    static let expectedGDNLayers = 30
++    static let expectedProjections = 150
++    static let projectionKeys = ["in_proj_qkv", "in_proj_z", "in_proj_b", "in_proj_a", "out_proj"]
++
++    static func resolvedBits(_ raw: String?, allowed: Set<Int>) -> Int? {
++        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
++            let value = Int(raw), allowed.contains(value)
++        else { return nil }
++        return value
++    }
++
++    /// `6` or `4` opt-in; nil (parent path) otherwise.
++    public static var gdnBits: Int? {
++        resolvedBits(Qwen4ExpEnvironment.snapshot[gdnBitsKey], allowed: [6, 4])
++    }
++
++    /// Effective weight-transform identity from the process environment alone
++    /// (`qwen4-gdn-g64-8to6`/`-8to4`), nil when the key is unset/invalid. The
++    /// provider salts CBv2 request caches with it so state computed at another
++    /// precision is never restored; unset leaves the parent salt unchanged.
++    public static var activeTransformID: String? {
++        gdnBits.map { "qwen4-gdn-g64-8to\($0)" }
++    }
++
++    /// Stable identity for cache salts / checkpoint manifests; nil when the
++    /// parent weights are served unchanged (cover key, allowed value and scope).
++    public static func transformID(modelType: String) -> String? {
++        guard let id = activeTransformID,
++            Qwen4ExpInexactOptIn.qualified(modelType: modelType)
++        else { return nil }
++        return id
++    }
++
++    private static let lock = NSLock()
++    nonisolated(unsafe) private static var originals: [Linear] = []
++
++    static func log(_ message: String) {
++        FileHandle.standardError.write(Data((message + "\n").utf8))
++    }
++
++    /// Deterministic SHA-256 over the destination arrays in layer/key order.
++    static func effectivePackSHA256(
++        _ modules: [(layerIndex: Int, key: String, module: QuantizedLinear)]
++    ) -> String {
++        var hasher = SHA256()
++        hasher.update(data: Data("w8c-gdn-weight-requant-v1".utf8))
++        for entry in modules {
++            let q = entry.module
++            let prefix =
++                "|layer=\(entry.layerIndex);key=\(entry.key);bits=\(q.bits);group=\(q.groupSize)"
++            hasher.update(data: Data(prefix.utf8))
++            hasher.update(data: Data(";weight;dtype=\(q.weight.dtype);shape=\(q.weight.shape)".utf8))
++            hasher.update(data: q.weight.asData(access: .copy).data)
++            hasher.update(data: Data(";scales;dtype=\(q.scales.dtype);shape=\(q.scales.shape)".utf8))
++            hasher.update(data: q.scales.asData(access: .copy).data)
++            if let biases = q.biases {
++                hasher.update(
++                    data: Data(";biases;dtype=\(biases.dtype);shape=\(biases.shape)".utf8))
++                hasher.update(data: biases.asData(access: .copy).data)
++            }
++        }
++        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
++    }
++
++    /// Replaces each affine g64 GDN projection wider than `bits` with a
++    /// requantized copy, transactionally. Idempotent: a second call finds all
++    /// projections already at `bits` and changes nothing.
++    static func apply(to textModel: Qwen4ExpTextModelInner, modelType: String) {
++        guard let bits = gdnBits else { return }
++        guard Qwen4ExpInexactOptIn.qualified(modelType: modelType) else {
++            log(
++                "[qwen4-weight-requant] scope_refused modelType=\(modelType) gpu=\(Qwen4ExpInexactOptIn.gpuName) requestedBits=\(bits); parent path"
++            )
++            return
++        }
++        var gdnLayers = 0
++        var replaced = 0
++        var already = 0
++        var ineligible = 0
++        var beforeBytes = 0
++        var afterBytes = 0
++        var kept: [Linear] = []
++        var pending: [(Qwen35GatedDeltaNet, [(String, Module)])] = []
++        var destination: [(layerIndex: Int, key: String, module: QuantizedLinear)] = []
++        for (layerIndex, layer) in textModel.layers.enumerated() {
++            guard let gdn = layer.linearAttn else { continue }
++            gdnLayers += 1
++            var updates: [(String, Module)] = []
++            for key in projectionKeys {
++                let source: Linear? =
++                    switch key {
++                    case "in_proj_qkv": gdn.inProjQKV
++                    case "in_proj_z": gdn.inProjZ
++                    case "in_proj_b": gdn.inProjB
++                    case "in_proj_a": gdn.inProjA
++                    default: gdn.outProj
++                    }
++                guard let source else {
++                    ineligible += 1
++                    continue
++                }
++                if let q = source as? QuantizedLinear, q.bits <= bits {
++                    already += 1
++                    continue
++                }
++                guard let made = requantize(source, bits: bits) else {
++                    ineligible += 1
++                    continue
++                }
++                if let q = source as? QuantizedLinear {
++                    beforeBytes += q.weight.nbytes + q.scales.nbytes + (q.biases?.nbytes ?? 0)
++                }
++                afterBytes += made.weight.nbytes + made.scales.nbytes + (made.biases?.nbytes ?? 0)
++                kept.append(source)
++                updates.append((key, made))
++                destination.append((layerIndex: layerIndex, key: key, module: made))
++                replaced += 1
++            }
++            if !updates.isEmpty { pending.append((gdn, updates)) }
++        }
++        if ineligible == 0 && replaced == 0 && already == expectedProjections {
++            log("[qwen4-weight-requant] GDN already \(bits)-bit: \(already) projections; no change")
++            return
++        }
++        guard gdnLayers == expectedGDNLayers, replaced == expectedProjections,
++            already == 0, ineligible == 0
++        else {
++            log(
++                "[qwen4-weight-requant] refused requestedBits=\(bits) gdnLayers=\(gdnLayers) replaced=\(replaced) already=\(already) ineligible=\(ineligible) expected=\(expectedProjections); parent path unchanged"
++            )
++            return
++        }
++        for (gdn, updates) in pending {
++            gdn.update(modules: ModuleChildren.unflattened(updates))
++        }
++        lock.lock()
++        originals.append(contentsOf: kept)
++        let retained = originals.count
++        lock.unlock()
++        let digest = effectivePackSHA256(destination)
++        let transform = "qwen4-gdn-g64-8to\(bits)"
++        let label = "L1-candidate-pack:\(transform)@\(digest)"
++        let saved = beforeBytes - afterBytes
++        let percent = String(format: "%.2f", 100.0 * Double(saved) / Double(max(beforeBytes, 1)))
++        log(
++            "[qwen4-weight-requant] GDN affine g64 -> \(bits)-bit: feature_ran=\(replaced) modules=\(replaced) layers=\(gdnLayers); per-pass bytes \(beforeBytes) -> \(afterBytes) (-\(saved) B, \(percent)%); originals retained=\(retained); transform=\(transform) effective_weight_pack_sha256=\(digest) effective_pack_label=\(label)"
++        )
++    }
++
++    /// Chunked dequantize -> requantize of one affine `QuantizedLinear`;
++    /// nil when the source is not an exact affine `QuantizedLinear`, already
++    /// at or below `bits`, has a bias/global scale, or a width not divisible
++    /// by the group.
++    static func requantize(_ linear: Linear, bits: Int) -> QuantizedLinear? {
++        guard let source = linear as? QuantizedLinear,
++            ObjectIdentifier(type(of: source)) == ObjectIdentifier(QuantizedLinear.self),
++            source.mode == .affine, source.bias == nil, source.globalScale == nil,
++            source.bits > bits, source.groupSize == groupSize,
++            source.weight.ndim == 2, source.scales.ndim == 2,
++            let sourceBiases = source.biases,
++            sourceBiases.shape == source.scales.shape
++        else { return nil }
++        let rows = source.weight.dim(0)
++        let width = source.weight.dim(1) * 32 / source.bits
++        guard rows > 0, width % groupSize == 0 else { return nil }
++        var weights: [MLXArray] = []
++        var scales: [MLXArray] = []
++        var biases: [MLXArray] = []
++        let chunk = 4 * 1024
++        var start = 0
++        while start < rows {
++            let end = min(start + chunk, rows)
++            let dense = dequantized(
++                source.weight[start ..< end], scales: source.scales[start ..< end],
++                biases: sourceBiases[start ..< end],
++                groupSize: source.groupSize, bits: source.bits, mode: source.mode)
++            let q = quantized(dense, groupSize: groupSize, bits: bits, mode: .affine)
++            guard let b = q.biases else { return nil }
++            eval(q.wq, q.scales, b)
++            weights.append(q.wq)
++            scales.append(q.scales)
++            biases.append(b)
++            start = end
++        }
++        let weight = concatenated(weights, axis: 0)
++        let scale = concatenated(scales, axis: 0)
++        let bias = concatenated(biases, axis: 0)
++        eval(weight, scale, bias)
++        let made = QuantizedLinear(
++            weight: weight, bias: nil, scales: scale, biases: bias,
++            groupSize: groupSize, bits: bits, mode: .affine, globalScale: nil)
++        made.freeze()
++        return made
++    }
++}
+--- a/docs/qwen4-kill-switches.md
++++ b/docs/qwen4-kill-switches.md
+@@ -427,3 +427,4 @@
+ | `DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR_CACHE_HIGH_MB` | 2048 | plain decimal 1...1048576; any other value keeps the default 2048 | Under `DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR`, the freed-buffer cache high-water in MiB (`Memory.cacheMemory >= value`); reaching it makes the next pressure decision clear the cache under the cooldown |
+ | `DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR_RESOURCE_HIGH_PERCENT` | 80 | plain decimal 1...100; any other value keeps the default 80 | Under `DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR`, the Metal resource-count high-water as a percentage of `Memory.resourceLimit`: clear when `Memory.numResources >= floor(limit * value / 100)` (at least 1). Limit 0 (non-Metal) disables the count rule |
+ | `DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR_COOLDOWN_MS` | 1000 | plain decimal 0...600000; any other value keeps the default 1000 | Under `DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR`, the minimum interval between pressure reclaim decisions; 0 permits a decision at every finalized step. The one-time follow-up sweep after a requested retained-KV release drops bypasses the cooldown |
++| `DARKBLOOM_QWEN4_TARGET_GDN_WEIGHT_BITS` | off | exact `6` or `4`; unset, `0`, `off`/`false`/`no` or any other value keeps 8-bit weights | W8C default-OFF L1 weight requant (unbuilt/ungated candidate): once at the top of `Qwen4ExpTextModel.prepare()` (before GDN self-checks/plans), the 30 GDN layers' affine g64 8-bit projections (`in_proj_qkv/z/b/a`, `out_proj`; 150 modules) are chunk-dequantized and requantized to 6-bit (or 4-bit) g64 and swapped all-or-nothing; any missing/ineligible slot or unqualified `modelType`/GPU logs `scope_refused`/`refused` and leaves every parent module unchanged. Originals retained (+821.08 MB RSS at 6-bit) and logged. Exact bytes: 1,073,725,440 -> 821,084,160 B at 6-bit (-252,641,280 B/round, -8.53% plain 4K bytes; -4.96% MTP bytes/tok on W7E base) or 568,442,880 B at 4-bit (-505,282,560 B). A successful apply logs deterministic `effective_weight_pack_sha256` and `effective_pack_label=L1-candidate-pack:qwen4-gdn-g64-8toN@<hash>` over the 150 swapped modules (weight, scales, biases in layer/key order) for W9D transform provenance. Effective weights differ from the production pack (L1 `modest_weight_quant`, never L0); `qwen4_moe*` on Apple M5 only. 6-bit/4-bit modules decline the 8-bit-only GDN kernels (`Qwen4ExpGDNHalfOut`, `VerifyTile8`, `LocalTileFold`, `Qwen4ExpPrefillDense`, narrow tile) and use generic 6/4-bit affine QMM paths; provider suffix cacheSalt with `qwen4-gdn-g64-8toN`. |
+--- /dev/null
++++ b/changelog.d/w8c-gdn-weight-requant.md
+@@ -0,0 +1,36 @@
++## W8C default-OFF GDN weight-requant candidate (`DARKBLOOM_QWEN4_TARGET_GDN_WEIGHT_BITS`)
++
++- `Qwen4ExpWeightRequant` (`Libraries/MLXLLM/Models/Qwen4ExpWeightRequant.swift`)
++  adds a default-OFF L1 numeric candidate for `qwen4_moe`/`qwen4_moe_text` on
++  the Apple M5 family: `DARKBLOOM_QWEN4_TARGET_GDN_WEIGHT_BITS=6` (or `4`)
++  requantizes the 30 GDN layers' affine g64 8-bit projections (`in_proj_qkv`,
++  `in_proj_z`, `in_proj_b`, `in_proj_a`, `out_proj`; 150 modules) once at the
++  top of `Qwen4ExpTextModel.prepare()`, before the GDN self-checks and plans
++  (`prepareTileSelfChecks`, `Qwen4ExpGDNPrefillSeqSelfCheck`,
++  `Qwen4ExpGDNPromptPlan.prepare`, `prepareNarrowTileSelfChecks`), via chunked
++  dequantize -> `quantized(groupSize: 64, bits: 6, mode: .affine)` -> eval ->
++  `Module.update(modules:)`. All-or-nothing: every one of the 150 modules is
++  requantized before any swap; a missing/ineligible slot, wrong layer count or
++  unqualified model/GPU logs `scope_refused`/`refused` and leaves the parent
++  8-bit modules untouched (never mixed precision). Originals stay referenced
++  and the applied line logs `feature_ran=150`, per-pass bytes and retained
++  count. Unset, `0`, any other value, another model type or another GPU runs
++  the parent path with no new work. This is a weight change (L1
++  `modest_weight_quant`), never L0 or the production pack;
++  `Qwen4ExpWeightRequant.transformID(modelType:)`/`activeTransformID` give
++  `qwen4-gdn-g64-8toN` for cache salts.
++- Exact byte audit (W9D Appendix B): GDN affine g64 150 modules store
++  1,073,725,440 B (packed 1,010,565,120 + scales/biases 63,160,320); 6-bit
++  stores 821,084,160 B, saving 252,641,280 B/round (23.53% of GDN quantized
++  bytes; 8.53% of plain 4K bytes, 4.96% of W7E MTP bytes/tok); 4-bit saves
++  505,282,560 B. BF16 conv/norm 1,977,600 B untouched.
++- A successful apply logs the deterministic `effective_weight_pack_sha256` and
++  `effective_pack_label=L1-candidate-pack:qwen4-gdn-g64-8toN@<hash>` over the
++  150 swapped modules (weight, scales, biases) for W9D transform provenance;
++  once per load, only when the candidate runs.
++- Provider patch: LaunchAgent forwards any non-empty value of the candidate
++  key to the installed service; active candidate requests suffix
++  `CBv2Request.cacheSalt` with `activeTransformID` so prefix/checkpoint state
++  at another precision is never restored; docs rows record the option, exact
++  bytes and the kernel-fallback caveat (8-bit-only GDN kernels decline for
++  6/4-bit modules and generic affine QMM paths serve them).

@@ -1,6 +1,6 @@
 # Test Provider And Native Contracts
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-19
 
 Run isolated Swift, native-resource, public-fixture and landing tests here.
 Backend integration and cross-implementation qualification are platform-owned.
@@ -113,6 +113,19 @@ their real resource bundles; ordinary Python checks do not prove GPU correctness
 Build the relevant test products and stage matching metallibs before any
 `--skip-build` command below. Run provider commands from `provider-swift/` and
 SDK commands from `libs/mlx-swift-lm/` unless a command specifies otherwise.
+
+## SSD eviction order and selection cost
+
+Run the `SSDBlockIndexTests` and `SSDOwnedEntryRetirementTests` suites to check
+ordering, mutations, file leases and multi-store enforcement. For a CPU-only
+comparison from the repository root, pass a trusted pre-change revision to
+`bash scripts/benchmarks/ssd-lru.sh <revision>`. The script needs Swift 6 and
+builds the index from that commit and the working tree with `-O`.
+
+Each arm reports the median of seven runs after one warm-up. Check victim
+order, byte totals and eviction counts via the built-in assertions before
+comparing times. The benchmark uses one in-memory store and excludes file I/O,
+concurrent touches and native inference.
 
 ## Provider authorization guidance
 

@@ -28,6 +28,64 @@ struct SSDBlockIndexTests {
         #expect(index.oldest() == nil)
     }
 
+    @Test("Repeated probes and non-head removals preserve the remaining LRU order")
+    func batchOrder() throws {
+        let index = SSDBlockIndex()
+        let tags = (0..<128).map { Data(repeating: UInt8($0), count: 16) }
+        for i in tags.indices.reversed() {
+            index.insert(tag16: tags[i], fileBytes: i + 1, lastAccess: Int64(i / 8))
+        }
+        for i in tags.indices {
+            if i == 31 || i == 96 { continue }
+            let head = try #require(index.oldest())
+            #expect(head.tag16 == tags[i])
+            if i == 12 {
+                // A fallback retirement or reconciliation may skip the head.
+                #expect(index.remove(tag16: tags[31]) == 32)
+                #expect(index.remove(tag16: tags[96]) == 97)
+            }
+            #expect(index.oldest()?.tag16 == head.tag16)
+            #expect(index.remove(tag16: head.tag16) == i + 1)
+        }
+        #expect(index.oldest() == nil)
+        #expect(index.totalBytes == 0)
+    }
+
+    @Test("Reordering mutations invalidate a partially consumed eviction heap",
+          arguments: ["touch", "replace", "insert", "clear"])
+    func batchMutation(operation: String) throws {
+        let index = SSDBlockIndex()
+        let tags = (0...32).map { Data([UInt8($0)]) }
+        for i in 0..<32 { index.insert(tag16: tags[i], fileBytes: 1, lastAccess: Int64(i)) }
+        for i in 0..<12 {
+            #expect(index.oldest()?.tag16 == tags[i])
+            #expect(index.remove(tag16: tags[i]) == 1)
+        }
+        #expect(index.oldest()?.tag16 == tags[12])
+        switch operation {
+        case "touch":
+            index.touch(tags16: [tags[12]], now: 90)
+            #expect(index.oldest()?.tag16 == tags[13])
+        case "replace":
+            index.insert(tag16: tags[12], fileBytes: 42, lastAccess: 12)
+            #expect(index.oldest()?.fileBytes == 42)
+        case "insert":
+            index.insert(tag16: tags[32], fileBytes: 2, lastAccess: -1)
+            #expect(index.oldest()?.tag16 == tags[32])
+        default:
+            index.removeAll()
+            #expect(index.oldest() == nil)
+        }
+        var expected = index.oldestFirstSnapshot()
+        index.finishEvictionPass()
+        while let item = expected.next() {
+            let actual = try #require(index.oldest())
+            #expect(actual.tag16 == item.tag16)
+            #expect(index.remove(tag16: actual.tag16) == item.fileBytes)
+        }
+        #expect(index.count == 0)
+    }
+
     @Test("Lazy oldest-first snapshot yields exactly the sorted eviction order",
           arguments: [0, 1, 2, 3, 4, 7, 64, 255, 256], Recency.allCases)
     func oldestFirstSnapshotOrder(count: Int, recency: Recency) {

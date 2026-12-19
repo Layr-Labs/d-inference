@@ -1787,6 +1787,7 @@ public final class SSDPrefixCache:
 
     var diskBytesOnDisk: Int { index.totalBytes }
 
+    func finishEvictionPass() { index.finishEvictionPass() }
     func oldestEntryAccess() -> Int64? { index.oldest()?.lastAccess }
 
     /// Unlink the LRU entry (box-wide budget enforcement).

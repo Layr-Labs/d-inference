@@ -8,6 +8,7 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
             && (config.epochStore == nil || config.epochStore?.current != nil)
     }
     var diskBytesOnDisk: Int { index.totalBytes }
+    func finishEvictionPass() { index.finishEvictionPass() }
     func oldestEntryAccess() -> Int64? { index.oldest()?.lastAccess }
 
     func evictOldestEntry() -> Int {

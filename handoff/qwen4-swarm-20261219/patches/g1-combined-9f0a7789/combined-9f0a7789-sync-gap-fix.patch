@@ -1,0 +1,25 @@
+--- a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpMTP.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpMTP.swift
+@@ -4308,7 +4308,10 @@
+             bases.append(base)
+             trim(state: state, to: base)
+         }
+-        for layer in layers { CBv2Qwen4IndexerBind.harvest(layer, into: layer.rows[0]) }
++        for layer in layers {
++            if Qwen4ExpMTPFullSeqSDPA.modeEnabled { Qwen4ExpMTPFullSeqSDPA.syncOffset(layer) }
++            CBv2Qwen4IndexerBind.harvest(layer, into: layer.rows[0])
++        }
+         let bank = CBv2LayerCache(
+             layerIndex: layers[0].layerIndex, kind: layers[0].kind,
+             rows: layers.map { $0.rows[0] })
+@@ -4504,7 +4507,9 @@
+             let pooledBlocks = layer.qwen4PooledIndexBlocks
+             for row in layer.rows {
+                 row.rollback(rollback)
+-                (row as? CBv2FullSequenceKV)?.directOffsetNeedsSync = false
++                if Qwen4ExpMTPFullSeqSDPA.modeEnabled {
++                    (row as? CBv2FullSequenceKV)?.directOffsetNeedsSync = false
++                }
+             }
+             layer.setRows(layer.rows)
+             if !layer.qwen4IndexCapacityV2 {

@@ -380,7 +380,9 @@ extension EngineV2Factory {
             backend: backend,
             cacheProvider: cacheProvider,
             sampler: CBv2DefaultSampler(),
-            detokenizerFactory: CBv2TextDetokenizerFactory(tokenizer: tokenizer),
+            detokenizerFactory: CBv2TextDetokenizerFactory(
+                tokenizer: tokenizer,
+                batchPush: Qwen4DetokBatch.enabled(layerKinds: preparedBackend.layerKinds)),
             schedulerConfig: schedulerConfig,
             loopConfig: loopConfig,
             admissionConfig: admissionConfig,

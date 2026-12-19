@@ -1036,9 +1036,8 @@ public enum LaunchAgentForwardingRegistry {
         "DARKBLOOM_PREFIX_REQUIRE_TENANT_SALT",
         "DARKBLOOM_PREFIX_SHARED_MEDIA_PREFIX",
         "DARKBLOOM_PREFIX_RECURRENT_PROMPT_END",
-        // Train-B proven default-ON SDK switches (mlx-swift-lm #627, #631,
-        // #633, #634, #636, #637, #639, #644, #660, #665) so launchd services
-        // have working =0 kill-switches.
+        // Train-B SDK switches. The SDK owns defaults, including the opt-in
+        // allocator governor and its tuning keys.
         "DARKBLOOM_QWEN4_PAGED_SEGMENT_TAIL",
         "DARKBLOOM_CBV2_HYBRID_PREFIX_DEDUP",
         "DARKBLOOM_CBV2_IDLE_ALLOCATOR_CACHE_TRIM",

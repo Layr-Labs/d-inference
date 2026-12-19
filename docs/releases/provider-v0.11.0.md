@@ -53,6 +53,8 @@ improvements, token-ID embedding bounds, and cluster/desktop hardening.
   archive/notarization audit scripts, and centralized
   `LaunchAgentForwardingRegistry` (593 unique forwarded keys across provider and
   watchdog agents, including all `0.11.0` opt-in SDK switches).
+- **CBv2 allocator governor** (SDK #660) defaults off: measured 6–8% B4 decode and 10% cold 64K TTFT cost on M5 Ultra; opt in with `DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR=1`.
+  Idle cache trimming and provider OOM containment remain enabled by default.
 - **Opt-in mapped weights** (`DARKBLOOM_MMAP_WEIGHTS=1`, #3029 and SDK #646):
   default off pending a Gemma 4 correctness fix; first token correct then zeros with mapped weights.
   Leave the switch unset for Gemma 4 26B QAT 4-bit.
@@ -77,7 +79,7 @@ improvements, token-ID embedding bounds, and cluster/desktop hardening.
 
 ## SDK pin
 
-- `libs/mlx-swift-lm`: `dc296ca21eeacdf211369cdffcf7a7b219e1813c` (`Layr-Labs/mlx-swift-lm#680`, `release/sdk-0.11.0`, descending from `origin/main` `80b18f42` / `v0.10.28` `2e91426e`).
+- `libs/mlx-swift-lm`: `a22984e752153d0139d714440c04fe9fa03b9e58` (`Layr-Labs/mlx-swift-lm#680`, `release/sdk-0.11.0`, descending from `origin/main` `80b18f42` / `v0.10.28` `2e91426e`).
 
 ## Operator controls and rollback
 

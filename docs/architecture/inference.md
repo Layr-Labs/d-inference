@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-17
+> Last updated: 2026-12-19
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -2936,6 +2936,12 @@ idleness and clears while request admission waits
 (`WholeMacServiceBudget.performIfIdle`).
 `DARKBLOOM_TTFT_SEGMENT_RETENTION=0` and `DARKBLOOM_TTFT_IDLE_CACHE_SWEEP=0`
 restore the previous behavior ([configuration](../reference/configuration.md)).
+
+The SDK's separate busy-step allocator governor defaults off. On M5 Ultra it
+reduced B4 decode throughput by 6–8% and increased cold 64K TTFT by 10%.
+`DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR=1` enables step-boundary pressure checks
+and early graph root release. Provider pressure handling, OOM containment
+and idle cache trimming operate independently of this switch.
 
 Page placement keeps a busy pool's segmented decode at one pass per layer. The
 decode binds at most 17 segments per pass

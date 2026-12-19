@@ -23,7 +23,7 @@ Prepared on 2026-12-18; tagging and publication are separate steps.
 
 ### Pin
 
-- MLX Swift LM SDK `dc296ca2` (`Layr-Labs/mlx-swift-lm#680`, `release/sdk-0.11.0`).
+- MLX Swift LM SDK `a22984e7` (`Layr-Labs/mlx-swift-lm#680`, `release/sdk-0.11.0`).
 
 ### Shorter prompt preparation during startup warmup
 
@@ -171,6 +171,7 @@ or real launchd job is touched. Documented in
   - Reliability, scheduling, memory, and observability: OOM detection & containment (`DARKBLOOM_PROVIDER_OOM_CONTAINMENT` / `[provider] oom_containment = true`, #3049), batched local operational telemetry & change-only daemon-state writes (`DARKBLOOM_PROVIDER_TELEMETRY_BATCH`, #3050), bounded waiting admission ledger with hysteresis watermarks (`DARKBLOOM_PROVIDER_ADMISSION_CONTROL`, #3033), prefill/decode scheduling fairness gate (`DARKBLOOM_PROVIDER_SCHED_FAIRNESS`, #3035), typed stream error taxonomy, retry & cancel architecture (`DARKBLOOM_STREAM_ERROR_ARCH_V2`, #3042), transactional model hot-swap planner (`DARKBLOOM_MODEL_HOTSWAP_ARCH`, #3038), and Qwen4 paged KV bounded-quantum segment tail forwarding (`DARKBLOOM_QWEN4_PAGED_SEGMENT_TAIL`, #3021 paired with SDK #631).
 - **Centralized LaunchAgent forwarding registry, activation matrix, config schema, release determinism & hardware telemetry (#3019, #3047, #3052, #3023, #3037, #3048)**: Consolidated all 593 unique forwarded provider and watchdog environment keys (594 entries) (including `#3053`, Wave 1–3, and all Train-B default-ON SDK rollback switches) into `LaunchAgentForwardingRegistry`, added `darkbloom switch-matrix` and `darkbloom config-schema` with refreshed golden schema matrix (`docs/reference/provider-switch-schema.md`), added deterministic release archive/notarization audit and SDK 27 shard balancing, and added opt-in local `/metrics` hardware telemetry (`DARKBLOOM_HARDWARE_TELEMETRY`).
 
+- **CBv2 allocator governor** (SDK #660) defaults off: measured 6–8% B4 decode and 10% cold 64K TTFT cost on M5 Ultra; opt in with `DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR=1`.
 - **Opt-in memory-mapped safetensors weight loading** (`DARKBLOOM_MMAP_WEIGHTS=1`, #3029 paired with SDK #646): default off pending a Gemma 4 correctness fix; first token correct then zeros with mapped weights.
 
 ### Zero-delay idle wake, instant availability reporting, and prefix-cache fast paths

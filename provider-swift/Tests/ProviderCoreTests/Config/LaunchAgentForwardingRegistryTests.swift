@@ -316,6 +316,16 @@ struct LaunchAgentForwardingRegistryTests {
         #expect(WatchdogAgent.passthroughEnvKeys.contains("DARKBLOOM_KV_BACKEND_GUARD"))
     }
 
+    @Test func allocatorGovernorRequiresOperatorOptIn() throws {
+        let key = "DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR"
+        let tuning = ["\(key)_CACHE_HIGH_MB": "64", "\(key)_RESOURCE_HIGH_PERCENT": "95", "\(key)_COOLDOWN_MS": "0"]
+        #expect(try Self.plistEnvironment(environment: [:])[key] == nil)
+        let tuned = try Self.plistEnvironment(environment: tuning)
+        #expect(tuned[key] == nil)
+        for (name, value) in tuning { #expect(tuned[name] == value) }
+        #expect(try Self.plistEnvironment(environment: [key: "1"])[key] == "1")
+    }
+
     @Test func everyExactProviderSwitchForwardsExactValueAndOffWord() throws {
         let entries = LaunchAgentForwardingRegistry.providerServiceEntries.filter { $0.rule == .exactValue }
         #expect(!entries.isEmpty)

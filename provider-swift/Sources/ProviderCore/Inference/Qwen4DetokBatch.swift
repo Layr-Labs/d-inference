@@ -1,25 +1,26 @@
 // Copyright © 2026 Eigen Labs.
 
 import Foundation
-import MLXLMCommon
 
-/// `DARKBLOOM_QWEN4_DETOK_BATCH`: opt-in multi-token detokenization for Qwen4
-/// targets (`qwen4_moe`, `qwen4_moe_text`, and every other Qwen4 target whose
-/// layer kinds carry a QSA indexer). Unset or any other value keeps the
-/// per-token `CBv2TextDetokenizer.push` loop. Other model families never take
-/// it, even with the variable set.
+/// `DARKBLOOM_QWEN4_DETOK_BATCH`: opt-in multi-token detokenization for the
+/// Qwen4-35B-A3B targets (`qwen4_moe`, `qwen4_moe_text`) only. Unset or any
+/// other value keeps the per-token `CBv2TextDetokenizer.push` loop. Every
+/// other model family, including Flash-Next (`qwen4_exp`, `qwen4_exp_text`),
+/// keeps the per-token loop even with the variable set.
 enum Qwen4DetokBatch {
     static let environmentKey = "DARKBLOOM_QWEN4_DETOK_BATCH"
 
+    private static let modelTypes: Set<String> = ["qwen4_moe", "qwen4_moe_text"]
     private static let onWords: Set<String> = ["1", "true", "yes", "on"]
 
     static func enabled(
-        layerKinds: [CBv2LayerKind],
+        modelType: String?,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
-        guard layerKinds.contains(where: { $0.qwen4IndexerCompressRatio != nil }) else {
-            return false
-        }
+        guard
+            let type = modelType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            modelTypes.contains(type)
+        else { return false }
         guard
             let raw = environment[environmentKey]?.trimmingCharacters(
                 in: .whitespacesAndNewlines).lowercased()

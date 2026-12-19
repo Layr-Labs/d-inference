@@ -391,19 +391,21 @@ Where both banks are active, the bridge compares saved work before staging;
 only engine adoption earns a hit. Independent tier proofs precede one terminal.
 Changing builds or assistant codecs cold-misses existing checkpoints.
 
-Qwen4 targets whose layer kinds carry a QSA indexer (`qwen4_moe`, `qwen4_moe_text`, and
-any other qualifying target such as Flash-Next) can opt into batched multi-token
-detokenizer pushes with `DARKBLOOM_QWEN4_DETOK_BATCH=1` (`Qwen4DetokBatch.enabled`,
-default off). When on, `CBv2TextDetokenizerFactory(batchPush: true)` sends a
-multi-token push (an MTP round emitted without stop strings, or several tokens
-handed to `push` at once) to `DetokenizerV2.append(contentsOf:)`, which appends the
-tokens to the current segment and decodes that segment once instead of once per
-token. Trailing U+FFFD holdback, clean-boundary segment restarts, stop-string
-holdback and `flush()` are unchanged; append-only byte-level BPE text is
-byte-exact with the per-token loop. Every other model family keeps the per-token
-loop even with the variable set. The switch is read when the engine is built and
-is forwarded through the LaunchAgent; unset or any value other than an on word
-restores the parent path and the new code does not run.
+Qwen4-35B-A3B targets (`qwen4_moe`, `qwen4_moe_text` only) can opt into batched
+multi-token detokenizer pushes with `DARKBLOOM_QWEN4_DETOK_BATCH=1`
+(`Qwen4DetokBatch.enabled(modelType:environment:)`, default off). When on,
+`CBv2TextDetokenizerFactory(batchPush: true)` sends a multi-token push (an MTP
+round emitted without stop strings, or several tokens handed to `push` at once)
+to `DetokenizerV2.append(contentsOf:)`, which appends the tokens to the current
+segment and decodes that segment once instead of once per token. Trailing U+FFFD
+holdback, clean-boundary segment restarts, stop-string holdback and `flush()` are
+unchanged; append-only byte-level BPE text is byte-exact with the per-token loop.
+Every other model family, including Flash-Next (`qwen4_exp`, `qwen4_exp_text`),
+keeps the per-token loop even with the variable set. The switch is read when the
+engine is built and is forwarded through the LaunchAgent; setting it drops that
+Mac's reviewed serving profile (any `DARKBLOOM_QWEN4_` override does); unset or
+any value other than an on word restores the parent path and the new code does
+not run.
 
 ## Native liveness and actual retirement
 

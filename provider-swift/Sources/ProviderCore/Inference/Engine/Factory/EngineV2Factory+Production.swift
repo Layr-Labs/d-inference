@@ -382,7 +382,8 @@ extension EngineV2Factory {
             sampler: CBv2DefaultSampler(),
             detokenizerFactory: CBv2TextDetokenizerFactory(
                 tokenizer: tokenizer,
-                batchPush: Qwen4DetokBatch.enabled(layerKinds: preparedBackend.layerKinds)),
+                batchPush: Qwen4DetokBatch.enabled(
+                    modelType: EngineV2Factory.qwen4ModelType(model))),
             schedulerConfig: schedulerConfig,
             loopConfig: loopConfig,
             admissionConfig: admissionConfig,

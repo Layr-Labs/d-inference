@@ -6,13 +6,18 @@ tests and documentation here. Read [AGENTS.md](AGENTS.md) and
 
 ## Choose The Repository
 
-Keep sibling checkouts at `Darkbloom/d-inference` and
-`Darkbloom/darkbloom-platform`. Never nest them. For a new workspace:
+For provider, landing or documentation work, clone only `d-inference` and its
+submodules. Run the development commands below from the repository root.
 
 ```bash
 git clone --recurse-submodules https://github.com/Layr-Labs/d-inference.git Darkbloom/d-inference
-git clone https://github.com/Layr-Labs/darkbloom-platform.git Darkbloom/darkbloom-platform
+cd Darkbloom/d-inference
 ```
+
+The private `darkbloom-platform` repository requires separate access. GitHub
+may show a 404 if you lack access. You can continue with provider work.
+If you also work on the platform, clone it into `../darkbloom-platform`
+from the repository root. Never nest the checkouts.
 
 The coordinator/backend, Rust prompt sidecar, consumer console and internal admin
 development belongs exclusively in the platform repository. Never implement,
@@ -21,9 +26,9 @@ Swift HTTP APIs are provider code, not the centralized backend. Check your
 remote, branch and intended diff before editing or pushing. See the
 [owner map](docs/developer/navigation.md).
 
-The latest coordinator source is the default branch of
-https://github.com/Layr-Labs/darkbloom-platform. For coordinator diagnosis, agents
-must fetch that branch and read its `AGENTS.md` and the actual relevant code.
+For coordinator diagnosis, agents must fetch the private platform's default
+branch and read its `AGENTS.md` and the relevant code. If you lack access,
+ask a platform maintainer to investigate.
 Old d-inference copies and pinned documentation are historical references, not
 the latest implementation.
 

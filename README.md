@@ -38,7 +38,9 @@ guarantees from a repository split.
 
 ## Repository Ownership
 
-Use sibling checkouts, never one repository nested inside the other:
+Provider and landing work requires only `d-inference` and its submodules.
+If you also have access to the private platform, keep the checkouts side by
+side. Never nest them.
 
 ```text
 Darkbloom/
@@ -87,7 +89,7 @@ evidence.
 | `docs/` | Provider/native explanations, references, operations and historical evidence |
 
 See the [documentation index](docs/README.md). Console architecture, platform API
-and consumer guides are maintained in the [platform documentation](https://github.com/Layr-Labs/darkbloom-platform/tree/48a198c71a2d30feec5597bacf1101120f7f955d/docs).
+and consumer guides are maintained in the [private platform documentation](https://github.com/Layr-Labs/darkbloom-platform/tree/48a198c71a2d30feec5597bacf1101120f7f955d/docs).
 Existing [changelog history](CHANGELOG.md) remains a record of work before and
 after the ownership split, not evidence of a new release or deployment.
 

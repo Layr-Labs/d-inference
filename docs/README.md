@@ -1,11 +1,11 @@
 # Darkbloom Provider Documentation
 
-> Last updated: 2026-11-18
+> Last updated: 2026-12-19
 
 This repository documents the Swift provider, local native inference and
 landing. Backend, console and admin source, development and operating guides
 belong to
-[the platform](https://github.com/Layr-Labs/darkbloom-platform/tree/48a198c71a2d30feec5597bacf1101120f7f955d/docs).
+[the private platform](https://github.com/Layr-Labs/darkbloom-platform/tree/48a198c71a2d30feec5597bacf1101120f7f955d/docs).
 
 ## Operate A Provider
 

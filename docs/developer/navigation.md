@@ -1,14 +1,17 @@
 # Repository Ownership And Navigation
 
-> Last updated: 2026-11-20
+> Last updated: 2026-12-19
 
 Use this map to find the provider/native owner before changing code. Centralized
 backend and web-application development belongs to a different repository.
 
 ## Workspace
 
-Keep sibling `Darkbloom/d-inference` and `Darkbloom/darkbloom-platform`
-checkouts. Never nest them. Check remotes, branch and the full diff before pushing.
+For provider and landing work, follow the [public setup](../../CONTRIBUTING.md#choose-the-repository).
+Platform links below require separate access and may return 404 without it.
+If you use both repositories, keep `Darkbloom/darkbloom-platform` alongside
+`Darkbloom/d-inference`. Never nest them.
+Check remotes, branch and the full diff before pushing.
 Backend, Rust sidecar, console and admin code must never be uploaded here.
 
 For coordinator diagnosis or changes, fetch the platform's current default

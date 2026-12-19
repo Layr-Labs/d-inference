@@ -1,6 +1,6 @@
 # Build The Provider And Landing
 
-> Last updated: 2026-12-12
+> Last updated: 2026-12-19
 
 Build the provider, its source-matched native resources, and the independent
 landing site from this repository. Backend, sidecar, console and admin builds
@@ -20,7 +20,7 @@ or GPU execution. See [test coverage and limits](test.md).
 
 ## Prerequisites
 
-Use sibling `Darkbloom/d-inference` and `Darkbloom/darkbloom-platform` checkouts.
+Build from the root of `d-inference`. No private platform checkout is required.
 Verify your remote and branch first; do not upload backend code here.
 Install the versions in `mise.toml` and initialize recursive submodules:
 
@@ -1326,7 +1326,7 @@ preparation renders selected fragments into history. See
 The public provider must build without backend source or a private checkout.
 Private cross-implementation qualification remains a platform-owned gate, not
 a hidden prerequisite fetched by the public build. See [ownership](navigation.md)
-and the [immutable platform build reference](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/docs/developer/build.md).
+and the [private platform build reference](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/docs/developer/build.md).
 That pinned reference is historical context, not current backend source authority.
 
 ## Troubleshooting

@@ -1460,6 +1460,11 @@ runs `scripts/check-provider-weak-imports.py` on the built binaries
 
 ## Contribution Rules
 
+The freshness check reads the first 12 lines of each document in full and
+requires a date-only `> Last updated: YYYY-MM-DD` stamp within those lines.
+Run `python3 scripts/test-docs-check-historical-links.py` to exercise valid
+and invalid stamps as well as historical links.
+
 `scripts/check-contribution-rules.py` checks the tracked tree for rules that
 contributor and agent instructions used to state only as prose. A full
 `scripts/docs-check.sh` run (`make docs-check`, and CI's Docs Lint job) runs its

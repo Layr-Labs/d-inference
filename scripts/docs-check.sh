@@ -58,7 +58,8 @@ fail() { printf 'docs-check: %s\n' "$*" >&2; ERRORS=$((ERRORS + 1)); }
 # ---------------------------------------------------------------------------
 for f in "${FILES[@]}"; do
     case "$f" in docs/.private/*) continue ;; esac
-    if ! head -n 12 "$f" | grep -Eq '^> Last updated: [0-9]{4}-[0-9]{2}-[0-9]{2}$'; then
+    # Read all twelve lines: grep -q can SIGPIPE head under pipefail.
+    if ! head -n 12 "$f" | grep -E '^> Last updated: [0-9]{4}-[0-9]{2}-[0-9]{2}$' >/dev/null; then
         fail "$f: missing date-only freshness stamp (run scripts/docs-stamp.sh \"$f\")"
     fi
 done

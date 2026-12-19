@@ -342,6 +342,8 @@ struct GLM5NextTensorParallelPrefixDiskTests {
             #expect(reader.boundaries(scope: scope, prompt: prompt, candidates: [8, 16, 24, 32]) == [32])
             #expect(reader.read(boundary: 32, prompt: prompt, scope: scope, stop: { false }) == nil)
             #expect(reader.tier.recordCount == 0 && reader.boundaries(scope: scope, prompt: prompt, candidates: [32]).isEmpty)
+            // Retirement hides the record immediately but reserves its name until unlink completes.
+            try #require(reader.tier.drain(timeoutSeconds: 20))
 
             // Other KDA heads (another rank's shard geometry) are refused too.
             Self.persist(reader, prompt: prompt, Self.synthetic(frontier: 32, seed: 6))

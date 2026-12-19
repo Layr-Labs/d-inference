@@ -44,6 +44,7 @@ struct SSDOwnedEntryRetirementTests {
         var evictionRoot: URL { model }
         var ownsEvictionRoot: Bool { epoch.current != nil }
         var diskBytesOnDisk: Int { index.totalBytes }
+        func finishEvictionPass() { index.finishEvictionPass() }
         func oldestEntryAccess() -> Int64? { index.oldest()?.lastAccess }
         func evictOldestEntry() -> Int { evictOldest() }
         func retireOwnedEntries(_ urls: [URL], unusedSince: Int64?) -> Set<String> {
@@ -184,6 +185,27 @@ struct SSDOwnedEntryRetirementTests {
         #expect(budget.totalBytes == 64)
         #expect(try Data(contentsOf: oldest) == Data(repeating: 1, count: 64))
         #expect(!FileManager.default.fileExists(atPath: victim.path))
+    }
+
+    @Test("Batch eviction across stores skips a leased head and resumes after release")
+    func batchBudget() throws {
+        let a = try Fixture(), b = try Fixture(), budget = SSDDiskBudget()
+        budget.register(a)
+        budget.register(b)
+        let files = try (1...24).map { try ($0.isMultiple(of: 2) ? b : a).file(UInt8($0)) }
+        let lease = try #require(SSDCheckpointFileCoordinator.shared.tryAcquire(to: files[12]))
+        defer { lease.release() }
+        #expect(budget.enforce(budgetBytes: 11 * 64) == 13)
+        #expect(budget.totalBytes == 11 * 64)
+        #expect(FileManager.default.fileExists(atPath: files[12].path))
+        // The odd store skips its leased head (13) and retires 15.
+        #expect(!FileManager.default.fileExists(atPath: files[14].path))
+        lease.release()
+        #expect(budget.enforce(budgetBytes: 5 * 64) == 6)
+        #expect(budget.evictionCount == 19)
+        for (i, url) in files.enumerated() {
+            #expect(FileManager.default.fileExists(atPath: url.path) == (i >= 19))
+        }
     }
 
     @Test("a refused epoch leaves all files indexed and untouched")

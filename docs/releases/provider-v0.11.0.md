@@ -53,6 +53,9 @@ improvements, token-ID embedding bounds, and cluster/desktop hardening.
   archive/notarization audit scripts, and centralized
   `LaunchAgentForwardingRegistry` (593 unique forwarded keys across provider and
   watchdog agents, including all `0.11.0` opt-in SDK switches).
+- **Opt-in mapped weights** (`DARKBLOOM_MMAP_WEIGHTS=1`, #3029 and SDK #646):
+  default off pending a Gemma 4 correctness fix; first token correct then zeros with mapped weights.
+  Leave the switch unset for Gemma 4 26B QAT 4-bit.
 - **Load-time and admission token-ID bounds (`#2987`, paired with SDK `#594`):**
   Validates tokenizer, `config.json`, `generation_config.json`, speculative
   assistant, and cluster-pair token IDs and logits width against loaded model
@@ -74,7 +77,7 @@ improvements, token-ID embedding bounds, and cluster/desktop hardening.
 
 ## SDK pin
 
-- `libs/mlx-swift-lm`: `da5a6ad5539125a4c1e1e3fd34895ceae9003a93` (`Layr-Labs/mlx-swift-lm#680`, `release/sdk-0.11.0`, descending from `origin/main` `80b18f42` / `v0.10.28` `2e91426e`).
+- `libs/mlx-swift-lm`: `dc296ca21eeacdf211369cdffcf7a7b219e1813c` (`Layr-Labs/mlx-swift-lm#680`, `release/sdk-0.11.0`, descending from `origin/main` `80b18f42` / `v0.10.28` `2e91426e`).
 
 ## Operator controls and rollback
 

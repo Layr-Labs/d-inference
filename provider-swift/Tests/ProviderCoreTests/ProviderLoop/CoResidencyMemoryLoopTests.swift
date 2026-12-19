@@ -21,6 +21,10 @@ struct CoResidencyMemoryLoopTests {
 
     @Test("both co-residency switches are forwarded to the provider LaunchAgent")
     func switchesForwarded() {
+        let key = CoResidencyMemoryPolicy.mmapWeightsEnvironmentKey
+        #expect(LaunchAgent.passthroughEnvironment(from: [:])[key] == nil)
+        #expect(LaunchAgent.passthroughEnvironment(from: [CoResidencyMemoryPolicy.environmentKey: "1"])[key] == nil)
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: "1"])[key] == "1")
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(
             CoResidencyMemoryPolicy.environmentKey))
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(

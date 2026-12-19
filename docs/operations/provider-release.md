@@ -36,7 +36,7 @@ For `0.11.0` over `v0.10.28`, review the [changelog](../../CHANGELOG.md) and
   `v0.11.0` providers so `darkbloom-request-normalization-v10` and existing `v9`
   providers earn prefix-cache credit across the rollout window.
 - Confirm the pinned `libs/mlx-swift-lm` SDK commit
-  `da5a6ad5539125a4c1e1e3fd34895ceae9003a93` (`Layr-Labs/mlx-swift-lm#680`,
+  `dc296ca21eeacdf211369cdffcf7a7b219e1813c` (`Layr-Labs/mlx-swift-lm#680`,
   `release/sdk-0.11.0`, preserving `2e91426e` `#678` committed structured-stream
   handling and `nullable: true` JSON schema support alongside `#594` token-ID
   bounds, `#623` embedded Metal sources, and qualified SDK optimizations) is

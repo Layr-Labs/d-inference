@@ -1,6 +1,6 @@
 # Native block-generation adapter
 
-> Last updated: 2026-12-16
+> Last updated: 2026-12-19
 
 This page explains the native block engine and its provider bridge boundary.
 DiffusionGemma uses explicit native-container ownership through ordinary slot
@@ -699,8 +699,8 @@ passthrough list and documented in the
 The planner's reclaim-before-evict, KV-slack-before-eviction, LRU victim and
 anti-thrash rules and the mapped loader's range, ownership and fallback
 contracts are in [Hardware support and the provider memory model](hardware-support.md#co-resident-model-memory-opt-in).
-No native block or generation dispatch path changes, and outputs are unchanged
-when either switch is off.
+Both switches default off independently. Keep mapped weights off for Gemma 4:
+with mapping enabled the 26B QAT 4-bit model emitted zeros after the first token.
 
 ## Code map
 

@@ -46,10 +46,9 @@ public enum CoResidencyMemoryPolicy {
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
         guard let raw = environment[mmapWeightsEnvironmentKey]?
-            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-            !raw.isEmpty
-        else { return true }
-        return !["0", "false", "no", "off"].contains(raw)
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        else { return false }
+        return ["1", "true", "yes", "on"].contains(raw)
     }
 }
 

@@ -65,8 +65,8 @@ struct CoResidencyMemoryManagerTests {
                 CoResidencyMemoryPolicy.isMmapWeightsEnabled(
                     environment: [CoResidencyMemoryPolicy.mmapWeightsEnvironmentKey: on]))
         }
-        #expect(CoResidencyMemoryPolicy.isMmapWeightsEnabled(environment: [:]))
-        for off in ["0", "false", "no", "off"] {
+        #expect(!CoResidencyMemoryPolicy.isMmapWeightsEnabled(environment: [:]))
+        for off in ["", " ", "0", "false", "no", "off", "2", "on-ish"] {
             #expect(!CoResidencyMemoryPolicy.isMmapWeightsEnabled(
                 environment: [CoResidencyMemoryPolicy.mmapWeightsEnvironmentKey: off]))
         }

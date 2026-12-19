@@ -1,6 +1,6 @@
 # Hardware support and the provider memory model
 
-> Last updated: 2026-12-16
+> Last updated: 2026-12-19
 
 What hardware the provider runs on and how it decides, in bytes, whether a
 model may load and how much KV cache each resident model may use. Read this to
@@ -1823,7 +1823,9 @@ without the switch is unchanged. The pure planner is in
 `provider-swift/Sources/ProviderCore/Inference/Memory/CoResidencyMemoryManager.swift`
 and its provider integration is `ProviderLoop+CoResidency.swift`.
 
-`DARKBLOOM_MMAP_WEIGHTS` replaces the stock loader only for checkpoints the
+Leave `DARKBLOOM_MMAP_WEIGHTS` unset for Gemma 4. The 26B QAT 4-bit model
+emitted zeros after the first token with mapped weights. Explicitly opting in
+with `1`, `true`, `yes` or `on` replaces the stock loader only for checkpoints the
 mapped path can represent. Each shard's header is read and validated against the
 file size, only tensors the caller's `isRead` filter accepts are mapped, and
 adjacent read tensors are merged into page-aligned ranges split at about 1 GiB

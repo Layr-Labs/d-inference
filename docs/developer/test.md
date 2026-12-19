@@ -1,6 +1,6 @@
 # Test Provider And Native Contracts
 
-> Last updated: 2026-12-16
+> Last updated: 2026-12-19
 
 Run isolated Swift, native-resource, public-fixture and landing tests here.
 Backend integration and cross-implementation qualification are platform-owned.
@@ -281,6 +281,12 @@ Shard 1 (the shard of selection 2) also runs Prompt Parity (`scripts/verify-prom
 against its own build; a parity failure fails that shard and the
 `Provider Tests` gate. The last shard also runs the isolated processes, after
 its selections finish, one at a time.
+
+Run `python3 scripts/test-qwen4-packaged-resources.py` from the repository
+root on macOS to compare the embedded paged-attention and Qwen4 sources and
+their staged text copies against the same pinned SHA-256 values. The relocated
+probe also checks that missing, modified or symlinked files cannot change the
+sources the SDK returns. It needs neither weights nor a GPU.
 
 The checks that run once beside the suite run in a job of their own,
 `Provider Gates` (`test-provider-gates`), which starts beside the build as the

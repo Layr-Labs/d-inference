@@ -1,6 +1,6 @@
 # Build The Provider And Landing
 
-> Last updated: 2026-12-16
+> Last updated: 2026-12-19
 
 Build the provider, its source-matched native resources, and the independent
 landing site from this repository. Backend, sidecar, console and admin builds
@@ -315,9 +315,10 @@ fails, while publication remains blocked. Runner quotas can serialize the two
 jobs; measure transfer, build and whole-job time rather than promising a fixed
 release duration.
 
-`scripts/stage-swiftpm-resource-bundles.sh` restores resource bundles alongside
-the selected product without treating an old build-directory layout as a
-resource authority. Keep its archive/path checks and source-matched staging;
+`scripts/stage-swiftpm-resource-bundles.sh` copies the selected product's
+SwiftPM bundles into `Contents/Resources`. It requires nonempty regular files
+for `pagedattention.metal` and the three Qwen4 preambles in the MLXLMCommon
+bundle. The SDK compiles the kernels from strings embedded in the binary;
 see [resource and release tooling checks](test.md#focused-tooling-checks).
 
 ## CI Workflows

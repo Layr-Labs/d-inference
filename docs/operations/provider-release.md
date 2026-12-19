@@ -1,6 +1,6 @@
 # Release A Provider Version
 
-> Last updated: 2026-12-18
+> Last updated: 2026-12-19
 
 Build, sign, notarize and publish an explicitly authorized provider artifact.
 The pipeline registers its exact official identity through the external platform
@@ -1224,7 +1224,10 @@ checks it.
 The release ships the two-Mac cluster's helpers inside the app:
 `Darkbloom.app/Contents/Helpers/darkbloom-cluster-worker` (the rank a cluster
 member launches) and `darkbloom-cluster-plan` (the placement tool), with the
-`mlx.metallib` and `pagedattention.metal` they load beside themselves. On the
+`mlx.metallib` library and a copy of `pagedattention.metal` for release checks.
+The SDK uses embedded paged-attention and Qwen4 sources at runtime. Staging
+separately requires the paged source and all three `Qwen4Metal` preambles as
+nonempty regular files in the app's MLXLMCommon resource bundle. On the
 release lane `.github/actions/provider-release-build/action.yml` builds them
 with `scripts/build-cluster-helpers.sh` against the same source-matched Metal
 library as the provider and checks the copy is byte-identical;

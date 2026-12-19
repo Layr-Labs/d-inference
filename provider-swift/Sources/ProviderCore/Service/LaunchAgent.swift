@@ -1175,6 +1175,7 @@ public enum LaunchAgent: Sendable {
         Qwen4ImageReservation.environmentKey,
         MediaIngest.qwen4ImageMaxTokensKey,
         "DARKBLOOM_QWEN4_DECODE_TEXT_POSITIONS",
+        Qwen4DetokBatch.environmentKey,
         OwnerMemoryWait.environmentName,
         OwnerMemoryWait.firstTokenWaitEnvironmentName,
         OwnerMemoryWait.sharedGrantWaitEnvironmentName,

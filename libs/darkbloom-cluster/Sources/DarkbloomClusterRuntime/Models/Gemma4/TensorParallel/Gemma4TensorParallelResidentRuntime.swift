@@ -189,6 +189,8 @@ public final class Gemma4TensorParallelResidentRuntime {
                         additionalResidentBytes: reserved, check: checked)
                 }
                 loadedModel = value.model; retired = value.model; receipt = value.receipt
+                try LayerStageTokenTables.require(model: value.model.model, vocabularySize: admission.profile.vocabularySize,
+                                                  rank: collective.rank)
                 value.model.model.freeze()
                 // Every request's keys and values live in this rank's paged
                 // host, bounded by the profile's longest request (`hostBound`).

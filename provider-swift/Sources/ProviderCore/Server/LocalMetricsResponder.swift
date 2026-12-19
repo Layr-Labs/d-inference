@@ -151,6 +151,40 @@ enum MTPPrometheusRenderer {
     }
 }
 
+/// Low-cardinality pressure/drain metrics for operator routing visibility.
+/// Labels are closed enum raw values, never provider or model IDs.
+public struct PressureMetricsSample: Sendable {
+    public var pressure: ProviderPressureSignal?
+    public var shedRefusals: UInt64
+
+    public init(pressure: ProviderPressureSignal?, shedRefusals: UInt64) {
+        self.pressure = pressure
+        self.shedRefusals = shedRefusals
+    }
+}
+
+public enum PressurePrometheusRenderer {
+    public static func render(_ sample: PressureMetricsSample?) -> String {
+        guard let sample else { return "" }
+        let signal = sample.pressure
+        let state = (signal?.state ?? .nominal).rawValue
+        let accepting = (signal?.acceptingNewWork ?? true) ? 1 : 0
+        var out = "# TYPE provider_pressure_state gauge\n"
+        out += "provider_pressure_state{state=\"\(escapeLabel(state))\"} 1\n"
+        out += "# TYPE provider_pressure_accepting_new_work gauge\n"
+        out += "provider_pressure_accepting_new_work \(accepting)\n"
+        out += "# TYPE provider_pressure_shed_refusals_total counter\n"
+        out += "provider_pressure_shed_refusals_total \(sample.shedRefusals)\n"
+        return out
+    }
+
+    private static func escapeLabel(_ value: String) -> String {
+        value.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\n", with: "\\n")
+    }
+}
+
 /// Serves GET `/metrics` itself (upstream body + MTP posture lines) and
 /// forwards every other request to the wrapped upstream router. Sits INSIDE
 /// `CORSResponder` so its response carries the CORS header, exactly like
@@ -162,26 +196,40 @@ where Inner.Context == BasicRequestContext {
     public let inner: Inner
     let service: MLXOpenAIService
     let mtpSlots: @Sendable () async -> [MTPSlotMetricsSample]
+    let pressureSample: @Sendable () async -> PressureMetricsSample?
+    let admissionMetricsSample: @Sendable () async -> ProviderAdmissionMetricsSnapshot?
+    let hardwareMetrics: (@Sendable () async -> String)?
 
     init(
         inner: Inner,
         service: MLXOpenAIService,
-        mtpSlots: @escaping @Sendable () async -> [MTPSlotMetricsSample]
+        mtpSlots: @escaping @Sendable () async -> [MTPSlotMetricsSample],
+        pressureSample: @escaping @Sendable () async -> PressureMetricsSample? = { nil },
+        admissionMetricsSample: @escaping @Sendable () async -> ProviderAdmissionMetricsSnapshot? = { nil },
+        hardwareMetrics: (@Sendable () async -> String)? = nil
     ) {
         self.inner = inner
         self.service = service
         self.mtpSlots = mtpSlots
+        self.pressureSample = pressureSample
+        self.admissionMetricsSample = admissionMetricsSample
+        self.hardwareMetrics = hardwareMetrics
     }
 
     public func respond(to request: Request, context: Context) async throws -> Response {
         guard request.method == .get, request.uri.path == "/metrics" else {
             return try await inner.respond(to: request, context: context)
         }
+        var extra = MTPPrometheusRenderer.render(await mtpSlots()) + GLM5NextLoadFaultState.diagnosticMetrics
+            + RequestCachePolicyCounters.shared.prometheusMetrics
+            + MemoryOnlyCheckpointPool.shared.prometheusMetrics
+            + SSDWriteAdmissionMetrics.shared.prometheusMetrics
+            + PressurePrometheusRenderer.render(await pressureSample())
+            + ProviderAdmissionPrometheusRenderer.render(await admissionMetricsSample())
+        if let hardwareMetrics { extra += await hardwareMetrics() }
         let body = MTPPrometheusRenderer.joinedBody(
             upstream: await service.prometheusMetrics(),
-            mtp: MTPPrometheusRenderer.render(await mtpSlots()) + GLM5NextLoadFaultState.diagnosticMetrics
-                + RequestCachePolicyCounters.shared.prometheusMetrics
-                + MemoryOnlyCheckpointPool.shared.prometheusMetrics)
+            mtp: extra)
         return Response(
             status: .ok,
             headers: [.contentType: "text/plain; charset=utf-8"],

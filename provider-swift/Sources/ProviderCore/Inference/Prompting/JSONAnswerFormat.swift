@@ -12,10 +12,17 @@ struct JSONAnswerFormat: Sendable {
     let grammar: FlintJSONGrammar
     /// `nil` for `json_object`, whose root must be an object.
     let schema: ToolValueSchema?
+    /// The caller's schema when this format was widened from one
+    /// (`QwenJSONSchemaRewrite`); nil for a format compiled from a schema.
+    private(set) var originalSchema: MLXLMCommon.JSONValue? = nil
     let family: String
     /// False for a format widened from the request's (`QwenJSONSchemaRewrite`):
-    /// best effort, so nothing is checked after generation and nothing refused.
+    /// best effort, so nothing is checked after generation and nothing refused
+    /// unless `validatesWidened` is opted in.
     private(set) var checksOutput = true
+    /// Opt-in post-validation of a widened format against `originalSchema`
+    /// (`DARKBLOOM_QWEN_JSON_SCHEMA_REWRITE_VALIDATE_WIDENED`).
+    private(set) var validatesWidened = false
 
     /// Compiles a format whose `requiresJSONOutput` is true: `json_object`, or
     /// a `json_schema` within the shared fail-closed subset.
@@ -47,7 +54,28 @@ struct JSONAnswerFormat: Sendable {
     /// budget that ended before the value completed, is a typed 422 and never
     /// a successful completion. Messages never quote generated content.
     func validate(content: String, finishReason: String) throws {
-        guard checksOutput else { return }
+        guard checksOutput || (validatesWidened && originalSchema != nil) else { return }
+        let value = try decodedValue(content, finishReason: finishReason)
+        if checksOutput {
+            if let schema {
+                guard ToolConstraintValidation.satisfies(value, schema: schema) else {
+                    throw failure("content does not satisfy the json_schema")
+                }
+                return
+            }
+            guard case .object = value else {
+                throw failure("json_object content must be a JSON object")
+            }
+            return
+        }
+        if let originalSchema {
+            guard ToolConstraintValidation.satisfies(value, jsonSchema: originalSchema) else {
+                throw failure("content does not satisfy the json_schema")
+            }
+        }
+    }
+
+    private func decodedValue(_ content: String, finishReason: String) throws -> MLXLMCommon.JSONValue {
         let truncated = finishReason == "length"
         guard let value = try? JSONDecoder().decode(MLXLMCommon.JSONValue.self, from: Data(content.utf8)) else {
             throw failure(truncated
@@ -63,21 +91,27 @@ struct JSONAnswerFormat: Sendable {
                 break
             }
         }
-        if let schema {
-            guard ToolConstraintValidation.satisfies(value, schema: schema) else {
-                throw failure("content does not satisfy the json_schema")
-            }
-            return
-        }
-        guard case .object = value else {
-            throw failure("json_object content must be a JSON object")
-        }
+        return value
     }
 
     /// This format without the check after generation.
     func unchecked() -> JSONAnswerFormat {
         var format = self
         format.checksOutput = false
+        return format
+    }
+
+    /// Retain the caller's schema for opt-in widened-answer validation.
+    func retainingOriginalSchema(_ schema: MLXLMCommon.JSONValue) -> JSONAnswerFormat {
+        var format = self
+        format.originalSchema = schema
+        return format
+    }
+
+    /// Validate a widened answer against `originalSchema` when enabled.
+    func validatingWidened(_ enabled: Bool) -> JSONAnswerFormat {
+        var format = self
+        format.validatesWidened = enabled
         return format
     }
 

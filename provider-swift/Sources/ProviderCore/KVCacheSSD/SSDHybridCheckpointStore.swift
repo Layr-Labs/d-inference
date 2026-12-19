@@ -34,6 +34,9 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
         var incrementalCheckpoints = false
         /// Reads and authenticates chunks ahead of the stage's copy; see `streamChain`.
         var parallelStage = true
+        /// Byte-identical bounded checkpoint prefix digest and token-tensor range paths
+        /// (default on; `DARKBLOOM_PREFIX_CACHE_SSD_FAST_CHECKPOINT_CODEC=0` disables).
+        var fastCheckpointCodec = true
         // Monotonic, stage-local deadline clock. Default preserves first-attempt
         // timing; injected clocks keep retry boundary tests deterministic.
         var stageNow: @Sendable () -> ContinuousClock.Instant = { .now }
@@ -45,6 +48,15 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
         /// `DARKBLOOM_PREFIX_CHECKPOINT_GENERATED`: extend a ready receipt's
         /// proof chain to a terminal donation's extended token vector.
         var terminalGeneratedCheckpoint = false
+        /// Reserve serialized on-disk bytes at advisory admission (default off;
+        /// `DARKBLOOM_PREFIX_CACHE_SSD_EXACT_BUDGET_ADMISSION` opts in).
+        var exactBudgetAdmission = false
+        /// Announce the full fresh durable anchor set on `publishReady` (default
+        /// off; `DARKBLOOM_PREFIX_CACHE_READY_FULL_ANCHORS` opts in).
+        var fullReadyAnchors = false
+        /// Use the pinned descriptor recovery scanner for `scanOnDisk` (default
+        /// on; `DARKBLOOM_PREFIX_CACHE_SSD_PINNED_RECOVERY_SCAN=0` disables).
+        var pinnedRecoveryScan = true
     }
 
     public let identity: CBv2CompleteCheckpointIdentity
@@ -79,6 +91,8 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
     let namespace = UUID().uuidString
     var closed = false
     var scanReady = false
+    var scanFailed = false
+    var pinnedRecoveryScanStats: SSDRecoveryPinnedScanStats?
     var stages: [CBv2RequestID: SSDCheckpointStage] = [:]
     var stageReservations: [CBv2RequestID: SSDCheckpointStageReservation] = [:]
     var reading: [CBv2RequestID: SSDCheckpointFileCoordinator.Access] = [:]
@@ -100,6 +114,9 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
         var tags: [Data]
         let epoch: String?
         var anchors: [PrefixCacheAnchor] = []
+        /// The bounded anchor set last sent for this request; repeated
+        /// publications of an unchanged set are suppressed within the request.
+        var announcedAnchors: [PrefixCacheAnchor] = []
         init(hashes: [Data], tags: [Data], epoch: String?,
              callback: @escaping @Sendable (PrefixCacheReadyResult) -> Void) {
             self.hashes = hashes
@@ -112,19 +129,21 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
     init(config: Config, kekKey: SymmetricKey, kvBudget: GlobalKVCacheBudget?,
          diskBudget: SSDDiskBudget = .shared, maxWriteBytesPerDay: Int, usesEphemeralKey: Bool = true,
          writeBudget: SSDWriteBudget? = nil,
+         sharedWriteBudgetAccount: SSDWriteRootBudget? = nil,
          donationRecorder: any PrefixCacheDonationRecording = PrefixCacheDonationTelemetry.shared,
          writeNowSeconds: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 }) {
         self.config = config
         self.identity = config.identity
         self.usesEphemeralKey = usesEphemeralKey
         self.kekKey = kekKey
-        self.lookupKeys = SSDLookupKeys(kek: kekKey)
+        self.lookupKeys = SSDLookupKeys(kek: kekKey, fastCheckpointCodec: config.fastCheckpointCodec)
         self.kvBudget = kvBudget
         self.diskBudget = diskBudget
         self.donationRecorder = donationRecorder
         self.rateLimiter = SSDWriteRateLimiter(capBytesPerDay: maxWriteBytesPerDay,
             repeatReserveFraction: SSDCheckpointDemand.repeatReserveFraction,
-            writeBudget: writeBudget, nowSeconds: writeNowSeconds)
+            writeBudget: writeBudget, sharedAccount: sharedWriteBudgetAccount,
+            nowSeconds: writeNowSeconds)
         self.writeDemand = SSDCheckpointDemand(ttlSeconds: config.ttlSeconds)
         self.stageCost = SSDCheckpointStageCost(
             priorOverheadMilliseconds: SSDCheckpointStageCost.priorOverheadMilliseconds(

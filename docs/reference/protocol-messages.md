@@ -1,6 +1,6 @@
 # Provider ↔ coordinator protocol messages
 
-> Last updated: 2026-12-09
+> Last updated: 2026-12-16
 
 Every JSON frame on the provider WebSocket (`GET /ws/provider`), with the Go
 type, the Swift type, and the presence rule for each field. Go is the canon in
@@ -246,6 +246,60 @@ before #709 both Macs lose it for the pause plus the idle minutes
 ([owner pause](../architecture/owner-pause.md#pairs)).
 
 
+## Pressure and drain signals
+
+`ProviderPressureSignal` (`provider-swift/Sources/ProviderCore/Protocol/ProviderPressureSignal.swift`)
+is an optional, additive snapshot carried as `pressure` on `register` and
+`heartbeat`. The same optional `pressure_protocol` key (`1`,
+`ProviderPressureSignal.protocolVersion`) is emitted on both frames only while
+the config-backed `pressure-signals` beta is enabled (`[provider]
+pressure_signals = true`; see [`../reference/configuration.md`](configuration.md)
+and [`../provider/beta-features.md`](../provider/beta-features.md)). With the
+feature off (the default), no pressure keys are written and legacy frames stay
+byte-for-byte identical. `DARKBLOOM_PROVIDER_PRESSURE_PROTOCOL` (primary) and
+`DARKBLOOM_PROVIDER_PRESSURE_SIGNALS` (alias) explicitly override the config for
+one process: `1`/`true`/`on`/`yes` enable, `0`/`false`/`no`/`off` disable, and
+unset or unknown defers to `[provider] pressure_signals`; both are on the
+LaunchAgent passthrough list.
+
+| JSON key | Swift | Presence | Meaning |
+|---|---|---|---|
+| `state` | `ProviderPressureState` | req in object | Closed: `nominal`, `elevated`, `shedding`, `draining` |
+| `drain_reason` | `ProviderDrainReason?` | opt | Closed: `update`, `lifecycle`, `owner`, `addon`, `thermal`, `memory`, `overload`, `unknown`; unknown values fold to nil |
+| `admit_after_ms` | `Int64?` | opt | Predicted delay before this provider admits new work; bounded `[0, 600000]` |
+| `shed_fraction` | `Double?` | opt | Planned share of new work to divert; `0...1` |
+| `queue_depth` | `Int?` | opt | Queued work at observation |
+| `queue_limit` | `Int?` | opt | Queue bound at observation |
+| `inflight` | `Int?` | opt | Accepted work in flight at observation |
+| `effective_concurrency` | `Int?` | opt | Effective serving width at observation |
+| `thermal` | `ProviderThermalState?` | opt | Closed: `nominal`, `fair`, `serious`, `critical` |
+| `memory_pressure` | `ProviderMemoryPressure?` | opt | Closed: `normal`, `warning`, `critical` |
+| `accepting_new_work` | `Bool?` | opt | Whether new work is admitted now; `false` while draining or shedding |
+| `drain_deadline_ms` | `Int64?` | opt | Unix milliseconds by which draining or the pressure deadline ends |
+| `available_slots` | `Int?` | opt | Free serving slots at observation |
+| `observed_at_ms` | `Int64?` | opt | Unix milliseconds when the sample was observed |
+| `seq` | `UInt64?` | opt | Per-connection monotonic sequence |
+
+Only `state` is always encoded inside `pressure`; every other key is omitted
+when nil. An older coordinator ignores the object, and a newer provider
+decoding a frame without it (or with a malformed object) decodes `pressure` as
+absent without failing the frame. Closed enums decode fail-open: an unknown
+`state` folds to `nominal`, an unknown `thermal` or `memory_pressure` becomes
+absent, and an unknown `drain_reason` or `shed_reason` becomes absent.
+
+The existing `provider_drain` frame keeps its legacy `request_id`-only shape
+(`ProviderMessage.drainBarrier`). A provider with a reason or deadline to
+publish sends the same frame with optional top-level `drain_reason` and
+`drain_deadline_ms` (`ProviderMessage.drainBarrierNotice(ProviderDrainNotice)`);
+a frame with neither extra field decodes as the legacy barrier. On
+`inference_error`, optional `retry_after_ms` and `shed_reason` describe a
+pressure/overload refusal; older coordinators ignore them.
+
+Rolling-upgrade compatibility: 0.10.26/0.10.27 providers omit every added key
+and 0.10.26/0.10.27-era coordinators ignore unknown keys, so no negotiation is
+required and no existing frame changes meaning. The provider only refuses new
+work for pressure while the flag is on, and never cancels active requests.
+
 ## Close codes and the reconnect wait
 
 The provider reads the code of a WebSocket close frame from the coordinator side
@@ -354,6 +408,10 @@ connection, first.
 | `response_padding` | `int` | `Int?` | opt | `1`: the provider pads the response chunks of an `inference_request` that carries `response_padding: 1` ([response padding](#response-chunk-padding); `ResponseFramePadding`, `provider-swift/Sources/ProviderCore/Crypto/ResponseFramePadding.swift`). Older providers omit it; older coordinators ignore it |
 | `sealed_cache_scope` | `int` | `Int?` | opt | `1`: the provider reads the attempt's cache scope from the sealed `_darkbloom_cache` copy, and a release build serves the prefix cache only from it ([below](#sealed-cache-scope)). A coordinator sends such a provider the copy alone. Older providers omit it; older coordinators ignore it |
 | `attestation_signing_protocol` | `int` | `Int?` | opt | `1` (`AttestationSigningProtocol.advertised`): the provider signs its [`attestation_response`](#attestation_response) signatures behind purpose labels when a challenge asks for them (`signing_protocol`). Fixed for the connection. Older providers omit it; older coordinators ignore it |
+| `chunk_framing_protocol` | `int` | `Int?` | opt | `1` (`CompactChunkFraming.protocolVersion`): the provider offers compact binary [`inference_response_chunk`](#inference_response_chunk) frames, sent only with `DARKBLOOM_COMPACT_FRAMING=1` (`CompactChunkFraming.offeredProtocol`, `provider-swift/Sources/ProviderCore/Protocol/CompactChunkFraming.swift`). The coordinator grants it with `compact_framing` only when its own `EIGENINFERENCE_COMPACT_FRAMING=1` is on. Omitted by default and by older providers; with either switch off the JSON chunk frame is byte-for-byte unchanged |
+| `wire_protocol` | `int` | `Int?` | opt | `2` (`WireV2.protocolVersion`): the provider offers the negotiated [wire v2 streaming session](#wire-v2-streaming-session) by default (`DARKBLOOM_WIRE_V2=0`/`false`/`no`/`off` disables), accompanied by `wire_session_id` and `wire_session_public_key`. The coordinator grants it with `wire_v2` only when its own flag is on, a request-signing key is configured and the offer is valid. Omitted when disabled or by older providers |
+| `wire_session_id` | `string` | `String?` | opt | base64 (standard) of this connection's fresh 16-byte session id; only with `wire_protocol: 2` |
+| `wire_session_public_key` | `string` | `String?` | opt | base64 (standard) of this connection's fresh ephemeral 32-byte X25519 public key; only with `wire_protocol: 2` |
 | `blind_protocol` | `int` | `Int?` | opt | `1`: the provider serves [blind requests](#blind-requests). Sent only when the build pins a coordinator request-signing key for blind requests that has not expired, the Mac has its Secure Enclave signer, serves alone (never as a cluster member) and its posture holds SIP on, Secure Boot full, debugger attachment denied and core dumps off (`ProviderLoop.blindRequestRegistration`, `provider-swift/Sources/ProviderCore/ProviderLoop+BlindRequest.swift`). Omitted otherwise, and by older providers |
 | `request_signing` | `ProviderRequestSigning` | `ProviderRequestSigning?` | opt | `{"keys":[{"kid":…,"expires_at_ms":…}]}`: the coordinator request-signing keys the build pins for blind requests that have not expired by the Mac's clock (`kid` is the RFC 7638 thumbprint, unpadded base64url). Sent beside `blind_protocol` only. A hint: a peer that changes it can only cause refusals (`provider-swift/Sources/ProviderCore/Protocol/ProviderRequestSigning.swift`) |
 | `apns_device_token` | `string` | `String?` | opt | hex APNs token for the `E_K(nonce)` code-identity push |
@@ -365,6 +423,8 @@ connection, first.
 | `cluster_models` | `[]ModelInfo` | `[ModelInfo]?` | opt | separate cluster inventory for the member role; invalid on a solo registration; old coordinators ignore it and see no routable model |
 | `cluster_membership` | `*ClusterMembership` | `ClusterMembership?` | opt | member role only (a solo registration carrying it is refused, and the provider never encodes it for one). `cluster_id`: the saved cluster label, 1–128 of `A–Z a–z 0–9 - . _`, not starting with `-`; `rank`: `0` leader or `1` follower; `policy_sha256`: 64 lowercase hex, SHA-256 of the canonical coordinator runtime policy the member installed. A claim the pair selector matches against a second member of the same account and the operator's approval catalog; it grants nothing. A member that omits it is acknowledged and never paired (`darkbloom-platform:coordinator/protocol/execution_role.go`, `ClusterMembership.Validate`; [pair formation](cluster-control-protocol.md#pair-formation)). The provider sends it only when its saved setup carries a pair approval, and derives it from the installed member control, so `policy_sha256` is the digest of exactly the policy bytes that control requires in a prepare frame (`provider-swift/Sources/ProviderCore/Protocol/ClusterMembership.swift`, `ClusterMembership`; `provider-swift/Sources/ProviderCore/Coordinator/NativePairMemberInstallation.swift`, `membership`). Each plan of a roster registration's `plans[]` names its generation `mode` (omitted is `pipeline_v1`) and that mode's `cuts`: none for `tensor_parallel_v1`, one fewer than `members` for every other mode (`provider-swift/Sources/ProviderCore/Protocol/ClusterRosterRegistration.swift`, `ClusterPlan.cutCount`; `darkbloom-platform:coordinator/protocol/cluster_generation_mode.go`, `ClusterPlanModeCutCount`). The provider does not encode `tensor_parallel_shares` yet, so a setup with unequal tensor-parallel shares is refused at registration (`provider-swift/Sources/ProviderCore/Coordinator/NativePairMemberRoster.swift`, `NativePairMemberRoster`). A plan for a model approval also carries `runtime`, exactly `native_runtime_sha256`, `capability_sha256`, `resource_policy_sha256` and `profile_sha256` (64 lowercase hex, nonzero), from the member's own saved setup; it is left out of a plan for a build-pinned approval and is part of the plan both members must register byte for byte (`ClusterPlan.runtime`, `samePlacement`; [model approvals](configuration.md#model-approvals)) |
 | `busy_reason`, `busy_since_ms`, `busy_addon` | — | `ProviderBusy?` | opt | Present only while an add-on holds the provider or the owner pause is on; [add-on hold busy fields](#add-on-hold-busy-fields) |
+| `pressure_protocol` | `int` | `Int?` | opt | `1` (`ProviderPressureSignal.protocolVersion`) only while the `pressure-signals` beta is on; omitted when off and by older providers. Older coordinators ignore it ([pressure and drain signals](#pressure-and-drain-signals)) |
+| `pressure` | `*ProviderPressureSignal` | `ProviderPressureSignal?` | opt | Optional pressure/drain snapshot; omitted while off or unpublished. Older coordinators ignore it ([pressure and drain signals](#pressure-and-drain-signals)) |
 
 An attested registration is encoded by the raw-attestation encoder, not the
 Codable one (`provider-swift/Sources/ProviderCore/Protocol/ProtocolCodec.swift`,
@@ -496,7 +556,7 @@ false) and `developer_mode` (`bool`, AMFI Developer Mode; reported only). Like
 |---|---|
 | `PrefixCacheV2Capability` | Required: `model_id`, `model_aggregate_hash`, `prompt_contract_id`, `block_hash_version` (`string`); `block_size` (`uint32`); `cache_epoch` (`string`); `enabled`, `ready` (`bool`). Optional `ready_boundary_mode` (`string`): absent/empty retains legacy SSD coverage; `checkpoint` permits only explicitly committed input endpoints. Unknown values are rejected; the field is invalid on resident capabilities. [coordinator/registry/cache_capabilities_v2.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/registry/cache_capabilities_v2.go), `validatePrefixCacheCapability` / `validateMemoryPrefixCacheCapabilities` |
 | `PrefixCacheModelStatus` | `model_id`; `backend` ∈ {`contiguous`, `paged`, `unknown`}; `replay_strategy` ∈ {`direct`, `frozen_full`, `tail_replay`, `none`, `unknown`}; `state` ∈ {`ready`, `pending`, `disabled`, `error`}; `reason` ∈ {`ready`, `config_disabled`, `weight_hash_unavailable`, `runtime_identity_unavailable`, `unsupported_layout`, `unsupported_backend`, `paged_hybrid_unsupported`, `scan_pending`, `scan_failed`, `disk_unavailable`, `cache_init_failed`}; optional `detail`, only behind `state` `error` and omitted otherwise, ∈ `SSDPrefixCacheConstructionFailure` raw values (`missing_weight_hash`, `unsupported_plan`, `unsafe_path`, `key_unavailable`, `ephemeral_key_unavailable`, `block_contract_mismatch`, `epoch_unavailable`, `prompt_contract_unavailable`, `identity_unavailable`, `layout_unavailable`, `write_budget_unavailable`, `cache_closed`). Coordinators that predate `detail` ignore it. Enums validated at the coordinator boundary; Swift `PrefixCacheStatusBackend` / `ReplayStrategy` / `State` / `Reason` (`Messages.swift`), `SSDPrefixCacheConstructionFailure` (`KVCacheSSD/SSDPrefixCacheFactory.swift`) |
-| `PrefixCacheDonationOutcomeCount` | `outcome` ∈ {`donated`, `below_effective_token_floor`, `no_complete_block`, `lossy_snapshot` (pre-0.8.0 compat), `incomplete_layer_state`, `stage_size_exceeded`, `write_rate_limited`, `write_priority_limited`, `write_queue_full`, `already_durable`, `already_queued`, `cache_closed`, `disk_unavailable`, `write_failed`, `host_memory_unavailable`, `cache_epoch_changed`, `cache_maintenance_busy`, `disk_space_insufficient`, `unsafe_cache_root`, `write_io_failed`, `existing_cache_unreadable`, `cache_entry_evicted`, `skipped_novel`}; `count` (`uint64`, monotonic per process). `cache_maintenance_busy` is emitted only by providers older than the per-file eviction change. Unknown future outcomes are ignored individually by older coordinators. [coordinator/registry/cache_eligibility.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/registry/cache_eligibility.go), `PrefixCacheDonationOutcomes`; Swift `PrefixCacheDonationOutcome` (`Messages.swift`). |
+| `PrefixCacheDonationOutcomeCount` | The wire outcome stays the fixed vocabulary; finer SSD write-budget denial reasons (`token_bucket_exhausted`, `priority_limited`, `ledger_cap_exhausted`, `ledger_contended`, `ledger_unavailable`) are provider-local `/metrics` only. `outcome` ∈ {`donated`, `below_effective_token_floor`, `no_complete_block`, `lossy_snapshot` (pre-0.8.0 compat), `incomplete_layer_state`, `stage_size_exceeded`, `write_rate_limited`, `write_priority_limited`, `write_queue_full`, `already_durable`, `already_queued`, `cache_closed`, `disk_unavailable`, `write_failed`, `host_memory_unavailable`, `cache_epoch_changed`, `cache_maintenance_busy`, `disk_space_insufficient`, `unsafe_cache_root`, `write_io_failed`, `existing_cache_unreadable`, `cache_entry_evicted`, `skipped_novel`}; `count` (`uint64`, monotonic per process). `cache_maintenance_busy` is emitted only by providers older than the per-file eviction change. Unknown future outcomes are ignored individually by older coordinators. [coordinator/registry/cache_eligibility.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/registry/cache_eligibility.go), `PrefixCacheDonationOutcomes`; Swift `PrefixCacheDonationOutcome` (`Messages.swift`). |
 | `PrefixCacheAnchor` | `chain_hash` (lowercase SHA-256 hex), `token_count` (block-aligned `int`) |
 
 ### `heartbeat`
@@ -520,12 +580,26 @@ the sinks of each field are in [telemetry-inventory.md](https://github.com/Layr-
 | `system_metrics` | `SystemMetrics` | `SystemMetrics` | req | `memory_pressure` (`float64`, 0–1), `cpu_usage` (`float64`, 0–1), `thermal_state` ∈ {`nominal`, `fair`, `serious`, `critical`} |
 | `model_autopilot` | `*ModelAutopilotState` | `ModelAutopilotSnapshot?` | opt | Explicit consent and resident ownership; [state object](#model_autopilot-state). Missing state does not grant consent; scheduling/reconciliation requires a fresh paired backend-capacity snapshot |
 | `backend_capacity` | `*BackendCapacity` | `BackendCapacity?` | opt | nil on old providers; [`backend_capacity`](#backend_capacity) |
-| `prefix_cache_protocol` | `int` | `Int?` | opt | Swift omits nil/0 |
-| `prefix_cache_v2_models` | `*[]PrefixCacheV2Capability` | `[…]?` | ptr | omitted (old provider) vs authoritative `[]` (v2 provider clearing its live set) |
+| `prefix_cache_protocol` | `int` | `Int?` | opt | Swift omits nil/0. Coalescing (below) omits this together with the four further `prefix_cache_*` keys |
+| `prefix_cache_v2_models` | `*[]PrefixCacheV2Capability` | `[…]?` | ptr | omitted (old provider) vs authoritative `[]` (v2 provider clearing its live set); coalesced heartbeat omission (below) when all five keys are absent means unchanged |
 | `prefix_cache_memory_models` | `*[]PrefixCacheV2Capability` | `[…]?` | ptr | omitted preserves resident inventory; `[]` clears it; protocol downgrade clears it; `UpdatePrefixCacheSnapshot`, [coordinator/registry/cache_snapshot.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/registry/cache_snapshot.go) |
-| `prefix_cache_statuses`, `prefix_cache_donation_outcomes` | `*[]…` | `[…]?` | ptr | same pointer rule |
+| `prefix_cache_statuses`, `prefix_cache_donation_outcomes` | `*[]…` | `[…]?` | ptr | same pointer rule; a complete-checkpoint store whose startup scan fails reports `error` / `scan_failed` (`SSDHybridCheckpointStore+Maintenance.swift`, `markScanFailed`) |
+
+With `DARKBLOOM_PREFIX_CACHE_ADVERT_COALESCE` on (default off; provider
+[configuration](configuration.md#ssd-prefix-cache)), a heartbeat whose
+advertisement equals the snapshot last sent on that connection omits all five
+`prefix_cache_*` keys together. The first heartbeat after registration, any
+changed snapshot and at least every 60 seconds send them in full; registration
+never coalesces. The provider records a send only after the transport confirms
+the frame was written, so a failed write leaves the next heartbeat full. A
+coordinator that supports coalescing retains the connection's previous snapshot
+on omission; older coordinators do not, so keep the switch off against them.
+With the switch off (default) every heartbeat carries the full advertisement
+exactly as before.
 | `apns_device_token`, `apns_environment` | `string` | `String?` | opt | late or rotated APNs token so the coordinator can re-arm a code challenge without a reconnect; the token alone never grants `CodeAttested` |
 | `busy_reason`, `busy_since_ms`, `busy_addon` | — | `ProviderBusy?` | opt | Only beside `status: draining` while an add-on holds the provider or the owner pause is on; [add-on hold busy fields](#add-on-hold-busy-fields) |
+| `pressure_protocol` | `int` | `Int?` | opt | `1` only while the `pressure-signals` beta is on; omitted when off and by older providers. Older coordinators ignore it |
+| `pressure` | `*ProviderPressureSignal` | `ProviderPressureSignal?` | opt | Optional pressure/drain snapshot, omitted while off or unpublished; [pressure and drain signals](#pressure-and-drain-signals) |
 | `coordinator_connection_check` | `string` | `String?` | opt | How this connection compares with the build's coordinator host and certificate authorities: `matches`, `host_differs`, `certificate_differs` or `host_and_certificate_differ` (`CoordinatorServerPin.Report`, [encryption.md → Coordinator connection](../architecture/security/encryption.md#coordinator-connection)). Recorded during the TLS handshake; omitted for a connection without TLS or one a debug build pins to a local test certificate. A release build refuses a connection that differs, so its heartbeats carry only `matches`; a debug build continues and reports the difference |
 
 #### `stats`
@@ -971,6 +1045,74 @@ Go `InferenceResponseChunkMessage` · Swift `InferenceResponseChunk`.
 | `data` | `string` | `String` | opt | SSE chunk text; empty when E2E encryption is active |
 | `encrypted_data` | `*EncryptedPayload` | `EncryptedPayload?` | opt | [`EncryptedPayload`](#encryptedpayload); padded when the request asked ([below](#response-chunk-padding)) |
 
+#### Compact binary chunk framing
+
+Default off and negotiated per connection. With `DARKBLOOM_COMPACT_FRAMING=1`
+the provider offers `register.chunk_framing_protocol: 1`; a coordinator with
+`EIGENINFERENCE_COMPACT_FRAMING=1` that accepts the registration sends
+[`compact_framing`](#compact_framing), and the provider then sends each
+`inference_response_chunk` as one WebSocket binary message
+(`ChunkFrameWriter` binary context) with these bytes:
+
+1. `0xDA` (magic), `0x01` (version), `0x01` (frame type
+   `inference_response_chunk`).
+2. Four fields in order, each a uvarint (`binary.PutUvarint`) length followed
+   by that many UTF-8 bytes: `request_id`, `data`, `ephemeral_public_key`,
+   `ciphertext` (both empty when `encrypted_data` is absent).
+
+Version 1 is the only supported version. Frames over 10 MiB
+(`CompactChunkFraming.maxFrameBytes`) are rejected before decoding, and an
+`encrypted_data` with only one of `ephemeral_public_key` or `ciphertext`
+non-empty is refused by both encoders and decoders. The semantics equal the
+JSON message above. The provider falls back to JSON on
+every reconnect until granted again; a coordinator that never grants it gets
+JSON. The provider-side encoder/decoder and negotiation state live in
+`provider-swift/Sources/ProviderCore/Protocol/CompactChunkFraming.swift`; the
+coordinator decoder is `darkbloom-platform:coordinator/internal/chunkframing`,
+which also sniffs the `0xDA 0x01 0x01` header so split-shape sessions (which
+lose the WebSocket message type) accept the binary frame only after the grant.
+
+#### Wire v2 streaming session
+
+Default on on the provider (`DARKBLOOM_WIRE_V2=0`/`false`/`no`/`off` disables) and negotiated per connection. When enabled, the
+provider registers `wire_protocol: 2`, `wire_session_id` (base64 of 16 random
+bytes) and `wire_session_public_key` (base64 of a fresh ephemeral X25519 public
+key). A coordinator running `EIGENINFERENCE_WIRE_V2=1` with a configured
+request-signing key that accepts the registration sends a signed `wire_v2`
+grant. The provider verifies protocol, session id, pinned key id, 300 s
+freshness and the Ed25519 signature over the handshake transcript with its
+`CoordinatorRequestVerifier` pins (`WireV2Handshake`, `WireV2.swift`); an
+invalid or unverifiable grant is ignored and the connection stays on the legacy
+path. The coordinator → provider request leg, blind requests and every other
+message stay v1/JSON.
+
+Keys come from HKDF-SHA256 (extract salt = session id, ikm = X25519 shared
+secret) into a master key and prefix key; each request derives
+`HMAC-SHA256(master, "darkbloom-wire-v2 request-key" || request_id || 0x01)` and
+nonce prefix `SHA256(prefixKey || 0x00 || request_id)[:16]`, and each frame
+epoch derives `HKDF-Expand(master, "darkbloom-wire-v2 frame-mac" || uint32BE(epoch))`.
+Chunks and sealed usage use the request key with nonce `prefix || uint64BE(n)`
+and sealed usage stays `inference_complete.encrypted_usage` (JSON base64); raw
+chunks travel as records in binary WebSocket frames:
+
+1. `0xDB 0x02 0x01 0x00` (magic, version 2, `chunk_batch`, flags 0).
+2. 16-byte session id, `seq` uint64 big-endian from 0 strictly +1 per frame,
+   `epoch` uint32 big-endian equal to `seq / 4096`.
+3. uvarint record count 1–4096; each record is `0x01` encrypted chunk (uvarint
+   request id + uvarint raw `nonce || box` >= 40 bytes) or `0x02` plaintext chunk
+   (uvarint request id + uvarint data).
+4. 16-byte truncated HMAC-SHA256 over header + records under the epoch key.
+
+Frames cap at 10 MiB; session id, sequence, epoch and MAC are checked before
+records, malformed lengths/UTF-8/trailing bytes fail, and a failed decode does
+not advance the sequence. A replay, reorder, gap, wrong-session or tampered
+frame is refused. Reconnect creates a new session id/key pair; the MAC key
+rotates every 4096 frames. With either side's flag off, no grant arrives or the
+grant is rejected, legacy JSON chunks and per-request sealed usage remain
+byte-for-byte unchanged, and a v2 connection still accepts legacy sealed usage.
+Shared vectors: `provider-swift/Tests/ProviderCoreTests/Fixtures/Protocol/wire_v2_vectors.json`
+and `darkbloom-platform:coordinator/tests/protocol/testdata/wire-v2-vectors.json`.
+
 #### Response chunk padding
 
 For an `inference_request` with `response_padding: 1` (never a blind one), the
@@ -1044,6 +1186,8 @@ these fields: [../architecture/request-outcome-observability.md](https://github.
 | `rejection_reason` | `CapacityRejectionReason` | `CapacityRejectionReason?` | opt | routing-v2 enriched rejection; enum shared with [`capacity_quote`](#capacity_quote) |
 | `available_token_budget` | `*int64` | `Int64?` | ptr | **an explicit zero is encoded** (busy slot, zero free tokens); nil/absent = legacy frame |
 | `feasible_after_ms` | `int64` | `Int64?` | opt | duration forecast, never a wall clock; Swift omits 0 |
+| `retry_after_ms` | `int64` | `Int64?` | opt | advisory wait before retrying a pressure/overload shed; Swift omits nil; older coordinators ignore it |
+| `shed_reason` | `string` | `ProviderDrainReason?` | opt | why a pressure/overload shed refused the request: the `drain_reason` vocabulary (`thermal`, `memory`, `overload`, …); omitted on other errors and ignored by older coordinators |
 | `capacity_seq` | `uint64` | `UInt64?` | opt | the snapshot the gate decided from; Swift omits 0 |
 | `profile` | `json.RawMessage` | `InferenceProfile?` | opt | same contract as `inference_complete`; the sanitizer passes it through as opaque bytes |
 | `tool_check` | — (not yet read) | `ToolNoncomplianceCheck?` | opt | only beside `error_reason` `tool_noncompliance`: the check that failed, closed (`provider-swift/Sources/ProviderCore/Inference/Engine/InferenceFailure.swift`): `undeclared_name`, `schema`, `malformed`, `diverged`, `unterminated`, `parallel`, `response_format`, `forced_choice`, `native_output`, `other`. Names the check only, never the tool or its arguments. Also on the provider's local failure log line. Today's coordinator ignores the key (`sanitizeProviderInferenceError` copies named fields only); keeping it on the route row is a coordinator change |
@@ -1127,7 +1271,13 @@ not additional completed operations.
 Go `LoadModelStatusMessage` · Swift `LoadModelStatus`. `model_id` (req);
 `status` ∈ {`started`, `succeeded`, `failed`} (`LoadModelStatus*` constants,
 req); `error` (`string`, opt). `"provider draining for update"` in `error` is
-matched as a transient failure.
+matched as a transient failure. A preload cancelled without shutdown (an
+add-on hold, an operator switch or a superseded request) answers `started`
+then `failed` with `error: "preload_cancelled"` and leaves the provider's
+preload table before the task ends, so a duplicate `load_model` starts a fresh
+preload; shutdown still drops the terminal status with the connection
+(`provider-swift/Sources/ProviderCore/ProviderLoop+Preload.swift`,
+`preloadCancelledError`).
 
 ### `prefetch_model_status`
 
@@ -1302,6 +1452,19 @@ Go `PrefixCacheReadyV2Message` · Swift `PrefixCacheReadyV2`. SSD requires durab
 settlement. Without `ready_boundary_mode`, the first SSD anchor must be the
 input-prompt floor. With `ready_boundary_mode=checkpoint`, only supplied committed
 input checkpoints are accepted, with zero recompute and positive `stage_ms`.
+By default the provider's SSD complete store announces only the boundaries the
+request committed (`positions`), matching the parent behavior. With
+`DARKBLOOM_PREFIX_CACHE_READY_FULL_ANCHORS` (default off, opt-in) it announces
+the full currently fresh durable anchor set for the prompt chain (each
+indexed, safe, fresh and within read-byte and stage-time caps), ascending with
+the deepest as `finalAnchor`; when more than 16 are fresh it keeps the earliest
+checkpoint plus the deepest 15, and an unchanged set is not re-sent within one
+request (`SSDHybridCheckpointStore+Maintenance.swift`, `publishReady`,
+`parentReady`). With the flag on, unchanged lower anchors may still be
+re-announced across requests; this is not a ReadyDedupe implementation. With
+the `DARKBLOOM_PREFIX_CACHE_SSD_HIT_STAGE_FLOOR` opt-in (default off), an
+unmeasured SSD hit is sent at the conservative `>= 1.0` ms floor; off drops it
+as in the parent.
 Memory requires a published resident checkpoint and its own live
 capability. Every explicit checkpoint must match an input boundary in the nonce-bound
 coordinator plan; a shorter actual checkpoint is valid even when the longest
@@ -1329,7 +1492,13 @@ Memory holder lifetime is `min(configured TTL, 30s)` (`receiptTTL`,
 [coordinator/registry/cache_tiers.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/registry/cache_tiers.go)). `stage_ms = 0` means no external disk
 staging for resident KV. Sequences increase independently per tier/model/epoch;
 nonce, connection, model/hash/contract, epoch, order, and replay checks still
-apply. Repeated ready anchors cannot refresh expired evidence. Resident LRU
+apply. Within one epoch the provider keeps its sequence increasing across a
+same-epoch capability change or a transient store withdrawal; only a new epoch
+restarts it at 1, and the capability is revalidated after sequence allocation
+before a receipt is sent (`PrefixCacheEvidenceSequencer.swift`). An SSD lookup
+hit with no engine-measured stage time keeps a nonnegative stage and floors to
+`1.0` ms so its receipt is not dropped (`EngineV2RequestUsageSignal.swift`).
+Repeated ready anchors cannot refresh expired evidence. Resident LRU
 removal, and routine owned retirement in active SSD stores, use bounded TTL and
 verified-miss invalidation; there is no per-anchor
 eviction frame. Unload/reconnect replaces the capability snapshot.
@@ -1397,6 +1566,44 @@ nonce).
 | `execution_role` | string | `ProviderExecutionRole` | req | exactly `cluster_member` |
 | `member_registration_nonce` | string | String | req | exact nonce from this connection's registration |
 | `provider_id` | string | String | req | nonempty, at most 128 UTF-8 bytes |
+
+### `compact_framing`
+
+Go `CompactFramingMessage` (`darkbloom-platform:coordinator/protocol/messages.go`,
+`TypeCompactFraming`) · Swift `CoordinatorMessage.compactFraming`. Sent once per
+connection as a JSON text frame after `register` is accepted, only when the
+coordinator has `EIGENINFERENCE_COMPACT_FRAMING=1` and the provider offered
+`chunk_framing_protocol: 1`. On the grant the provider switches
+`inference_response_chunk` to [compact binary frames](#compact-binary-chunk-framing)
+on that connection; a connection teardown resets it to JSON. The provider
+accepts a grant only while receiving on its active, registered, non-shutdown
+connection, and only for `protocol: 1`; other versions and malformed grants are
+ignored. Old providers never offer the field, so they never receive this message
+type; a new provider against an old coordinator gets no grant and keeps sending
+JSON.
+
+| JSON key | Go | Swift | Presence | Notes |
+|---|---|---|---|---|
+| `type` | string | String | req | exactly `compact_framing` |
+| `protocol` | `int` | `Int` | req | `1` |
+
+### `wire_v2`
+
+Go `WireV2GrantMessage` · Swift `CoordinatorMessage.wireV2` (`WireV2Grant`). Sent
+once per connection as JSON text after registration, only when the coordinator
+runs with `EIGENINFERENCE_WIRE_V2=1`, has a request signer and the provider's
+`wire_protocol: 2` offer is valid. The provider verifies and installs the session
+keys; otherwise it stays on v1. A fresh handshake is required on every reconnect.
+
+| JSON key | Go | Swift | Presence | Notes |
+|---|---|---|---|---|
+| `type` | string | String | req | exactly `wire_v2` |
+| `protocol` | `int` | `Int` | req | `2` |
+| `session_id` | `string` | `String` | req | base64 of the provider's offered 16-byte session id |
+| `coordinator_public_key` | `string` | `String` | req | base64 of the coordinator's fresh ephemeral 32-byte X25519 public key |
+| `key_id` | `string` | `String` | req | RFC 7638 thumbprint of the coordinator request-signing key |
+| `issued_at_ms` | `int64` | `Int64` | req | coordinator Unix milliseconds, strictly within 300000 ms |
+| `signature` | `string` | `String` | req | base64 64-byte Ed25519 signature over the handshake transcript |
 
 ### `inference_request`
 

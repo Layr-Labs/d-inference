@@ -2221,8 +2221,9 @@ struct EngineV2RuntimeGuardTests {
         }
 
         await loop.updateAggregateCapacity()
+        await loop.refreshLiveSlotPostures()
         let slots = try #require(await loop.currentDaemonState().slots)
-        #expect(slots.map(\.model) == ["gemma-4-26b-qat-4bit", "gpt-oss-20b"])
+        try #require(slots.map(\.model) == ["gemma-4-26b-qat-4bit", "gpt-oss-20b"])
         #expect(slots[0].kvBackend == "paged")
         #expect(slots[1].kvBackend == "contiguous")
         // A scripted engine is not a concrete EngineV2 and reports no MTP

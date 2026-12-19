@@ -1,6 +1,6 @@
 # Provider Reference
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-16
 
 Exact public wire shapes, manifests and provider configuration.
 
@@ -12,6 +12,7 @@ Exact public wire shapes, manifests and provider configuration.
 - [Model registry format](model-registry-format.md)
 - [Nemotron Super image formats](nemotron-super-image-formats.md)
 - [Prediction decision telemetry](prediction-decision-telemetry.md)
+- [Provider switch schema matrix](provider-switch-schema.md): generated Matrix of the three reviewed switch registries
 - [Provider ↔ coordinator protocol messages](protocol-messages.md)
 - [Provider Serving Authorization](provider-authorization.md)
 - [Qwen 3.8 Next (Flash-Next) native support reference](qwen4-next-support.md)

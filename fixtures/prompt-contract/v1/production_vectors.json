@@ -4,7 +4,7 @@
     {
       "model_id": "EigenLabs/Qwen3.8-27B-4bit-mtp",
       "model_type": null,
-      "prompt_contract_id": "8171fec39018f260e72a606790f54701a5c50ca12c49bf7b86b9365f4a32551a",
+      "prompt_contract_id": "f84546d4a446156b8e9b24bbb9b7323fab22574326549566c44de905060df081",
       "cache_routing_eligible": true,
       "cases": [
         {
@@ -69,7 +69,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "8171fec39018f260e72a606790f54701a5c50ca12c49bf7b86b9365f4a32551a",
+            "prompt_contract_id": "f84546d4a446156b8e9b24bbb9b7323fab22574326549566c44de905060df081",
             "prompt_token_count": 81,
             "block_boundaries": []
           },
@@ -236,7 +236,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "8171fec39018f260e72a606790f54701a5c50ca12c49bf7b86b9365f4a32551a",
+            "prompt_contract_id": "f84546d4a446156b8e9b24bbb9b7323fab22574326549566c44de905060df081",
             "prompt_token_count": 82,
             "block_boundaries": []
           },
@@ -360,7 +360,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "8171fec39018f260e72a606790f54701a5c50ca12c49bf7b86b9365f4a32551a",
+            "prompt_contract_id": "f84546d4a446156b8e9b24bbb9b7323fab22574326549566c44de905060df081",
             "prompt_token_count": 54,
             "block_boundaries": []
           },
@@ -451,7 +451,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "8171fec39018f260e72a606790f54701a5c50ca12c49bf7b86b9365f4a32551a",
+            "prompt_contract_id": "f84546d4a446156b8e9b24bbb9b7323fab22574326549566c44de905060df081",
             "prompt_token_count": 54,
             "block_boundaries": []
           },
@@ -563,7 +563,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "8171fec39018f260e72a606790f54701a5c50ca12c49bf7b86b9365f4a32551a",
+            "prompt_contract_id": "f84546d4a446156b8e9b24bbb9b7323fab22574326549566c44de905060df081",
             "prompt_token_count": 58,
             "block_boundaries": []
           },
@@ -828,15 +828,15 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "8171fec39018f260e72a606790f54701a5c50ca12c49bf7b86b9365f4a32551a",
+            "prompt_contract_id": "f84546d4a446156b8e9b24bbb9b7323fab22574326549566c44de905060df081",
             "prompt_token_count": 377,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "2fcf4e39f765632b1d0df03f6b514a67ef94e098ef124a681cb538deab8c255e"
+                "chain_hash": "2208a9847d45c5a487c1cab9ce9566a102beac227d49699f5c36d54fce1fdf7c"
               }
             ],
-            "last_complete_block_hash": "2fcf4e39f765632b1d0df03f6b514a67ef94e098ef124a681cb538deab8c255e"
+            "last_complete_block_hash": "2208a9847d45c5a487c1cab9ce9566a102beac227d49699f5c36d54fce1fdf7c"
           },
           "token_ids": [
             248045,
@@ -1267,7 +1267,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "8171fec39018f260e72a606790f54701a5c50ca12c49bf7b86b9365f4a32551a",
+            "prompt_contract_id": "f84546d4a446156b8e9b24bbb9b7323fab22574326549566c44de905060df081",
             "prompt_token_count": 58,
             "block_boundaries": []
           },
@@ -1367,7 +1367,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "8171fec39018f260e72a606790f54701a5c50ca12c49bf7b86b9365f4a32551a",
+            "prompt_contract_id": "f84546d4a446156b8e9b24bbb9b7323fab22574326549566c44de905060df081",
             "prompt_token_count": 256,
             "block_boundaries": []
           },
@@ -1677,7 +1677,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "8171fec39018f260e72a606790f54701a5c50ca12c49bf7b86b9365f4a32551a",
+            "prompt_contract_id": "f84546d4a446156b8e9b24bbb9b7323fab22574326549566c44de905060df081",
             "prompt_token_count": 59,
             "block_boundaries": []
           },
@@ -2063,19 +2063,19 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "8171fec39018f260e72a606790f54701a5c50ca12c49bf7b86b9365f4a32551a",
+            "prompt_contract_id": "f84546d4a446156b8e9b24bbb9b7323fab22574326549566c44de905060df081",
             "prompt_token_count": 600,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "751734b7abdc088cbeb860c8b41df8dd688303aae68f262bc03d5a1ad472288a"
+                "chain_hash": "f8e973908bfd6fb3902a8b422aaee3be472c719555bfaac7eaff29cb435b05ac"
               },
               {
                 "token_count": 512,
-                "chain_hash": "d8adda0f6f45432640197e20a8d833dc346f26581f8e523b67f26963124c6233"
+                "chain_hash": "c4f68b003c2f4e73c93f5fe29767bc4d408ef6946ef6a6d2b9e1e3977bc052e5"
               }
             ],
-            "last_complete_block_hash": "d8adda0f6f45432640197e20a8d833dc346f26581f8e523b67f26963124c6233"
+            "last_complete_block_hash": "c4f68b003c2f4e73c93f5fe29767bc4d408ef6946ef6a6d2b9e1e3977bc052e5"
           },
           "token_ids": [
             248045,
@@ -2818,7 +2818,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "8171fec39018f260e72a606790f54701a5c50ca12c49bf7b86b9365f4a32551a",
+            "prompt_contract_id": "f84546d4a446156b8e9b24bbb9b7323fab22574326549566c44de905060df081",
             "prompt_token_count": 142,
             "block_boundaries": []
           },
@@ -3023,19 +3023,19 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "8171fec39018f260e72a606790f54701a5c50ca12c49bf7b86b9365f4a32551a",
+            "prompt_contract_id": "f84546d4a446156b8e9b24bbb9b7323fab22574326549566c44de905060df081",
             "prompt_token_count": 767,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "c503884829578de2f686b2c34a6b4e0edf67ea483292879b7689210967e349fb"
+                "chain_hash": "ae48741b2ee7967cff3f7f25028914c6c1696f47f464a6eb323a4596faaebdf9"
               },
               {
                 "token_count": 512,
-                "chain_hash": "d035b20c495a40869194f8fc4682b4c338f4be0f68e8f0046685c658ea29d48a"
+                "chain_hash": "7427bb9c9165fdbf2abf7a9c6f3122389d44851900062c5dd762ade39ec238db"
               }
             ],
-            "last_complete_block_hash": "d035b20c495a40869194f8fc4682b4c338f4be0f68e8f0046685c658ea29d48a"
+            "last_complete_block_hash": "7427bb9c9165fdbf2abf7a9c6f3122389d44851900062c5dd762ade39ec238db"
           },
           "token_ids": [
             248045,
@@ -3907,23 +3907,23 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "8171fec39018f260e72a606790f54701a5c50ca12c49bf7b86b9365f4a32551a",
+            "prompt_contract_id": "f84546d4a446156b8e9b24bbb9b7323fab22574326549566c44de905060df081",
             "prompt_token_count": 826,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "c333b1ee7f380a22ed7df07f1458b6c04e03ba4d167c5ab818459580e05321c1"
+                "chain_hash": "8c7324f42424c4157ed54e74469f9605aec33139cb053c628de5a069f59f01d3"
               },
               {
                 "token_count": 512,
-                "chain_hash": "8ee895416c18f0b9668ba843732db7a0d3b9a4f716c399d055a74a38de84bd76"
+                "chain_hash": "09af085ef555ff6c2d8aa33eeaca24ade2ff93deaeb6c47cef5bcfa41c9cc0a9"
               },
               {
                 "token_count": 768,
-                "chain_hash": "7392cda13840113752935012621f7c69863b2d8b9aeb4b200831e224ac396a2c"
+                "chain_hash": "21ce9f4e7484a841bb30e69fe5d32296dc1adbe5fe8bc61f947fa97840481a1a"
               }
             ],
-            "last_complete_block_hash": "7392cda13840113752935012621f7c69863b2d8b9aeb4b200831e224ac396a2c"
+            "last_complete_block_hash": "21ce9f4e7484a841bb30e69fe5d32296dc1adbe5fe8bc61f947fa97840481a1a"
           },
           "token_ids": [
             248045,
@@ -4789,27 +4789,27 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "8171fec39018f260e72a606790f54701a5c50ca12c49bf7b86b9365f4a32551a",
+            "prompt_contract_id": "f84546d4a446156b8e9b24bbb9b7323fab22574326549566c44de905060df081",
             "prompt_token_count": 1025,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "78cbcbe3960aabb682ff955c85f1e9c6d88d1c30635cd396698d0abc2e96daf2"
+                "chain_hash": "a07199c3611787fc85ef94d7a2434b0ed95d9232b449944783effa9f64d38155"
               },
               {
                 "token_count": 512,
-                "chain_hash": "89ed38a4753c7021de0eaa11fc957ab784586c4cac8da43aa84c026a591a70cf"
+                "chain_hash": "d7a6c88e24757473c885da0e595256bf2c9e209b8c416fa1688f8897eb48b445"
               },
               {
                 "token_count": 768,
-                "chain_hash": "ff80c44cd387ec946401cb9abd01d5d10489c01388cfc628821dbb445a8f8415"
+                "chain_hash": "f7bac53b9d2115c7c95f4161781b3e18059f36c6b8de9efae5dc661ef5c43520"
               },
               {
                 "token_count": 1024,
-                "chain_hash": "9f7a74ad5a960b8f3ab226bfaa13fa2a6bc22b284e6bdd63dccbb5fdd141d64e"
+                "chain_hash": "b78c4ca015e7e07aa997b3a3c471aaf08a46ad142e538b16eb1586f79fc1bd7d"
               }
             ],
-            "last_complete_block_hash": "9f7a74ad5a960b8f3ab226bfaa13fa2a6bc22b284e6bdd63dccbb5fdd141d64e"
+            "last_complete_block_hash": "b78c4ca015e7e07aa997b3a3c471aaf08a46ad142e538b16eb1586f79fc1bd7d"
           },
           "token_ids": [
             248045,
@@ -5926,15 +5926,15 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "8171fec39018f260e72a606790f54701a5c50ca12c49bf7b86b9365f4a32551a",
+            "prompt_contract_id": "f84546d4a446156b8e9b24bbb9b7323fab22574326549566c44de905060df081",
             "prompt_token_count": 484,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "6e1a8f2e4553f264e218237fb2f9fad65ba8555b816f055d1ff93efd3155ec91"
+                "chain_hash": "6c6b33313d2d62333a3f8408fc72d403addf7f4e52b13ce544628edd182f1f5d"
               }
             ],
-            "last_complete_block_hash": "6e1a8f2e4553f264e218237fb2f9fad65ba8555b816f055d1ff93efd3155ec91"
+            "last_complete_block_hash": "6c6b33313d2d62333a3f8408fc72d403addf7f4e52b13ce544628edd182f1f5d"
           },
           "token_ids": [
             248045,
@@ -6464,7 +6464,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "8171fec39018f260e72a606790f54701a5c50ca12c49bf7b86b9365f4a32551a",
+            "prompt_contract_id": "f84546d4a446156b8e9b24bbb9b7323fab22574326549566c44de905060df081",
             "prompt_token_count": 56,
             "block_boundaries": []
           },
@@ -6567,7 +6567,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "8171fec39018f260e72a606790f54701a5c50ca12c49bf7b86b9365f4a32551a",
+            "prompt_contract_id": "f84546d4a446156b8e9b24bbb9b7323fab22574326549566c44de905060df081",
             "prompt_token_count": 13,
             "block_boundaries": []
           },
@@ -6640,19 +6640,19 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "8171fec39018f260e72a606790f54701a5c50ca12c49bf7b86b9365f4a32551a",
+            "prompt_contract_id": "f84546d4a446156b8e9b24bbb9b7323fab22574326549566c44de905060df081",
             "prompt_token_count": 756,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "90308cb4023934cd2553c02ae3bf4be0aa69c1ec702e3156dfd1395b0d6ebd14"
+                "chain_hash": "ad9755b093dc61229c13008bd366921a33f6627c279b7dbbe0a15985a659ec09"
               },
               {
                 "token_count": 512,
-                "chain_hash": "a9aea144d4afb890c3719dfc3c1cbc0456a92195595ac283008ca7bbd07b3711"
+                "chain_hash": "a6b137951a1ec4f2da5344160ebe82d74379679bb65bd9a797e8a347c8d6d71a"
               }
             ],
-            "last_complete_block_hash": "a9aea144d4afb890c3719dfc3c1cbc0456a92195595ac283008ca7bbd07b3711"
+            "last_complete_block_hash": "a6b137951a1ec4f2da5344160ebe82d74379679bb65bd9a797e8a347c8d6d71a"
           },
           "token_ids": [
             248045,
@@ -7620,15 +7620,15 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "8171fec39018f260e72a606790f54701a5c50ca12c49bf7b86b9365f4a32551a",
+            "prompt_contract_id": "f84546d4a446156b8e9b24bbb9b7323fab22574326549566c44de905060df081",
             "prompt_token_count": 463,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "dbce5935922e83a89a570404cb7d643ba6c259e63dde617bfa591d7b4ad4b2f9"
+                "chain_hash": "da598b66477c10c48990ea6f320f823d0d41fccd4c7e75d9c8bd836c14acc906"
               }
             ],
-            "last_complete_block_hash": "dbce5935922e83a89a570404cb7d643ba6c259e63dde617bfa591d7b4ad4b2f9"
+            "last_complete_block_hash": "da598b66477c10c48990ea6f320f823d0d41fccd4c7e75d9c8bd836c14acc906"
           },
           "token_ids": [
             248045,
@@ -8218,15 +8218,15 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "8171fec39018f260e72a606790f54701a5c50ca12c49bf7b86b9365f4a32551a",
+            "prompt_contract_id": "f84546d4a446156b8e9b24bbb9b7323fab22574326549566c44de905060df081",
             "prompt_token_count": 297,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "8b7135c204fa74e516d9b58416d19bc014ea8c6d243a36d43de9015383420bef"
+                "chain_hash": "a51efb95c3ec38308dec9d6c489d49abf7c67941953093b9b2bda98d8f4fb0f8"
               }
             ],
-            "last_complete_block_hash": "8b7135c204fa74e516d9b58416d19bc014ea8c6d243a36d43de9015383420bef"
+            "last_complete_block_hash": "a51efb95c3ec38308dec9d6c489d49abf7c67941953093b9b2bda98d8f4fb0f8"
           },
           "token_ids": [
             248045,
@@ -8643,15 +8643,15 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "8171fec39018f260e72a606790f54701a5c50ca12c49bf7b86b9365f4a32551a",
+            "prompt_contract_id": "f84546d4a446156b8e9b24bbb9b7323fab22574326549566c44de905060df081",
             "prompt_token_count": 465,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "69fad78571ec991bce76836f6dec6b89b073e7611892355cd2ce7114ee113e78"
+                "chain_hash": "e53e02beafc759627f1658e130139526b847f306f805231bebab776998424ed9"
               }
             ],
-            "last_complete_block_hash": "69fad78571ec991bce76836f6dec6b89b073e7611892355cd2ce7114ee113e78"
+            "last_complete_block_hash": "e53e02beafc759627f1658e130139526b847f306f805231bebab776998424ed9"
           },
           "token_ids": [
             248045,
@@ -9156,7 +9156,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "8171fec39018f260e72a606790f54701a5c50ca12c49bf7b86b9365f4a32551a",
+            "prompt_contract_id": "f84546d4a446156b8e9b24bbb9b7323fab22574326549566c44de905060df081",
             "prompt_token_count": 69,
             "block_boundaries": []
           },
@@ -9237,7 +9237,7 @@
     {
       "model_id": "gemma-4-26b",
       "model_type": null,
-      "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+      "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
       "cache_routing_eligible": true,
       "cases": [
         {
@@ -9302,7 +9302,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 38,
             "block_boundaries": []
           },
@@ -9426,7 +9426,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 38,
             "block_boundaries": []
           },
@@ -9506,7 +9506,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 15,
             "block_boundaries": []
           },
@@ -9558,7 +9558,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 15,
             "block_boundaries": []
           },
@@ -9631,7 +9631,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 23,
             "block_boundaries": []
           },
@@ -9861,7 +9861,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 106,
             "block_boundaries": []
           },
@@ -10023,7 +10023,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 23,
             "block_boundaries": []
           },
@@ -10088,7 +10088,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 256,
             "block_boundaries": []
           },
@@ -10398,7 +10398,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 24,
             "block_boundaries": []
           },
@@ -10745,19 +10745,19 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 600,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "bb02ba0b43ec73e9814a17fa54f72841f7b04e57e67bd65f7934763168f48877"
+                "chain_hash": "690ba4bf3a095799addf8f1c4e4cbb83b4011bfeb36defea426b82bbc7aa7f1c"
               },
               {
                 "token_count": 512,
-                "chain_hash": "2b706cc8dc533be0a5e5a8ae0d893e8ddc042bb50816d5d46c9e459466ddf853"
+                "chain_hash": "81321b727988535dc246769ea673e867e53e5cbec1ed4d9181a909a2e83392c5"
               }
             ],
-            "last_complete_block_hash": "2b706cc8dc533be0a5e5a8ae0d893e8ddc042bb50816d5d46c9e459466ddf853"
+            "last_complete_block_hash": "81321b727988535dc246769ea673e867e53e5cbec1ed4d9181a909a2e83392c5"
           },
           "token_ids": [
             2,
@@ -11500,7 +11500,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 74,
             "block_boundaries": []
           },
@@ -11638,23 +11638,23 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 773,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "b5eecdc7bb908909e790476d5a627d91a3f67b886363dcc5b9262853f611abf4"
+                "chain_hash": "61f6ca8003beed1a09514f3cc53b58d43171d1f0ebadada6aedc41ff45e17b82"
               },
               {
                 "token_count": 512,
-                "chain_hash": "456fc9d159b2c0e7e2fea03806e0be905dff4d4b759b45d00ef4aa60deabf233"
+                "chain_hash": "53e076df35da3f94e2d3c0511a747b213942578f90b92ead1cea2dbba08d9c84"
               },
               {
                 "token_count": 768,
-                "chain_hash": "11cf2e5d5b6c7f013e6ade2a0f222779001b2303aa210e673b5b51c048bbbed3"
+                "chain_hash": "9649377cb037a8c891e4f40acd4b7059df23b0eb9caeefecade459a2f51364a6"
               }
             ],
-            "last_complete_block_hash": "11cf2e5d5b6c7f013e6ade2a0f222779001b2303aa210e673b5b51c048bbbed3"
+            "last_complete_block_hash": "9649377cb037a8c891e4f40acd4b7059df23b0eb9caeefecade459a2f51364a6"
           },
           "token_ids": [
             2,
@@ -12533,23 +12533,23 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 833,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "080a4448ef6f08c956fd3b15fb53598c818380511698432f9ec3a35aacb12609"
+                "chain_hash": "0e9d7fc5f787443e9a0e1498d3e4f89fd5c5ba993df837a31586d09b04790a00"
               },
               {
                 "token_count": 512,
-                "chain_hash": "91ad16be3d85e17414f078ce0eaa2e6c126e184b71f5ba8cfefc2032ea8b2dec"
+                "chain_hash": "5b8d0f1b9eb6691a1750d344f911af6bfeb4597dfde8db72b8c2157a73cae4e7"
               },
               {
                 "token_count": 768,
-                "chain_hash": "5f2acb7f455fe89a8850270689a048ae149b60e09de6b19d98027d49d28257c8"
+                "chain_hash": "05d59b7c7d3cb9538d955084aa18817e6c34dc904e8a3c17e168862db919ef50"
               }
             ],
-            "last_complete_block_hash": "5f2acb7f455fe89a8850270689a048ae149b60e09de6b19d98027d49d28257c8"
+            "last_complete_block_hash": "05d59b7c7d3cb9538d955084aa18817e6c34dc904e8a3c17e168862db919ef50"
           },
           "token_ids": [
             2,
@@ -13422,27 +13422,27 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 1025,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "57057b1d14e92f3128955a020037549db64b6cd2b02b1b165fbf9ee57cba1db2"
+                "chain_hash": "db9b6b3278fe54defea25a59ef25a80855f0ebd9bcb0c853d8c6777479842103"
               },
               {
                 "token_count": 512,
-                "chain_hash": "9592c8cf46e3a03aabac50b2a1878b4bb9a8ada9334f4772c4c16670d5933916"
+                "chain_hash": "b6dc75818fcb79a8eba53d8a0bd3fee49826f3451dd36ef065f1e8cd6b912901"
               },
               {
                 "token_count": 768,
-                "chain_hash": "6f34bdcc90cf98903b09680371a64c61dd616f06518c1c9d37c59c74d90b6fe2"
+                "chain_hash": "28aee077fd0749534265fc283888d93fa137cc304c27ebcc42385e21b22fe3f5"
               },
               {
                 "token_count": 1024,
-                "chain_hash": "809d9c51474d8d9a5824638813a19f78403cd022568bec6332a66f8743433a0d"
+                "chain_hash": "c7bd3b929555c70a48fb987e098484e3871242563902cf8bd025bebfc28b6ac5"
               }
             ],
-            "last_complete_block_hash": "809d9c51474d8d9a5824638813a19f78403cd022568bec6332a66f8743433a0d"
+            "last_complete_block_hash": "c7bd3b929555c70a48fb987e098484e3871242563902cf8bd025bebfc28b6ac5"
           },
           "token_ids": [
             2,
@@ -14567,15 +14567,15 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 354,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "0389528c186ee1bda5d1ebbbf1fcb1869643330292d96b8be7c3bed9033bb622"
+                "chain_hash": "d3d82dd28b511f012f148d15d7ee94f4565fcb099835276e93730f07d1189ce9"
               }
             ],
-            "last_complete_block_hash": "0389528c186ee1bda5d1ebbbf1fcb1869643330292d96b8be7c3bed9033bb622"
+            "last_complete_block_hash": "d3d82dd28b511f012f148d15d7ee94f4565fcb099835276e93730f07d1189ce9"
           },
           "token_ids": [
             2,
@@ -14975,7 +14975,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 17,
             "block_boundaries": []
           },
@@ -15040,7 +15040,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 19,
             "block_boundaries": []
           },
@@ -15119,19 +15119,19 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 721,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "936be0b7124eacf9eec3b670ecd220f9c480207ec2bbae6ef1b9c0e178964587"
+                "chain_hash": "3d571757d1def2e2be31aa319cbb71de6e344d20af33eea351cc57121aa33e0b"
               },
               {
                 "token_count": 512,
-                "chain_hash": "fc83b1d2f4eaadbfb1eb358f5cf7e87675f911e59233d75e04002eaf4a57a454"
+                "chain_hash": "8d990d4f2a87bfca9974422915526bdf826acda295bbe588650b0b54c060eaf9"
               }
             ],
-            "last_complete_block_hash": "fc83b1d2f4eaadbfb1eb358f5cf7e87675f911e59233d75e04002eaf4a57a454"
+            "last_complete_block_hash": "8d990d4f2a87bfca9974422915526bdf826acda295bbe588650b0b54c060eaf9"
           },
           "token_ids": [
             2,
@@ -16064,7 +16064,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 189,
             "block_boundaries": []
           },
@@ -16382,7 +16382,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 62,
             "block_boundaries": []
           },
@@ -16563,15 +16563,15 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 273,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "f574b141d4f62546d90823af35774b8650a0aaff680d4a215f40a54adbdf9bf1"
+                "chain_hash": "c6471390c6dcc3e614adb7c24b7b5f450ba4d9b4808d7eec0b13c68b3a96801e"
               }
             ],
-            "last_complete_block_hash": "f574b141d4f62546d90823af35774b8650a0aaff680d4a215f40a54adbdf9bf1"
+            "last_complete_block_hash": "c6471390c6dcc3e614adb7c24b7b5f450ba4d9b4808d7eec0b13c68b3a96801e"
           },
           "token_ids": [
             2,
@@ -16884,7 +16884,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 24,
             "block_boundaries": []
           },
@@ -16920,7 +16920,7 @@
     {
       "model_id": "gemma-4-26b-8bit",
       "model_type": null,
-      "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+      "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
       "cache_routing_eligible": true,
       "cases": [
         {
@@ -16985,7 +16985,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 38,
             "block_boundaries": []
           },
@@ -17109,7 +17109,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 38,
             "block_boundaries": []
           },
@@ -17189,7 +17189,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 15,
             "block_boundaries": []
           },
@@ -17241,7 +17241,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 15,
             "block_boundaries": []
           },
@@ -17314,7 +17314,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 23,
             "block_boundaries": []
           },
@@ -17544,7 +17544,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 106,
             "block_boundaries": []
           },
@@ -17706,7 +17706,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 23,
             "block_boundaries": []
           },
@@ -17771,7 +17771,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 256,
             "block_boundaries": []
           },
@@ -18081,7 +18081,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 24,
             "block_boundaries": []
           },
@@ -18428,19 +18428,19 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 600,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "bb02ba0b43ec73e9814a17fa54f72841f7b04e57e67bd65f7934763168f48877"
+                "chain_hash": "690ba4bf3a095799addf8f1c4e4cbb83b4011bfeb36defea426b82bbc7aa7f1c"
               },
               {
                 "token_count": 512,
-                "chain_hash": "2b706cc8dc533be0a5e5a8ae0d893e8ddc042bb50816d5d46c9e459466ddf853"
+                "chain_hash": "81321b727988535dc246769ea673e867e53e5cbec1ed4d9181a909a2e83392c5"
               }
             ],
-            "last_complete_block_hash": "2b706cc8dc533be0a5e5a8ae0d893e8ddc042bb50816d5d46c9e459466ddf853"
+            "last_complete_block_hash": "81321b727988535dc246769ea673e867e53e5cbec1ed4d9181a909a2e83392c5"
           },
           "token_ids": [
             2,
@@ -19183,7 +19183,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 74,
             "block_boundaries": []
           },
@@ -19321,23 +19321,23 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 773,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "b5eecdc7bb908909e790476d5a627d91a3f67b886363dcc5b9262853f611abf4"
+                "chain_hash": "61f6ca8003beed1a09514f3cc53b58d43171d1f0ebadada6aedc41ff45e17b82"
               },
               {
                 "token_count": 512,
-                "chain_hash": "456fc9d159b2c0e7e2fea03806e0be905dff4d4b759b45d00ef4aa60deabf233"
+                "chain_hash": "53e076df35da3f94e2d3c0511a747b213942578f90b92ead1cea2dbba08d9c84"
               },
               {
                 "token_count": 768,
-                "chain_hash": "11cf2e5d5b6c7f013e6ade2a0f222779001b2303aa210e673b5b51c048bbbed3"
+                "chain_hash": "9649377cb037a8c891e4f40acd4b7059df23b0eb9caeefecade459a2f51364a6"
               }
             ],
-            "last_complete_block_hash": "11cf2e5d5b6c7f013e6ade2a0f222779001b2303aa210e673b5b51c048bbbed3"
+            "last_complete_block_hash": "9649377cb037a8c891e4f40acd4b7059df23b0eb9caeefecade459a2f51364a6"
           },
           "token_ids": [
             2,
@@ -20216,23 +20216,23 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 833,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "080a4448ef6f08c956fd3b15fb53598c818380511698432f9ec3a35aacb12609"
+                "chain_hash": "0e9d7fc5f787443e9a0e1498d3e4f89fd5c5ba993df837a31586d09b04790a00"
               },
               {
                 "token_count": 512,
-                "chain_hash": "91ad16be3d85e17414f078ce0eaa2e6c126e184b71f5ba8cfefc2032ea8b2dec"
+                "chain_hash": "5b8d0f1b9eb6691a1750d344f911af6bfeb4597dfde8db72b8c2157a73cae4e7"
               },
               {
                 "token_count": 768,
-                "chain_hash": "5f2acb7f455fe89a8850270689a048ae149b60e09de6b19d98027d49d28257c8"
+                "chain_hash": "05d59b7c7d3cb9538d955084aa18817e6c34dc904e8a3c17e168862db919ef50"
               }
             ],
-            "last_complete_block_hash": "5f2acb7f455fe89a8850270689a048ae149b60e09de6b19d98027d49d28257c8"
+            "last_complete_block_hash": "05d59b7c7d3cb9538d955084aa18817e6c34dc904e8a3c17e168862db919ef50"
           },
           "token_ids": [
             2,
@@ -21105,27 +21105,27 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 1025,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "57057b1d14e92f3128955a020037549db64b6cd2b02b1b165fbf9ee57cba1db2"
+                "chain_hash": "db9b6b3278fe54defea25a59ef25a80855f0ebd9bcb0c853d8c6777479842103"
               },
               {
                 "token_count": 512,
-                "chain_hash": "9592c8cf46e3a03aabac50b2a1878b4bb9a8ada9334f4772c4c16670d5933916"
+                "chain_hash": "b6dc75818fcb79a8eba53d8a0bd3fee49826f3451dd36ef065f1e8cd6b912901"
               },
               {
                 "token_count": 768,
-                "chain_hash": "6f34bdcc90cf98903b09680371a64c61dd616f06518c1c9d37c59c74d90b6fe2"
+                "chain_hash": "28aee077fd0749534265fc283888d93fa137cc304c27ebcc42385e21b22fe3f5"
               },
               {
                 "token_count": 1024,
-                "chain_hash": "809d9c51474d8d9a5824638813a19f78403cd022568bec6332a66f8743433a0d"
+                "chain_hash": "c7bd3b929555c70a48fb987e098484e3871242563902cf8bd025bebfc28b6ac5"
               }
             ],
-            "last_complete_block_hash": "809d9c51474d8d9a5824638813a19f78403cd022568bec6332a66f8743433a0d"
+            "last_complete_block_hash": "c7bd3b929555c70a48fb987e098484e3871242563902cf8bd025bebfc28b6ac5"
           },
           "token_ids": [
             2,
@@ -22250,15 +22250,15 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 354,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "0389528c186ee1bda5d1ebbbf1fcb1869643330292d96b8be7c3bed9033bb622"
+                "chain_hash": "d3d82dd28b511f012f148d15d7ee94f4565fcb099835276e93730f07d1189ce9"
               }
             ],
-            "last_complete_block_hash": "0389528c186ee1bda5d1ebbbf1fcb1869643330292d96b8be7c3bed9033bb622"
+            "last_complete_block_hash": "d3d82dd28b511f012f148d15d7ee94f4565fcb099835276e93730f07d1189ce9"
           },
           "token_ids": [
             2,
@@ -22658,7 +22658,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 17,
             "block_boundaries": []
           },
@@ -22723,7 +22723,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 19,
             "block_boundaries": []
           },
@@ -22802,19 +22802,19 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 721,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "936be0b7124eacf9eec3b670ecd220f9c480207ec2bbae6ef1b9c0e178964587"
+                "chain_hash": "3d571757d1def2e2be31aa319cbb71de6e344d20af33eea351cc57121aa33e0b"
               },
               {
                 "token_count": 512,
-                "chain_hash": "fc83b1d2f4eaadbfb1eb358f5cf7e87675f911e59233d75e04002eaf4a57a454"
+                "chain_hash": "8d990d4f2a87bfca9974422915526bdf826acda295bbe588650b0b54c060eaf9"
               }
             ],
-            "last_complete_block_hash": "fc83b1d2f4eaadbfb1eb358f5cf7e87675f911e59233d75e04002eaf4a57a454"
+            "last_complete_block_hash": "8d990d4f2a87bfca9974422915526bdf826acda295bbe588650b0b54c060eaf9"
           },
           "token_ids": [
             2,
@@ -23747,7 +23747,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 189,
             "block_boundaries": []
           },
@@ -24065,7 +24065,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 62,
             "block_boundaries": []
           },
@@ -24246,15 +24246,15 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 273,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "f574b141d4f62546d90823af35774b8650a0aaff680d4a215f40a54adbdf9bf1"
+                "chain_hash": "c6471390c6dcc3e614adb7c24b7b5f450ba4d9b4808d7eec0b13c68b3a96801e"
               }
             ],
-            "last_complete_block_hash": "f574b141d4f62546d90823af35774b8650a0aaff680d4a215f40a54adbdf9bf1"
+            "last_complete_block_hash": "c6471390c6dcc3e614adb7c24b7b5f450ba4d9b4808d7eec0b13c68b3a96801e"
           },
           "token_ids": [
             2,
@@ -24567,7 +24567,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "7fa068ecc627ed26fa67d6aa1d5e937d868b54d3d5e5fd6ef6febf6ae7ace8bd",
+            "prompt_contract_id": "9ff61b49ce017764b24e48895ab7bf1c35f56a98a3319d1ffa0fe704c1236e78",
             "prompt_token_count": 24,
             "block_boundaries": []
           },
@@ -24603,7 +24603,7 @@
     {
       "model_id": "gemma-4-26b-qat-4bit",
       "model_type": null,
-      "prompt_contract_id": "a4f3a9b5aa9f83d80bf19926c3e4c6de2b994eba690e91f15e0b90248646c8a7",
+      "prompt_contract_id": "cec258f94a55c7775d3bb3f1993de6b2a1bc6eca7b579ccf4227b54c5b4b759c",
       "cache_routing_eligible": true,
       "cases": [
         {
@@ -24668,7 +24668,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a4f3a9b5aa9f83d80bf19926c3e4c6de2b994eba690e91f15e0b90248646c8a7",
+            "prompt_contract_id": "cec258f94a55c7775d3bb3f1993de6b2a1bc6eca7b579ccf4227b54c5b4b759c",
             "prompt_token_count": 38,
             "block_boundaries": []
           },
@@ -24792,7 +24792,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a4f3a9b5aa9f83d80bf19926c3e4c6de2b994eba690e91f15e0b90248646c8a7",
+            "prompt_contract_id": "cec258f94a55c7775d3bb3f1993de6b2a1bc6eca7b579ccf4227b54c5b4b759c",
             "prompt_token_count": 38,
             "block_boundaries": []
           },
@@ -24872,7 +24872,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a4f3a9b5aa9f83d80bf19926c3e4c6de2b994eba690e91f15e0b90248646c8a7",
+            "prompt_contract_id": "cec258f94a55c7775d3bb3f1993de6b2a1bc6eca7b579ccf4227b54c5b4b759c",
             "prompt_token_count": 15,
             "block_boundaries": []
           },
@@ -24924,7 +24924,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a4f3a9b5aa9f83d80bf19926c3e4c6de2b994eba690e91f15e0b90248646c8a7",
+            "prompt_contract_id": "cec258f94a55c7775d3bb3f1993de6b2a1bc6eca7b579ccf4227b54c5b4b759c",
             "prompt_token_count": 15,
             "block_boundaries": []
           },
@@ -24997,7 +24997,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a4f3a9b5aa9f83d80bf19926c3e4c6de2b994eba690e91f15e0b90248646c8a7",
+            "prompt_contract_id": "cec258f94a55c7775d3bb3f1993de6b2a1bc6eca7b579ccf4227b54c5b4b759c",
             "prompt_token_count": 23,
             "block_boundaries": []
           },
@@ -25227,7 +25227,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a4f3a9b5aa9f83d80bf19926c3e4c6de2b994eba690e91f15e0b90248646c8a7",
+            "prompt_contract_id": "cec258f94a55c7775d3bb3f1993de6b2a1bc6eca7b579ccf4227b54c5b4b759c",
             "prompt_token_count": 106,
             "block_boundaries": []
           },
@@ -25389,7 +25389,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a4f3a9b5aa9f83d80bf19926c3e4c6de2b994eba690e91f15e0b90248646c8a7",
+            "prompt_contract_id": "cec258f94a55c7775d3bb3f1993de6b2a1bc6eca7b579ccf4227b54c5b4b759c",
             "prompt_token_count": 23,
             "block_boundaries": []
           },
@@ -25454,7 +25454,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a4f3a9b5aa9f83d80bf19926c3e4c6de2b994eba690e91f15e0b90248646c8a7",
+            "prompt_contract_id": "cec258f94a55c7775d3bb3f1993de6b2a1bc6eca7b579ccf4227b54c5b4b759c",
             "prompt_token_count": 256,
             "block_boundaries": []
           },
@@ -25764,7 +25764,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a4f3a9b5aa9f83d80bf19926c3e4c6de2b994eba690e91f15e0b90248646c8a7",
+            "prompt_contract_id": "cec258f94a55c7775d3bb3f1993de6b2a1bc6eca7b579ccf4227b54c5b4b759c",
             "prompt_token_count": 24,
             "block_boundaries": []
           },
@@ -26111,19 +26111,19 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a4f3a9b5aa9f83d80bf19926c3e4c6de2b994eba690e91f15e0b90248646c8a7",
+            "prompt_contract_id": "cec258f94a55c7775d3bb3f1993de6b2a1bc6eca7b579ccf4227b54c5b4b759c",
             "prompt_token_count": 600,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "d44febc7991fa0ca2d8cac706b1e086515604ce6fb1ccd4913bfbe42801b1cc8"
+                "chain_hash": "2db3cc5abb3ff469e51cc4ac2e50b8c4bfef84212980a17742013bd53844252d"
               },
               {
                 "token_count": 512,
-                "chain_hash": "6f55ed8365857c6433d6235b4dcd2ff5744560e15bab67f3ccb0cad5b09ebbc3"
+                "chain_hash": "e0cdf7eef3d50dc5fe5cccdeaa5dced5da5306f159722460267be583c0f1cbdd"
               }
             ],
-            "last_complete_block_hash": "6f55ed8365857c6433d6235b4dcd2ff5744560e15bab67f3ccb0cad5b09ebbc3"
+            "last_complete_block_hash": "e0cdf7eef3d50dc5fe5cccdeaa5dced5da5306f159722460267be583c0f1cbdd"
           },
           "token_ids": [
             2,
@@ -26866,7 +26866,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a4f3a9b5aa9f83d80bf19926c3e4c6de2b994eba690e91f15e0b90248646c8a7",
+            "prompt_contract_id": "cec258f94a55c7775d3bb3f1993de6b2a1bc6eca7b579ccf4227b54c5b4b759c",
             "prompt_token_count": 74,
             "block_boundaries": []
           },
@@ -27004,23 +27004,23 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a4f3a9b5aa9f83d80bf19926c3e4c6de2b994eba690e91f15e0b90248646c8a7",
+            "prompt_contract_id": "cec258f94a55c7775d3bb3f1993de6b2a1bc6eca7b579ccf4227b54c5b4b759c",
             "prompt_token_count": 773,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "efd2dc6acedf4da0401de5fc0d408127d371c5d3af50c00810c19b1a120ce9cb"
+                "chain_hash": "69302538e45cb3eb04c21b3decd2ebe445040d1692b2901f336ef23ed053d26e"
               },
               {
                 "token_count": 512,
-                "chain_hash": "48fa002b27d637f3b7e60797cf1525472790ac3c2fcd48d1737f0a4973d20b79"
+                "chain_hash": "78811ce915dfd2ab374fdf30415c76dab062e797655662399f7f3a49c5c9c19f"
               },
               {
                 "token_count": 768,
-                "chain_hash": "163d92351af742c6f52339cd75c12299b87bd460539a44339b90669b4a5d3d7c"
+                "chain_hash": "d2ffb8bb3d5fb39cf263da94653856faab4cfd81c523dee4cdd25a32a908b9bf"
               }
             ],
-            "last_complete_block_hash": "163d92351af742c6f52339cd75c12299b87bd460539a44339b90669b4a5d3d7c"
+            "last_complete_block_hash": "d2ffb8bb3d5fb39cf263da94653856faab4cfd81c523dee4cdd25a32a908b9bf"
           },
           "token_ids": [
             2,
@@ -27899,23 +27899,23 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a4f3a9b5aa9f83d80bf19926c3e4c6de2b994eba690e91f15e0b90248646c8a7",
+            "prompt_contract_id": "cec258f94a55c7775d3bb3f1993de6b2a1bc6eca7b579ccf4227b54c5b4b759c",
             "prompt_token_count": 833,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "0f03091afdc5fd113adb853ce2bea9a60b3971a02d26d23c68ce0872d560d8aa"
+                "chain_hash": "e9ff6148edeec599f3e31ff2b514ab0a1a8382118ccf31f3fe95dbaeef53b698"
               },
               {
                 "token_count": 512,
-                "chain_hash": "70a32a69cac78fe77b513d63044678f800900c362be35e9e1a68a9d58a755118"
+                "chain_hash": "d71bd80fd7806eacf10ee32a9c19e6b63b1cea96e6ec6658c884cd81e984362d"
               },
               {
                 "token_count": 768,
-                "chain_hash": "7ee359167b47e234274eb2c1e5c3dc093d3fcec645c011e27434ddf0a0d4d95b"
+                "chain_hash": "941ec928ae0e3bc09c0efbd23bd2a1d71ad5b4f2bc1ecbb18daf76886798f9bc"
               }
             ],
-            "last_complete_block_hash": "7ee359167b47e234274eb2c1e5c3dc093d3fcec645c011e27434ddf0a0d4d95b"
+            "last_complete_block_hash": "941ec928ae0e3bc09c0efbd23bd2a1d71ad5b4f2bc1ecbb18daf76886798f9bc"
           },
           "token_ids": [
             2,
@@ -28788,27 +28788,27 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a4f3a9b5aa9f83d80bf19926c3e4c6de2b994eba690e91f15e0b90248646c8a7",
+            "prompt_contract_id": "cec258f94a55c7775d3bb3f1993de6b2a1bc6eca7b579ccf4227b54c5b4b759c",
             "prompt_token_count": 1025,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "a9f11cf1caa488c18c331ef7e2bc3ed2225c4740ba0cb552930d1aa790be3f6d"
+                "chain_hash": "9a8e45c9ba8ffc1d7d97753b4a4d10ab3902a1973837a7a0a887f531959dc946"
               },
               {
                 "token_count": 512,
-                "chain_hash": "7668299ee9e159ca95450c7ed9ef6ab83649b2ee72eb72cd1b535f530c2685b2"
+                "chain_hash": "f7b7b3c445991af51a7f046e5a7a82b144f7bcad0167fb2ad172ef0b4d206542"
               },
               {
                 "token_count": 768,
-                "chain_hash": "9af9bfaefc122024ae403607ce65fd3d8c4a7f5da58e11a139b6a87a1db851d7"
+                "chain_hash": "bf54720504f1fa56b637b083adaa5dbd6a75deef731c7ca9ca38fe751ef2433d"
               },
               {
                 "token_count": 1024,
-                "chain_hash": "6639fcfe24d258cb306d722ad235cb5fa4386e3d865ecc6718fece2b4ea920e4"
+                "chain_hash": "df5b4bb814cdaa22720ae75850c58e4118d9875bb7d3d2fc505bb66752893495"
               }
             ],
-            "last_complete_block_hash": "6639fcfe24d258cb306d722ad235cb5fa4386e3d865ecc6718fece2b4ea920e4"
+            "last_complete_block_hash": "df5b4bb814cdaa22720ae75850c58e4118d9875bb7d3d2fc505bb66752893495"
           },
           "token_ids": [
             2,
@@ -29933,15 +29933,15 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a4f3a9b5aa9f83d80bf19926c3e4c6de2b994eba690e91f15e0b90248646c8a7",
+            "prompt_contract_id": "cec258f94a55c7775d3bb3f1993de6b2a1bc6eca7b579ccf4227b54c5b4b759c",
             "prompt_token_count": 354,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "cfeb43248a52939ababd00a84a5567619065937f1a35ff9390287b279953364e"
+                "chain_hash": "d1a2dba66984da74b27a8abb254a370a28742a2a11440bf7c9ee70dcb178a166"
               }
             ],
-            "last_complete_block_hash": "cfeb43248a52939ababd00a84a5567619065937f1a35ff9390287b279953364e"
+            "last_complete_block_hash": "d1a2dba66984da74b27a8abb254a370a28742a2a11440bf7c9ee70dcb178a166"
           },
           "token_ids": [
             2,
@@ -30341,7 +30341,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a4f3a9b5aa9f83d80bf19926c3e4c6de2b994eba690e91f15e0b90248646c8a7",
+            "prompt_contract_id": "cec258f94a55c7775d3bb3f1993de6b2a1bc6eca7b579ccf4227b54c5b4b759c",
             "prompt_token_count": 17,
             "block_boundaries": []
           },
@@ -30406,7 +30406,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a4f3a9b5aa9f83d80bf19926c3e4c6de2b994eba690e91f15e0b90248646c8a7",
+            "prompt_contract_id": "cec258f94a55c7775d3bb3f1993de6b2a1bc6eca7b579ccf4227b54c5b4b759c",
             "prompt_token_count": 19,
             "block_boundaries": []
           },
@@ -30485,19 +30485,19 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a4f3a9b5aa9f83d80bf19926c3e4c6de2b994eba690e91f15e0b90248646c8a7",
+            "prompt_contract_id": "cec258f94a55c7775d3bb3f1993de6b2a1bc6eca7b579ccf4227b54c5b4b759c",
             "prompt_token_count": 721,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "0abc2e4c508b95b753517da8fe5c55f836fccf90da7140ae6e803612763092fb"
+                "chain_hash": "917eab11a7016da78317cddcc83874ff29fc0d6f3fb81520d342e02695e1bcb3"
               },
               {
                 "token_count": 512,
-                "chain_hash": "1beb9585ae4a94ed89b7175eba3c0fe0b8d345ce561c311066474e3518594dc4"
+                "chain_hash": "75978986ae8f4bfe7450e5cc4f659e55043c2d4aa9adc7f586568a2dd7168968"
               }
             ],
-            "last_complete_block_hash": "1beb9585ae4a94ed89b7175eba3c0fe0b8d345ce561c311066474e3518594dc4"
+            "last_complete_block_hash": "75978986ae8f4bfe7450e5cc4f659e55043c2d4aa9adc7f586568a2dd7168968"
           },
           "token_ids": [
             2,
@@ -31430,7 +31430,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a4f3a9b5aa9f83d80bf19926c3e4c6de2b994eba690e91f15e0b90248646c8a7",
+            "prompt_contract_id": "cec258f94a55c7775d3bb3f1993de6b2a1bc6eca7b579ccf4227b54c5b4b759c",
             "prompt_token_count": 189,
             "block_boundaries": []
           },
@@ -31748,7 +31748,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a4f3a9b5aa9f83d80bf19926c3e4c6de2b994eba690e91f15e0b90248646c8a7",
+            "prompt_contract_id": "cec258f94a55c7775d3bb3f1993de6b2a1bc6eca7b579ccf4227b54c5b4b759c",
             "prompt_token_count": 62,
             "block_boundaries": []
           },
@@ -31929,15 +31929,15 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a4f3a9b5aa9f83d80bf19926c3e4c6de2b994eba690e91f15e0b90248646c8a7",
+            "prompt_contract_id": "cec258f94a55c7775d3bb3f1993de6b2a1bc6eca7b579ccf4227b54c5b4b759c",
             "prompt_token_count": 273,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "3dda7cbf16ee7824efe03046ff8588ca9381f9ebd61ce26e91c786c41e442c2e"
+                "chain_hash": "b7e82797aaa76631c013523ed155f36621876aac9324f9f19905d38ef7c5f04e"
               }
             ],
-            "last_complete_block_hash": "3dda7cbf16ee7824efe03046ff8588ca9381f9ebd61ce26e91c786c41e442c2e"
+            "last_complete_block_hash": "b7e82797aaa76631c013523ed155f36621876aac9324f9f19905d38ef7c5f04e"
           },
           "token_ids": [
             2,
@@ -32250,7 +32250,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a4f3a9b5aa9f83d80bf19926c3e4c6de2b994eba690e91f15e0b90248646c8a7",
+            "prompt_contract_id": "cec258f94a55c7775d3bb3f1993de6b2a1bc6eca7b579ccf4227b54c5b4b759c",
             "prompt_token_count": 24,
             "block_boundaries": []
           },
@@ -32286,7 +32286,7 @@
     {
       "model_id": "gpt-oss-20b",
       "model_type": null,
-      "prompt_contract_id": "a60ed9ae4429caf79b4ebaebdc560b2e83d83f27f23f9be6a395e8f2321fb2f2",
+      "prompt_contract_id": "8f252ca11910e26aae24e0bbfa86202eee45918d8e29e8e342d1bb762c4789c8",
       "cache_routing_eligible": true,
       "cases": [
         {
@@ -32351,7 +32351,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a60ed9ae4429caf79b4ebaebdc560b2e83d83f27f23f9be6a395e8f2321fb2f2",
+            "prompt_contract_id": "8f252ca11910e26aae24e0bbfa86202eee45918d8e29e8e342d1bb762c4789c8",
             "prompt_token_count": 91,
             "block_boundaries": []
           },
@@ -32528,7 +32528,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a60ed9ae4429caf79b4ebaebdc560b2e83d83f27f23f9be6a395e8f2321fb2f2",
+            "prompt_contract_id": "8f252ca11910e26aae24e0bbfa86202eee45918d8e29e8e342d1bb762c4789c8",
             "prompt_token_count": 93,
             "block_boundaries": []
           },
@@ -32663,7 +32663,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a60ed9ae4429caf79b4ebaebdc560b2e83d83f27f23f9be6a395e8f2321fb2f2",
+            "prompt_contract_id": "8f252ca11910e26aae24e0bbfa86202eee45918d8e29e8e342d1bb762c4789c8",
             "prompt_token_count": 69,
             "block_boundaries": []
           },
@@ -32769,7 +32769,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a60ed9ae4429caf79b4ebaebdc560b2e83d83f27f23f9be6a395e8f2321fb2f2",
+            "prompt_contract_id": "8f252ca11910e26aae24e0bbfa86202eee45918d8e29e8e342d1bb762c4789c8",
             "prompt_token_count": 69,
             "block_boundaries": []
           },
@@ -32896,7 +32896,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a60ed9ae4429caf79b4ebaebdc560b2e83d83f27f23f9be6a395e8f2321fb2f2",
+            "prompt_contract_id": "8f252ca11910e26aae24e0bbfa86202eee45918d8e29e8e342d1bb762c4789c8",
             "prompt_token_count": 79,
             "block_boundaries": []
           },
@@ -33182,7 +33182,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a60ed9ae4429caf79b4ebaebdc560b2e83d83f27f23f9be6a395e8f2321fb2f2",
+            "prompt_contract_id": "8f252ca11910e26aae24e0bbfa86202eee45918d8e29e8e342d1bb762c4789c8",
             "prompt_token_count": 173,
             "block_boundaries": []
           },
@@ -33411,7 +33411,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a60ed9ae4429caf79b4ebaebdc560b2e83d83f27f23f9be6a395e8f2321fb2f2",
+            "prompt_contract_id": "8f252ca11910e26aae24e0bbfa86202eee45918d8e29e8e342d1bb762c4789c8",
             "prompt_token_count": 79,
             "block_boundaries": []
           },
@@ -33532,7 +33532,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a60ed9ae4429caf79b4ebaebdc560b2e83d83f27f23f9be6a395e8f2321fb2f2",
+            "prompt_contract_id": "8f252ca11910e26aae24e0bbfa86202eee45918d8e29e8e342d1bb762c4789c8",
             "prompt_token_count": 256,
             "block_boundaries": []
           },
@@ -33842,7 +33842,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a60ed9ae4429caf79b4ebaebdc560b2e83d83f27f23f9be6a395e8f2321fb2f2",
+            "prompt_contract_id": "8f252ca11910e26aae24e0bbfa86202eee45918d8e29e8e342d1bb762c4789c8",
             "prompt_token_count": 80,
             "block_boundaries": []
           },
@@ -34250,19 +34250,19 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a60ed9ae4429caf79b4ebaebdc560b2e83d83f27f23f9be6a395e8f2321fb2f2",
+            "prompt_contract_id": "8f252ca11910e26aae24e0bbfa86202eee45918d8e29e8e342d1bb762c4789c8",
             "prompt_token_count": 600,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "c44613455a1a42f8ef0267e074aba30a71d90099d4b224879dfed921796a16e6"
+                "chain_hash": "f8163c8ecd08892220a721101ec9e8724e39e985da152fa88675c345fcf41a5a"
               },
               {
                 "token_count": 512,
-                "chain_hash": "75ecc05d8f58d1769b30fba7f97a6e4b8cecd9d106f40179b1720121b6509640"
+                "chain_hash": "e2453534920d79f0700a676249caec1b87bb37c6165b37ab7e5830d9c01bc377"
               }
             ],
-            "last_complete_block_hash": "75ecc05d8f58d1769b30fba7f97a6e4b8cecd9d106f40179b1720121b6509640"
+            "last_complete_block_hash": "e2453534920d79f0700a676249caec1b87bb37c6165b37ab7e5830d9c01bc377"
           },
           "token_ids": [
             200006,
@@ -35014,7 +35014,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a60ed9ae4429caf79b4ebaebdc560b2e83d83f27f23f9be6a395e8f2321fb2f2",
+            "prompt_contract_id": "8f252ca11910e26aae24e0bbfa86202eee45918d8e29e8e342d1bb762c4789c8",
             "prompt_token_count": 152,
             "block_boundaries": []
           },
@@ -35226,23 +35226,23 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a60ed9ae4429caf79b4ebaebdc560b2e83d83f27f23f9be6a395e8f2321fb2f2",
+            "prompt_contract_id": "8f252ca11910e26aae24e0bbfa86202eee45918d8e29e8e342d1bb762c4789c8",
             "prompt_token_count": 825,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "6a1b440895c65b68ddfa22602b34c6ec83b64e2f2b4cbce2b0f449b92a5b64c6"
+                "chain_hash": "8ffd15f2a085faec088ffe32a642bdd871229147574e38596fd3dd381f4593df"
               },
               {
                 "token_count": 512,
-                "chain_hash": "f834eea7b668419e4557f3f3f679cbea22b06f046aeb061c84db1eb50a6b2fd6"
+                "chain_hash": "f76433f37e8904fe0149d934b6221b722701c24cc27393085f8aeef3383e53ba"
               },
               {
                 "token_count": 768,
-                "chain_hash": "0af7821a859da5c7ce901cdc7a73de024026720166fba54557f9344a4a5e3f4a"
+                "chain_hash": "3664d97caefe8ade4a5db8c096dc8c7c9c65eb3b9465b32d5376a2cf72327219"
               }
             ],
-            "last_complete_block_hash": "0af7821a859da5c7ce901cdc7a73de024026720166fba54557f9344a4a5e3f4a"
+            "last_complete_block_hash": "3664d97caefe8ade4a5db8c096dc8c7c9c65eb3b9465b32d5376a2cf72327219"
           },
           "token_ids": [
             200006,
@@ -36169,23 +36169,23 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a60ed9ae4429caf79b4ebaebdc560b2e83d83f27f23f9be6a395e8f2321fb2f2",
+            "prompt_contract_id": "8f252ca11910e26aae24e0bbfa86202eee45918d8e29e8e342d1bb762c4789c8",
             "prompt_token_count": 882,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "681d731e724d1fb0ebfb5bef0b44f534710b99816b9fe766e22a88268a2c89bc"
+                "chain_hash": "ed261bd1bb1d18681a70f23e2d3ebe05eeefbb59163929d397648657961c92ca"
               },
               {
                 "token_count": 512,
-                "chain_hash": "ca8e7098bcbb68c86fceacf9f8d8a3f4971807ea521b1a4ddf02e16ae59c2097"
+                "chain_hash": "c3d8fc96881f041687b7b95ba35d3d804f931f09383b1792d0731f0964f2ae3e"
               },
               {
                 "token_count": 768,
-                "chain_hash": "040b1a90f508610ea8186f720c1c355ced36f107cc01858fefa573037432bc65"
+                "chain_hash": "a068ca0205557da79031ce03592282f9f5a50137886ee00244dc368afeec3685"
               }
             ],
-            "last_complete_block_hash": "040b1a90f508610ea8186f720c1c355ced36f107cc01858fefa573037432bc65"
+            "last_complete_block_hash": "a068ca0205557da79031ce03592282f9f5a50137886ee00244dc368afeec3685"
           },
           "token_ids": [
             200006,
@@ -37107,27 +37107,27 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a60ed9ae4429caf79b4ebaebdc560b2e83d83f27f23f9be6a395e8f2321fb2f2",
+            "prompt_contract_id": "8f252ca11910e26aae24e0bbfa86202eee45918d8e29e8e342d1bb762c4789c8",
             "prompt_token_count": 1025,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "be42500666f616fe771de244f47223a0c1c8e95b3589fe5674b318e659e496e8"
+                "chain_hash": "35f6f21674cb7fa35c874bc7e71f5f3bab7ba4330e370a8c020408525544d4a5"
               },
               {
                 "token_count": 512,
-                "chain_hash": "84e455c7cc4499768cc3fb631c8974174637f36f134403a041533763e694dfbe"
+                "chain_hash": "aa96ecdc017df50abdf0cd5c3b81a842702535b94fdfeb63c7f36240b5778b8c"
               },
               {
                 "token_count": 768,
-                "chain_hash": "8766d9e3bf3cdd366518528dfc6e81ec2255d3561188e511a4d49abd50bebe9a"
+                "chain_hash": "9b51cff22ff6ced69b6435553253684252b54cd6d8f14fd51e6cb31173579445"
               },
               {
                 "token_count": 1024,
-                "chain_hash": "6651ff8a3be3a7c68f3587cfc8faaa9bcd9c9e984a5668f5f36f8ae08db3fcbe"
+                "chain_hash": "f667e2880f011b78d31999c3b106989a169a9fc527ea2d577c62aaef9cd6225c"
               }
             ],
-            "last_complete_block_hash": "6651ff8a3be3a7c68f3587cfc8faaa9bcd9c9e984a5668f5f36f8ae08db3fcbe"
+            "last_complete_block_hash": "f667e2880f011b78d31999c3b106989a169a9fc527ea2d577c62aaef9cd6225c"
           },
           "token_ids": [
             200006,
@@ -38244,15 +38244,15 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a60ed9ae4429caf79b4ebaebdc560b2e83d83f27f23f9be6a395e8f2321fb2f2",
+            "prompt_contract_id": "8f252ca11910e26aae24e0bbfa86202eee45918d8e29e8e342d1bb762c4789c8",
             "prompt_token_count": 501,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "bead9a14ddb24339f5010f4f68df5d37b8aeecb76459c85172af7a53278165ea"
+                "chain_hash": "bf6feab403c30d2905b39481f94612d7659d19629e9b0ddb56ddcd84dbebb803"
               }
             ],
-            "last_complete_block_hash": "bead9a14ddb24339f5010f4f68df5d37b8aeecb76459c85172af7a53278165ea"
+            "last_complete_block_hash": "bf6feab403c30d2905b39481f94612d7659d19629e9b0ddb56ddcd84dbebb803"
           },
           "token_ids": [
             200006,
@@ -38799,7 +38799,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a60ed9ae4429caf79b4ebaebdc560b2e83d83f27f23f9be6a395e8f2321fb2f2",
+            "prompt_contract_id": "8f252ca11910e26aae24e0bbfa86202eee45918d8e29e8e342d1bb762c4789c8",
             "prompt_token_count": 71,
             "block_boundaries": []
           },
@@ -38917,7 +38917,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a60ed9ae4429caf79b4ebaebdc560b2e83d83f27f23f9be6a395e8f2321fb2f2",
+            "prompt_contract_id": "8f252ca11910e26aae24e0bbfa86202eee45918d8e29e8e342d1bb762c4789c8",
             "prompt_token_count": 70,
             "block_boundaries": []
           },
@@ -39047,23 +39047,23 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a60ed9ae4429caf79b4ebaebdc560b2e83d83f27f23f9be6a395e8f2321fb2f2",
+            "prompt_contract_id": "8f252ca11910e26aae24e0bbfa86202eee45918d8e29e8e342d1bb762c4789c8",
             "prompt_token_count": 778,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "5e615ede0ccba40a5b3bf8895e4e0c245bef95ec88fb9547ae2a210d1bf6d6f7"
+                "chain_hash": "e48e6ffcb58dee7f9123724fdb8fe76a95262b91bc6609cba4c473e2d9433cca"
               },
               {
                 "token_count": 512,
-                "chain_hash": "15827cb200fade5afb071aeb78f622fb51e052ec152ef5d53e04977fd32682e5"
+                "chain_hash": "1a62c3402d533ee8e825f6e464d1158633c60e1f094b776a8e540451ee61257d"
               },
               {
                 "token_count": 768,
-                "chain_hash": "f1509b914012f1f08d1d9a179660097e1d7910055a99f9ab4f81fb207e2c33de"
+                "chain_hash": "27b4e359d90b16dfe9bbaa841925b168536bd2e60b6ce53c7cdecf15be3bdd7a"
               }
             ],
-            "last_complete_block_hash": "f1509b914012f1f08d1d9a179660097e1d7910055a99f9ab4f81fb207e2c33de"
+            "last_complete_block_hash": "27b4e359d90b16dfe9bbaa841925b168536bd2e60b6ce53c7cdecf15be3bdd7a"
           },
           "token_ids": [
             200006,
@@ -40053,7 +40053,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a60ed9ae4429caf79b4ebaebdc560b2e83d83f27f23f9be6a395e8f2321fb2f2",
+            "prompt_contract_id": "8f252ca11910e26aae24e0bbfa86202eee45918d8e29e8e342d1bb762c4789c8",
             "prompt_token_count": 219,
             "block_boundaries": []
           },
@@ -40401,7 +40401,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a60ed9ae4429caf79b4ebaebdc560b2e83d83f27f23f9be6a395e8f2321fb2f2",
+            "prompt_contract_id": "8f252ca11910e26aae24e0bbfa86202eee45918d8e29e8e342d1bb762c4789c8",
             "prompt_token_count": 121,
             "block_boundaries": []
           },
@@ -40641,15 +40641,15 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a60ed9ae4429caf79b4ebaebdc560b2e83d83f27f23f9be6a395e8f2321fb2f2",
+            "prompt_contract_id": "8f252ca11910e26aae24e0bbfa86202eee45918d8e29e8e342d1bb762c4789c8",
             "prompt_token_count": 327,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "6a71b45f813d7363a9497148faac96bb709cc02ee0590250ae6a2a627e196bbf"
+                "chain_hash": "aa9ee278f01fcac384b9b25532ef55dd94f0be16f58d0336ced2aa35e659bb5e"
               }
             ],
-            "last_complete_block_hash": "6a71b45f813d7363a9497148faac96bb709cc02ee0590250ae6a2a627e196bbf"
+            "last_complete_block_hash": "aa9ee278f01fcac384b9b25532ef55dd94f0be16f58d0336ced2aa35e659bb5e"
           },
           "token_ids": [
             200006,
@@ -41016,7 +41016,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "a60ed9ae4429caf79b4ebaebdc560b2e83d83f27f23f9be6a395e8f2321fb2f2",
+            "prompt_contract_id": "8f252ca11910e26aae24e0bbfa86202eee45918d8e29e8e342d1bb762c4789c8",
             "prompt_token_count": 81,
             "block_boundaries": []
           },
@@ -41109,7 +41109,7 @@
     {
       "model_id": "qwen3.5-35b-a3b",
       "model_type": null,
-      "prompt_contract_id": "507d6d7af32a758c8f3ad6ff99f8a09b1a6bb0f9d93f1bd4b6495e6f90a5315d",
+      "prompt_contract_id": "577fe5f8b0429c6cd29a6484690b441e94be80b4fe83e86908a61ec99685dfcd",
       "cache_routing_eligible": true,
       "cases": [
         {
@@ -41174,7 +41174,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "507d6d7af32a758c8f3ad6ff99f8a09b1a6bb0f9d93f1bd4b6495e6f90a5315d",
+            "prompt_contract_id": "577fe5f8b0429c6cd29a6484690b441e94be80b4fe83e86908a61ec99685dfcd",
             "prompt_token_count": 35,
             "block_boundaries": []
           },
@@ -41295,7 +41295,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "507d6d7af32a758c8f3ad6ff99f8a09b1a6bb0f9d93f1bd4b6495e6f90a5315d",
+            "prompt_contract_id": "577fe5f8b0429c6cd29a6484690b441e94be80b4fe83e86908a61ec99685dfcd",
             "prompt_token_count": 36,
             "block_boundaries": []
           },
@@ -41373,7 +41373,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "507d6d7af32a758c8f3ad6ff99f8a09b1a6bb0f9d93f1bd4b6495e6f90a5315d",
+            "prompt_contract_id": "577fe5f8b0429c6cd29a6484690b441e94be80b4fe83e86908a61ec99685dfcd",
             "prompt_token_count": 12,
             "block_boundaries": []
           },
@@ -41422,7 +41422,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "507d6d7af32a758c8f3ad6ff99f8a09b1a6bb0f9d93f1bd4b6495e6f90a5315d",
+            "prompt_contract_id": "577fe5f8b0429c6cd29a6484690b441e94be80b4fe83e86908a61ec99685dfcd",
             "prompt_token_count": 12,
             "block_boundaries": []
           },
@@ -41492,7 +41492,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "507d6d7af32a758c8f3ad6ff99f8a09b1a6bb0f9d93f1bd4b6495e6f90a5315d",
+            "prompt_contract_id": "577fe5f8b0429c6cd29a6484690b441e94be80b4fe83e86908a61ec99685dfcd",
             "prompt_token_count": 20,
             "block_boundaries": []
           },
@@ -41719,15 +41719,15 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "507d6d7af32a758c8f3ad6ff99f8a09b1a6bb0f9d93f1bd4b6495e6f90a5315d",
+            "prompt_contract_id": "577fe5f8b0429c6cd29a6484690b441e94be80b4fe83e86908a61ec99685dfcd",
             "prompt_token_count": 335,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "2bff62307052414428421410b6f7580ee0ffc97f01675b2eae9866a0bd824379"
+                "chain_hash": "bf55421ac3049d8269558a7cbc1ec64c6e89276b9e7a1bc035e9c24919a9f4c9"
               }
             ],
-            "last_complete_block_hash": "2bff62307052414428421410b6f7580ee0ffc97f01675b2eae9866a0bd824379"
+            "last_complete_block_hash": "bf55421ac3049d8269558a7cbc1ec64c6e89276b9e7a1bc035e9c24919a9f4c9"
           },
           "token_ids": [
             248045,
@@ -42116,7 +42116,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "507d6d7af32a758c8f3ad6ff99f8a09b1a6bb0f9d93f1bd4b6495e6f90a5315d",
+            "prompt_contract_id": "577fe5f8b0429c6cd29a6484690b441e94be80b4fe83e86908a61ec99685dfcd",
             "prompt_token_count": 20,
             "block_boundaries": []
           },
@@ -42178,7 +42178,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "507d6d7af32a758c8f3ad6ff99f8a09b1a6bb0f9d93f1bd4b6495e6f90a5315d",
+            "prompt_contract_id": "577fe5f8b0429c6cd29a6484690b441e94be80b4fe83e86908a61ec99685dfcd",
             "prompt_token_count": 256,
             "block_boundaries": []
           },
@@ -42488,7 +42488,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "507d6d7af32a758c8f3ad6ff99f8a09b1a6bb0f9d93f1bd4b6495e6f90a5315d",
+            "prompt_contract_id": "577fe5f8b0429c6cd29a6484690b441e94be80b4fe83e86908a61ec99685dfcd",
             "prompt_token_count": 21,
             "block_boundaries": []
           },
@@ -42836,19 +42836,19 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "507d6d7af32a758c8f3ad6ff99f8a09b1a6bb0f9d93f1bd4b6495e6f90a5315d",
+            "prompt_contract_id": "577fe5f8b0429c6cd29a6484690b441e94be80b4fe83e86908a61ec99685dfcd",
             "prompt_token_count": 600,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "83b3a53882d968915f2a799936ad8132352012a31fbd5cb3fa104f9d2d65e872"
+                "chain_hash": "86ed436938a0987d10dd7e219d7907c79e6c0cb79d7b150860d93e4c44f322bb"
               },
               {
                 "token_count": 512,
-                "chain_hash": "b195174b2efdd0b3008b3c160e9fec5cde5bc2e0e3b29893120e3e0827c4a3f9"
+                "chain_hash": "5c5d711f567c8774df70faa2ecbe5c081f1ce5d4d7d6b5e25fa6f66e053ac58d"
               }
             ],
-            "last_complete_block_hash": "b195174b2efdd0b3008b3c160e9fec5cde5bc2e0e3b29893120e3e0827c4a3f9"
+            "last_complete_block_hash": "5c5d711f567c8774df70faa2ecbe5c081f1ce5d4d7d6b5e25fa6f66e053ac58d"
           },
           "token_ids": [
             248045,
@@ -43591,7 +43591,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "507d6d7af32a758c8f3ad6ff99f8a09b1a6bb0f9d93f1bd4b6495e6f90a5315d",
+            "prompt_contract_id": "577fe5f8b0429c6cd29a6484690b441e94be80b4fe83e86908a61ec99685dfcd",
             "prompt_token_count": 100,
             "block_boundaries": []
           },
@@ -43754,19 +43754,19 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "507d6d7af32a758c8f3ad6ff99f8a09b1a6bb0f9d93f1bd4b6495e6f90a5315d",
+            "prompt_contract_id": "577fe5f8b0429c6cd29a6484690b441e94be80b4fe83e86908a61ec99685dfcd",
             "prompt_token_count": 767,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "fadd74893c94a98c1b7da125c3ef2534b1b160869775bb88d08b775cd9b46883"
+                "chain_hash": "3406e6b0df89386fff8a992a339d2e20504cac0a259380f555ada5c2a6fdac99"
               },
               {
                 "token_count": 512,
-                "chain_hash": "6e95497cdc8793f38b09484cbee5400d84a2877969d2da1259ff639dc2ead755"
+                "chain_hash": "822ecae22fe4c88ee1d3d8603fc8c8bf9dc33bd384be314889c575011e777b39"
               }
             ],
-            "last_complete_block_hash": "6e95497cdc8793f38b09484cbee5400d84a2877969d2da1259ff639dc2ead755"
+            "last_complete_block_hash": "822ecae22fe4c88ee1d3d8603fc8c8bf9dc33bd384be314889c575011e777b39"
           },
           "token_ids": [
             248045,
@@ -44638,23 +44638,23 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "507d6d7af32a758c8f3ad6ff99f8a09b1a6bb0f9d93f1bd4b6495e6f90a5315d",
+            "prompt_contract_id": "577fe5f8b0429c6cd29a6484690b441e94be80b4fe83e86908a61ec99685dfcd",
             "prompt_token_count": 826,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "2790d0f5a9a1f87537f0e59773b617644efa141859f1ccd806860bbd19016318"
+                "chain_hash": "e01983a2e8cdb23bc5e385a64889079bab8e62fb12d4917e3b9f28a1e43ce59e"
               },
               {
                 "token_count": 512,
-                "chain_hash": "8c9a07a7eab3fe9f40aaa168fd00a77f5d85c0ceb8c7111d5cc49c36d6ed392f"
+                "chain_hash": "10df46c366bc29aaba0595d27811d879be2ef8a980a9037af44141c05b993b39"
               },
               {
                 "token_count": 768,
-                "chain_hash": "ac9df0a7c20e97732edb1045a7cb8ef1bcc25147b2d208d173f337b25e8ea5b8"
+                "chain_hash": "f99e259d09ab7835c18182192a473c4193578cd8b5390f1b79c99c74d913f8a8"
               }
             ],
-            "last_complete_block_hash": "ac9df0a7c20e97732edb1045a7cb8ef1bcc25147b2d208d173f337b25e8ea5b8"
+            "last_complete_block_hash": "f99e259d09ab7835c18182192a473c4193578cd8b5390f1b79c99c74d913f8a8"
           },
           "token_ids": [
             248045,
@@ -45520,27 +45520,27 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "507d6d7af32a758c8f3ad6ff99f8a09b1a6bb0f9d93f1bd4b6495e6f90a5315d",
+            "prompt_contract_id": "577fe5f8b0429c6cd29a6484690b441e94be80b4fe83e86908a61ec99685dfcd",
             "prompt_token_count": 1025,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "5f079611ee77666fb5bba584cbbdd53fe0680ee8c552f97d28c46e802645bebf"
+                "chain_hash": "dd692aa6ff92e3ccd6da40c7986872a9a405f5f514d1c811eeab33f37cbe1f02"
               },
               {
                 "token_count": 512,
-                "chain_hash": "f02c7833b30eb3e8720375383e9e4a8faa3e016326f71cfaa976255e5e3d15f2"
+                "chain_hash": "1380444f3bd1717cdb9d0278075b54763a124b5277078e3395401db09c35f8a2"
               },
               {
                 "token_count": 768,
-                "chain_hash": "71964f1fbc033d0d86eef39195aeb8c29890555297284dc20adfa5b1f72a1be7"
+                "chain_hash": "fdf6133c913c5e0be43a1e7087fba97b8cea50fdb343f588188807a418d01f29"
               },
               {
                 "token_count": 1024,
-                "chain_hash": "7da564314c2591ab51f0a13550f3f8c8a15c7d8ed73c3146bcfe1825e0fa0c29"
+                "chain_hash": "10b1ea96e259a06917b9c4e5928d98a8cbf53a7f941da42d8e8510b0c3c5afdf"
               }
             ],
-            "last_complete_block_hash": "7da564314c2591ab51f0a13550f3f8c8a15c7d8ed73c3146bcfe1825e0fa0c29"
+            "last_complete_block_hash": "10b1ea96e259a06917b9c4e5928d98a8cbf53a7f941da42d8e8510b0c3c5afdf"
           },
           "token_ids": [
             248045,
@@ -46657,15 +46657,15 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "507d6d7af32a758c8f3ad6ff99f8a09b1a6bb0f9d93f1bd4b6495e6f90a5315d",
+            "prompt_contract_id": "577fe5f8b0429c6cd29a6484690b441e94be80b4fe83e86908a61ec99685dfcd",
             "prompt_token_count": 442,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "57484154351b15a73f44c1b53bf270b5525c370985d55c04c732360343693b03"
+                "chain_hash": "173503feb9ac570e99844ebeeaf1365b506158b66623778cbf895c335d7a1c83"
               }
             ],
-            "last_complete_block_hash": "57484154351b15a73f44c1b53bf270b5525c370985d55c04c732360343693b03"
+            "last_complete_block_hash": "173503feb9ac570e99844ebeeaf1365b506158b66623778cbf895c335d7a1c83"
           },
           "token_ids": [
             248045,
@@ -47153,7 +47153,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "507d6d7af32a758c8f3ad6ff99f8a09b1a6bb0f9d93f1bd4b6495e6f90a5315d",
+            "prompt_contract_id": "577fe5f8b0429c6cd29a6484690b441e94be80b4fe83e86908a61ec99685dfcd",
             "prompt_token_count": 14,
             "block_boundaries": []
           },
@@ -47214,7 +47214,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "507d6d7af32a758c8f3ad6ff99f8a09b1a6bb0f9d93f1bd4b6495e6f90a5315d",
+            "prompt_contract_id": "577fe5f8b0429c6cd29a6484690b441e94be80b4fe83e86908a61ec99685dfcd",
             "prompt_token_count": 13,
             "block_boundaries": []
           },
@@ -47287,19 +47287,19 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "507d6d7af32a758c8f3ad6ff99f8a09b1a6bb0f9d93f1bd4b6495e6f90a5315d",
+            "prompt_contract_id": "577fe5f8b0429c6cd29a6484690b441e94be80b4fe83e86908a61ec99685dfcd",
             "prompt_token_count": 718,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "4021242809bbf2f602a2dee517942354b797bc09d93a932ed4e841be8c48c602"
+                "chain_hash": "4613ec045a9c3b64d4931d21bb1ea440c0cc52b88d8f57528141672749ef758b"
               },
               {
                 "token_count": 512,
-                "chain_hash": "d3041ed7fa3b7dc7ca8b4d0cc5a9eb2a813307697cb4a91034ec8e517bc2c152"
+                "chain_hash": "18943e249abb09fc7b5a45a1922811abeb2630d43ee2192cbea1fcc74470b11c"
               }
             ],
-            "last_complete_block_hash": "d3041ed7fa3b7dc7ca8b4d0cc5a9eb2a813307697cb4a91034ec8e517bc2c152"
+            "last_complete_block_hash": "18943e249abb09fc7b5a45a1922811abeb2630d43ee2192cbea1fcc74470b11c"
           },
           "token_ids": [
             248045,
@@ -48229,15 +48229,15 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "507d6d7af32a758c8f3ad6ff99f8a09b1a6bb0f9d93f1bd4b6495e6f90a5315d",
+            "prompt_contract_id": "577fe5f8b0429c6cd29a6484690b441e94be80b4fe83e86908a61ec99685dfcd",
             "prompt_token_count": 421,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "8b7d9ae46ff0b2412c7e0408064ac7ea37bad7adb8339ddf607ad2683eccc123"
+                "chain_hash": "da256af9bf219ee454ce0cb5773baea3c557ac813d8f055570e5359aaabb652d"
               }
             ],
-            "last_complete_block_hash": "8b7d9ae46ff0b2412c7e0408064ac7ea37bad7adb8339ddf607ad2683eccc123"
+            "last_complete_block_hash": "da256af9bf219ee454ce0cb5773baea3c557ac813d8f055570e5359aaabb652d"
           },
           "token_ids": [
             248045,
@@ -48785,15 +48785,15 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "507d6d7af32a758c8f3ad6ff99f8a09b1a6bb0f9d93f1bd4b6495e6f90a5315d",
+            "prompt_contract_id": "577fe5f8b0429c6cd29a6484690b441e94be80b4fe83e86908a61ec99685dfcd",
             "prompt_token_count": 259,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "c1ca5cd1dc051142612a25a5bb724a4c95ee9e0e62f783c40b02f3cf65c5db2a"
+                "chain_hash": "78eff6e63eaeacf5299cf476b0d4793c97a5c2d93b70783edaa7a67eba63aeae"
               }
             ],
-            "last_complete_block_hash": "c1ca5cd1dc051142612a25a5bb724a4c95ee9e0e62f783c40b02f3cf65c5db2a"
+            "last_complete_block_hash": "78eff6e63eaeacf5299cf476b0d4793c97a5c2d93b70783edaa7a67eba63aeae"
           },
           "token_ids": [
             248045,
@@ -49172,15 +49172,15 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "507d6d7af32a758c8f3ad6ff99f8a09b1a6bb0f9d93f1bd4b6495e6f90a5315d",
+            "prompt_contract_id": "577fe5f8b0429c6cd29a6484690b441e94be80b4fe83e86908a61ec99685dfcd",
             "prompt_token_count": 465,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "72045faa3cba5b0edf1ef77ecfb0d29a084962b6bd8f6f4f484f214fd0208715"
+                "chain_hash": "f68c7f12887bb04123493baf1c7b39b4e179b43f3a76f96347adaeaeda8c1192"
               }
             ],
-            "last_complete_block_hash": "72045faa3cba5b0edf1ef77ecfb0d29a084962b6bd8f6f4f484f214fd0208715"
+            "last_complete_block_hash": "f68c7f12887bb04123493baf1c7b39b4e179b43f3a76f96347adaeaeda8c1192"
           },
           "token_ids": [
             248045,
@@ -49685,7 +49685,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "507d6d7af32a758c8f3ad6ff99f8a09b1a6bb0f9d93f1bd4b6495e6f90a5315d",
+            "prompt_contract_id": "577fe5f8b0429c6cd29a6484690b441e94be80b4fe83e86908a61ec99685dfcd",
             "prompt_token_count": 27,
             "block_boundaries": []
           },
@@ -49724,7 +49724,7 @@
     {
       "model_id": "qwen3.6-35b-a3b-vl-mtp-mxfp8",
       "model_type": null,
-      "prompt_contract_id": "4b92f730e11bdd53c0a1a6c09e90c2fd745b66d232b719a6caec0d63f500d84f",
+      "prompt_contract_id": "e7ca87cc09a6ebd52e0ef0454ee48518499bd6c8015b331be655407ec4915288",
       "cache_routing_eligible": true,
       "cases": [
         {
@@ -49789,7 +49789,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "4b92f730e11bdd53c0a1a6c09e90c2fd745b66d232b719a6caec0d63f500d84f",
+            "prompt_contract_id": "e7ca87cc09a6ebd52e0ef0454ee48518499bd6c8015b331be655407ec4915288",
             "prompt_token_count": 35,
             "block_boundaries": []
           },
@@ -49910,7 +49910,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "4b92f730e11bdd53c0a1a6c09e90c2fd745b66d232b719a6caec0d63f500d84f",
+            "prompt_contract_id": "e7ca87cc09a6ebd52e0ef0454ee48518499bd6c8015b331be655407ec4915288",
             "prompt_token_count": 36,
             "block_boundaries": []
           },
@@ -49988,7 +49988,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "4b92f730e11bdd53c0a1a6c09e90c2fd745b66d232b719a6caec0d63f500d84f",
+            "prompt_contract_id": "e7ca87cc09a6ebd52e0ef0454ee48518499bd6c8015b331be655407ec4915288",
             "prompt_token_count": 12,
             "block_boundaries": []
           },
@@ -50037,7 +50037,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "4b92f730e11bdd53c0a1a6c09e90c2fd745b66d232b719a6caec0d63f500d84f",
+            "prompt_contract_id": "e7ca87cc09a6ebd52e0ef0454ee48518499bd6c8015b331be655407ec4915288",
             "prompt_token_count": 12,
             "block_boundaries": []
           },
@@ -50107,7 +50107,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "4b92f730e11bdd53c0a1a6c09e90c2fd745b66d232b719a6caec0d63f500d84f",
+            "prompt_contract_id": "e7ca87cc09a6ebd52e0ef0454ee48518499bd6c8015b331be655407ec4915288",
             "prompt_token_count": 20,
             "block_boundaries": []
           },
@@ -50334,15 +50334,15 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "4b92f730e11bdd53c0a1a6c09e90c2fd745b66d232b719a6caec0d63f500d84f",
+            "prompt_contract_id": "e7ca87cc09a6ebd52e0ef0454ee48518499bd6c8015b331be655407ec4915288",
             "prompt_token_count": 335,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "a397229b1fc4c85d6e3f9e07b4cca0f250181903abbd71b219cddebf572c1c25"
+                "chain_hash": "fb94e8a8144962f9cb715b15d100fe2abb738050b15970c8399b804ea290a6be"
               }
             ],
-            "last_complete_block_hash": "a397229b1fc4c85d6e3f9e07b4cca0f250181903abbd71b219cddebf572c1c25"
+            "last_complete_block_hash": "fb94e8a8144962f9cb715b15d100fe2abb738050b15970c8399b804ea290a6be"
           },
           "token_ids": [
             248045,
@@ -50731,7 +50731,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "4b92f730e11bdd53c0a1a6c09e90c2fd745b66d232b719a6caec0d63f500d84f",
+            "prompt_contract_id": "e7ca87cc09a6ebd52e0ef0454ee48518499bd6c8015b331be655407ec4915288",
             "prompt_token_count": 20,
             "block_boundaries": []
           },
@@ -50793,7 +50793,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "4b92f730e11bdd53c0a1a6c09e90c2fd745b66d232b719a6caec0d63f500d84f",
+            "prompt_contract_id": "e7ca87cc09a6ebd52e0ef0454ee48518499bd6c8015b331be655407ec4915288",
             "prompt_token_count": 256,
             "block_boundaries": []
           },
@@ -51103,7 +51103,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "4b92f730e11bdd53c0a1a6c09e90c2fd745b66d232b719a6caec0d63f500d84f",
+            "prompt_contract_id": "e7ca87cc09a6ebd52e0ef0454ee48518499bd6c8015b331be655407ec4915288",
             "prompt_token_count": 21,
             "block_boundaries": []
           },
@@ -51451,19 +51451,19 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "4b92f730e11bdd53c0a1a6c09e90c2fd745b66d232b719a6caec0d63f500d84f",
+            "prompt_contract_id": "e7ca87cc09a6ebd52e0ef0454ee48518499bd6c8015b331be655407ec4915288",
             "prompt_token_count": 600,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "85d60a55c029d62b823275fb63d987893ac0e80989d24a6351e12de6176652ec"
+                "chain_hash": "8e7c2a90b6b18080bc1dd27175c6de39e1f4bcade8136ee3cb755f858a5993a3"
               },
               {
                 "token_count": 512,
-                "chain_hash": "586e0149eb67ee59edc8167b8858b5ed3325419787fa9e38a7b65f7717c6e257"
+                "chain_hash": "7a1d7b561131141bea5dea2a8a06aece9e0548e90c0bc4dbcbb626c7f07b0f10"
               }
             ],
-            "last_complete_block_hash": "586e0149eb67ee59edc8167b8858b5ed3325419787fa9e38a7b65f7717c6e257"
+            "last_complete_block_hash": "7a1d7b561131141bea5dea2a8a06aece9e0548e90c0bc4dbcbb626c7f07b0f10"
           },
           "token_ids": [
             248045,
@@ -52206,7 +52206,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "4b92f730e11bdd53c0a1a6c09e90c2fd745b66d232b719a6caec0d63f500d84f",
+            "prompt_contract_id": "e7ca87cc09a6ebd52e0ef0454ee48518499bd6c8015b331be655407ec4915288",
             "prompt_token_count": 100,
             "block_boundaries": []
           },
@@ -52369,19 +52369,19 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "4b92f730e11bdd53c0a1a6c09e90c2fd745b66d232b719a6caec0d63f500d84f",
+            "prompt_contract_id": "e7ca87cc09a6ebd52e0ef0454ee48518499bd6c8015b331be655407ec4915288",
             "prompt_token_count": 767,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "ce940596d95418a7087cc768a6bae54af9c930b2421a6229cd81b6bc2f9034f1"
+                "chain_hash": "f033661cb34fe7025c04ffbb5e60a7a10c8629a120e174ba2dcf24255da4c6e3"
               },
               {
                 "token_count": 512,
-                "chain_hash": "9b0ecc299614c1bcc44137553a752eb0a688fd22b7b1eba5ae11701687a9473d"
+                "chain_hash": "b135edf152cb0fe5e5344135d5e24c12427ead807e957d9324c284cfaac5dac9"
               }
             ],
-            "last_complete_block_hash": "9b0ecc299614c1bcc44137553a752eb0a688fd22b7b1eba5ae11701687a9473d"
+            "last_complete_block_hash": "b135edf152cb0fe5e5344135d5e24c12427ead807e957d9324c284cfaac5dac9"
           },
           "token_ids": [
             248045,
@@ -53253,23 +53253,23 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "4b92f730e11bdd53c0a1a6c09e90c2fd745b66d232b719a6caec0d63f500d84f",
+            "prompt_contract_id": "e7ca87cc09a6ebd52e0ef0454ee48518499bd6c8015b331be655407ec4915288",
             "prompt_token_count": 826,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "45cbc7a790d13923d581f2fce00700bba7c6d4cb832e26a73578b9dc48157576"
+                "chain_hash": "2fe393dffabf8b307d9dd1c6f7e00d9dd55e415494f989202733bfc5ce7226d6"
               },
               {
                 "token_count": 512,
-                "chain_hash": "6dd26b890e0bd2c9b3e00c87c09d1cf5ee2a017abe5f6b860ae4fc8709b301ce"
+                "chain_hash": "16c53ba6e696a7f250583a77c3e377b08f24f7f5229d699f044482837746dc44"
               },
               {
                 "token_count": 768,
-                "chain_hash": "4803b728321dad98aa5d6c90788a55ddb0c9e83cca38ad1abd4bb1cec882f9fd"
+                "chain_hash": "b2437d9636d16df5b370644b512b27e13dc7b883cd40ecd8c6d0f21d34331c06"
               }
             ],
-            "last_complete_block_hash": "4803b728321dad98aa5d6c90788a55ddb0c9e83cca38ad1abd4bb1cec882f9fd"
+            "last_complete_block_hash": "b2437d9636d16df5b370644b512b27e13dc7b883cd40ecd8c6d0f21d34331c06"
           },
           "token_ids": [
             248045,
@@ -54135,27 +54135,27 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "4b92f730e11bdd53c0a1a6c09e90c2fd745b66d232b719a6caec0d63f500d84f",
+            "prompt_contract_id": "e7ca87cc09a6ebd52e0ef0454ee48518499bd6c8015b331be655407ec4915288",
             "prompt_token_count": 1025,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "46a6ffed488717113ca6271e841d153f05d50cd1a271d9092e7ad7977c9da087"
+                "chain_hash": "ea46c23568eaa70f27c63d61286e13cf5f0d71d6bf7405096f0165a05ca4acd2"
               },
               {
                 "token_count": 512,
-                "chain_hash": "8b7f3099e8a5a0d974bfafb6aacbc738c91c4f481c2893ab705acd55e6da617f"
+                "chain_hash": "eb5478281a36e1efc87e42149f5a87592cd8d2d2bd74f5e22ace5fa3219e473e"
               },
               {
                 "token_count": 768,
-                "chain_hash": "9a3e70388ca9a4a080dae0b3348ca147279440ddf2fdd7fc18a9bcd593bf8296"
+                "chain_hash": "f414f7d6c53279b49b52ff483224a27cd57e99f5528f21a6897cb4390a489f71"
               },
               {
                 "token_count": 1024,
-                "chain_hash": "f74089aafc4f0224ef9f989f4d37a38fd6d6cab88e7e743881e0d85e4535d821"
+                "chain_hash": "6b04d7449af5ba44e0891835cff4ac2e9ec71cf28564ed0dd7c662c3177a497c"
               }
             ],
-            "last_complete_block_hash": "f74089aafc4f0224ef9f989f4d37a38fd6d6cab88e7e743881e0d85e4535d821"
+            "last_complete_block_hash": "6b04d7449af5ba44e0891835cff4ac2e9ec71cf28564ed0dd7c662c3177a497c"
           },
           "token_ids": [
             248045,
@@ -55272,15 +55272,15 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "4b92f730e11bdd53c0a1a6c09e90c2fd745b66d232b719a6caec0d63f500d84f",
+            "prompt_contract_id": "e7ca87cc09a6ebd52e0ef0454ee48518499bd6c8015b331be655407ec4915288",
             "prompt_token_count": 442,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "b6b1ed0f5c7d1509c3d54606bd710cb12277a74c03485c5eaf9bd3d9808ae29e"
+                "chain_hash": "fc219fc5de566941bbcdc2c9378b1859d7f16838e9660726b90879f76e832b10"
               }
             ],
-            "last_complete_block_hash": "b6b1ed0f5c7d1509c3d54606bd710cb12277a74c03485c5eaf9bd3d9808ae29e"
+            "last_complete_block_hash": "fc219fc5de566941bbcdc2c9378b1859d7f16838e9660726b90879f76e832b10"
           },
           "token_ids": [
             248045,
@@ -55768,7 +55768,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "4b92f730e11bdd53c0a1a6c09e90c2fd745b66d232b719a6caec0d63f500d84f",
+            "prompt_contract_id": "e7ca87cc09a6ebd52e0ef0454ee48518499bd6c8015b331be655407ec4915288",
             "prompt_token_count": 14,
             "block_boundaries": []
           },
@@ -55829,7 +55829,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "4b92f730e11bdd53c0a1a6c09e90c2fd745b66d232b719a6caec0d63f500d84f",
+            "prompt_contract_id": "e7ca87cc09a6ebd52e0ef0454ee48518499bd6c8015b331be655407ec4915288",
             "prompt_token_count": 13,
             "block_boundaries": []
           },
@@ -55902,19 +55902,19 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "4b92f730e11bdd53c0a1a6c09e90c2fd745b66d232b719a6caec0d63f500d84f",
+            "prompt_contract_id": "e7ca87cc09a6ebd52e0ef0454ee48518499bd6c8015b331be655407ec4915288",
             "prompt_token_count": 718,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "8eeefc5a45163aee42da3db4dd4c5a320f64fd0dd9c6ed4e94554afeea5794fc"
+                "chain_hash": "63eadd7121e1672cec992ec88682ce8687a2f8565d9a67b378b1f46165de88b1"
               },
               {
                 "token_count": 512,
-                "chain_hash": "8f29605ecb73656b6ff9e10481c1aaeddc9e66ea157c37bed6c7e0b6f9f689bf"
+                "chain_hash": "dc4abff68ff438e9b944d129410e37978773b101c374843ba260ca5d7b8d755e"
               }
             ],
-            "last_complete_block_hash": "8f29605ecb73656b6ff9e10481c1aaeddc9e66ea157c37bed6c7e0b6f9f689bf"
+            "last_complete_block_hash": "dc4abff68ff438e9b944d129410e37978773b101c374843ba260ca5d7b8d755e"
           },
           "token_ids": [
             248045,
@@ -56844,15 +56844,15 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "4b92f730e11bdd53c0a1a6c09e90c2fd745b66d232b719a6caec0d63f500d84f",
+            "prompt_contract_id": "e7ca87cc09a6ebd52e0ef0454ee48518499bd6c8015b331be655407ec4915288",
             "prompt_token_count": 421,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "65991932772be7e87e6d851f45b61b29b45217322942b1a28e86038c0d5f203b"
+                "chain_hash": "a2c7425276d113318271ba5c69d9f0f21f4161e7c03b110c7b87cf2deb92449b"
               }
             ],
-            "last_complete_block_hash": "65991932772be7e87e6d851f45b61b29b45217322942b1a28e86038c0d5f203b"
+            "last_complete_block_hash": "a2c7425276d113318271ba5c69d9f0f21f4161e7c03b110c7b87cf2deb92449b"
           },
           "token_ids": [
             248045,
@@ -57400,15 +57400,15 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "4b92f730e11bdd53c0a1a6c09e90c2fd745b66d232b719a6caec0d63f500d84f",
+            "prompt_contract_id": "e7ca87cc09a6ebd52e0ef0454ee48518499bd6c8015b331be655407ec4915288",
             "prompt_token_count": 259,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "d60309f9722e286d11b67a3f0720f14d86e146f958706e06a0c0af613ba8d3d8"
+                "chain_hash": "c8e0984d96192fb5cfacbad4c246dc2d94184fc8c5a236386e0dfdfe785e1228"
               }
             ],
-            "last_complete_block_hash": "d60309f9722e286d11b67a3f0720f14d86e146f958706e06a0c0af613ba8d3d8"
+            "last_complete_block_hash": "c8e0984d96192fb5cfacbad4c246dc2d94184fc8c5a236386e0dfdfe785e1228"
           },
           "token_ids": [
             248045,
@@ -57787,15 +57787,15 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "4b92f730e11bdd53c0a1a6c09e90c2fd745b66d232b719a6caec0d63f500d84f",
+            "prompt_contract_id": "e7ca87cc09a6ebd52e0ef0454ee48518499bd6c8015b331be655407ec4915288",
             "prompt_token_count": 465,
             "block_boundaries": [
               {
                 "token_count": 256,
-                "chain_hash": "5566d5778fe50468a768ee3c8a6fc2a02e02fc6be9596838c513fde3a60a4092"
+                "chain_hash": "74e5fd4fa560447952b069df6cdf3af9f5fab35c26414c19d9f5fbca6fa8a802"
               }
             ],
-            "last_complete_block_hash": "5566d5778fe50468a768ee3c8a6fc2a02e02fc6be9596838c513fde3a60a4092"
+            "last_complete_block_hash": "74e5fd4fa560447952b069df6cdf3af9f5fab35c26414c19d9f5fbca6fa8a802"
           },
           "token_ids": [
             248045,
@@ -58300,7 +58300,7 @@
             "_darkbloom_prompt_date": "2028-02-29"
           },
           "plan": {
-            "prompt_contract_id": "4b92f730e11bdd53c0a1a6c09e90c2fd745b66d232b719a6caec0d63f500d84f",
+            "prompt_contract_id": "e7ca87cc09a6ebd52e0ef0454ee48518499bd6c8015b331be655407ec4915288",
             "prompt_token_count": 27,
             "block_boundaries": []
           },

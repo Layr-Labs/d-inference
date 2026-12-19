@@ -22,6 +22,7 @@ extension ProviderLoop {
 
     internal func startCapacityRefreshMonitor() {
         capacityRefreshTask?.cancel()
+        configurePressureSignals()
         startServiceAllowanceRefreshMonitor()
         startPerformanceRefreshMonitor()
         let heartbeatInterval = max(1, loopConfig.config.coordinator.heartbeatIntervalSecs)
@@ -59,7 +60,9 @@ extension ProviderLoop {
     internal func capacityRefreshTick() async {
         refreshAutopilotSettings()
         if autopilotControl != nil && !autopilotControlIsValid && autopilotCommand == nil {
-            clearAutopilotControl()
+            if clearAutopilotControl(relaxReserveAsync: false) {
+                await relaxAutopilotReserveAfterWithdrawal()
+            }
         }
         // Before the rebuild below, so this tick's snapshot counts its stalls.
         superviseTransitions()
@@ -88,7 +91,27 @@ extension ProviderLoop {
         await checkSelectedModelRecoveryIfDue()
         superviseServingAuthorization()
         await refreshRunningRequests()
+        await refreshLiveSlotPostures()
+        refreshPressureSignal()
         writeDaemonState()
+    }
+
+    /// Per-slot KV-backend + MTP posture for the diagnostics state file
+    /// (`darkbloom status` / `doctor`). Sampled ONLY on the periodic daemon-state
+    /// tick — never on the hot request-admit/completion heartbeat path — because
+    /// `mtpStatusSnapshot()` requires a bridge actor hop and `writeDaemonState()`
+    /// is synchronous.
+    internal func refreshLiveSlotPostures() async {
+        guard !isShuttingDown else { return }
+        var postures: [DaemonSlotPostureBuilder.LiveSlot] = []
+        postures.reserveCapacity(modelSlots.count)
+        let snapshots = Array(modelSlots.values)
+        for slot in snapshots {
+            let bridge = slot.engineV2
+            postures.append(bridge.slotPosture(await bridge.mtpStatusSnapshot()))
+            guard !isShuttingDown else { return }
+        }
+        lastLiveSlotPostures = postures
     }
 
     /// Samples the engines' running requests for the state file, a pair's
@@ -136,6 +159,7 @@ extension ProviderLoop {
         coalescedCapacityUpdatePending = false
         trailingHeartbeatTask?.cancel()
         trailingHeartbeatTask = nil
+        capacityHeartbeatThrottle.cancelPendingTrailing()
     }
 
     func ownsCapacitySnapshot(_ ticket: UInt64) -> Bool {
@@ -155,6 +179,19 @@ extension ProviderLoop {
             }),
             statuses: loadedSlots.map { _, bridge in bridge.prefixCacheModelStatus() },
             runtimeIdentityAvailable: binaryHash?.isEmpty == false)
+    }
+
+    /// Publishes prefix-cache snapshots for all advertised, non-unloading
+    /// resident slots. Filtering out `modelsUnloading` before `bridge.shutdown()`
+    /// prevents clean unloads from emitting false `.error / .cacheInitFailed /
+    /// .cacheClosed` statuses in concurrent heartbeats.
+    func publishLoadedPrefixCacheSnapshot() {
+        let loadedSlots = modelSlots.compactMap { modelId, slot
+            -> (String, EngineV2Bridge)? in
+            guard advertisedModels[modelId] != nil, !modelsUnloading.contains(modelId) else { return nil }
+            return (modelId, slot.engineV2)
+        }
+        publishPrefixCacheSnapshot(loadedSlots)
     }
 
     /// `attempt`: internal retry counter for the stale-snapshot guard below;
@@ -324,7 +361,10 @@ extension ProviderLoop {
         }
 
         // Profiler process posture (slice 2). ALWAYS attached — the object's
-        // presence is the coordinator's "new provider" sentinel.
+        // presence is the coordinator's "new provider" sentinel. Probe the
+        // kernel first so a recovered warning/critical level is not reported
+        // as sticky (the DispatchSource has no `.normal` event).
+        _ = refreshMemoryPressureLevel()
         let pressureLevel: MemoryPressureLevelWire
         switch lastMemoryPressureLevel.value {
         case .normal: pressureLevel = .normal
@@ -377,6 +417,8 @@ extension ProviderLoop {
             loadUsableGb: nativeColdAdmissionBlocked ? 0 : loadUsableGb,
             loadHeadroomGb: loadHeadroomGb,
             loadTransitionActive: isLoadingAny || !modelsLoading.isEmpty
+                || !modelsUnloading.isEmpty
+                || autopilotCommand != nil
                 || !startupPreloadPendingModels.isEmpty
                 || mtpStagingReservations.hasRetainedTargets,
             mlxCacheReclaimer: reclaimerTelemetry,
@@ -388,36 +430,7 @@ extension ProviderLoop {
         state.setModelAutopilotCapacity(capacity, snapshot: state.modelAutopilot)
         desktopActivityObservedAt = Date().timeIntervalSince1970
         state.inferenceActive = totalActive > 0
-        let loadedSlots = modelSlots.compactMap { modelId, slot
-            -> (String, EngineV2Bridge)? in
-            guard advertisedModels[modelId] != nil else { return nil }
-            return (modelId, slot.engineV2)
-        }
-        publishPrefixCacheSnapshot(loadedSlots)
-
-        // Per-slot KV-backend + MTP posture for the diagnostics state file
-        // (`darkbloom status` / `doctor`). Sampled HERE, on the existing
-        // capacity cadence, because `mtpStatusSnapshot()` is an actor hop
-        // and `writeDaemonState()` is synchronous — and because this is the
-        // same tick that already reports `BackendSlotCapacity.kv_backend` to
-        // the coordinator, so the box and the fleet cannot disagree about
-        // which backend a slot resolved to.
-        //
-        // EVERY slot, not just `loadedSlots`: a model that is loaded but not
-        // advertised is still occupying memory on the backend an operator is
-        // asking about.
-        // Assembled by the BRIDGE (`slotPosture`), not here, so this and the
-        // `engine_v2_slot_posture` telemetry event cannot describe the same
-        // slot differently — that shared accessor is what makes the sentence
-        // above true rather than merely intended.
-        var postures: [DaemonSlotPostureBuilder.LiveSlot] = []
-        postures.reserveCapacity(modelSlots.count)
-        for (_, slot) in modelSlots {
-            let bridge = slot.engineV2
-            postures.append(bridge.slotPosture(await bridge.mtpStatusSnapshot()))
-            guard ownsCapacitySnapshot(ticket) else { return }
-        }
-        lastLiveSlotPostures = postures
+        publishLoadedPrefixCacheSnapshot()
 
         // Routing v2, Phase 1: every capacity rebuild flows through here —
         // request admitted (post-submit refresh), completed/cancelled, model
@@ -427,26 +440,40 @@ extension ProviderLoop {
         // heartbeat's payload (the published snapshot) is therefore the one
         // seam that implements all of the plan's event triggers without
         // forking any of those call sites.
+        //
+        // Diagnostics-only `mtpStatusSnapshot()` posture sampling lives in
+        // `refreshLiveSlotPostures()` on the periodic daemon-state tick so hot
+        // admit/finish/cancel heartbeats pay zero extra bridge actor hops.
         scheduleEventHeartbeatIfMaterial()
     }
 
     /// Fire (or schedule) an out-of-band heartbeat when the freshly rebuilt
     /// capacity materially differs from the last one the coordinator saw.
-    /// Rate-capped at 2/s with trailing-edge coalescing; a change inside the
-    /// cap window is never dropped — the trailing timer guarantees exactly
-    /// one heartbeat at window end carrying the then-current payload. The 5s
-    /// baseline heartbeat keeps running untouched as liveness.
+    /// Steady-state updates are rate-capped at `CapacityHeartbeatThrottle.minInterval`
+    /// with trailing-edge coalescing; urgent availability edges (`running -> idle`,
+    /// slot freed, recovery from `reloading`/`crashed`, or `loadTransitionActive`
+    /// dropping `true -> false`) bypass the throttle immediately at 0 ms and
+    /// cancel any pending trailing timer. The 5s baseline heartbeat keeps
+    /// running untouched as liveness.
     internal func scheduleEventHeartbeatIfMaterial() {
         guard let capacity = state.backendCapacity else { return }
+        let previous = state.publishedCapacity
         guard CapacityHeartbeatMateriality.isMaterial(
-            previous: state.publishedCapacity, current: capacity)
+            previous: previous, current: capacity)
         else { return }
-        switch capacityHeartbeatThrottle.noteMaterialChange(now: .now) {
+        let urgent = CapacityHeartbeatMateriality.isUrgentAvailabilityEdge(
+            previous: previous, current: capacity)
+        switch capacityHeartbeatThrottle.noteMaterialChange(now: .now, urgent: urgent) {
         case .sendNow:
+            if urgent {
+                trailingHeartbeatTask?.cancel()
+                trailingHeartbeatTask = nil
+            }
             guard let client = coordinatorClient else { return }
             Task { await client.sendEventHeartbeat() }
         case .scheduled(let after):
             let me = self
+            let generation = capacityHeartbeatThrottle.trailingGeneration
             // `Task.sleep(nanoseconds:)`, NOT the Duration/Clock overload —
             // same -O task-allocator crash documented on the capacity poll
             // loop above.
@@ -455,20 +482,26 @@ extension ProviderLoop {
             trailingHeartbeatTask = Task {
                 try? await Task.sleep(nanoseconds: delayNs)
                 if Task.isCancelled { return }
-                await me.fireTrailingEventHeartbeat()
+                await me.fireTrailingEventHeartbeat(generation: generation)
             }
         case .coalesced:
             break
         }
     }
 
-    /// Trailing-edge send: services the one scheduled verdict. Deliberately
-    /// does NOT rebuild capacity first — `state.backendCapacity` already
-    /// holds the latest rebuild (that rebuild is what coalesced into this
-    /// timer), and rebuilding here would re-enter the materiality check.
-    internal func fireTrailingEventHeartbeat() async {
+    /// Trailing-edge send: services the one scheduled verdict matching
+    /// `generation`. Checking `generation` first prevents a stale cancelled
+    /// timer that already passed `Task.isCancelled` from clobbering a newer
+    /// `trailingHeartbeatTask` or consuming its send early. Deliberately does
+    /// NOT rebuild capacity first — `state.backendCapacity` already holds the
+    /// latest rebuild (that rebuild is what coalesced into this timer), and
+    /// rebuilding here would re-enter the materiality check.
+    internal func fireTrailingEventHeartbeat(generation: UInt64) async {
+        guard generation == capacityHeartbeatThrottle.trailingGeneration else { return }
         trailingHeartbeatTask = nil
-        guard !isShuttingDown, capacityHeartbeatThrottle.takeScheduledSend(now: .now) else { return }
+        guard !isShuttingDown,
+            capacityHeartbeatThrottle.takeScheduledSend(now: .now, generation: generation)
+        else { return }
         await coordinatorClient?.sendEventHeartbeat()
     }
 

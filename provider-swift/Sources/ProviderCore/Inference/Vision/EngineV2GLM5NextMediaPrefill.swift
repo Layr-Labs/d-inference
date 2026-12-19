@@ -25,8 +25,9 @@ extension EngineV2VisionPrefill {
     /// bytes enter the prompt; media in other roles is placed by the template
     /// (`MediaIngest.placesNonUserMedia`), or rejected rather than lost when
     /// the switch is off.
-    static func glm5NextUserInput(request: OpenAIChatCompletionRequest,
+    static func glm5NextUserInput(request rawRequest: OpenAIChatCompletionRequest,
                                   controls: ChatTemplateControls) async throws -> UserInput {
+        let request = ChatTemplateFixes.droppingClientBudgetMarkers(rawRequest)
         var textRequest = request
         // Media in a system, assistant or tool message is placed by the template
         // too (it renders media in every role); without such media only user

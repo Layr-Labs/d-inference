@@ -246,6 +246,7 @@ extension ProviderLoop {
         let deviceActivity = kvBudget.serviceBudget.beginUnboundedActivity()
         defer { deviceActivity.finish() }
         modelsUnloading.insert(modelID)
+        publishLoadedPrefixCacheSnapshot()
         await engineV2Runtime.unregister(modelId: modelID)
         let retired: Bool
         do {
@@ -276,6 +277,7 @@ extension ProviderLoop {
             !modelsUnloading.contains(modelID) else { return }
         recordModelLoadError(model: modelID, message: "Nemotron Super slot wedged; retired without a warm rebuild")
         modelsUnloading.insert(modelID)
+        publishLoadedPrefixCacheSnapshot()
         engineV2LastRecoveryAt[modelID] = now
         let deviceActivity = kvBudget.serviceBudget.beginUnboundedActivity()
         await engineV2Runtime.unregister(modelId: modelID)
@@ -331,6 +333,9 @@ extension ProviderLoop {
         modelsUnloading.remove(modelID)
         let regrowth = UUID()
         pendingSurvivorRegrowth[regrowth] = modelID
+        // Leaving residency ends any Autopilot placement now so the
+        // serving-set floor relaxes before survivors regrow.
+        reconcileAutopilotPlacements()
         if retired {
             clearCacheAfterConfirmedNativeOwnership()
             nemotronSuperMemoryRetirement = NativeMemoryRetirementWindow()

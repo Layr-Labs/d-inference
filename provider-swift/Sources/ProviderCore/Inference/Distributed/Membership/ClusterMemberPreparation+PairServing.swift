@@ -36,6 +36,7 @@ extension ClusterMemberPreparation {
         }
         try requireUnchanged()
         let loaded = try await LocalTokenizerLoader().load(from: installed.directory)
+        try DistributedInstalledModel.requireTokenizerFits(loaded, vocabularySize: installed.vocabularySize)
         let tokenizer = try TokenizerHandle.pairServing(loaded, modelType: installed.modelType,
             modelDirectory: installed.directory)
         try requireUnchanged()

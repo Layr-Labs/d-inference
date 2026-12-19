@@ -79,6 +79,68 @@ enum SSDPrefixCachePolicy {
         CacheStorage.dailyWriteBytes(settings: CacheStorage.settings, environment: environment)
     }
 
+    /// Default OFF: share one in-process write-budget token bucket across every
+    /// SSD cache store writing to the same root (up to three model slots per
+    /// provider). Off keeps each store's own full-day bucket byte-identical to
+    /// the parent behavior.
+    static let sharedWriteBudgetFlag = "DARKBLOOM_PREFIX_CACHE_SSD_SHARED_WRITE_BUDGET"
+
+    static func sharedWriteBudget(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        isOptedIn(sharedWriteBudgetFlag, environment: environment)
+    }
+
+    /// Default ON (`0`/`false`/`no`/`off` disables): complete-checkpoint prefix
+    /// digests stream the token bytes into HMAC-SHA256 in bounded batches, and
+    /// an MTP `assistantTokens` tensor segment is built directly for its
+    /// requested byte range. Both produce the same bytes as the parent paths;
+    /// off restores the parent code.
+    static let fastCheckpointCodecFlag = "DARKBLOOM_PREFIX_CACHE_SSD_FAST_CHECKPOINT_CODEC"
+
+    static func fastCheckpointCodec(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        !isOptedOut(fastCheckpointCodecFlag, environment: environment)
+    }
+
+    /// Default OFF: when on, complete-checkpoint advisory admission reserves
+    /// the serialized on-disk size the writer charges (header, framing and
+    /// authentication tags included) instead of the smaller plaintext payload
+    /// size. Off keeps the parent plaintext-byte admission.
+    static let exactBudgetAdmissionFlag = "DARKBLOOM_PREFIX_CACHE_SSD_EXACT_BUDGET_ADMISSION"
+
+    static func exactBudgetAdmission(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        isOptedIn(exactBudgetAdmissionFlag, environment: environment)
+    }
+
+    /// Default OFF: when on, complete-checkpoint `publishReady` announces the
+    /// full currently fresh durable anchor set for the prompt chain (bounded
+    /// to 16) instead of only the boundaries this request just wrote. Off
+    /// keeps the parent `positions`-driven behavior.
+    static let readyFullAnchorsFlag = "DARKBLOOM_PREFIX_CACHE_READY_FULL_ANCHORS"
+
+    static func readyFullAnchors(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        isOptedIn(readyFullAnchorsFlag, environment: environment)
+    }
+
+    /// Default OFF: when on, an SSD lookup hit that reaches the provider
+    /// without an engine-measured stage time stamps `0.0` ms so the sequencer
+    /// emits it at its conservative `>= 1.0` ms floor and refreshes the
+    /// coordinator holder. Off keeps the parent behavior (unmeasured SSD
+    /// checkpoint hits are dropped by the sequencer).
+    static let ssdHitStageFloorFlag = "DARKBLOOM_PREFIX_CACHE_SSD_HIT_STAGE_FLOOR"
+
+    static func ssdHitStageFloor(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        isOptedIn(ssdHitStageFloorFlag, environment: environment)
+    }
+
     static func environmentMaxWriteBytesPerDay(environment: [String: String]) -> Int {
         guard let raw = environment[writeCapEnvironmentFlag],
             let gb = Double(raw.trimmingCharacters(in: .whitespaces)),
@@ -279,15 +341,16 @@ enum SSDPrefixCachePolicy {
         isOptedIn(duplicateIdentityCacheFlag, environment: environment)
     }
 
-    /// Deliver a donor's response before its complete checkpoint is durable
-    /// (default off). Rows, the service allowance and the KV reservation are
-    /// still held until the write finishes; only the client stops waiting.
+    /// Deliver an unseeded non-native-tracked donor's response before its
+    /// complete checkpoint is durable (default on; `0`/`false`/`no`/`off`
+    /// disables). Rows, the service allowance and the KV reservation are still
+    /// held until the write finishes; only the client stops waiting.
     static let terminalBeforePublicationFlag = "DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION"
 
     static func terminalBeforePublication(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
-        isOptedIn(terminalBeforePublicationFlag, environment: environment)
+        !isOptedOut(terminalBeforePublicationFlag, environment: environment)
     }
 
     /// Terminal generated-token complete checkpoints, shared with the SDK's
@@ -311,6 +374,18 @@ enum SSDPrefixCachePolicy {
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
         isOptedIn(strictFsyncFlag, environment: environment)
+    }
+
+    /// Default ON (`=0` disables): the startup SSD recovery scan enumerates fanouts and reads
+    /// DBK3 headers through pinned descriptor-relative no-follow handles
+    /// instead of re-walking the absolute path per entry. Off keeps the parent
+    /// Foundation scan path untouched.
+    static let pinnedRecoveryScanFlag = "DARKBLOOM_PREFIX_CACHE_SSD_PINNED_RECOVERY_SCAN"
+
+    static func pinnedRecoveryScan(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        !isOptedOut(pinnedRecoveryScanFlag, environment: environment)
     }
 
     /// An off-by-default flag is on only for 1, true, yes or on, in any case

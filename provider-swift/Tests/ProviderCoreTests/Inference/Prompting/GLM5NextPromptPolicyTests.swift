@@ -54,6 +54,16 @@ struct GLM5NextPromptPolicyTests {
             prepared: prepared, request: request, modelType: "glm5_next", templateControls: controls)
     }
 
+    /// The same normalization after a direct `JSONDecoder` request decode,
+    /// without `ProviderLoop.decodeOpenAIRequest`'s ingress marker strip.
+    private func directlyDecodedInput(_ body: Data) throws -> ProviderPromptContractPipeline.NormalizedInput {
+        let request = try JSONDecoder().decode(OpenAIChatCompletionRequest.self, from: body)
+        let controls = ProviderLoop.extractChatTemplateControls(from: body)
+        let prepared = try ToolChoicePromptPolicy.prepare(request, modelType: "glm5_next")
+        return try ProviderPromptContractPipeline.normalizedInput(
+            prepared: prepared, request: request, modelType: "glm5_next", templateControls: controls)
+    }
+
     /// Official upstream template: the golden rendering authority, never a
     /// loadable identity under the pinned Swift-Jinja.
     private static let officialTemplateSHA256 = "0c4099f3382d6c92700dfb99725025360966fd73032f0ecf32377c0d9e6309c5"
@@ -887,6 +897,42 @@ struct GLM5NextPromptPolicyTests {
         #expect(!clearedRender.contains(thought) && clearedRender.contains("<|assistant|><think></think><tool_call>"))
     }
 
+    /// A marker-only system turn is dropped from the request, and from the
+    /// captured returned reasoning aligned with it, on a directly decoded
+    /// request both with automatic and required tool choice. Without aligned
+    /// capture, the dropped system turn shifted every later index and the
+    /// assistant reasoning was omitted.
+    @Test(arguments: [false, true])
+    func markerOnlySystemKeepsReturnedReasoningOnDirectDecode(required: Bool) throws {
+        let template = try shippedTemplate()
+        let thought = Self.returnedThought
+        let controls = required ? #"{"tool_choice":"required"}"# : "{}"
+        let textDetail: [String: Any] = ["type": "reasoning.text", "text": thought]
+        for spelling: [String: Any] in [
+            ["reasoning": thought],
+            ["reasoning_details": [textDetail]],
+        ] {
+            let clean = try normalized(returnedReasoningConversation(
+                assistant: ["reasoning_content": thought], controls: controls))
+            let expected = try render(clean, with: template)
+            var marked = try #require(JSONSerialization.jsonObject(with: returnedReasoningConversation(
+                assistant: spelling, controls: controls)) as? [String: Any])
+            let messages = try #require(marked["messages"] as? [Any])
+            marked["messages"] = [["role": "system", "content": "\n\n<total_tokens>9 tokens left</total_tokens>"]] + messages
+            let input = try directlyDecodedInput(JSONSerialization.data(withJSONObject: marked))
+            func field(_ message: [String: any Sendable], _ key: String) -> String? {
+                if case .string(let text)? = message[key] as? Jinja.Value { return text }
+                return message[key] as? String
+            }
+            let assistant = try #require(input.messages.first { field($0, "role") == "assistant" })
+            #expect(field(assistant, "reasoning_content") == thought)
+            let rendered = try render(input, with: template)
+            #expect(rendered == expected)
+            #expect(rendered.contains("<|assistant|><think>\(thought)</think><tool_call>"))
+            #expect(!rendered.contains("<total_tokens>"))
+        }
+    }
+
     /// OpenRouter's `reasoning-content-return` request shapes: the returned
     /// tool turn with OpenRouter's reasoning fields, GLM's own API spelling of
     /// the thinking switch, or OpenRouter's `strict` weather tool. MiMo and
@@ -1370,6 +1416,31 @@ struct GLM5NextPromptPolicyTests {
                 ProcessInfo.processInfo.environment[GLM5NextPromptPolicy.referenceToolHistoryEnvironmentKey]))
         #expect(GLM5NextPromptPolicy.$referenceToolHistoryForTesting.withValue(true) { GLM5NextPromptPolicy.referenceToolHistory })
         #expect(!GLM5NextPromptPolicy.$referenceToolHistoryForTesting.withValue(false) { GLM5NextPromptPolicy.referenceToolHistory })
+    }
+
+    @Test func clientBudgetMarkersStripBeforeGLMRender() throws {
+        let template = try shippedTemplate()
+        let corpus = try goldens()
+        let systemCase = try #require(corpus.cases.first { $0.id == "low-unicode-escapes" })
+        var request = try #require(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(systemCase.request)) as? [String: Any])
+        var messages = try #require(request["messages"] as? [[String: Any]])
+        let original = try #require(messages[0]["content"] as? String)
+        messages[0]["content"] = original + "\n\n<total_tokens>42 tokens left</total_tokens>"
+        request["messages"] = messages
+        let marked = try normalized(JSONSerialization.data(withJSONObject: request))
+        #expect(try render(marked, with: template) == systemCase.rendered)
+        let plainCase = try #require(corpus.cases.first { $0.id == "plain-default" })
+        let markerOnly = Data(
+            #"{"model":"fixture-glm5-not-registered","messages":[{"role":"system","content":"\n\n<total_tokens>7 tokens left</total_tokens>"},{"role":"user","content":"Hello."}]}"#.utf8)
+        #expect(try render(try normalized(markerOnly), with: template) == plainCase.rendered)
+        let parts = Data(
+            #"{"model":"fixture-glm5-not-registered","messages":[{"role":"system","content":[{"type":"text","text":"Keep literal text."},{"type":"text","text":"<total_tokens>5 tokens left</total_tokens>"}]},{"role":"user","content":"hi"}]}"#.utf8)
+        let cleanParts = Data(
+            #"{"model":"fixture-glm5-not-registered","messages":[{"role":"system","content":[{"type":"text","text":"Keep literal text."},{"type":"text","text":""}]},{"role":"user","content":"hi"}]}"#.utf8)
+        let partsRender = try render(try normalized(parts), with: template)
+        #expect(partsRender == (try render(try normalized(cleanParts), with: template)))
+        #expect(!partsRender.contains("<total_tokens>"))
     }
 }
 

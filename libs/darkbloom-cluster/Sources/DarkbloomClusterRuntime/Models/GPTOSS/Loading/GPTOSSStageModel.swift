@@ -13,7 +13,7 @@ final class GPTOSSStageIdentityNorm: RMSNorm {
 }
 
 /// Stage 0 produces no logits; its head holds no weights and must never run.
-final class GPTOSSStageDiscardedHead: Linear {
+final class GPTOSSStageDiscardedHead: Linear, LayerStageAbsentTokenTable {
     init(hiddenSize: Int, dtype: DType) {
         super.init(weight: MLXArray.zeros([1, hiddenSize], dtype: dtype))
     }
@@ -23,7 +23,7 @@ final class GPTOSSStageDiscardedHead: Linear {
 }
 
 /// Stage 1 enters through the incoming residual, never through a token lookup.
-final class GPTOSSStageResidualEmbedding: Embedding {
+final class GPTOSSStageResidualEmbedding: Embedding, LayerStageAbsentTokenTable {
     init(hiddenSize: Int, dtype: DType) {
         super.init(weight: MLXArray.zeros([1, hiddenSize], dtype: dtype))
     }

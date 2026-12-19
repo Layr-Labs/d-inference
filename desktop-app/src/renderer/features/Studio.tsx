@@ -3,6 +3,7 @@ import { Check, Copy, Play, Terminal } from 'lucide-react';
 import type { BackendState } from '../useBackend';
 import { api } from '../useBackend';
 import { Button, Header, Notice, Status } from '../components/UI';
+import { curlExample } from './studio/curl';
 
 export function Studio({
   backend,
@@ -69,7 +70,7 @@ export function Studio({
       setProblem('Couldn’t copy to the clipboard.');
     }
   };
-  const curl = `curl ${endpoint?.base_url || 'http://127.0.0.1:8000/v1'}/chat/completions \\\n  -H 'Authorization: Bearer <your-local-api-key>' \\\n  -H 'Content-Type: application/json' \\\n  -d '${JSON.stringify({ model: example, messages: [{ role: 'user', content: 'Hello' }] })}'`;
+  const curl = curlExample(endpoint?.base_url, example);
   return (
     <>
       <Header

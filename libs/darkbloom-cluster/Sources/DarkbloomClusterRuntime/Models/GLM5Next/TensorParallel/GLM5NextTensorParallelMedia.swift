@@ -15,11 +15,12 @@ import MLXVLM
 /// Rank 0, from its reservation on (`startPreparation`), off the executor and
 /// with no MLX array: rebuilds from the encoded bytes the media values the
 /// product's ingest builds (`MediaIngest`: the full first image with its
-/// orientation, a memory-backed video asset), prepares them with the SDK's
-/// `GLM5NextProcessor.prepareMediaValues` (the media half of
+/// orientation, decoded only once its header states the source size its
+/// reservation charged; a memory-backed video asset), prepares them with the
+/// SDK's `GLM5NextProcessor.prepareMediaValues` (the media half of
 /// `prepareDetailed`, the leader's call) and requires every grid and patch
 /// digest to equal the leader's. A lane joins only once this ended
-/// (`preparationFinished`), so the other lanes never wait for it.
+/// (`joinable`), a cancelled one too, so the other lanes never wait for it.
 ///
 /// Both ranks, when the request opens (`open`), in lockstep: small sums that
 /// carry rank 0's preparation status and each rank's stop (cancel or
@@ -52,8 +53,11 @@ final class GLM5NextTensorParallelMedia {
     private(set) var shared: [MLXArray] = []
     /// Rank 0: the preparation's task and outcome.
     let preparation = GLM5NextMediaPreparation()
+    /// What this request adds to its rank's reservation
+    /// (`requestBytes(_:rank:configuration:)`).
+    let requestBytes: Int
 
-    init(media: ClusterGLMMedia, prompt: [Int], configuration c: GLM5NextConfiguration) throws {
+    init(media: ClusterGLMMedia, prompt: [Int], configuration c: GLM5NextConfiguration, rank: Int) throws {
         try media.validate(prompt: prompt, imageToken: c.imageTokenId, startToken: c.imageStartTokenId,
             endToken: c.imageEndTokenId, videoToken: c.videoTokenId)
         guard c.textConfig.dtype == "bfloat16", c.visionConfig.outHiddenSize == c.textConfig.hiddenSize,
@@ -66,6 +70,7 @@ final class GLM5NextTensorParallelMedia {
         let v = c.visionConfig
         patchWidth = v.inChannels * v.temporalPatchSize * v.patchSize * v.patchSize
         dtype = .bfloat16
+        requestBytes = try Self.requestBytes(media, rank: rank, configuration: c)
     }
 
     var featureCount: Int { media.featureTokens }
@@ -73,8 +78,9 @@ final class GLM5NextTensorParallelMedia {
     // MARK: - Memory
 
     /// Bytes this request adds to a rank's reservation. Rank 0: the encoded
-    /// bytes (held, and their media asset), the processor's decoded-frame cap,
-    /// the prepared patches twice (host values and their array), the tower's
+    /// bytes (held, and their media asset), every image's decoded source
+    /// raster (`sourceRasterBytes`), the processor's decoded-frame cap, the
+    /// prepared patches twice (host values and their array), the tower's
     /// working set for the largest frame and the features twice (its own and
     /// the agreed copy). Rank 1: the agreed features and one frame's operand.
     static func requestBytes(_ media: ClusterGLMMedia, rank: Int, configuration c: GLM5NextConfiguration,
@@ -91,16 +97,34 @@ final class GLM5NextTensorParallelMedia {
         let frame = try Bytes.product([media.largestFramePatches / 4, c.textConfig.hiddenSize, 2])
         guard rank == 0 else { return try Bytes.sum([features, frame, frame]) }
         return try Bytes.sum([
-            Bytes.product([media.encodedBytes, 2]), maximumDecodedBytes,
+            Bytes.product([media.encodedBytes, 2]), sourceRasterBytes(media), maximumDecodedBytes,
             Bytes.product([media.preparedBytes(patchWidth: patchWidth), 2]),
             towerWorkingSetBytes(v, patches: media.largestFramePatches),
             Bytes.product([features, 2]), frame,
         ])
     }
 
-    /// The most any one media request adds on `rank` (its readiness
-    /// capacity): the processor's prepared-bytes cap bounds its patches, so
-    /// its features (a quarter of them), whatever the context.
+    /// Rank 0 decodes every image before the processor renders the first, so
+    /// every source raster is held at once, beside the processor's own capped
+    /// decode. Each is charged from the source size its bytes carry, as the
+    /// single-Mac product prices the same decode from the header.
+    static func sourceRasterBytes(_ media: ClusterGLMMedia) throws -> Int {
+        typealias Bytes = QwenLongPrefillCheckedBytes
+        return try Bytes.sum(media.items.filter { $0.kind == .image }.map { item in
+            guard let source = item.source else { throw ProbeError("GLM media image carries no source size") }
+            return try Bytes.product([source.width, source.height, sourceRasterBytesPerPixel])
+        })
+    }
+
+    /// RGBA8 times the product's decode overhead (`MediaIngest.decodeOverheadFactor`:
+    /// the cached decode, CoreImage's render and their working copies).
+    static let sourceRasterBytesPerPixel = 4 * 4
+
+    /// The most any one media request adds on `rank` beside its images'
+    /// source rasters (its readiness capacity): the processor's prepared-bytes
+    /// cap bounds its patches, so its features (a quarter of them), whatever
+    /// the context. The rasters are charged per request from their source
+    /// sizes; a request whose charge passes its ceiling is refused.
     static func capacityBytes(rank: Int, configuration c: GLM5NextConfiguration) throws -> Int {
         typealias Bytes = QwenLongPrefillCheckedBytes
         let v = c.visionConfig
@@ -150,9 +174,12 @@ final class GLM5NextTensorParallelMedia {
                 videoMinimumTokens: p.videoMinimumTokens, videoMaximumTokens: p.videoMaximumTokens))
             var images: [UserInput.Image] = [], videos: [UserInput.Video] = []
             for item in media.items {
+                try Task.checkCancellation()
                 guard let data = item.encoded else { throw ProbeError("GLM media bytes are missing") }
                 switch item.kind {
-                case .image: images.append(try Self.image(data))
+                case .image:
+                    guard let source = item.source else { throw ProbeError("GLM media image carries no source size") }
+                    images.append(try Self.image(data, source: source))
                 case .video: videos.append(.memoryBacked(try MemoryBackedVideoAsset(videoData: data)))
                 }
             }
@@ -177,10 +204,11 @@ final class GLM5NextTensorParallelMedia {
         preparation.start(body)
     }
 
-    /// Rank 0's lane joins once this is true: its preparation ended, or its
-    /// owner cancelled it (it then opens and leaves without features). True on
+    /// Rank 0's lane joins once this is true: its preparation ended, even a
+    /// cancelled one (it then opens and leaves without features), so a lane
+    /// keeps its reservation while its decode may still hold memory. True on
     /// rank 1, which prepares nothing and joins what rank 0 names.
-    var joinable: Bool { preparation.joinable }
+    var joinable: Bool { preparation.taskEnded }
 
     /// Stops a preparation nobody will open (withdrawn or cancelled).
     func cancelPreparation() { preparation.cancel() }
@@ -338,17 +366,22 @@ final class GLM5NextTensorParallelMedia {
 
     /// `MediaIngest.decodeImageData`: the full image at index 0 (never an EXIF
     /// thumbnail) with the file's orientation applied, origin at zero. Where the
-    /// in-process type policy is on, only for a type in `InProcessImageTypes`.
-    static func image(_ data: Data) throws -> UserInput.Image {
+    /// in-process type policy is on, only for a type in `InProcessImageTypes`,
+    /// and only once its header states `size`, the source size its
+    /// reservation charged: nothing is decoded otherwise.
+    static func image(_ data: Data, source size: ClusterGLMMedia.SourceSize) throws -> UserInput.Image {
         guard InProcessImageTypes.refusal(for: data) == nil else {
             throw ProbeError("GLM media image type is not one decoded in process")
         }
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: true] as CFDictionary),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              sourceSize(properties) == size else {
+            throw ProbeError("GLM media image header differs from its charged source size")
+        }
         let image: CIImage
-        if let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: true] as CFDictionary),
-           let cgImage = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCache: true] as CFDictionary) {
+        if let cgImage = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCache: true] as CFDictionary) {
             var decoded = CIImage(cgImage: cgImage)
-            if let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-               let raw = properties[kCGImagePropertyOrientation] as? UInt32,
+            if let raw = properties[kCGImagePropertyOrientation] as? UInt32,
                let orientation = CGImagePropertyOrientation(rawValue: raw) {
                 decoded = decoded.oriented(orientation)
             }
@@ -359,6 +392,14 @@ final class GLM5NextTensorParallelMedia {
             throw ProbeError("GLM media image does not decode")
         }
         return .ciImage(image)
+    }
+
+    /// The stored size an image's header states (`ClusterGLMMedia.SourceSize`),
+    /// read as the leader's ingest reads it (`MediaIngest.imagePixelSize`).
+    static func sourceSize(_ properties: [CFString: Any]) -> ClusterGLMMedia.SourceSize? {
+        guard let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int else { return nil }
+        return .init(width: width, height: height)
     }
 
     private static func normalizedExtent(_ image: CIImage) -> CIImage {
@@ -385,9 +426,11 @@ final class GLM5NextMediaPreparation: @unchecked Sendable {
     private var started: UInt64 = 0
     private var ended: UInt64 = 0
 
+    /// Runs `body` on its own task, once; a preparation already cancelled
+    /// (its lane withdrawn meanwhile) never starts.
     func start(_ body: @escaping @Sendable () async throws -> [[Float]]) {
         lock.withLock {
-            guard task == nil else { return }
+            guard task == nil, !cancelled else { return }
             started = DispatchTime.now().uptimeNanoseconds
             task = Task.detached { [self] in
                 do {
@@ -403,11 +446,43 @@ final class GLM5NextMediaPreparation: @unchecked Sendable {
     var finished: Bool { lock.withLock { done } }
     /// 0 while it runs, 1 prepared, 2 failed (its words in `open`'s status sum).
     var status: Float { lock.withLock { done ? (result != nil ? 1 : 2) : 0 } }
-    /// Never started (rank 1), ended, or cancelled.
-    var joinable: Bool { lock.withLock { task == nil || done || cancelled } }
+    /// Never started (rank 1), or its task ended: a cancelled one too, only
+    /// once its body returned and so dropped what it decoded.
+    var taskEnded: Bool { lock.withLock { task == nil || done } }
     var failure: String { lock.withLock { error.map { String($0.prefix(160)) } ?? "none" } }
     var elapsed: UInt64 { lock.withLock { ended >= started ? ended - started : 0 } }
     /// Hands the values over once (they then live as the tower's arrays).
     func take() -> [[Float]]? { lock.withLock { defer { result = nil }; return result } }
+    /// Asks the body to stop; the preparation has ended only once it returns.
     func cancel() { lock.withLock { cancelled = true; task?.cancel() } }
+}
+
+/// Rank 0's media charges whose request gave its reservation back while its
+/// preparation still ran: withdrawn or released before it started, or stopped
+/// while it opened. Each stays charged on this rank until its task ended,
+/// beside every reservation admitted meanwhile, so none of them counts on
+/// memory the cancelled decode may still hold; the values it may have
+/// prepared are dropped then.
+final class GLM5NextMediaDrain: @unchecked Sendable {
+    private let lock = NSLock()
+    private var held: [GLM5NextTensorParallelMedia] = []
+
+    /// Cancels `media`'s preparation and keeps its charge while it runs.
+    func hold(_ media: GLM5NextTensorParallelMedia) {
+        media.cancelPreparation()
+        lock.withLock { if !media.preparation.taskEnded { held.append(media) } }
+    }
+
+    /// The charges of every preparation still running; ended ones leave.
+    func bytes() throws -> Int {
+        let charges = lock.withLock {
+            held.removeAll { media in
+                guard media.preparation.taskEnded else { return false }
+                _ = media.preparation.take()
+                return true
+            }
+            return held.map(\.requestBytes)
+        }
+        return try QwenLongPrefillCheckedBytes.sum(charges)
+    }
 }

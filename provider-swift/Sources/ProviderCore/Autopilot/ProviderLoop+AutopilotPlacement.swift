@@ -73,19 +73,23 @@ extension ProviderLoop {
         reconcileAutopilotPlacements()
     }
 
-    /// Drops every adoption and hold whose basis ended. Holds are checked
-    /// after newly unadopted inventory is withdrawn, so no hold outlives its
-    /// model's advertisement. Runs before each snapshot publication and right
-    /// after an unload removes a slot.
+    /// Drops every adoption and hold whose basis ended, and withdraws any
+    /// non-resident/unadopted inventory entries from `advertisedModels`. Holds
+    /// are checked after withdrawal, so no hold outlives its model's
+    /// advertisement. Runs before each snapshot publication and right after an
+    /// unload removes a slot.
     func reconcileAutopilotPlacements() {
-        guard !autopilotAdoptedModelIDs.isEmpty || !autopilotHolds.isEmpty else { return }
-        let adopted = autopilotAdoptedModelIDs.filter { autopilotAdoptionIsValid($0) }
-        if adopted != autopilotAdoptedModelIDs {
-            dropAutopilotPlacementEntries(autopilotAdoptedModelIDs.subtracting(adopted))
-            autopilotAdoptedModelIDs = adopted
-            withdrawInactiveAutopilotModels()
+        if !autopilotAdoptedModelIDs.isEmpty || !autopilotHolds.isEmpty {
+            let adopted = autopilotAdoptedModelIDs.filter { autopilotAdoptionIsValid($0) }
+            if adopted != autopilotAdoptedModelIDs {
+                dropAutopilotPlacementEntries(autopilotAdoptedModelIDs.subtracting(adopted))
+                autopilotAdoptedModelIDs = adopted
+            }
         }
-        autopilotHolds = autopilotHolds.filter { autopilotHoldBasisIsValid($0.key) }
+        withdrawInactiveAutopilotModels()
+        if !autopilotHolds.isEmpty {
+            autopilotHolds = autopilotHolds.filter { autopilotHoldBasisIsValid($0.key) }
+        }
     }
 
     /// Resident weights an ordinary cold load cannot reclaim.

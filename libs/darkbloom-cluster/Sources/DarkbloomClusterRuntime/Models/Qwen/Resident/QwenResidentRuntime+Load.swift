@@ -224,6 +224,11 @@ extension QwenResidentRuntime {
                     let ownStage = admission.plan.stages[collective.rank]
                     log(try LayerStageLoadedRange.verify(model: loaded.loaded.model, plannedLayers: ownStage.layers.count,
                         firstGlobalLayer: ownStage.sourceRange.lowerBound, rank: collective.rank, model: admission.runtimeModelID))
+                    let vocabularySize = admission.profile.vocabularySize
+                    try LayerStageTokenTables.require(model: loaded.loaded.model, vocabularySize: vocabularySize,
+                                                      rank: collective.rank)
+                    try LayerStageTokenTables.require(embeddings: embeddingCopy.map { [$0.module] } ?? [], heads: [],
+                                                      vocabularySize: vocabularySize, rank: collective.rank)
                     if mode.isPhaseSplit, collective.rank == 1 {
                         // Rank 1 also holds the producer stage, admitted and loaded
                         // exactly as rank 0 loads it, so it owns every layer once
@@ -255,6 +260,8 @@ extension QwenResidentRuntime {
                               producer.loaded.receipt.sourceParameterLayoutSHA256 == loaded.loaded.receipt.sourceParameterLayoutSHA256 else {
                             throw ProbeError("Producer and consumer stages did not load matching verified commitments")
                         }
+                        try LayerStageTokenTables.require(model: producer.loaded.model, vocabularySize: vocabularySize,
+                                                          rank: collective.rank)
                         if mode.usesSpeculativeHead {
                             // After both stages: the head borrows the producer's
                             // embedding and the consumer's final norm and output head.

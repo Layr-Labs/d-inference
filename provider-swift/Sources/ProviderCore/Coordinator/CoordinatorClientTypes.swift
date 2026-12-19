@@ -127,7 +127,11 @@ public enum CoordinatorEvent: Sendable {
         /// See `InferenceRequest.answerPrefill`.
         answerPrefill: Bool = false,
         /// See `InferenceRequest.blind`; nil for an ordinary request.
-        blind: BlindFrame? = nil
+        blind: BlindFrame? = nil,
+        /// Set when this request arrived on an active wire v2 session; the
+        /// provider seals chunks and usage under its per-request key and emits
+        /// raw boxes through v2 chunk-batch records. Nil keeps the legacy path.
+        wireV2: WireV2ResponseContext? = nil
     )
     /// `reason` is nil from a coordinator that sends none.
     case cancel(requestId: String, reason: CoordinatorCancelReason? = nil)
@@ -284,9 +288,12 @@ public struct RuntimeHashes: Sendable {
 
 public enum OutboundMessage: Sendable {
     case drainBarrier(String)
+    case drainBarrierNotice(ProviderDrainNotice)
     case inferenceAccepted(requestId: String)
     case serviceReservationReleased(serviceReservationID: String)
     case inferenceChunk(requestId: String, data: String, encryptedData: EncryptedPayload?)
+    /// Raw `nonce || box` bytes for a wire v2 encrypted-chunk record (no base64).
+    case inferenceChunkRaw(requestId: String, ciphertext: Data, publicKeyBase64: String)
     /// `profile` rides the terminal as the live BUILDER, not the wire
     /// struct: `SendHandle.send` stamps the flush barrier and the send
     /// instant on it, and `CoordinatorClientCodec.providerMessage(for:)`

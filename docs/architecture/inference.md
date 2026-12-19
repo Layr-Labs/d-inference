@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-17
+> Last updated: 2026-12-19
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -46,6 +46,45 @@ native family or generation mode implements capture. Sources:
 `provider-swift/Sources/ProviderCore/Server/LocalInferenceHTTP.swift`,
 `provider-swift/Sources/ProviderCore/Server/LocalChatUploadResponder.swift`, and
 `provider-swift/Sources/ProviderCore/Inference/Engine/Bridge/EngineV2Bridge+Submission.swift`.
+
+Token ids are bounded before anything narrows them to `Int32` or indexes a
+table with them. Each time a single-Mac engine is built, for a new or a cached
+revision, `EngineV2TokenIDBounds.validateLoadedModel` reads the model's directly
+indexed tables (`CBv2TokenTables.of`: the input embedding rows and the output
+head width; Gemma 4 states its own) and the ids the loaded tokenizer states
+(`EngineV2AssignedTokenIDs`). `LocalTokenizerLoader` reads them from the same
+parsed `Config` objects it builds the tokenizer from, with the same lookups
+(`Config` resolves a camelCase key such as `addedTokens` before its snake_case
+spelling): the vocabulary, a unigram `unk_id`, the added tokens and the
+`added_tokens_decoder` keys. It also reads `config.json` (the verified bytes
+when the load is verified) and `generation_config.json` as the catalog's
+registration check does: every key ending `token_id`, `token_ids` or
+`token_index`, at any depth, must hold null, a non-negative `Int32` integer or
+an array of them. The load fails on any other value, if an id is negative or
+reaches the smallest table, or if the logits width is zero or wider than that
+table. A tokenizer that states no ids, such as a test double, leaves only the
+tables to check. A unigram tokenizer, which swift-transformers indexes without
+a check, decodes an id past its pieces as nothing; logits wider than its
+vocabulary can sample one. Nemotron Super runs the same check from its bridge
+builder with its loaded tokenizer. A cluster pair bounds ids by its registered
+vocabulary: the Mac that serves the pair checks the ids its loaded pinned
+tokenizer states against it (`DistributedInstalledModel.requireTokenizerFits`,
+which refuses a tokenizer that states none), each rank's worker refuses a load
+whose token embeddings have fewer rows, or whose output head is wider
+(`LayerStageTokenTables`), and the pair's bridge, engine and workers refuse a
+prompt id outside it.
+`EngineV2Bridge.submitTokenized` then refuses a prompt with an id outside
+`0..<tokenIDLimit` with `CBv2TokenIDOutOfRange` before the prefix cache sees
+it, and `EngineV2.submit` checks again at engine admission. The error names
+the position, never the id. Gemma 4 maps a per-layer lookup id outside the
+per-layer table to row 0, and the repetition-penalty window keeps an
+out-of-vocabulary id as an empty slot, so it never changes another row's
+counts. Sources:
+`provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2TokenIDBounds.swift`,
+`provider-swift/Sources/ProviderCore/Inference/Prompting/LocalTokenizerLoader.swift`,
+`provider-swift/Sources/ProviderCore/Inference/Distributed/Engine/DistributedInstalledModel+TokenizerFit.swift`,
+`libs/darkbloom-cluster/Sources/DarkbloomClusterRuntime/Models/LayerStageTokenTables.swift`
+and `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2TokenTables.swift`.
 
 Captured metadata travels with `GenerationEvent.logprobs` and
 `MLXServerGenerationEvent.logprobs` through the same ordered stream as text.
@@ -2105,6 +2144,10 @@ unowned cached allocations and is not native-retirement proof. Local `/metrics`
 reports the retained-fault state, retained owner-object count and charged bytes
 (`GLM5NextLoadFaultState`). `GLM5NextNativeOperationOwner.beginClosing`
 refuses a second close attempt, so a retained close is never re-driven.
+A slot unload that ends unproven keeps the slot resident and unloading until
+restart, and ends every wait for it with its failure, later waits included
+(`ProviderLoop.failUnload`): its requests fail, a model switch retiring it is
+refused, and the startup self-test retirement finishes without it.
 
 For a local GLM request, the current grant determines whether the engine
 may start. If another model holds part of the grant, a second calculation
@@ -2340,10 +2383,32 @@ independently of generation completion. New measurement epochs, sample counts an
 counters are event-heartbeat material; advancing sample age alone is not.
 `CapacityHeartbeatMateriality` and `CapacityHeartbeatThrottle` in
 `provider-swift/Sources/ProviderCore/CapacityEventHeartbeats.swift` rate-cap
-material events at 500 ms by default with trailing-edge coalescing. At
-1,000 continuously changing connections that caps sustained events at 2,000/s;
-`DARKBLOOM_CAPACITY_HEARTBEAT_MS=150` allows about 6,667/s (3.33×, an extra
-45.6 MiB/s at 10 KiB per frame). Independent 5 s liveness adds about 200/s.
+steady-state material events at 150 ms by default (`DARKBLOOM_CAPACITY_HEARTBEAT_MS`
+allows `150`–`2000` ms) with trailing-edge coalescing, while urgent availability
+and transition edges (`isUrgentAvailabilityEdge`: `running -> idle`, freed
+`numRunning`/`numWaiting` slots, entering or recovering from `reloading`/`crashed`,
+slot additions/removals, either `loadTransitionActive` edge — which also covers
+active Autopilot commands and model unloads — or decreasing
+`wholeMacServiceUsed`) bypass the throttle immediately at 0 ms and cancel any
+pending trailing timer so an earlier admission or prefill heartbeat never traps
+a `busy -> idle` or swap-start edge.
+`EngineV2Runtime.capacitySummary` coalesces bridge capacity reads into a single
+actor hop for single-slot/unclamped providers (and two coalesced hops for
+multi-slot fleet clamping), and diagnostics-only `mtpStatusSnapshot()` sampling
+runs solely on the periodic daemon-state tick (`refreshLiveSlotPostures`) off
+the hot heartbeat path. On cancellation, `EngineV2Bridge.cancelIfOwned`
+immediately cancels profile-matched active engine rows and returns `true`, and
+`ProviderLoop.handleCancellation` cancels the inflight `Task` ahead of a
+non-blocking `scheduleAggregateCapacityUpdate()` (preserving native host-consumer
+handoff ordering). When a native request's asynchronous retirement finishes in
+`EngineV2Bridge.clearPumpTask`, `performanceUpdates?.notify()` immediately
+triggers a capacity refresh so native slots do not remain ghost-busy until the
+next periodic tick. All resident non-native-shutdown `EngineV2` slots also run
+an idle Metal residency heartbeat every 1,000 ms (`DARKBLOOM_IDLE_RESIDENCY_HEARTBEAT`,
+paused across surviving slots during active Autopilot swaps or model loads via
+`syncIdleResidencyHeartbeatSuppression`, and stopped cleanly on unload/shutdown)
+to avoid ~200–300 ms Token-1 re-wiring stalls after idle gaps. Independent 5 s
+liveness adds about 200/s.
 `EngineV2Bridge+SSDPrefixCache.swift` updates local SSD observations every
 15 s (66.7 snapshots/s versus 8.3 at 120 s for one active store per Mac).
 This does not itself send a heartbeat.
@@ -2383,7 +2448,7 @@ submission, as before. Atomic
 deadline admission passes its retirement acknowledgement to the event pump;
 an early terminal returns to the caller while the service and KV reservations
 remain owned until that acknowledgement completes. With
-`DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION` (default off), an unseeded request on
+`DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION` (default on; `0`/`false`/`no`/`off` disables), an unseeded request on
 the ordinary path also submits through `EngineV2.submitWithRetirement` and sets
 `CBv2Request.terminalPrecedesCheckpointPublication`:
 its client terminal does not wait for its complete-checkpoint write, while the
@@ -2539,7 +2604,10 @@ exceeds its repeat by more than the repeat itself and 750 ms proceeds to the
 shape cells; otherwise they are skipped. One solo prompt covers stripe-wide
 chunks, keys past MLX's 4,096-key looped-softmax limit and an unaligned tail.
 One cell at the served width covers plain chunks beside decoding rows and decode
-or MTP verify at that width. Both use the artifact's default sampling. A cell
+or MTP verify at that width. The excluded cells repeat token IDs from a short piece of plain text to reach the
+requested length. The tokenizer processes only that short text before each cell.
+Measured calibration requests still render complete chat templates.
+Both non-probe cells use the artifact's default sampling. A cell
 counts only when every row reaches its requested length: a row the sampler
 stops early can retire before later rows join, so the cell reruns with another
 prompt, and its third try is accepted so an artifact that always stops early
@@ -2547,7 +2615,7 @@ cannot keep the warmup due
 (`provider-swift/Sources/ProviderCore/Inference/Performance/ModelCalibrationPolicy.swift`,
 `shapeWarmupCellTries`). No probe
 or cell trains a rate or counter. They share a 20-second wall budget that
-includes prompt rendering. A timeout or refusal completes the attempt; only
+includes seed encoding. The budget is checked after synchronous encoding returns. A timeout or refusal completes the attempt; only
 preemption leaves it due, and the retry resumes after the probes and cells
 already finished. Each finished pass records the served width it covered
 (`ModelCalibrationState.shapeWarmupWidth`). If the probe judged the cache cold
@@ -2828,7 +2896,7 @@ A donor's stream retires only after its complete checkpoint is published
 (`EngineLoopV2.finishAfterCompletePrefixPublication`), so export time holds the
 donor's rows and reservations. It is added to the response's end only where the
 terminal follows publication: seeded donors, Nemotron Super, native-tracked engines, and every
-donor unless `DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION` is affirmative
+donor when `DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION` is disabled (`0`/`false`/`no`/`off`)
 ([early terminal](#prompt-completion-measurements-and-qualified-profiles)).
 At a quantized checkpoint precision, export encodes each older attention row
 on the CPU and writes the scalar codec's exact
@@ -2868,6 +2936,12 @@ idleness and clears while request admission waits
 (`WholeMacServiceBudget.performIfIdle`).
 `DARKBLOOM_TTFT_SEGMENT_RETENTION=0` and `DARKBLOOM_TTFT_IDLE_CACHE_SWEEP=0`
 restore the previous behavior ([configuration](../reference/configuration.md)).
+
+The SDK's separate busy-step allocator governor defaults off. On M5 Ultra it
+reduced B4 decode throughput by 6–8% and increased cold 64K TTFT by 10%.
+`DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR=1` enables step-boundary pressure checks
+and early graph root release. Provider pressure handling, OOM containment
+and idle cache trimming operate independently of this switch.
 
 Page placement keeps a busy pool's segmented decode at one pass per layer. The
 decode binds at most 17 segments per pass
@@ -3418,8 +3492,22 @@ without traffic. Off nominal posture a short sample still cannot lower the
 estimate, so the first long prompt after a posture change is priced from the
 nominal estimate until it is measured.
 `DARKBLOOM_TTFT_NATIVE_PREFILL_EVIDENCE=0` restores the previous estimator, as
-does `DARKBLOOM_TTFT_ADMISSION_FIXES=0`. Other models, Diffusion Gemma's native
-block engine included, are unchanged.
+does `DARKBLOOM_TTFT_ADMISSION_FIXES=0`. Other native block engines, Diffusion
+Gemma's included, are unchanged.
+
+Ordinary (non-native-block) CBv2 engines without a reviewed deadline profile
+(such as Gemma 4 26B and Inkling 2 Mini) apply the narrower sub-calibration
+filter `ShortColdPrefillFilter` (`EngineV2Bridge.shortColdPrefillFilterApplies`):
+a slower cold prefill sample shorter than the 512-token calibration cell
+(`< 512` tokens, isolated or contended) stays in its prompt-size workload
+bucket only and never lowers an initialized published `isolated_prefill` or
+`observed_prefill_tps` estimate, nor refreshes the 120-second aggregate
+freshness window (so an idle Mac receiving only tiny pings ages cleanly into
+idle-evidence exploration rather than publishing a fresh poisoned rate); the
+smallest (`<= 1,024`-token) workload bucket also no longer tightens deadline
+admission. Prompts of 512 tokens or more move the estimate either way.
+`DARKBLOOM_TTFT_SHORT_PREFILL_FILTER=0` (or `DARKBLOOM_TTFT_ADMISSION_FIXES=0`)
+restores the previous estimator.
 
 A refusal admits nothing, so it measures nothing: those idle rules are the
 only way expired evidence that refuses is replaced, and with no anchor or off
@@ -3612,6 +3700,16 @@ retire a cancelled lane within 30 s, which withdraws the pair's capacity.
 | Qwen3.5 family (`qwen3_5`, `qwen3_5_moe`) | Embedded head (`Qwen35InlineMTPAssistant`, request-stateful) | `mtp_mode = "auto"` (default) when the checkpoint declares the embedded artifact |
 | Nemotron 3.5 Lightning (`nemotron_h`) | Embedded head (`NemotronH35MTPAssistant`, request-stateful) | Explicit `mtp_mode = "on"` only: the MTP artifact must retain the embedded module and declare it, and the non-MTP artifact remains target-only. Under `auto` it serves plain decode, which commits every 100 operations with no input-size bound (`NemotronH35DecodeCommandBuffers`). The head speculates for one row only (`maximumSpeculativeBatch` 1) and charges about 45 KB of head state per context token, so beside it a second request halved decode and the slot's token budget was about an eighth of its KV. Plain decode keeps the same outputs for a single request at temperature 0, and its complete checkpoints keep the native rows they stored beside the head. On an M3 Ultra the gain is largest with several rows at once; at one row and the artifact's default temperature 1.0 it stays about even, text the head predicted very well runs up to about 30% slower, and a row decoding beside a long prefill runs at about half the head's rate The head's private paged pool is granted what the pool's segments charge for its row (`PagedKVPool.segmentedRowReservationBytes`); before, its first step failed with `capacityExhausted` from 165,849 tokens of prompt plus output, in bands, and at every length from 176,121. |
 | Gemma 4 | Separate assistant checkpoint (`Gemma4AssistantDraftModel`, stateless) | Defaults to `auto` for exact `gemma-4-26b-qat-4bit`; other Gemma IDs require `on`. `SpecDecArtifactFunnel` resolves the catalog-declared `spec_dec` artifact, with `mtp_drafter_path` as a directory override |
+
+An assistant that holds its own token tables must have a row for every id the
+target admits and a head no wider than that
+(`ProviderMTPAssistantHandle.requireTokenTables`), or the slot falls back to
+target-only; the embedded heads use the target's tables. The Gemma 4 assistant
+loads from the `config.json` and safetensors bytes
+`SpecDecStore.readVerifiedFiles` reads once and checks against the digests that
+admitted it, not from a second read of the directory. Its load refuses a
+`token_ordering` that is not a permutation of its vocabulary, and its masked
+embedder maps an ordered id outside its head to row 0 in the graph.
 
 The shared `MTPMode.enablesMTP` policy receives the exact model ID from both
 `ProviderLoop.specDecPreparation` and `StandaloneServer.specDecPreparation`.
@@ -8096,6 +8194,20 @@ At most once per `ClusterService.listenerCheckSeconds`
 - a pairing store that cannot be read changes nothing, as an unreadable setup
   record leaves a running part alone.
 
+Between two checks a listener can still hold a pairing that is no longer this
+Mac's, and an unreadable store leaves it running. Every request it takes (the
+setup answer, a delivery, a command, a lease, and each model copy's begin and
+commit) first checks that the listener's pairing is this Mac's pairing now
+(`ClusterService.requireCurrent`), from the pairing records alone with no
+Keychain read (`ClusterSetupLinkExchange.currentIdentity`). A changed pairing,
+no pairing or an unreadable store refuses the request before anything it asks
+for is done. A model this Mac sends on the leader's request stops at its next
+file once that pairing is no longer this Mac's (`ClusterModelCopyClient.copy`,
+`proceed`). What an accepted lease carries (the serving intent, the alone
+verdicts) is written only while the lease's pairing is still current and the
+setup record leads with that pairing's peer, both checked under the record's
+lock (`ClusterService.updateRecord(forLeaseOf:_:)`).
+
 Each restart or stop of the exchange's listener names its reason in the service
 log; the control lease's listener restarts and stops without a line. The
 control node of an earlier pairing is dropped once the pairing names another
@@ -8178,6 +8290,13 @@ full shutdown on Darwin discards the bytes that the reader did not read. The
 old reader reads what the other Mac sent before, up to its goodbye or the end
 of the stream, and drops each frame. It keeps only the goodbye's reason.
 
+That grace is bounded: `ClusterLinkControlLimits.supersededReadTimeout` (1 s)
+after the newer session took over, both directions of the superseded session
+are shut down, so a peer that never says goodbye cannot keep its reader. At most
+`maximumSupersededSessions` (4) superseded sessions wind down per edge; a newer
+session past that is refused (`tooManySupersededSessions`) and the live one is
+kept.
+
 The superseded session's event comes after the newer session's `connected`.
 Its reason is `rekey` when the session ended as a rollover (this side's record
 budget, or the other Mac's goodbye), and `superseded` for all other ends. The
@@ -8186,8 +8305,15 @@ newer session is up, so the event never gives a loss reason. Peer liveness
 reasons. When the edge stops, it also ends each superseded session that is
 still reading.
 
+The listener runs at most `maximumPendingHandshakes` handshake threads. A
+connection past that evicts the oldest handshake not yet authenticated, and
+waits, up to the handshake timeout, for that handshake's thread to end before
+its own starts (`handshakeSlotsBusy` otherwise): a slot is freed only when its
+thread ends, never when its socket is shut down. A handshake that has begun to
+attach is not evicted, and an evicted one never attaches.
+
 Sources: `libs/darkbloom-cluster/Sources/DarkbloomClusterRemote/ClusterLinkControlChannel.swift`
-(`ClusterLinkControlPeer.attach`, `connectionEnded`, `close`; `LinkConnection.supersede`) and
+(`ClusterLinkControlPeer.attach`, `ClusterLinkControlListener.admit`, `connectionEnded`, `close`; `LinkConnection.supersede`) and
 `libs/darkbloom-cluster/Sources/DarkbloomClusterRemote/ClusterLinkControlSocket.swift`
 (`LinkSocket.shutdownWrite`).
 
@@ -10230,7 +10356,7 @@ Greedy requests under GLM tensor parallel decode speculatively with the model's 
 
 The proposals a round verifies can follow the pair's load (`GLM5NextTensorParallelDecodePolicy`, `DARKBLOOM_GLM_TP_MTP_DEPTH_POLICY`): `fixed` (the default) verifies up to `mtpDepth` proposals every round; `load` verifies one while `DARKBLOOM_GLM_TP_MTP_LOAD_LANES` (2 through 8, default 3) or more lanes decode in the step and `mtpDepth` otherwise, so a busy pair verifies fewer rows per accepted token (pair sweep, c40: c4 143.6 tok/s at depth 1 against 132.1 at depth 2). Each window follows agreed state only: the lanes decoding in the agreed step plan (rank 1 checks every unit's window against its own count) and the request's agreed tokens. It is meant to be lossless, which needs a verification row's bits not to depend on its window's width or its column, but it is not yet: on the pair's endpoint (candidate c49, `cn_equal`, staggered lanes and short histories) requests decoded under `load` at 4, 8 and 16 concurrent differed from their solo decode (c4: 2 of 4, c8: 2 of 8, c16: 7 of 16) while gaining 11 % aggregate, so `load` stays an opt-in for diagnosis and the default is `fixed`. On the pair (real model, c48, 4,096-token prompt, 256 tokens) depth 1 decodes the same tokens and top logits as depth 2, and so does depth 2 keeping only each round's first token, so two- and three-row windows are one arithmetic class. One row is another class (one-row `qmv` and the one-token dense and KDA kernels; plain decode differs at output 65), and so were four rows (depth 3 differed at output 12): the absorbed MLA query product is a quantized `x @ w`, which MLX runs as `qvm` below four rows and as `qmm` from four. The width-invariance switch (`DARKBLOOM_GLM_TP_WIDTH_INVARIANT=1`, implied by `load`; `GLM5NextTensorParallelDecodePolicy.widthInvariant`) removes every such place: a request's last round at its output limit (no proposal) verifies its token beside a padding row, the NextN step-0 proposal the round computes anyway, and keeps only its token (`GLM5NextTensorParallelSpeculation.padsSingleRowWindows`); every DSA layer absorbs a decode step's queries in products of at most three rows, takes the dense history attention in blocks of at most three, and projects a window straddling the dense-to-sparse switch at 2,048 tokens of history in one product instead of one per part (`GLM5NextTextStage.widthInvariantWindows`). Off, every product is today's bit for bit; on, the rows those places computed round as window rows: a request's last token when its last round had none, a straddling window's rows when a part had one row, and every row of a four-row window. On the synthetic stage at GLM's widths, whole and as rank 0 of the two-rank split, windows of two to four rows then give every position the same logits and every layer the same cache state at any column (`GLM5NextTensorParallelWindowCensusTests`, histories 40, 63, 2,045 and 2,061), and a request decodes to the same tokens, per-token logits and caches at depth 1, 2 or 3, with forced kept patterns, a pseudo-random depth per round, and beside staggered lanes under `load` (`GLM5NextTensorParallelDepthInvarianceTests`). Both ranks bind the policy into their load agreement (no fields for the default) and log it on the load line (`mtp_policy`, `mtp_load_lanes`, `width_invariant`); the installed owner forwards the three switches from the cluster service's environment to its worker (`ClusterGLMTensorParallel.decodeSwitches`, `DistributedInstalledPlan.nativeEnvironment`), so both Macs' services must set the same values. `darkbloom-cluster-tp-check glm` takes `--mtp-depth-policy`, `--mtp-load-lanes`, `--width-invariant` (each defaulting to the switch in its environment), `--mtp-depth-schedule random` (1 to `--mtp-depth` proposals a round, pseudo-random by round) and, with `--lanes`, `--lanes-check-solo yes` (each lane's prompt decoded again alone and its tokens compared); its run line prints the policy, the rounds by window and `lanes EQUAL solo` or the first difference.
 
-GLM image and video input under tensor parallel (`ClusterGLMMedia`, contract `glm53_tp_media_v1`) is the single-Mac product's media path split across the leader and rank 0. The leader runs the product's code up to the vision tower (`DistributedGLMMediaIngress`): `EngineV2VisionPrefill.glm5NextUserInput` (the bounded `MediaIngest` decode and every product cap) and `GLM5NextProcessor.prepareDetailed` with the artifact's processor budgets and the thinking-off tokenizer, on the CPU device, so the expanded prompt, its spans and its patches are the product's; it checks them as `buildGLM5NextSubmission` does and describes each part: its encoded bytes' digest, grid, per-pair token offsets, the product's tower limits for one frame (`VisionTowerBudget.glm5FrameLimits`) and a SHA-256 of its prepared patches. Rank 0's reservation carries the encoded bytes as well (at most 32 MiB, the one worker command above the 8 MiB command bound: `ClusterWorkerLimits.mediaCommandBytes`); rank 1's carries the digests only, and both bind the envelope's fingerprint into the request digest. Rank 0 holds the vision tower (1.13 GB of bfloat16 weights, charged at load). From the reservation on, off the executor and without MLX, rank 0 rebuilds the ingest's media values, prepares them with the SDK's `GLM5NextProcessor.prepareMediaValues` (the media half of `prepareDetailed`, as host values) and requires every grid and patch digest to equal the leader's; the reservation itself returns at once. When the request opens, after the digest agreement, both ranks exchange small sealed sums carrying that preparation's status and each rank's stop until it ended (a stop ends the request on both ranks before anything is made; a failed or different preparation is an agreement failure on both). Rank 0 then runs the tower once per temporal pair with the leader's limits on the default GPU stream, as the product does, and one sealed all-sum per frame carries the features to rank 1, which adds negative zero (the additive identity for every value, signed zeros included, rounded once); rank 0 checks each result bit for bit and a last small sum carries its verdict, so both ranks end together on a difference. Every one of these sums is evaluated alone. With batch lanes a media lane runs the same open, frames and rounds: rank 0 joins it only once its preparation ended (`GLM5NextTensorParallelLaneReservation.joinable`), so the running lanes never wait for a decode, and its media charge is held with its lane state. A prefill frame that holds media positions replaces their embedding rows with the features by concatenation (the product's `spliceEmbeddings`) and runs from those embeddings through the same chunks and micro-batches (`GLM5NextTextStage.prepareForward(embeddings:cache:segments:readout:snapshotAfter:)`), so a frame merging several chunks stays bitwise for media rows as for text; every other row and frame is the text path's, on tensor parallel's own chunk grid. Unlike the single-Mac product, which decodes media requests target-only, a media request here decodes speculatively as text does: the NextN history is primed with the same input rows, so a media position's next input is its feature row (`GLM5NextMTP.primeHistory(shiftedEmbeddings:)`, as a multimodal target's drafter is fed). It neither restores nor stores prompt prefixes. Workers advertise the contract at READY (`ClusterWorkerReady.media`) with a request capacity that covers one media request (`GLM5NextTensorParallelMedia.capacityBytes`); a text request is still charged only its own context. The leader binds media only when both ranks advertise it, and the pipeline's private image profile is unchanged.
+GLM image and video input under tensor parallel (`ClusterGLMMedia`, contract `glm53_tp_media_v1`) is the single-Mac product's media path split across the leader and rank 0. The leader runs the product's code up to the vision tower (`DistributedGLMMediaIngress`), inside a host-memory reservation it takes on the process's shared media ledger (`DistributedMediaHostBudget`, which the Qwen pair's leader charges too) before anything decodes: the product's preparation price without the tower, from each image's header and each video's container (`GLM5NextVisionBudget.hostPreparation`), or from the header-priced decode and the processor's ceilings when a part can't be read that way, plus the encoded bytes and their envelope (`DistributedGLMMediaHostMemory`). A request that doesn't fit is refused there as `mediaMemoryUnavailable`, as the single-Mac media gate refuses it; the reservation is given back once the preparation's buffers are gone. Within it, `EngineV2VisionPrefill.glm5NextUserInput` (the bounded `MediaIngest` decode and every product cap) and `GLM5NextProcessor.prepareDetailed` with the artifact's processor budgets and the thinking-off tokenizer, on the CPU device, so the expanded prompt, its spans and its patches are the product's; it checks them as `buildGLM5NextSubmission` does and describes each part: its encoded bytes' digest, an image's stored size from its header (`ClusterGLMMedia.SourceSize`, on rank 0's copy only), grid, per-pair token offsets, the product's tower limits for one frame (`VisionTowerBudget.glm5FrameLimits`) and a SHA-256 of its prepared patches. Rank 0's reservation carries the encoded bytes as well (at most 32 MiB, the one worker command above the 8 MiB command bound: `ClusterWorkerLimits.mediaCommandBytes`); rank 1's carries the digests only, and both bind the envelope's fingerprint into the request digest. Rank 0 holds the vision tower (1.13 GB of bfloat16 weights, charged at load). Rank 0's request charge covers every image's decoded source raster at that size (`GLM5NextTensorParallelMedia.sourceRasterBytes`, 16 bytes a pixel, as the product's decode overhead prices it) beside the processor's capped decode, and rank 0 decodes an image only once its header states the size it charged. From the reservation on, off the executor and without MLX, rank 0 rebuilds the ingest's media values, prepares them with the SDK's `GLM5NextProcessor.prepareMediaValues` (the media half of `prepareDetailed`, as host values) and requires every grid and patch digest to equal the leader's; the reservation itself returns at once. When the request opens, after the digest agreement, both ranks exchange small sealed sums carrying that preparation's status and each rank's stop until it ended (a stop ends the request on both ranks before anything is made; a failed or different preparation is an agreement failure on both). Rank 0 then runs the tower once per temporal pair with the leader's limits on the default GPU stream, as the product does, and one sealed all-sum per frame carries the features to rank 1, which adds negative zero (the additive identity for every value, signed zeros included, rounded once); rank 0 checks each result bit for bit and a last small sum carries its verdict, so both ranks end together on a difference. Every one of these sums is evaluated alone. With batch lanes a media lane runs the same open, frames and rounds: rank 0 joins it only once its preparation ended (`GLM5NextTensorParallelLaneReservation.joinable`), a cancelled one too, so the running lanes never wait for a decode, and its media charge is held with its lane state until then. A media request withdrawn or released before it started stays charged on rank 0 while its preparation still runs (`GLM5NextMediaDrain`), beside every reservation admitted meanwhile. A prefill frame that holds media positions replaces their embedding rows with the features by concatenation (the product's `spliceEmbeddings`) and runs from those embeddings through the same chunks and micro-batches (`GLM5NextTextStage.prepareForward(embeddings:cache:segments:readout:snapshotAfter:)`), so a frame merging several chunks stays bitwise for media rows as for text; every other row and frame is the text path's, on tensor parallel's own chunk grid. Unlike the single-Mac product, which decodes media requests target-only, a media request here decodes speculatively as text does: the NextN history is primed with the same input rows, so a media position's next input is its feature row (`GLM5NextMTP.primeHistory(shiftedEmbeddings:)`, as a multimodal target's drafter is fed). It neither restores nor stores prompt prefixes. Workers advertise the contract at READY (`ClusterWorkerReady.media`) with a request capacity that covers one media request beside its images' source rasters (`GLM5NextTensorParallelMedia.capacityBytes`); a request whose rasters pass that ceiling is refused, and a text request is still charged only its own context. The leader binds media only when both ranks advertise it, and the pipeline's private image profile is unchanged.
 
 Rank 0 hands each committed token to its owner and reads the owner's answer late (`ClusterCommittedTokenChannel`, `WorkerRuntime.start(_:tokens:)`): it publishes the token at once, and reads the answer after the next step or round was submitted, before it publishes the next token. The protocol's token credit is unchanged (`ClusterWorkerSession` still refuses a token before the answer to the one before, and anything after a stop), but the answer's round trip through the owner (pipes, the provider's token callback and detokenizer; about 0.7 ms a token measured at the endpoint; greedy decode went from 73.5 to 76.8 tok/s through the API, matching the bench) now overlaps the next step's encoding and GPU time instead of sitting between steps. A stop answer takes effect one step or round later; that work is computed and never published, and its flag reaches the peer in the next submitted sum as before. A rank that stopped commits nothing more, but still ends at a stop token its peer commits, so both ranks leave after the same round or step: in MTP rounds, and in the one-token steps a build without the NextN layer runs (`GLM5NextTensorParallelStepLoop`, `ClusterGLMTensorParallel.speculativeDepth` 0). Rank 0's count and finish then cross in one small agreement, and rank 1 adopts them unless it stopped on its own (`QwenTensorParallelStopRule.reconcile`). Other runtimes publish and wait as before (the protocol's default implementation).
 
@@ -10987,6 +11113,10 @@ fetches the CDN's file first, then the coordinator's answer through
 `CoordinatorURLSession` (the coordinator certificate pin,
 [encryption → Coordinator connection](security/encryption.md#coordinator-connection)),
 and writes the first encoding this Mac's worker describes as `manifest.json`.
+Each fetch is bounded as its body arrives (`ClusterBoundedFetch`): an answer
+other than 200, a declared length over `ClusterCatalogArtifact.maximumManifestBytes`
+(1 MiB) or a body that grows past it cancels the request at once, and a request
+still running at its time limit is cancelled rather than left to finish.
 The cluster approval read (`ClusterApprovalFetch`) checks the same pin through
 its session delegate (`ClusterNoRedirect`). A copy over the cable sends those same bytes, and
 the receiving Mac's worker checks them before the folder is renamed into place.

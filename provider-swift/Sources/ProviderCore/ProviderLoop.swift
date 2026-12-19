@@ -310,6 +310,10 @@ public actor ProviderLoop {
     /// Defaults to the process-global instance; tests inject an isolated one.
     internal var engineV2Runtime: EngineV2Runtime = .shared
 
+    /// Test seam: replaces `ensureModelLoaded` for the hot-swap
+    /// transactional rollback so tests can verify restoration order and
+    /// eviction-disabled identity without loading weights. nil in production.
+    internal var hotSwapRestoreForTesting: (@Sendable (String, Bool) async throws -> Void)?
     /// Test seam (`ProviderLoop+Testing`): overrides the environment, the
     /// container EOS snapshot, and the production CBv2 engine builder used
     /// by `makeEngineV2BundleForSlot`. nil in production.
@@ -542,6 +546,10 @@ public actor ProviderLoop {
     internal var deferredPrefetchWakeups: [String: Task<Void, Never>] = [:]
     internal var loadGateWaiters: [CheckedContinuation<Void, Never>] = []
     internal var isLoadingAny: Bool = false
+    /// True while surviving slots' idle Metal residency heartbeats are paused
+    /// for an active Autopilot command or model load transition.
+    internal var idleResidencyHeartbeatsSuppressed: Bool = false
+    internal var idleResidencyHeartbeatSuppressionGeneration: UInt64 = 0
     internal var isShuttingDown: Bool = false
     internal var servingDrain = ProviderDrain()
     /// Add-on holds (`ProviderLoop+AddonHold`): active holds and recent
@@ -713,7 +721,11 @@ public actor ProviderLoop {
     internal var modelsUnloading: Set<String> = []
     /// A removed slot's survivors may still have their old, shared grants.
     internal var pendingSurvivorRegrowth: [UUID: String] = [:]
-    internal var unloadingWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
+    internal var unloadingWaiters: [String: [CheckedContinuation<Void, any Error>]] = [:]
+    /// Unloads that could not prove their engine stopped (`failUnload`). The
+    /// model keeps its slot and stays in `modelsUnloading`, still charged,
+    /// until the process restarts; every wait for its unload ends with this.
+    internal var failedUnloads: [String: any Error] = [:]
     internal var qwen4MemoryRetirement: NativeMemoryRetirementWindow?
     /// Set when a Nemotron Super slot retires: macOS returns its ~80 GB of
     /// physical pages up to about a second after Metal drops them, so any
@@ -764,7 +776,9 @@ public actor ProviderLoop {
     /// Last kernel memory-pressure level reported by `MemoryPressureMonitor`
     /// (heartbeat `backend_capacity.telemetry.memory_pressure_level`).
     /// Written from the monitor's dispatch queue, read on the actor — hence
-    /// the lock. Sticky: the DispatchSource never fires `.normal`.
+    /// the lock. The DispatchSource never fires `.normal`, so each capacity
+    /// refresh probes `kern.memorystatus_vm_pressure_level` to clear a
+    /// recovered warning/critical level.
     internal nonisolated let lastMemoryPressureLevel = MemoryPressureLevelBox()
 
     /// Mutable advertised-model set, seeded from `loopConfig.models`. Background
@@ -898,6 +912,9 @@ public actor ProviderLoop {
     /// choke point every material slot-state change already flows through.
     /// Loop-actor state; the pure policy lives in `CapacityEventHeartbeats`.
     internal var capacityHeartbeatThrottle = CapacityHeartbeatThrottle()
+    /// Default-on `DARKBLOOM_PROVIDER_TELEMETRY_BATCH` gate (`=0` disables) for daemon-state
+    /// snapshot writes (`ProviderLoop+Trust.writeDaemonState`).
+    internal var providerTelemetryDaemonStateGate = ProviderTelemetryDaemonStateGate()
     internal var desktopActivityObservedAt: Double?
 
     /// The one in-flight trailing-edge timer servicing a
@@ -1124,6 +1141,9 @@ public actor ProviderLoop {
     /// Rebuild after once-only prompt/terminal measurements, independent of
     /// output tokens and the periodic monitor. The heartbeat throttle bounds sends.
     internal var performanceRefreshTask: Task<Void, Never>?
+    /// Fires an event heartbeat as soon as an attention-only `SSDPrefixCache`
+    /// completes its async startup disk scan (`scanReady: false -> true`).
+    internal var prefixCacheReadyTask: Task<Void, Never>?
 
     /// Background task that periodically checks for provider updates and
     /// applies them automatically. nil when auto-update is disabled or
@@ -1134,6 +1154,20 @@ public actor ProviderLoop {
     /// OOM). Held for the loop's lifetime so the DispatchSource isn't
     /// deallocated. See `MemoryPressureMonitor` / `OOMDetector`.
     internal var memoryPressureMonitor: MemoryPressureMonitor?
+    /// Provider pressure/drain signalling state (`pressure_signals` feature,
+    /// default off). Written only by `ProviderLoop+PressureSignals.swift`.
+    internal var pressureSignalSeq: UInt64 = 0
+    internal var lastPublishedPressure: ProviderPressureSignal?
+    internal var pressureShedRefusals: UInt64 = 0
+    internal var pressureDrainDeadlineMs: Int64?
+    internal var pressureInputsForTesting: (() -> ProviderPressurePolicy.Inputs)?
+    internal var kernelMemoryPressureProbeForTesting: (() -> MemoryPressureLevel?)?
+
+    /// Provider admission/backpressure/cancellation control
+    /// (`ProviderLoop+AdmissionControl.swift`). Its gate holds no controller
+    /// with the switch off, so none of the new arrival, cancel or metrics code
+    /// runs and the serve-loop hot path takes no actor hop for it.
+    internal nonisolated let admissionControlGate = ProviderAdmissionControlGate()
 
     internal let logger: ProviderLogger
 

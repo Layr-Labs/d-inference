@@ -232,7 +232,7 @@ extension ProviderLoop {
         try checkAutopilotLoadOwnership(autopilotCommandId)
 
         while modelsUnloading.contains(modelId) {
-            await waitForModelUnload(modelId)
+            try await waitForModelUnload(modelId)
             if isShuttingDown { throw CancellationError() }
         }
         // Retirement can begin during any of the suspensions above/below —
@@ -253,7 +253,7 @@ extension ProviderLoop {
             try Task.checkCancellation()
             if isShuttingDown { throw CancellationError() }
             while modelsUnloading.contains(modelId) {
-                await waitForModelUnload(modelId)
+                try await waitForModelUnload(modelId)
                 if isShuttingDown { throw CancellationError() }
             }
             // Same rule after the loading-waiter resume: the load we waited
@@ -365,7 +365,7 @@ extension ProviderLoop {
         // model — double pending-load reservation, possible eviction of the
         // warm slot, and a leaked bridge.
         while modelsUnloading.contains(modelId) {
-            await waitForModelUnload(modelId)
+            try await waitForModelUnload(modelId)
             if isShuttingDown { throw CancellationError() }
         }
         // specDecPreparation suspended above — a self-test failure can have
@@ -392,7 +392,7 @@ extension ProviderLoop {
             if isShuttingDown { throw CancellationError() }
             try GLM5NextLoadFaultState.requireHealthy(modelType: modelInfo.modelType)
             while modelsUnloading.contains(modelId) {
-                await waitForModelUnload(modelId)
+                try await waitForModelUnload(modelId)
                 if isShuttingDown { throw CancellationError() }
             }
             // Same rule at the load-gate wait's resident return.
@@ -433,6 +433,7 @@ extension ProviderLoop {
         // No suspension separates this fence from taking the load gate.
         if let refusal = addonHoldLoadRefusal(for: modelId) { throw refusal }
         isLoadingAny = true
+        await syncIdleResidencyHeartbeatSuppression()
         transitionGenerations.begin(.modelLoading)
         let deviceActivity = kvBudget.serviceBudget.beginUnboundedActivity()
         var retainGLMActivity = false
@@ -449,6 +450,7 @@ extension ProviderLoop {
             if evictable.isEmpty || !allowEviction {
                 isLoadingAny = false
                 releaseLoadGateWaiters()
+                await syncIdleResidencyHeartbeatSuppression()
                 // Both messages contain "slot" so loadErrorStatusCode maps
                 // them to 503 (transient capacity, coordinator reroutes).
                 throw InferenceError.invalidModelDirectory(
@@ -462,6 +464,7 @@ extension ProviderLoop {
                 guard await unloadModel(lru.key, forEviction: true) else {
                     isLoadingAny = false
                     releaseLoadGateWaiters()
+                    await syncIdleResidencyHeartbeatSuppression()
                     throw InferenceError.invalidModelDirectory(
                         "Selected model slot became unavailable for eviction; retry loading '\(modelId)'")
                 }
@@ -517,7 +520,8 @@ extension ProviderLoop {
                 } else {
                     try await evictUntilAvailable(
                         weightsGb: targetWeightsGb, allowEviction: allowEviction,
-                        waitForQwen4Retirement: Qwen4SupportPolicy.isQwen4ModelType(modelInfo.modelType))
+                        waitForQwen4Retirement: Qwen4SupportPolicy.isQwen4ModelType(modelInfo.modelType),
+                        targetModelId: modelId)
                 }
             } catch let InferenceError.modelLoadFailed(message) {
                 // Record for diagnostics so `doctor` shows the operator the exact
@@ -1061,6 +1065,7 @@ extension ProviderLoop {
                 isLoadingAny = false
                 for waiter in loadingWaiters.removeValue(forKey: modelId) ?? [] { waiter.resume(throwing: error) }
                 releaseLoadGateWaiters()
+                await syncIdleResidencyHeartbeatSuppression()
                 throw error
             }
             if glmPlan != nil, let glmNewcomer { await glmNewcomer.releaseAfterExternalResources() }
@@ -1093,6 +1098,7 @@ extension ProviderLoop {
                 waiter.resume(throwing: loadError)
             }
             releaseLoadGateWaiters()
+            await syncIdleResidencyHeartbeatSuppression()
             // The load is over (failed): builds deferred behind it are
             // re-offered now — the box's arithmetic is back to pre-load.
             await retryReserveDeferredPrefetches()
@@ -1131,6 +1137,7 @@ extension ProviderLoop {
             waiter.resume()
         }
         releaseLoadGateWaiters()
+        await syncIdleResidencyHeartbeatSuppression()
         // A fast target may have retired while the load gate still prevented
         // its callback from scheduling another resident engine.
         if startupPreloadTask == nil { await refreshModelCalibration() }
@@ -1173,12 +1180,46 @@ extension ProviderLoop {
         for waiter in waiters {
             waiter.resume()
         }
+        if idleResidencyHeartbeatsSuppressed && autopilotCommand == nil && !isLoadingAny {
+            Task { [weak self] in
+                await self?.syncIdleResidencyHeartbeatSuppression()
+            }
+        }
     }
 
-    internal func waitForModelUnload(_ modelId: String) async {
-        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+    /// Suppresses surviving slots' idle Metal residency heartbeats whenever
+    /// an Autopilot command or model load transition owns memory reclamation,
+    /// and resumes them cleanly once both clear.
+    internal func syncIdleResidencyHeartbeatSuppression() async {
+        let suppress = autopilotCommand != nil || isLoadingAny
+        guard suppress != idleResidencyHeartbeatsSuppressed else { return }
+        idleResidencyHeartbeatSuppressionGeneration &+= 1
+        let generation = idleResidencyHeartbeatSuppressionGeneration
+        idleResidencyHeartbeatsSuppressed = suppress
+        let bridges = modelSlots.values.map(\.engineV2)
+        for bridge in bridges {
+            await bridge.setIdleResidencyHeartbeatPaused(suppress)
+            guard generation == idleResidencyHeartbeatSuppressionGeneration else { return }
+        }
+    }
+
+    /// Returns when the model's unload ends, or at shutdown. Throws the
+    /// unload's failure if it failed, now or before this wait began.
+    internal func waitForModelUnload(_ modelId: String) async throws {
+        if let failure = failedUnloads[modelId] { throw failure }
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, any Error>) in
             unloadingWaiters[modelId, default: []].append(cont)
         }
+    }
+
+    /// Ends an unload that could not prove its engine stopped. The slot stays
+    /// resident, charged and in `modelsUnloading` until restart (memory the
+    /// engine may still hold is never handed out), so nothing waits for it to
+    /// leave: everyone waiting now, and every later wait, gets `failure`.
+    internal func failUnload(_ modelId: String, with failure: any Error) {
+        logger.error("Unload of \(modelId) failed; it stays resident until the provider restarts: \(failure)")
+        failedUnloads[modelId] = failure
+        for waiter in unloadingWaiters.removeValue(forKey: modelId) ?? [] { waiter.resume(throwing: failure) }
     }
 
     @discardableResult
@@ -1225,6 +1266,10 @@ extension ProviderLoop {
         let isQwen4 = Qwen4SupportPolicy.isQwen4ModelType(advertisedModels[modelId]?.modelType)
             || Qwen4SupportPolicy.isOwnedModelID(modelId)
         modelsUnloading.insert(modelId)
+        // Drop the unloading slot from the published prefix-cache snapshot
+        // BEFORE `bridge.shutdown()` closes its checkpoint store so concurrent
+        // heartbeats never emit false `.error / .cacheInitFailed / .cacheClosed`.
+        publishLoadedPrefixCacheSnapshot()
         // Retire the slot's v2 bridge: unregister so heartbeats/cancellation
         // stop fanning out to it, then drain the engine gracefully (running
         // requests finish, new submissions are rejected).
@@ -1233,9 +1278,11 @@ extension ProviderLoop {
         catch {
             // The slot stays in modelSlots/modelsUnloading (weights counted,
             // excluded from re-slicing and eviction); charge its KV claim so
-            // survivors never regrow into pages the faulted engine may hold.
+            // survivors never regrow into pages the faulted engine may hold,
+            // and only then end the waits for it.
             retainActivity = true
             await GLM5NextRetirement.retainUnpublished(engineBundle, with: [self, deviceActivity])
+            failUnload(modelId, with: error)
             return false
         }
         engineBundle.releaseAssistant()
@@ -1481,8 +1528,15 @@ extension ProviderLoop {
     /// guard then rejects (accepted-then-503). Resolve the headroom live.
     internal func evictUntilAvailable(
         weightsGb: Double, allowEviction: Bool = true,
-        waitForQwen4Retirement: Bool = false
+        waitForQwen4Retirement: Bool = false, targetModelId: String = ""
     ) async throws {
+        if CoResidencyMemoryPolicy.isEnabled() {
+            try await evictUntilAvailableWithCoResidency(
+                weightsGb: weightsGb, allowEviction: allowEviction,
+                waitForQwen4Retirement: waitForQwen4Retirement,
+                targetModelId: targetModelId)
+            return
+        }
         // Busy engines keep the MLX buffer pool (idle-gated sweep) and their
         // retained free KV segments, so drop both once before unloading a
         // resident model for room. Retained segments are eviction credit

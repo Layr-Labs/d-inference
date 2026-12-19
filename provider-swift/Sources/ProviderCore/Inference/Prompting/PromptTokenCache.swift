@@ -372,6 +372,26 @@ protocol PromptTokenCaching {
         messages: [[String: any Sendable]], tools: [[String: any Sendable]]?,
         additionalContext: [String: any Sendable]?, promptCacheScope: String
     ) throws -> [Int]
+
+    /// Scoped render + tokenize that may use a verified carried token array.
+    func applyChatTemplate(
+        messages: [[String: any Sendable]], tools: [[String: any Sendable]]?,
+        additionalContext: [String: any Sendable]?, promptCacheScope: String,
+        carriedPromptTokens: SealedPromptTokenCarry?
+    ) throws -> [Int]
+}
+
+extension PromptTokenCaching {
+    /// Conformers without a carry-aware path ignore the carry.
+    func applyChatTemplate(
+        messages: [[String: any Sendable]], tools: [[String: any Sendable]]?,
+        additionalContext: [String: any Sendable]?, promptCacheScope: String,
+        carriedPromptTokens: SealedPromptTokenCarry?
+    ) throws -> [Int] {
+        try applyChatTemplate(
+            messages: messages, tools: tools, additionalContext: additionalContext,
+            promptCacheScope: promptCacheScope)
+    }
 }
 
 /// Renders a chat template the way `PreTrainedTokenizer.applyChatTemplate`
@@ -406,6 +426,8 @@ final class PromptTokenCache: @unchecked Sendable {
     private let lock = NSLock()
     private var disabled = false
     private var servedPrompts = 0
+    private var carryDisabled = false
+    private var carryVerificationCount = 0
 
     /// nil when the tokenizer or template falls outside the exact conditions,
     /// or when the load-time self-check disagrees with the unchanged path.
@@ -454,8 +476,64 @@ final class PromptTokenCache: @unchecked Sendable {
         messages: [[String: any Sendable]], tools: [[String: any Sendable]]?,
         additionalContext: [String: any Sendable]?, scope: String
     ) -> [Int]? {
+        applyChatTemplate(
+            messages: messages, tools: tools, additionalContext: additionalContext, scope: scope,
+            carried: nil)?.tokens
+    }
+
+    /// Render the prompt and either use a carried token array that verifies its
+    /// SHA-256 and vocabulary, or encode locally exactly as before.
+    /// `servedCarried` reports which path produced the IDs. The first
+    /// `verifiedFirstCarriedPrompts` carried prompts of this tokenizer/template
+    /// are checked against local tokenization before their IDs are served; a
+    /// mismatch disables carried tokens for this tokenizer and falls back.
+    func applyChatTemplate(
+        messages: [[String: any Sendable]], tools: [[String: any Sendable]]?,
+        additionalContext: [String: any Sendable]?, scope: String,
+        carried: SealedPromptTokenCarry?, isKnownTokenID: ((Int) -> Bool)? = nil
+    ) -> (tokens: [Int], servedCarried: Bool)? {
         guard isActive, let rendered = try? render(messages: messages, tools: tools, additionalContext: additionalContext)
         else { return nil }
+        let state = lock.withLock { (disabled: carryDisabled, verified: carryVerificationCount) }
+        let resolved: (tokens: [Int], servedCarried: Bool)
+        if !state.disabled, let carried, let isKnownTokenID,
+            carried.verifies(renderedPrompt: rendered, isKnownTokenID: isKnownTokenID)
+        {
+            if state.verified < PromptTokenCarryPolicy.verifiedFirstCarriedPrompts {
+                let local = encode(rendered, scope: scope)
+                let matches = local == carried.tokenIDs
+                lock.withLock {
+                    carryVerificationCount += 1
+                    if !matches { carryDisabled = true }
+                }
+                if matches {
+                    resolved = (carried.tokenIDs, true)
+                } else {
+                    ProviderLogger(
+                        subsystem: BuildEnvironment.current.serviceLogSubsystem, category: "prompt-carry"
+                    ).error("Carried prompt tokens disagreed with local tokenization; disabled for this tokenizer")
+                    resolved = (local, false)
+                }
+            } else {
+                resolved = (carried.tokenIDs, true)
+            }
+        } else {
+            resolved = (encode(rendered, scope: scope), false)
+        }
+        scheduleVerification(
+            messages: messages, tools: tools, additionalContext: additionalContext,
+            tokens: resolved.tokens)
+        return resolved
+    }
+
+    /// The token IDs for an already rendered prompt (a native renderer's
+    /// output): same piecewise encode and background verification as the
+    /// template render path, or nil when the cache is inactive.
+    func applyChatTemplate(
+        rendered: String, messages: [[String: any Sendable]], tools: [[String: any Sendable]]?,
+        additionalContext: [String: any Sendable]?, scope: String
+    ) -> [Int]? {
+        guard isActive else { return nil }
         let tokens = encode(rendered, scope: scope)
         scheduleVerification(messages: messages, tools: tools, additionalContext: additionalContext, tokens: tokens)
         return tokens

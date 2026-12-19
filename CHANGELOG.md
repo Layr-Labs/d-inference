@@ -8,6 +8,181 @@ or console deployment, feature activation, model promotion or hardware
 qualification. Sections marked historical retain the original candidate's
 qualification, opt-in and deployment limits rather than claiming activation.
 
+## v0.11.0 — candidate (unpublished)
+
+Prepared on 2026-12-18; tagging and publication are separate steps.
+
+### Upgrade and rollout notes
+
+- Builds on `v0.10.28` (`4510163c`), preserving committed structured Chat stream completion (`reportFormatMiss` / `onCommittedFormatFailure:`) and `nullable: true` JSON schema handling.
+- Advances `PromptContractIdentity.normalizationVersion` from `v9` to `v10` with client budget-marker stripping (`#3009`). Deploy coordinator `v9`+`v10` support before rolling out `v0.11.0` so both versions earn prefix-cache credit.
+- Prevents `<512`-token cold prompts on ordinary CBv2 engines from poisoning published prefill TPS (`#2841`, `DARKBLOOM_TTFT_SHORT_PREFILL_FILTER=0` disables).
+- `LaunchAgentForwardingRegistry` forwards 593 unique provider and watchdog environment keys (594 total entries), including all `0.11.0` default-ON kill switches and opt-in SDK switches. Every new default-ON provider feature has a single-variable `=0` rollback switch.
+- Applies 4 behavior-preserving internal refactors (`MemoryOnlyCheckpointPool`, `PrefixCacheEvidenceSequencer`, `TTFTQuantileTracker`, `ToolConstraintFactory`).
+- Signing certificate pins remain unchanged (`95b67556…`) pending the dedicated dual-certificate renewal commit.
+
+### Pin
+
+- MLX Swift LM SDK `a22984e7` (`Layr-Labs/mlx-swift-lm#680`, `release/sdk-0.11.0`).
+
+### Shorter prompt preparation during startup warmup
+
+- The provider prepares long synthetic kernel warmup inputs from a short tokenized passage. On Gemma, rendering and tokenizing the full synthetic chat could delay the local listener beyond the warmup budget.
+
+### Strip Claude Code client budget markers and advance normalization to v10
+
+- Provider request preparation strips Claude Code's per-request `\n{0,2}<total_tokens>\d+ tokens left</total_tokens>` marker from system and developer content before response-format and tool-choice instructions and before family normalization, so the changing counter no longer invalidates the prefix cache on every turn. Inbound decoded requests, local requests reaching the scheduler, `ChatTemplateFixes.normalizeMessages` (dictionary and typed overloads), `ToolChoicePromptPolicy.prepare`, GLM-5.3 text/media/cluster paths and Nemotron 3.5 Super's request plan all apply the same guard. A system message is dropped only when a removed marker leaves it whitespace-only; messages without a matched marker, including empty or whitespace-only system messages, and user/assistant/tool content are unchanged. The coordinator prompt sidecar mirrors the strip before family dispatch and its Inkling 2/Qwen4 caller-JSON capture.
+- Advance provider contract normalization to `darkbloom-request-normalization-v10` (renderer unchanged). Every model's prompt contract ID and contract-seeded block hashes change, while prompt tokens change only for marker-bearing system text, so preloaded contracts and exact artifact allowlists must be regenerated under the new identity and providers and the coordinator must move together to earn cache credit; ordinary serving continues across mixed versions.
+
+### Two-Mac cluster link, stop and update hold their limits
+
+- A two-Mac pair's link channel shuts a replaced session down both ways within
+  a second of the newer one taking over, instead of reading it until the other
+  Mac says goodbye, and keeps at most four replaced sessions winding down per
+  edge: a newer session past that is refused and the live one kept.
+- The link listener's pending-handshake limit now counts handshake threads: a
+  handshake evicted for a newer connection keeps its slot until its thread has
+  ended, and the newer connection is admitted then.
+- A device profile from the other Mac whose memory figures would overflow when
+  summed is refused as contradicting itself, and the sums a plan reads from a
+  valid one can no longer overflow.
+- `darkbloom cluster stop --service`, `cluster leave`, `cluster pair --forget`,
+  `uninstall` and the start that moves a cluster service to its login agent no
+  longer go on as if this Mac's cluster service had stopped when it holds its
+  lock but no pid file names its process (a service started outside launchd):
+  the stop fails and says so, and leaving or uninstalling unpairs nothing.
+- The pair's coordinated update checks this Mac's part again just before it
+  installs: a part that started or restarted during the drain, or finished
+  starting and no longer holds the drain, defers the update to the next slot
+  instead of restarting under it. A drain the pair releases before the part
+  begins it no longer closes the part's admission, and a drained part that
+  takes requests again on its own says so to its supervisor.
+
+### Two-Mac pairing and model copies check more
+
+- Pairing protocol version 2: the six-digit code now covers everything each
+  Mac commits to before it sees the other's nonce, and each Mac's known roster
+  generation moves into its signed proof. Both Macs must run a release with
+  version 2 to pair; a Mac on the earlier version is refused and nothing is
+  stored. Pairings made earlier keep working.
+- A pairing no longer stores the other Mac's self-reported hardware and boot
+  posture. It is still shown once, beside the code, as reported and not
+  verified.
+- The cluster service refuses a request that reaches it over a pairing that
+  is no longer this Mac's, instead of acting on it until its listener's next
+  check. A lease of such a pairing no longer changes what this Mac records it
+  may serve, and a model the leader asked this Mac to send stops at its next
+  file.
+- A model copy over the cable refuses resume offsets outside their files on
+  both Macs, and the catalog manifest fetch stops as soon as its body passes
+  1 MiB or its time limit passes.
+
+### Desktop app checks and bounds what it sends and reads
+
+- The desktop app's main process now checks every action the window asks it to run before
+  copying or serializing it: the action must be one the app sends, with only that action's
+  fields, each of the expected type, and its strings and lists must fit in the 16 KiB the local
+  runtime reads. The posted body is also held to 16 KiB by its exact UTF-8 size. Actions the app
+  sends are posted exactly as before.
+- Answers from the local runtime's control API are counted in bytes as they arrive, and an answer
+  is cancelled as soon as it passes 4 MB instead of being read in full first.
+- The Studio's cURL example single-quotes the endpoint address and the JSON body for the shell,
+  so a copied command passes them to `curl` exactly as shown.
+- The network map groups regions that share a map cell in time linear in their number.
+
+### Failed model unloads end their waits; failed update downloads leave no file
+
+- A model unload that cannot prove its engine stopped (a GLM retirement
+  failure) now ends every wait for it with that failure, and later waits end
+  at once. Requests for the model fail instead of waiting until the provider
+  stops, a model switch retiring it is refused with the load gate released,
+  and the startup self-test retirement finishes. The model stays resident and
+  counted against memory until the provider restarts, as before.
+- An update download whose archive can't be read to check its hash is now
+  deleted, like every other failed download.
+
+### GLM pair media memory
+
+- On a GLM-5.3-Flash tensor-parallel pair, the leader now reserves host memory
+  for a request's images and video before it decodes any of them, priced from
+  each image's header and each video's container as a single Mac prices them
+  (or from the processor's ceilings when a part can't be read that way). A
+  request this Mac can't hold now is refused before decoding with
+  `media_memory_unavailable`, which the coordinator reroutes without a
+  capacity strike. The Qwen and GLM pairs share one host ledger in the
+  provider process.
+- Rank 0 charges each image's decoded source raster, from the stored size the
+  leader reads from its header, and decodes an image only when its header
+  states that size. A request whose rasters pass its per-request ceiling is
+  refused.
+- A cancelled or withdrawn GLM media request keeps its memory charge on rank 0
+  until its preparation has actually stopped, so a decode still running is
+  counted against every request admitted meanwhile.
+
+### Rollout qualification harness for provider update/rollback and LaunchAgent
+
+Add `scripts/rollout-qualification/run.sh` plus standalone LaunchAgent and
+update/rollback harnesses and a contract test. The harness compiles the real
+`LaunchAgent`, `LaunchctlControl` and update recovery/rollback sources against
+temporary install roots and a scripted launchctl runner, runs 16 LaunchAgent
+rollout scenarios and 18 update/rollback journal scenarios in an isolated
+`HOME`, and emits JSON receipts with source file hashes. No installed service
+or real launchd job is touched. Documented in
+`docs/provider/rollout-qualification.md`.
+
+### Token ids are bounded by the model's embedding tables
+
+- Loading a model now checks every id its tokenizer can emit and its logits
+  width against the token tables the model indexes directly. The ids come from
+  the loaded tokenizer itself, read from the same parsed files with the same
+  key lookups it was built with: the vocabulary, added tokens under either key
+  spelling, and `tokenizer_config.json`'s `added_tokens_decoder`. A negative id,
+  an id at or past the smallest table, or a logits width that is zero or wider
+  than that table fails the load. The check runs at every engine construction,
+  so cached revisions are checked as well as fresh downloads; manifest hashes
+  alone do not show that tokenizer and weights agree.
+- Token ids named in `config.json` and `generation_config.json` (every key
+  ending `token_id`, `token_ids` or `token_index`) must be null, a
+  non-negative `Int32` integer or an array of them, and are held to the same
+  bound, matching the catalog's registration check.
+- A unigram tokenizer decodes an id past its vocabulary as nothing rather than
+  reading past its pieces; logits can be wider than its vocabulary.
+- Nemotron Super and cluster pairs check their tokenizers too. The Mac that
+  serves a pair checks its loaded pinned tokenizer against the pair's
+  vocabulary, and each rank's worker fails a load whose token embedding has
+  fewer rows than that vocabulary or whose output head is wider.
+- A speculative-decoding assistant with its own token tables must cover the
+  target's ids and draft none past them, or the model serves without it. The
+  Gemma 4 assistant loads from the bytes checked against its digests, read
+  once, and refuses a `token_ordering` that is not a permutation of its
+  vocabulary (mlx-swift-lm).
+- Every tokenized submission is refused before it reaches the engine when a
+  prompt id is negative, does not fit `Int32`, or is at or past that table. The
+  engine applies the same bound at admission (mlx-swift-lm).
+- Gemma 4 maps ids outside its per-layer table to row 0 for that table only, and
+  the repetition penalty never counts an id outside the vocabulary.
+
+### v0.10.28 Train-B provider consolidation and proven default-ON upgrades
+
+- **Core transport, framing, and rollback foundation (#3012, #3025, #3016)**: Consolidated negotiated compact binary chunk framing, coordinator TCP keepalive, Gemma 4 native chat encoder, prefix-cache heartbeat advertisement coalescing, media-key derivation, provider pressure/drain signals, Gemma/Qwen tool-schema fixes, shared paged-MTP rollback forwarding (`EngineRollbackForwarding`), and always-on cancelled-preload responses with recovered pressure and honest OOM attribution while preserving `#3053`'s zero-contention `SSDWriteBudget` off-lock coalesced `F_FULLFSYNC` and `LedgerRegistry`.
+- **Proven provider fast paths and resilience features flipped DEFAULT ON (every switch backed by an explicit `=0`/`false`/`no`/`off` launchd kill-switch)**:
+  - Byte-identical fast paths: SSD complete-checkpoint codec (`DARKBLOOM_PREFIX_CACHE_SSD_FAST_CHECKPOINT_CODEC`, #3015), encrypted wire response sealer & sorted-key JSON encoder (`DARKBLOOM_PROVIDER_WIRE_FAST_PATH`, #3018), Gemma 4 native chat fast renderer (`DARKBLOOM_GEMMA4_NATIVE_ENCODER_FAST_RENDER`, #3024), and pinned-descriptor SSD recovery scan (`DARKBLOOM_PREFIX_CACHE_SSD_PINNED_RECOVERY_SCAN`, #3041).
+  - Networking, wire protocol, and tokenization: O(1) coordinator ring backlog and networking tuning (`DARKBLOOM_PROVIDER_NET_TUNING`, #3046), capability-negotiated Wire v2 streaming sessions & chunk batches with automatic v1 fallback (`DARKBLOOM_WIRE_V2`, #3031), verified negotiated prompt-token carry (`DARKBLOOM_PROMPT_TOKEN_CARRY`, #3030), and verified incremental byte-level detokenizer (`DARKBLOOM_INCREMENTAL_DETOKENIZER`, #3039).
+  - Reliability, scheduling, memory, and observability: OOM detection & containment (`DARKBLOOM_PROVIDER_OOM_CONTAINMENT` / `[provider] oom_containment = true`, #3049), batched local operational telemetry & change-only daemon-state writes (`DARKBLOOM_PROVIDER_TELEMETRY_BATCH`, #3050), bounded waiting admission ledger with hysteresis watermarks (`DARKBLOOM_PROVIDER_ADMISSION_CONTROL`, #3033), prefill/decode scheduling fairness gate (`DARKBLOOM_PROVIDER_SCHED_FAIRNESS`, #3035), typed stream error taxonomy, retry & cancel architecture (`DARKBLOOM_STREAM_ERROR_ARCH_V2`, #3042), transactional model hot-swap planner (`DARKBLOOM_MODEL_HOTSWAP_ARCH`, #3038), and Qwen4 paged KV bounded-quantum segment tail forwarding (`DARKBLOOM_QWEN4_PAGED_SEGMENT_TAIL`, #3021 paired with SDK #631).
+- **Centralized LaunchAgent forwarding registry, activation matrix, config schema, release determinism & hardware telemetry (#3019, #3047, #3052, #3023, #3037, #3048)**: Consolidated all 593 unique forwarded provider and watchdog environment keys (594 entries) (including `#3053`, Wave 1–3, and all Train-B default-ON SDK rollback switches) into `LaunchAgentForwardingRegistry`, added `darkbloom switch-matrix` and `darkbloom config-schema` with refreshed golden schema matrix (`docs/reference/provider-switch-schema.md`), added deterministic release archive/notarization audit and SDK 27 shard balancing, and added opt-in local `/metrics` hardware telemetry (`DARKBLOOM_HARDWARE_TELEMETRY`).
+
+- **CBv2 allocator governor** (SDK #660) defaults off: measured 6–8% B4 decode and 10% cold 64K TTFT cost on M5 Ultra; opt in with `DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR=1`.
+- **Opt-in memory-mapped safetensors weight loading** (`DARKBLOOM_MMAP_WEIGHTS=1`, #3029 paired with SDK #646): default off pending a Gemma 4 correctness fix; first token correct then zeros with mapped weights.
+
+### Zero-delay idle wake, instant availability reporting, and prefix-cache fast paths
+
+- **Idle Metal residency heartbeat across resident EngineV2 slots**: Enabled the 1 s idle Metal residency heartbeat by default for all resident non-native-shutdown EngineV2 models (opt-out via `DARKBLOOM_IDLE_RESIDENCY_HEARTBEAT=0`) to eliminate the 200–300 ms first-command-buffer re-wiring hitch after ≥2 s of idle time.
+- **Instant busy-to-idle availability reporting and cancellation cleanup**: Bypassed `CapacityHeartbeatThrottle` on urgent slot-freed / availability-recovery edges, coalesced bridge capacity reads and removed diagnostics-only MTP snapshot loops from the hot heartbeat path, fixed profile-matched `cancelIfOwned` cancellation and cancel/native-retirement ghost-busy ordering, moved local usage logging off the completion critical path, and bypassed redundant WorkFIFO queueing for warm resident models.
+- **Zero-contention `SSDWriteBudget` endurance accounting**: Serialized in-process callers per ledger inode via a shared process registry, served advisory (`consume: false`) checks from a stat-verified short-TTL in-memory rolling-hour snapshot without `flock` or disk reads, added bounded cross-process `flock` retry, and coalesced `F_FULLFSYNC` outside both locks to eliminate spurious `write_rate_limited` donation drops.
+- **Token-1 prefix-cache lookup push and early donor terminal**: Emitted `prefix_cache_lookup_v2` at `onPrefillCompleted` (Token 1) so `PrefixCacheEvidenceSequencer` unlocks RAM/SSD `prefix_cache_ready_v2` receipts immediately instead of waiting for end-of-decode, and defaulted `DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION` on for unseeded non-native-tracked donors (`0`/`false`/`no`/`off` disables).
+- **Default `gemma-4-26b-8bit` caching, ZDR defense-in-depth, and event-driven SSD telemetry**: Added `gemma-4-26b-8bit` to default prefix caching, added defense-in-depth `memory_only` isolation guards against shared resident probes in submission, and wired event-driven SSD telemetry publishing on write and eviction completions alongside the 15 s periodic fallback.
+- **Provider Autopilot v2 swap safety and `.28` readiness**: Fixed `withdrawInactiveAutopilotModels()` leaking unloaded or failed-load inventory models in `advertisedModels` during active control leases and relaxed activation reserves on cleanup/lease clear; made swap-start `reloading`/`crashed`, slot removal, and `loadTransitionActive` (including active Autopilot commands and unloads) 0 ms urgent heartbeat edges with an immediate swap-start `sendEventHeartbeat()`; fenced warm-direct WorkFIFO admission against Autopilot/lifecycle transitions and short-circuited arriving requests pre-decrypt during active swaps; filtered unloading slots from prefix-cache snapshots before `bridge.shutdown()` (eliminating false `cacheClosed` errors) and fired an immediate event heartbeat when `SSDPrefixCache.scanOnDisk()` flips ready; gated Autopilot `inflight_work` on pending post-terminal publication retirement (`EngineV2Bridge.hasPendingPublicationRetirement`), added `reconcileAutopilotPlacements()` to `finishNemotronSuperRetirement`, and paused surviving slots' `IdleResidencyHeartbeat` during active swaps or model loads.
+
 ## v0.10.28 — candidate (unpublished)
 
 Prepared on 2026-12-17; tagging and publication are separate steps.

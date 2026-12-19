@@ -145,6 +145,11 @@ public struct DaemonState: Codable, Sendable, Equatable {
     /// Me first: whether Darkbloom work is paused for the owner, and until
     /// when. Nil while me first is off, and for older daemons.
     public var meFirst: MeFirstSnapshot?
+    /// Latest pressure/drain snapshot (`pressure_signals` feature); omitted
+    /// with the switch off so the daemon state file stays unchanged.
+    public var pressure: ProviderPressureSignal?
+    /// New coordinator requests refused early by the pressure shedding gate.
+    public var pressureShedRefusals: UInt64?
     /// The local API this provider was asked to open beside Darkbloom and
     /// couldn't, so `status` and `local` say why instead of reading its
     /// absence as "Darkbloom network only". Nil while it listens or there is
@@ -496,8 +501,12 @@ public struct DaemonState: Codable, Sendable, Equatable {
         meFirst: MeFirstSnapshot? = nil,
         localAPIFailure: LocalAPIFailure? = nil,
         bootSecurityHold: [String]? = nil,
-        servingVolumeRefusal: String? = nil
+        servingVolumeRefusal: String? = nil,
+        pressure: ProviderPressureSignal? = nil,
+        pressureShedRefusals: UInt64? = nil
     ) {
+        self.pressure = pressure
+        self.pressureShedRefusals = pressureShedRefusals
         self.servingVolumeRefusal = servingVolumeRefusal
         self.addonHold = addonHold
         self.meFirst = meFirst
@@ -763,7 +772,8 @@ public enum DaemonStateFile {
     /// Moving the write off the caller's actor is the change with real value
     /// here and is deliberately NOT attempted: it is a concurrency change to
     /// the path `status`, `doctor` and the watchdog all read.
-    public static func write(_ state: DaemonState, to url: URL = DaemonStateFile.path()) {
+    @discardableResult
+    public static func write(_ state: DaemonState, to url: URL = DaemonStateFile.path()) -> Bool {
         do {
             let dir = url.deletingLastPathComponent()
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -771,8 +781,10 @@ public enum DaemonStateFile {
             // .atomic writes to a temp file then renames — a reader never sees a
             // half-written file.
             try data.write(to: url, options: .atomic)
+            return true
         } catch {
-            // Intentionally ignored: state file is a diagnostic aid, not critical.
+            // State file is a diagnostic aid, not critical.
+            return false
         }
     }
 

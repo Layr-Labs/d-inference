@@ -727,6 +727,9 @@ class ReleasePipelineTests(unittest.TestCase):
         self.assertIn('      fail-fast: false\n', shards)
         self.assertIn('        shard: [1, 2, 3, 4, 5]\n', shards)
         self.assertIn('          shard: ${{ matrix.shard }}/${{ strategy.job-total }}\n', shards)
+        # Three concurrent selections per shard, as in CI: the 12x32 lane has
+        # the room and each shard still runs a fifth of the suite.
+        self.assertIn("      PROVIDER_TEST_PROCESSES: '3'\n", shards)
         # One job carries the qualification result that signing needs and that
         # recovery binds by name; a shard's name never matches it.
         identity = (ROOT / 'scripts/provider_release_resume/identity.py').read_text()
@@ -779,6 +782,10 @@ class ReleasePipelineTests(unittest.TestCase):
         lane = ACTION.split('- name: Validate lane\n', 1)[1].split('\n    - name:', 1)[0]
         self.assertIn('if [ "$LANE" != qualification ]', lane)
         self.assertIn('^([1-9][0-9]*)/([1-9][0-9]*)$', lane)
+        # Prompt Parity's shard follows PARITY_SHARD and PROVIDER_TEST_PROCESSES:
+        # selection 2 is in shard 2 with one process, shard 1 with three.
+        self.assertIn('parity_shard=$(python3 scripts/provider-test-shards.py parity-job "$total")', lane)
+        self.assertNotIn('parity_shard=$(( total < 2 ? total : 2 ))', lane)
         self.assertNotIn('shard:', job(RELEASE, 'build-provider'))
         self.assertNotIn('shard:', WARM)
 

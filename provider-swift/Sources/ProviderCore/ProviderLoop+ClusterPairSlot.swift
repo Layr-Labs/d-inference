@@ -298,7 +298,7 @@ extension ProviderLoop {
         guard let handle = clusterPairSlot, id == nil || handle.id == id else { return false }
         let modelID = handle.modelID
         guard !modelsUnloading.contains(modelID) else {
-            await waitForModelUnload(modelID)
+            try? await waitForModelUnload(modelID)
             return false
         }
         modelsUnloading.insert(modelID)

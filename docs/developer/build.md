@@ -1,6 +1,6 @@
 # Build The Provider And Landing
 
-> Last updated: 2026-12-12
+> Last updated: 2026-12-19
 
 Build the provider, its source-matched native resources, and the independent
 landing site from this repository. Backend, sidecar, console and admin builds
@@ -193,6 +193,8 @@ Release compilation uses `blacksmith-12vcpu-macos-27`. SDK qualification runs
 first, on five other Macs: a Darkbloom Sandbox for each shard when the plane
 grants lane `release-qualify`, else `blacksmith-12vcpu-macos-27`
 ([Release qualification on Darkbloom](#release-qualification-on-darkbloom)).
+Each qualification shard runs three of the 15 CI provider selections at the
+same time on its 12x32 lane, one fifth of the suite per shard.
 Both use the `release` toolchain. Signed validation's older-OS smoke uses
 `blacksmith-12vcpu-macos-26`: it runs the signed app and compiles nothing.
 `scripts/prepare-provider-release-toolchain.sh` selects the toolchain after
@@ -313,9 +315,10 @@ fails, while publication remains blocked. Runner quotas can serialize the two
 jobs; measure transfer, build and whole-job time rather than promising a fixed
 release duration.
 
-`scripts/stage-swiftpm-resource-bundles.sh` restores resource bundles alongside
-the selected product without treating an old build-directory layout as a
-resource authority. Keep its archive/path checks and source-matched staging;
+`scripts/stage-swiftpm-resource-bundles.sh` copies the selected product's
+SwiftPM bundles into `Contents/Resources`. It requires nonempty regular files
+for `pagedattention.metal` and the three Qwen4 preambles in the MLXLMCommon
+bundle. The SDK compiles the kernels from strings embedded in the binary;
 see [resource and release tooling checks](test.md#focused-tooling-checks).
 
 ## CI Workflows
@@ -836,8 +839,9 @@ and the gate passes before the source gate, the build and signing start.
 
 - The route asks for lane `release-qualify` (profile `macos_arm64`, count 5,
   `balanced`, size 12x32). That is the size of the qualification lane of
-  `provider-release-cache.yml`'s warm: each shard compiles the suite cold, and
-  shard 1 runs the parallel class, which needs 12x32 as `test-provider-1` does
+  `provider-release-cache.yml`'s warm: each shard compiles the suite cold, runs
+  three concurrent selections of the CI plan, and shard 1 runs the parallel
+  class, so every shard has the headroom `test-provider-1` needs
   ([Job sizes](#job-sizes)). A tag run (prod) asks for nothing. Recovery of a failed tag run
   takes its retained unsigned artifact by name
   (`scripts/provider_release_resume/identity.py`), so a tag run never has a

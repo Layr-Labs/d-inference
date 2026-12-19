@@ -170,20 +170,12 @@ public enum WatchdogAgent: Sendable {
     /// watchdog never runs inference, and recovery kickstarts the existing
     /// provider job, which retains `LaunchAgent.inferencePassthroughEnvKeys`
     /// from its own plist.
-    static let passthroughEnvKeys = [
-        "DARKBLOOM_NO_UPDATE_CHECK",
-        "DARKBLOOM_STATE_FILE",
-        "DARKBLOOM_WATCHDOG_STATE",
-        "DARKBLOOM_KV_BACKEND_GUARD",
-    ]
+    static let passthroughEnvKeys = LaunchAgentForwardingRegistry.watchdogKeys
 
     static func passthroughEnvironment(
         from environment: [String: String]
     ) -> [String: String] {
-        Dictionary(uniqueKeysWithValues: passthroughEnvKeys.compactMap { key in
-            guard let value = environment[key], !value.isEmpty else { return nil }
-            return (key, value)
-        })
+        LaunchAgentForwardingRegistry.watchdogEnvironment(from: environment)
     }
 
     /// Persistent job: launchd starts it at login and keeps it alive. This

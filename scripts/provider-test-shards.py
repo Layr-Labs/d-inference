@@ -21,6 +21,8 @@ Subcommands:
   args SHARD ISOLATED    print the `swift test` selection for SHARD (`K/N` or
                          `parallel`), one argument per line; ISOLATED is the
                          run-provider-tests.sh isolated-process pattern
+  parity-job JOBS        print the job (1..JOBS) that runs Prompt Parity, from
+                         PARITY_SHARD and PROVIDER_TEST_PROCESSES
   counts SELECTION PATTERN XUNIT STDOUT OUTPUT
                          write the executed test counts of one `swift test` run
                          from its Swift Testing xUnit report and its stdout
@@ -112,6 +114,11 @@ def parse_shard(value):
     return int(match.group(1)), int(match.group(2))
 
 
+def parity_job(jobs, processes=1):
+    """The job (1..jobs) that runs Prompt Parity, selection PARITY_SHARD."""
+    return (min(PARITY_SHARD, jobs * processes) - 1) // processes + 1
+
+
 def assignment(shards, weights, processes=1):
     """Return each selection's serial suites and estimated seconds.
 
@@ -123,11 +130,11 @@ def assignment(shards, weights, processes=1):
         raise ValueError(f"{shards} selections do not make jobs of {processes} processes")
     loads = [0.0] * shards
     loads[0] += FIRST_SHARD_EXTRA_SECONDS
-    parity_job = (min(PARITY_SHARD, shards) - 1) // processes
+    parity_job_index = parity_job(shards // processes, processes) - 1
     last_job = (shards - 1) // processes
     for index in range(shards):
         job = index // processes
-        if job == parity_job:
+        if job == parity_job_index:
             loads[index] += PARITY_SHARD_EXTRA_SECONDS
         if job == last_job:
             loads[index] += LAST_SHARD_EXTRA_SECONDS
@@ -441,6 +448,8 @@ def main():
     command = commands.add_parser("args")
     command.add_argument("shard")
     command.add_argument("isolated")
+    command = commands.add_parser("parity-job")
+    command.add_argument("jobs", type=int)
     command = commands.add_parser("counts")
     command.add_argument("shard")
     command.add_argument("pattern")
@@ -462,6 +471,10 @@ def main():
     args = parser.parse_args()
     if args.command == "args":
         print("\n".join(arguments(args.shard, args.isolated, load_weights(), processes_per_job())))
+    elif args.command == "parity-job":
+        if args.jobs < 1:
+            parser.error("jobs must be at least 1")
+        print(parity_job(args.jobs, processes_per_job()))
     elif args.command == "counts":
         if args.shard not in ("parallel", "parity"):
             parse_shard(args.shard)

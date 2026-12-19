@@ -7,6 +7,14 @@ import Network
 import os
 import Sodium
 
+/// TCP keepalive cadence for the provider WebSocket connection: a dead peer or
+/// half-open NAT path is detected after roughly idle + interval * count.
+enum CoordinatorTCPKeepAlive {
+    static let idleSeconds = 30
+    static let intervalSeconds = 10
+    static let count = 3
+}
+
 extension CoordinatorClient {
     // MARK: - Connection Loop
 
@@ -73,7 +81,8 @@ extension CoordinatorClient {
     /// checks the build's pin and records the result in `report`
     /// (`CoordinatorServerPin`).
     static func connectionParameters(
-        for url: URL, report: CoordinatorServerPin.ConnectionReport = .init()
+        for url: URL, report: CoordinatorServerPin.ConnectionReport = .init(),
+        tuningEnabled: Bool = ProviderNetworkingTuning.enabledInProcess
     ) -> NWParameters {
         // ws:// (integration tests) vs wss:// (production). The transport security
         // MUST match the URL scheme: pairing `.tcp` params with a wss URL makes the
@@ -82,10 +91,14 @@ extension CoordinatorClient {
         let useTLS = (scheme == "wss" || scheme == "https")
         // A debug build may pin a local test coordinator's certificate instead
         // (`CoordinatorDebugCertificatePin`); release builds compile none of it.
-        let params = useTLS
-            ? NWParameters(tls: CoordinatorDebugCertificatePin.tlsOptions()
-                ?? CoordinatorServerPin.tlsOptions(for: url, report: report))
-            : NWParameters.tcp
+        let tlsOptions = useTLS
+            ? CoordinatorDebugCertificatePin.tlsOptions()
+                ?? CoordinatorServerPin.tlsOptions(for: url, report: report)
+            : nil
+        if tuningEnabled, let tlsOptions {
+            CoordinatorNetworkingTuning.applyTLSTuning(to: tlsOptions)
+        }
+        let params = tlsOptions.map { NWParameters(tls: $0) } ?? NWParameters.tcp
 
         // Disable Nagle's algorithm (TCP_NODELAY). Without this, the kernel
         // batches small WebSocket frames (~200 bytes each) and delays sending
@@ -96,8 +109,31 @@ extension CoordinatorClient {
         // hot path where each frame must leave immediately.
         let tcpOptions = NWProtocolTCP.Options()
         tcpOptions.noDelay = true
+        if tuningEnabled {
+            CoordinatorNetworkingTuning.applyTCPOptions(tcpOptions)
+        }
+        // Keepalive probes notice a dead or half-open coordinator path without
+        // waiting for the application-level ping timer alone (contract C).
+        tcpOptions.enableKeepalive = true
+        tcpOptions.keepaliveIdle = CoordinatorTCPKeepAlive.idleSeconds
+        tcpOptions.keepaliveInterval = CoordinatorTCPKeepAlive.intervalSeconds
+        tcpOptions.keepaliveCount = CoordinatorTCPKeepAlive.count
         params.defaultProtocolStack.transportProtocol = tcpOptions
 
+        let wsOptions = Self.makeWebSocketOptions()
+        // The legacy URLSession path issued the WebSocket upgrade with NO custom
+        // HTTP headers (auth/version travel inside the `register` frame, not
+        // headers), so there are none to forward via
+        // `wsOptions.setAdditionalHeaders(...)` here.
+        params.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
+        return params
+    }
+
+    /// WebSocket protocol options shared by every coordinator connection.
+    /// Extracted as a pure builder because Apple's `NWParameters.defaultProtocolStack`
+    /// re-wraps `applicationProtocols` into fresh Swift `NWProtocolWebSocket.Options`
+    /// instances whose stored shadow properties default to `false`/`0`.
+    internal static func makeWebSocketOptions() -> NWProtocolWebSocket.Options {
         let wsOptions = NWProtocolWebSocket.Options()
         // Auto-reply to coordinator-initiated pings so the link stays alive without
         // hand-rolling pong replies on the receive path.
@@ -107,12 +143,7 @@ extension CoordinatorClient {
         // constant). This is the NWProtocolWebSocket equivalent of the old
         // URLSessionWebSocketTask.maximumMessageSize.
         wsOptions.maximumMessageSize = Self.maxInboundMessageBytes
-        // The legacy URLSession path issued the WebSocket upgrade with NO custom
-        // HTTP headers (auth/version travel inside the `register` frame, not
-        // headers), so there are none to forward via
-        // `wsOptions.setAdditionalHeaders(...)` here.
-        params.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
-        return params
+        return wsOptions
     }
 
     private func connectAndRun(_ session: CoordinatorSessionRecorder) async throws {
@@ -139,6 +170,8 @@ extension CoordinatorClient {
         self.appAttestResumeNonce = appAttestResumeResponder == nil ? nil
             : Data(Sodium().randomBytes.buf(length: 32)!).base64EncodedString()
         self.appAttestResumeAnswered = false
+        self.wireV2.reset()
+        self.wireV2Handshake = wireV2OptIn ? try? WireV2Handshake.generate() : nil
 
         // Mid-session connection drops are published here by the persistent state
         // handler and rethrown by a task-group child to drive the reconnect loop.
@@ -162,6 +195,13 @@ extension CoordinatorClient {
             // quote snapshot is dropped with it so quotes never answer from a
             // session the new coordinator connection has not seen.
             self.sessionRegistered = false
+            // Compact chunk framing is per connection: a reconnect starts on
+            // JSON text until the coordinator grants binary framing again.
+            self.chunkFraming.reset()
+            // Wire v2 is per connection too: no session key or sequence crosses
+            // a reconnect, and the next connection offers a fresh handshake.
+            self.wireV2.reset()
+            self.wireV2Handshake = nil
             // One negotiation per connection: a late prior acknowledgment must
             // never open the next connection's member wait.
             self.memberNegotiation = nil
@@ -279,6 +319,8 @@ extension CoordinatorClient {
         let start = ContinuousClock.now
         let activity = LinkActivityTracker(start: start)
         let backlog = CoordinatorFrameBacklog(limits: self.inboundBacklog)
+        let pingPacer = ProviderNetworkingTuning.enabledInProcess
+            ? CoordinatorPingPacer(liveness: liveness) : nil
         let pongQueue = self.connectionQueue
 
         try await withThrowingTaskGroup(of: Void.self) { group in
@@ -343,7 +385,8 @@ extension CoordinatorClient {
                     try await taskSleep(liveness.pingInterval)
 
                     let lastInbound = activity.lastInbound
-                    switch watch.check(now: .now, lastInbound: lastInbound) {
+                    let now = ContinuousClock.now
+                    switch watch.check(now: now, lastInbound: lastInbound) {
                     case .alive:
                         break
                     case .dead:
@@ -357,9 +400,12 @@ extension CoordinatorClient {
                     }
                     // Frames read and not handled past a limit: a stuck handler,
                     // which the frames' own liveness would otherwise hide.
-                    if let excess = backlog.excess(now: .now) {
+                    if let excess = backlog.excess(now: now) {
                         await Self.sendLinkClose(.inboundBacklog, on: connection)
                         throw CoordinatorError.inboundBacklogExceeded(excess)
+                    }
+                    if let pingPacer, !pingPacer.shouldSendPing(now: now, lastInbound: lastInbound) {
+                        continue
                     }
 
                     // Send a WebSocket ping; the matching pong refreshes the

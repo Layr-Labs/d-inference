@@ -16,6 +16,8 @@ struct DeadlineRateFloorTests {
     static let accepted = 2_228.6
     static let collapsed = 51.6
     static let medianRefusalPrompt = 2_178
+    // A different size band that can still lower the aggregate under the short-prompt filter.
+    static let smallerBandPrompt = ShortColdPrefillFilter.minimumLoweringPromptTokens
     static let artifact = "a3b-artifact-sha256"
     static let hardware = HardwareInfo(machineModel: "Mac16,9", chipName: "Apple M5 Ultra",
         chipFamily: .m5, chipTier: .ultra, memoryGb: 256, memoryAvailableGb: 252,
@@ -86,7 +88,7 @@ struct DeadlineRateFloorTests {
             }
         }
         if let contended {
-            await bridge.applyRateObservation(observation("contended_prefill", tps: contended, prompt: 200,
+            await bridge.applyRateObservation(observation("contended_prefill", tps: contended, prompt: Self.smallerBandPrompt,
                 contended: true), requestID: "burst", calibration: false)
         }
         await bridge.markBusyForRateFloorTest()
@@ -521,7 +523,7 @@ struct DeadlineRateFloorTests {
             await bridge.applyRateObservation(observation("contended_prefill", tps: 800, prompt: 2_000,
                 contended: true), requestID: id, calibration: false)
         }
-        await bridge.applyRateObservation(observation("contended_prefill", tps: Self.collapsed, prompt: 200,
+        await bridge.applyRateObservation(observation("contended_prefill", tps: Self.collapsed, prompt: Self.smallerBandPrompt,
             contended: true), requestID: "short", calibration: false)
         let after = await bridge.rateFloorTestAdmission(prompt: Self.medianRefusalPrompt)
         #expect(after.rate == 800 && after.source == .contendedSize)

@@ -107,7 +107,8 @@ extension SSDHybridCheckpointStore {
                     statsBox.update { $0.maximumSegmentBytes = max($0.maximumSegmentBytes, data.count) }
                     // Stored as zeros; the prefix the digest proved supplies them.
                     let tokens = try SSDHybridCheckpointEnvelope.tokenTensorBytes(
-                        manifest: leaf, tensor: tensor, offset: offset, count: data.count)
+                        manifest: leaf, tensor: tensor, offset: offset, count: data.count,
+                        fast: config.fastCheckpointCodec)
                     try append(tensor, offset, tokens ?? data)
                     offset += data.count
                 }

@@ -63,20 +63,24 @@ struct SSDPrefixCacheFactoryPathTests {
         #expect(!SSDPrefixCacheFactory.ephemeralAllowed(environment: [:]))
     }
 
-    @Test("the early-terminal and strict-fsync opt-ins accept only the documented true words")
+    @Test("strict-fsync is opt-in and terminal-before-publication defaults on with opt-out words")
     func optInFlagWords() {
-        let flags: [(String, ([String: String]) -> Bool)] = [
-            (SSDPrefixCachePolicy.terminalBeforePublicationFlag, SSDPrefixCachePolicy.terminalBeforePublication),
-            (SSDPrefixCachePolicy.strictFsyncFlag, SSDPrefixCachePolicy.strictFsync),
-        ]
-        for (key, isOn) in flags {
-            for accepted in ["1", "true", "TRUE", "yes", "Yes", "on", " on ", "\ttrue\t"] {
-                #expect(isOn([key: accepted]), "\(key)=\(accepted)")
-            }
-            for refused in ["", "0", "false", "no", "off", "enabled", "2", "on\n"] {
-                #expect(!isOn([key: refused]), "\(key)=\(refused)")
-            }
-            #expect(!isOn([:]), "\(key) unset")
+        let strictKey = SSDPrefixCachePolicy.strictFsyncFlag
+        for accepted in ["1", "true", "TRUE", "yes", "Yes", "on", " on ", "\ttrue\t"] {
+            #expect(SSDPrefixCachePolicy.strictFsync(environment: [strictKey: accepted]), "\(strictKey)=\(accepted)")
+        }
+        for refused in ["", "0", "false", "no", "off", "enabled", "2", "on\n"] {
+            #expect(!SSDPrefixCachePolicy.strictFsync(environment: [strictKey: refused]), "\(strictKey)=\(refused)")
+        }
+        #expect(!SSDPrefixCachePolicy.strictFsync(environment: [:]), "\(strictKey) unset")
+
+        let earlyKey = SSDPrefixCachePolicy.terminalBeforePublicationFlag
+        #expect(SSDPrefixCachePolicy.terminalBeforePublication(environment: [:]), "\(earlyKey) unset defaults on")
+        for keptOn in ["", "1", "true", "TRUE", "yes", "on", " on ", "enabled", "2", "off\n"] {
+            #expect(SSDPrefixCachePolicy.terminalBeforePublication(environment: [earlyKey: keptOn]), "\(earlyKey)=\(keptOn)")
+        }
+        for optedOut in ["0", "false", "FALSE", "no", "No", "off", " off ", "\tfalse\t"] {
+            #expect(!SSDPrefixCachePolicy.terminalBeforePublication(environment: [earlyKey: optedOut]), "\(earlyKey)=\(optedOut)")
         }
     }
 

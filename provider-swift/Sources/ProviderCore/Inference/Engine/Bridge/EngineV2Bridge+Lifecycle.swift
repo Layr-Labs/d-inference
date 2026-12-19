@@ -45,8 +45,12 @@ extension EngineV2Bridge {
         // pending id's removal, and the seed must never shadow the count).
         if let state = active[requestId] {
             snapshotTokensAtCancel(state)
-        } else if pendingSubmissionIDs.contains(requestId) {
+        } else if pendingSubmissionIDs.contains(requestId) || schedulingFairnessWaitingIDs.contains(requestId)
+            || schedulingFairnessPromotedIDs.contains(requestId) {
             latchPendingCancel(id: requestId)
+        }
+        if schedulingFairnessWaitingIDs.contains(requestId) {
+            cancelSchedulingFairnessWaiter(id: requestId)
         }
         if let cbv2Id = idMap[requestId] {
             ownedEngine?.cancel(cbv2Id)
@@ -67,7 +71,8 @@ extension EngineV2Bridge {
     /// shutdown or a retirement receipt.
     public func fenceAfterRetainedFault() {
         retainedFaultFence.close()
-        for requestID in Array(active.keys) + Array(pendingSubmissionIDs) {
+        for requestID in Array(active.keys) + Array(pendingSubmissionIDs) + Array(schedulingFairnessWaitingIDs)
+            + Array(schedulingFairnessPromotedIDs) {
             cancel(requestId: requestID)
         }
     }
@@ -139,6 +144,15 @@ extension EngineV2Bridge {
 
     /// Runtime fan-out helper: cancel iff this bridge owns the request-id.
     func cancelIfOwned(requestId: String, profile: RequestProfileBuilder? = nil) -> Bool {
+        if schedulingFairnessWaitingIDs.contains(requestId) {
+            latchPendingCancel(id: requestId)
+            cancelSchedulingFairnessWaiter(id: requestId)
+            return true
+        }
+        if schedulingFairnessPromotedIDs.contains(requestId) {
+            latchPendingCancel(id: requestId)
+            return true
+        }
         if let cbv2Id = idMap[requestId], let engine = ownedEngine {
             if let state = active[requestId] {
                 snapshotTokensAtCancel(state)
@@ -153,12 +167,16 @@ extension EngineV2Bridge {
         // ProviderLoop+Cancellation). The request's profile is the one handle
         // both sides share, so match on its identity. O(rows), cancel path only.
         guard let profile else { return false }
-        // Admitted row: take the `tokens_after_cancel` snapshot NOW, at
-        // cancel receipt, instead of at Task-cancellation teardown.
-        // Cancellation semantics unchanged (still Task-propagation driven).
-        if let state = active.values.first(where: { $0.profile === profile }) {
+        // Admitted row: take the `tokens_after_cancel` snapshot NOW at cancel
+        // receipt AND immediately cancel the engine row so the GPU stops
+        // generating at the next step boundary instead of burning tokens until
+        // outer Task-cancellation unwinds.
+        if let (reqId, state) = active.first(where: { $0.value.profile === profile }) {
             snapshotTokensAtCancel(state)
-            return false
+            if let cbv2Id = idMap[reqId], let engine = ownedEngine {
+                engine.cancel(cbv2Id)
+            }
+            return true
         }
         // Still pending engine admission: seed the zero baseline and latch
         // the cancellation so the row is cancelled the moment submit returns
@@ -166,6 +184,9 @@ extension EngineV2Bridge {
         // Owned — nothing else can hold this profile, so stop scanning.
         if let pendingId = pendingProfiles.first(where: { $0.value === profile })?.key {
             latchPendingCancel(id: pendingId)
+            if schedulingFairnessWaitingIDs.contains(pendingId) {
+                cancelSchedulingFairnessWaiter(id: pendingId)
+            }
             return true
         }
         return false
@@ -183,6 +204,7 @@ extension EngineV2Bridge {
     /// can't keep a pump (and its KV reservation) alive past shutdown, then
     /// await the engine drain.
     public func shutdown() async {
+        cancelAllSchedulingFairnessRequests()
         if glm5NextNativeOwner != nil {
             do {
                 try await shutdownGLM5NextReportingCompletion()
@@ -226,7 +248,7 @@ extension EngineV2Bridge {
         // Cancel queued disk transfers without waiting on engine callbacks.
         ssdHybridCheckpointStore?.close()
         // No idle residency heartbeat on an engine that is shutting down.
-        stopQwen4ResidencyHeartbeat()
+        stopIdleResidencyHeartbeat()
         if let engine = ownedEngine {
             await engine.shutdown()
         }

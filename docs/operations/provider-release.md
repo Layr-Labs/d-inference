@@ -1,6 +1,6 @@
 # Release A Provider Version
 
-> Last updated: 2026-12-17
+> Last updated: 2026-12-19
 
 Build, sign, notarize and publish an explicitly authorized provider artifact.
 The pipeline registers its exact official identity through the external platform
@@ -27,6 +27,30 @@ runs the SDK qualification with no secrets first; then the reusable
 `.github/workflows/release-provider.yml` runs the resolve, build, signing, R2
 staging and publication chain for one environment. To find the newest dev release, read
 `https://api.dev.darkbloom.dev/v1/releases/latest`.
+
+For `0.11.0` over `v0.10.28`, review the [changelog](../../CHANGELOG.md) and
+[provider v0.11.0 release notes](../releases/provider-v0.11.0.md). Before tagging
+`v0.11.0`:
+
+- Deploy coordinator `v9`+`v10` prompt normalization support before promoting
+  `v0.11.0` providers so `darkbloom-request-normalization-v10` and existing `v9`
+  providers earn prefix-cache credit across the rollout window.
+- Confirm the pinned `libs/mlx-swift-lm` SDK commit
+  `a22984e752153d0139d714440c04fe9fa03b9e58` (`Layr-Labs/mlx-swift-lm#680`,
+  `release/sdk-0.11.0`, preserving `2e91426e` `#678` committed structured-stream
+  handling and `nullable: true` JSON schema support alongside `#594` token-ID
+  bounds, `#623` embedded Metal sources, and qualified SDK optimizations) is
+  reachable upstream and keep that exact pin.
+- Leave the CBv2 allocator governor unset for default-path qualification:
+  measured 6–8% B4 decode and 10% cold 64K TTFT cost on M5 Ultra; opt in with `DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR=1`.
+- Complete the full `0.11.0` verification gates (`DevNet` `v9`/`v10` 3-cell
+  matrix, Studio `G`, `G-MAIN`, `S`, `P`, `G12`, `Watchdog`, and signed
+  `validation_only=true` build on the merged `master` commit).
+- Land the dedicated dual-certificate signing-pin commit (appending the
+  replacement Developer ID Application 40-hex SHA-1 alongside
+  `95b67556e04653f56ba5411d20d33dd263ef6e2a` and bumping
+  `FanIPC.helperVersion` to `"4"`) before signing the production release; keep
+  signing `v0.11.0` with the current certificate and never revoke it.
 
 For `0.10.28` over `v0.10.27`, review the [structured Chat release notes](../releases/provider-v0.10.28.md).
 Before tagging, verify that SDK `2e91426ed71a802ff7dd13d636df59b861c16201` is available upstream
@@ -957,9 +981,10 @@ so the registered version must be exactly the version the app was signed as.
 SDK qualification runs first, in `release-qualify.yml`, called by each
 caller's job `qualify` with no secrets. Its gate, `qualify-sdk`, passes only
 when all five `qualify-sdk-shard` jobs pass and together executed the full
-provider suite. Each shard records its executed counts, and shard 2 those of
-Prompt Parity, from Swift Testing's xUnit report and SwiftPM's stdout alone,
-never from the merged console
+provider suite. Each shard runs three of the 15 CI provider selections at the
+same time, records its executed counts, and shard 1 those of Prompt Parity,
+from Swift Testing's xUnit report and SwiftPM's stdout alone, never from the
+merged console
 ([provider shard audit](../developer/test.md#provider-and-sdk)). The shards can run on a Darkbloom Sandbox (lane
 `release-qualify`, not in tag runs). The release call starts only after the
 gate passed, or on a resume. After `build-provider` succeeds,
@@ -1201,7 +1226,10 @@ checks it.
 The release ships the two-Mac cluster's helpers inside the app:
 `Darkbloom.app/Contents/Helpers/darkbloom-cluster-worker` (the rank a cluster
 member launches) and `darkbloom-cluster-plan` (the placement tool), with the
-`mlx.metallib` and `pagedattention.metal` they load beside themselves. On the
+`mlx.metallib` library and a copy of `pagedattention.metal` for release checks.
+The SDK uses embedded paged-attention and Qwen4 sources at runtime. Staging
+separately requires the paged source and all three `Qwen4Metal` preambles as
+nonempty regular files in the app's MLXLMCommon resource bundle. On the
 release lane `.github/actions/provider-release-build/action.yml` builds them
 with `scripts/build-cluster-helpers.sh` against the same source-matched Metal
 library as the provider and checks the copy is byte-identical;
@@ -1811,6 +1839,44 @@ platform administrator can use `POST /v1/admin/app-attest/builds/revoke`; regist
 retries cannot undo its tombstone. Recover with another reviewed signed build,
 not a deleted revocation row or relaxed runtime gate. The old admin build-approval
 API remains a compatibility/recovery tool, not a normal release step.
+
+## Deterministic Build And Signing Audit
+
+Run the read-only release pipeline audit before changing packaging, signing
+validation or notarization steps:
+
+```bash
+python3 scripts/provider-release-determinism-audit.py
+python3 scripts/provider-release-determinism-audit.py --strict --format json --receipt audit.json
+python3 scripts/test-provider-release-determinism-audit.py
+```
+
+The audit hashes the 39 pipeline sources into a canonical receipt
+(`receipt_sha256`, no timestamps or absolute paths) and checks cold release
+lanes, pinned Actions, toolchain pins, source and submodule binding, artifact
+identity, unsigned manifests, keychain isolation, secret scoping, certificate
+pin requirements, signed-bundle verification, Accepted and stapled
+notarization, and receipt binding. `--strict` fails on advisory findings; the
+2026-12-16 baseline reports P2 findings for provider distribution tar archives
+missing `COPYFILE_DISABLE=1`, missing desktop certificate leaf pin verification,
+and missing notary submission binding in published provenance, plus P3 findings
+for release tar creation using raw tar metadata, desktop notary result
+retention, notary credentials on the command line and published submodule pins. The audit
+and archive helper are opt-in scripts: no release job invokes them, and they do
+not change signing keys, keychains, certificates or existing pipeline
+behaviour.
+
+`scripts/provider-release-canonical-archive.py` writes deterministic tar.gz
+archives for a staged tree: sorted members, fixed 1980-01-01 UTC mtime, empty
+owner metadata, normalized 0755/0644/0777 modes, no AppleDouble or metadata
+entries, safe internal symbolic links including chained links, PAX headers only
+for long paths or symlink targets, and gzip mtime 0 with no embedded file name. Verify and digest archives, and test the helper, with:
+
+```bash
+python3 scripts/provider-release-canonical-archive.py verify --archive bundle.tar.gz
+python3 scripts/provider-release-canonical-archive.py digest --archive bundle.tar.gz
+python3 scripts/test-provider-release-canonical-archive.py
+```
 
 ## Related
 

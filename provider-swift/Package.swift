@@ -161,6 +161,22 @@ let package = Package(
         ),
 
         // ----------------------------------------------------------------
+        // ProviderHardwareTelemetry: read-only load, power, thermal and fan
+        // telemetry rendered for the provider-local /metrics endpoint. MLX-free
+        // so its tests build in seconds.
+        // ----------------------------------------------------------------
+        .target(
+            name: "ProviderHardwareTelemetry",
+            dependencies: ["DarkbloomHardwareLoad", "DarkbloomFanCore"],
+            path: "Sources/ProviderHardwareTelemetry"
+        ),
+        .testTarget(
+            name: "ProviderHardwareTelemetryTests",
+            dependencies: ["ProviderHardwareTelemetry", "DarkbloomHardwareLoad", "DarkbloomFanCore"],
+            path: "Tests/ProviderHardwareTelemetryTests"
+        ),
+
+        // ----------------------------------------------------------------
         // ProviderCoreFoundation: Linux-buildable subset containing the
         // model hashing primitives (ModelScanner file discovery,
         // WeightHasher) and the registry manifest types. Has NO Apple-
@@ -207,6 +223,7 @@ let package = Package(
                 "ProviderAppAttest",
                 "ProviderBuildEnvironment",
                 "ProviderCoreFoundation",
+                "ProviderHardwareTelemetry",
                 "ProviderMetallibControl",
                 "ProviderSandboxCheck",
                 .product(name: "DarkbloomProcessHardening", package: "darkbloom-process-hardening"),

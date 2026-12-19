@@ -266,6 +266,33 @@ enum GLM5NextVisionBudget {
         vision: GLM5NextVisionConfiguration, processor: GLM5NextProcessorConfiguration,
         defaultMaxTokens: Int, contextLength: Int
     ) -> Reservation? {
+        guard let host = hostPreparation(shapes: shapes, processor: processor) else { return nil }
+        let items = host.items
+        let mediaTokens = saturating(items.map { UInt64($0.tokens) })
+        let framePatches = min(items.map(\.framePatches).max() ?? 0, maximumFramePatches)
+        let bytes = saturating([
+            host.bytes,
+            towerWorkingSetBytes(configuration: vision, patches: framePatches), fixedWorkingBytes,
+            saturating(mediaTokens, times: UInt64(vision.outHiddenSize) * 4),
+        ])
+        var promptTokens = saturating([textTokens(request), mediaTokens])
+        if contextLength > 0 { promptTokens = min(promptTokens, UInt64(contextLength)) }
+        let output = UInt64(max(0, MediaIngest.resolveMaxOutputTokens(
+            for: request, defaultMaxTokens: defaultMaxTokens)))
+        let tokens = saturating([promptTokens, output])
+        return .init(bytes: bytes, kvTokens: Int(clamping: tokens))
+    }
+
+    /// The host half of `reservation(request:shapes:...)`: everything one
+    /// request's media preparation holds before its tower runs, priced from
+    /// `shapes`. The image decode at the generic decode overhead, every
+    /// encoded byte, the larger video decode and three copies of the prepared
+    /// patches, with each item's quote. `nil` when an item is one the
+    /// processor refuses. The pair's leader charges this alone: its tower
+    /// runs on rank 0 (`DistributedGLMMediaHostMemory`).
+    static func hostPreparation(
+        shapes: GLM5NextMediaShapes, processor: GLM5NextProcessorConfiguration
+    ) -> (bytes: UInt64, items: [GLM5NextMediaQuote])? {
         var items: [GLM5NextMediaQuote] = []
         var encoded: UInt64 = 0
         for image in shapes.images {
@@ -289,20 +316,11 @@ enum GLM5NextVisionBudget {
             UInt64(max(0, MediaIngest.maxRequestImagePixels)))
         let prepared = min(
             saturating(items.map { UInt64($0.preparedBytes) }), UInt64(processor.maximumPreparedBytes))
-        let mediaTokens = saturating(items.map { UInt64($0.tokens) })
-        let framePatches = min(items.map(\.framePatches).max() ?? 0, maximumFramePatches)
         let bytes = saturating([
             saturating(imagePixels, times: UInt64(4 * MediaIngest.decodeOverheadFactor)),
             encoded, videoDecode, saturating(prepared, times: 3),
-            towerWorkingSetBytes(configuration: vision, patches: framePatches), fixedWorkingBytes,
-            saturating(mediaTokens, times: UInt64(vision.outHiddenSize) * 4),
         ])
-        var promptTokens = saturating([textTokens(request), mediaTokens])
-        if contextLength > 0 { promptTokens = min(promptTokens, UInt64(contextLength)) }
-        let output = UInt64(max(0, MediaIngest.resolveMaxOutputTokens(
-            for: request, defaultMaxTokens: defaultMaxTokens)))
-        let tokens = saturating([promptTokens, output])
-        return .init(bytes: bytes, kvTokens: Int(clamping: tokens))
+        return (bytes, items)
     }
 
     /// The prompt's text tokens: every text content and text part and the
@@ -332,14 +350,14 @@ enum GLM5NextVisionBudget {
     static let templateTokens = 64
     static let templateTokensPerMessage = 16
 
-    private static func saturating(_ values: [UInt64]) -> UInt64 {
+    static func saturating(_ values: [UInt64]) -> UInt64 {
         values.reduce(0) { total, value in
             let (sum, overflow) = total.addingReportingOverflow(value)
             return overflow ? .max : sum
         }
     }
 
-    private static func saturating(_ value: UInt64, times factor: UInt64) -> UInt64 {
+    static func saturating(_ value: UInt64, times factor: UInt64) -> UInt64 {
         let (product, overflow) = value.multipliedReportingOverflow(by: factor)
         return overflow ? .max : product
     }

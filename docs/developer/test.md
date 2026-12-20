@@ -1,6 +1,6 @@
 # Test Provider And Native Contracts
 
-> Last updated: 2026-12-09
+> Last updated: 2026-12-20
 
 Run isolated Swift, native-resource, public-fixture and landing tests here.
 Backend integration and cross-implementation qualification are platform-owned.
@@ -199,6 +199,43 @@ swift test --skip-build --filter DistributedInstalledLaunchConstraintTests
 ```bash
 swift test --skip-build --filter 'StartupHardening|DoctorChecks|StartupRecord|ProcessServingGate|EnclaveHelperKeys|ServingHardening'
 ```
+
+## Check a speculative batch limit
+
+Run the offline checks with
+`python3 -m unittest discover -s scripts/benchmarks -p test_mtp_batch_probe.py`.
+The loopback test runs the CLI against a synthetic server that drafts
+through five rows. With a four-row limit, the probe must flag only width
+five, finish the recovery bursts and exit with status 1. With a five-row
+limit, the same server must pass every burst and the CLI must exit with
+status 0.
+
+For a live check, use a dedicated local provider with one warm model,
+capacity for eight concurrent requests and no other traffic. Choose a model
+with a fixed speculative row limit. Set the key variable privately and
+supply the actual port and model ID. The example expects drafting through
+two concurrent rows. `--max-draft-rows` describes the expected behavior and
+does not change the server. Use `0` for an inactive drafter.
+
+```sh
+python3 -I scripts/benchmarks/mtp_batch_probe.py --port 19131 \
+  --model "$MODEL_ID" --api-key-env DARKBLOOM_API_KEY --max-draft-rows 2
+```
+
+The probe requests 300 tokens per stream. The ascending sweep includes
+widths 1, 2, 3, 4 and 8. It also tests the expected limit and the next
+width when they fall within 1–8. For example, a limit of 4 adds a burst
+at width 5. The last two bursts return to widths 2 and 1 to check recovery.
+The probe reads `mtp_active` and
+`mtp_tokens_proposed_total` from `/metrics`. Only complete reads inside
+the overlapping middle of the streams count. The probe requires an idle
+baseline and checks `kv_active_requests` and `kv_waiting_requests` against
+the expected load during that overlap. The output is one JSON
+record per burst. Exit status 0 means all observations agreed with the
+limit, 1 means a mismatch and 2 means incomplete evidence or invalid
+arguments. A short answer or too little overlap can make a run inconclusive.
+A flat counter establishes no observed proposals during the sample window.
+It cannot establish that the assistant unloaded or that throughput improved.
 
 ## Provider And SDK
 

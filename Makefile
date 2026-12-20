@@ -32,6 +32,7 @@ provider: provider-build provider-test ## Build + test provider
 benchmark-wrapper-test: ## Unit-test benchmark wrappers (no GPU or weights)
 	cd scripts && python3 -m unittest discover -s gemma_contbatch/tests -t .
 	cd scripts && python3 -m unittest discover -s serving_performance -t . -p 'test_*.py'
+	python3 -m unittest discover -s scripts/benchmarks -p test_mtp_batch_probe.py
 	python3 -m unittest discover -s scripts/benchmarks -p test_radix_forward_shapes.py
 	python3 reports/runtime-kv-path-2026-10-09/qualification/test_curate_runs.py
 	python3 reports/runtime-kv-path-2026-10-09/qualification/test_run_suite.py

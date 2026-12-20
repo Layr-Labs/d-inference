@@ -204,8 +204,11 @@ swift test --skip-build --filter 'StartupHardening|DoctorChecks|StartupRecord|Pr
 
 Run the offline checks with
 `python3 -m unittest discover -s scripts/benchmarks -p test_mtp_batch_probe.py`.
-They exercise the counter checks and a loopback HTTP server with synthetic
-streams.
+The loopback test runs the CLI against a synthetic server that drafts
+through five rows. With a four-row limit, the probe must flag only width
+five, finish the recovery bursts and exit with status 1. With a five-row
+limit, the same server must pass every burst and the CLI must exit with
+status 0.
 
 For a live check, use a dedicated local provider with one warm model,
 capacity for eight concurrent requests and no other traffic. Choose a model

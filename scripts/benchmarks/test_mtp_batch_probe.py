@@ -106,29 +106,41 @@ class LoopbackTests(unittest.TestCase):
         self.assertEqual(json.loads(run.stdout), dict(
             width=3, status="inconclusive", reason="burst deadline exceeded"))
 
-    def test_streams_and_metrics_overlap_on_the_wire(self):
-        class Handler(BaseHTTPRequestHandler):
-            count = 0
-            ready = threading.Event()
-            paired = threading.Barrier(2, action=ready.set, timeout=5)
-            enough = threading.Event()
+    def run_probe(self, widths, limit):
+        # Hold each synthetic burst open for five full-width metrics polls.
+        # The simulated provider always drafts through five rows.
+        expected = iter(widths)
+        width = next(expected)
+        active = polls = count = 0
+        lock = threading.Lock()
+        enough = threading.Event()
 
+        class Server(ThreadingHTTPServer):
+            request_queue_size = 16
+
+        class Handler(BaseHTTPRequestHandler):
             def log_message(self, *args):
                 pass
 
             def do_GET(self):
+                nonlocal polls, count
                 if self.path != "/metrics" or self.headers.get("Authorization") != "Bearer test-key":
                     self.send_error(403)
                     return
-                if self.ready.is_set():
-                    Handler.count += 1
+                with lock:
+                    if active and active == width:
+                        polls += 1
+                        if width <= 5:
+                            count += 1
+                    body = metrics(count, requests=active).encode()
+                    if polls >= 5:
+                        enough.set()
                 self.send_response(200)
                 self.end_headers()
-                self.wfile.write(metrics(Handler.count, requests=2 if self.ready.is_set() else 0).encode())
-                if Handler.count >= 5:
-                    self.enough.set()
+                self.wfile.write(body)
 
             def do_POST(self):
+                nonlocal active, polls, width
                 request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 if (self.path != "/v1/chat/completions" or request["model"] != "local/test"
                         or self.headers.get("Authorization") != "Bearer test-key"):
@@ -137,24 +149,54 @@ class LoopbackTests(unittest.TestCase):
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
-                self.paired.wait()
+                # A metrics read inside the overlap must already see this row.
+                with lock:
+                    active += 1
                 self.wfile.write(stream(include_usage=False))
-                if self.enough.wait(5):
-                    self.wfile.write(stream() + b"data: [DONE]\n")
+                if not enough.wait(5):
+                    return
+                with lock:
+                    active -= 1
+                    if not active:
+                        width = next(expected, None)
+                        polls = 0
+                        enough.clear()
+                self.wfile.write(stream() + b"data: [DONE]\n")
 
-        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        with Server(("127.0.0.1", 0), Handler) as server:
             thread = threading.Thread(target=server.serve_forever)
             thread.start()
             try:
-                provider = probe.Provider(server.server_port, "local/test", "test-key")
-                self.assertEqual(probe.burst(provider, 2, 2)["status"], "pass")
                 run = subprocess.run(
                     [sys.executable, "-I", str(Path(probe.__file__)), "--port", str(server.server_port),
-                     "--model", "local/test", "--api-key-env", "TEST_KEY", "--max-draft-rows", "0"],
-                    capture_output=True, text=True, timeout=10, env=dict(os.environ, TEST_KEY="test-key"))
-                self.assertEqual(run.returncode, 2)
-                self.assertEqual(json.loads(run.stdout)["status"], "inconclusive")
-                self.assertNotIn("test-key", run.stdout + run.stderr)
+                     "--model", "local/test", "--api-key-env", "TEST_KEY", "--max-draft-rows", str(limit)],
+                    capture_output=True, text=True, timeout=30, env=dict(os.environ, TEST_KEY="test-key"))
             finally:
                 server.shutdown()
                 thread.join()
+        self.assertNotIn("test-key", run.stdout + run.stderr)
+        self.assertNotIn("private", run.stdout + run.stderr)
+        return run.returncode, [json.loads(line) for line in run.stdout.splitlines()]
+
+    def test_active_drafter_when_disabled_is_inconclusive(self):
+        code, rows = self.run_probe([1], limit=0)
+        self.assertEqual(code, 2)
+        self.assertEqual(rows, [dict(width=1, status="inconclusive", reason="unexpected drafter activation")])
+
+    def test_cli_passes_the_matching_limit(self):
+        widths = [1, 2, 3, 4, 5, 6, 8, 2, 1]
+        code, rows = self.run_probe(widths, limit=5)
+        self.assertEqual(code, 0)
+        self.assertEqual([row["width"] for row in rows], widths)
+        self.assertEqual([row["status"] for row in rows], ["pass"] * len(widths))
+
+    def test_cli_detects_one_extra_drafting_row_and_checks_recovery(self):
+        widths = [1, 2, 3, 4, 5, 8, 2, 1]
+        code, rows = self.run_probe(widths, limit=4)
+        self.assertEqual(code, 1)
+        self.assertEqual([row["width"] for row in rows], widths)
+        self.assertEqual([row["status"] for row in rows],
+                         ["fail" if width == 5 else "pass" for width in widths])
+        mismatch = rows[widths.index(5)]
+        self.assertGreater(mismatch["proposals"], 0)
+        self.assertFalse(mismatch["expect_drafts"])

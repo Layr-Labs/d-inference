@@ -1,6 +1,6 @@
 # Build The Provider And Landing
 
-> Last updated: 2026-12-12
+> Last updated: 2026-12-20
 
 Build the provider, its source-matched native resources, and the independent
 landing site from this repository. Backend, sidecar, console and admin builds
@@ -1311,6 +1311,14 @@ to match the release environment, plus all four markers:
 `qwen4-metal-resources-runtime-smoke: ok`. The inherited MLX latches match
 installer/updater launches. Callback completion and expiry use no Apple service
 or Keychain item; this linked-binary smoke is not physical Apple qualification.
+
+## Speculative batch probe
+
+The [speculative batch check](test.md#check-a-speculative-batch-limit) uses
+Python 3 and the standard library. The offline tests in
+`make benchmark-wrapper-test` need no Swift build or weights. For a live
+check, use an isolated standalone provider with one resident model and
+the local metrics endpoint enabled.
 
 ## Verify
 

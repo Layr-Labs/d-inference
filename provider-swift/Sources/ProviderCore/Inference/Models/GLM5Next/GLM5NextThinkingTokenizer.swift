@@ -76,3 +76,9 @@ struct GLM5NextThinkingTokenizer: MLXLMCommon.Tokenizer {
         return tokens + [closeID]
     }
 }
+
+extension GLM5NextThinkingTokenizer: EngineV2AssignedTokenIDs {
+    var assignedTokenIDs: Result<ClosedRange<Int>?, EngineV2TokenIDBounds.Refusal>? {
+        (base as? any EngineV2AssignedTokenIDs)?.assignedTokenIDs
+    }
+}

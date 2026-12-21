@@ -86,6 +86,9 @@ struct ProductionProviderMTPAssistantLoader: ProviderMTPAssistantLoading {
             do {
                 let drafter = try Inkling2DSparkDrafter.load(directory: artifact.directory, target: inkling)
                 return ProviderMTPAssistantHandle(owner: drafter, drafter: drafter)
+            } catch Inkling2DSparkError.target(let detail) {
+                // Layer visits, width or token ranges that do not match this target.
+                throw ProviderMTPAssistantLoadError.targetIncompatible(detail)
             } catch {
                 throw ProviderMTPAssistantLoadError.loadFailed(String(describing: error))
             }
@@ -107,8 +110,10 @@ struct ProductionProviderMTPAssistantLoader: ProviderMTPAssistantLoading {
 
         let assistant: MLXLLM.Gemma4AssistantDraftModel
         do {
-            assistant = try await MLXLLM.Gemma4AssistantDraftModel.load(
-                from: artifact.directory)
+            // The bytes checked against the digests that admitted the assistant, read once.
+            let files = try SpecDecStore.readVerifiedFiles(of: artifact)
+            assistant = try MLXLLM.Gemma4AssistantDraftModel.load(
+                configuration: files.configuration, safetensors: files.safetensors)
         } catch {
             throw ProviderMTPAssistantLoadError.loadFailed(String(describing: error))
         }

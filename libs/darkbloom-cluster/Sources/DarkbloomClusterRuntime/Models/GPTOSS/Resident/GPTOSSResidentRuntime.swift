@@ -246,6 +246,8 @@ public final class GPTOSSResidentRuntime {
                     log(try LayerStageLoadedRange.verify(model: loaded.model, plannedLayers: ownStage.layers.count,
                         firstGlobalLayer: ownStage.sourceRange.lowerBound, rank: collective.rank,
                         model: admission.specification.model.rawValue))
+                    try LayerStageTokenTables.require(model: loaded.model, vocabularySize: admission.profile.vocabularySize,
+                                                      rank: collective.rank)
                     let finished = DispatchTime.now().uptimeNanoseconds
                     let maximum = try GPTOSSResidentRequestAllowance.derive(plan: admission.plan, rank: collective.rank,
                         maximumTokens: admission.profile.maximumContextTokens,

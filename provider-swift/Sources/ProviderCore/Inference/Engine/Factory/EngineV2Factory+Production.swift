@@ -389,7 +389,10 @@ extension EngineV2Factory {
             mtpConfig: mtpConfig,
             processMemoryOwner: processOwner,
             nativeCompletionTracking: glmNative != nil,
-            nativeExecutionContract: glmNative?.resources.contract)
+            nativeExecutionContract: glmNative?.resources.contract,
+            // The serving model's tables, which slot loading has checked
+            // against its tokenizer (`EngineV2TokenIDBounds`).
+            tokenTableRowCount: CBv2TokenTables.of(model)?.rowCount)
         let glmOwner: GLM5NextNativeOperationOwner?
         if let glmNative, let protected = model as? GLM5NextProtectedModel {
             glmOwner = GLM5NextNativeOperationOwner(model: protected, resources: glmNative, engine: engine)

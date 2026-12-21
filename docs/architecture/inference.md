@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-12
+> Last updated: 2026-12-21
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -46,6 +46,45 @@ native family or generation mode implements capture. Sources:
 `provider-swift/Sources/ProviderCore/Server/LocalInferenceHTTP.swift`,
 `provider-swift/Sources/ProviderCore/Server/LocalChatUploadResponder.swift`, and
 `provider-swift/Sources/ProviderCore/Inference/Engine/Bridge/EngineV2Bridge+Submission.swift`.
+
+Token ids are bounded before anything narrows them to `Int32` or indexes a
+table with them. Each time a single-Mac engine is built, for a new or a cached
+revision, `EngineV2TokenIDBounds.validateLoadedModel` reads the model's directly
+indexed tables (`CBv2TokenTables.of`: the input embedding rows and the output
+head width; Gemma 4 states its own) and the ids the loaded tokenizer states
+(`EngineV2AssignedTokenIDs`). `LocalTokenizerLoader` reads them from the same
+parsed `Config` objects it builds the tokenizer from, with the same lookups
+(`Config` resolves a camelCase key such as `addedTokens` before its snake_case
+spelling): the vocabulary, a unigram `unk_id`, the added tokens and the
+`added_tokens_decoder` keys. It also reads `config.json` (the verified bytes
+when the load is verified) and `generation_config.json` as the catalog's
+registration check does: every key ending `token_id`, `token_ids` or
+`token_index`, at any depth, must hold null, a non-negative `Int32` integer or
+an array of them. The load fails on any other value, if an id is negative or
+reaches the smallest table, or if the logits width is zero or wider than that
+table. A tokenizer that states no ids, such as a test double, leaves only the
+tables to check. A unigram tokenizer, which swift-transformers indexes without
+a check, decodes an id past its pieces as nothing; logits wider than its
+vocabulary can sample one. Nemotron Super runs the same check from its bridge
+builder with its loaded tokenizer. A cluster pair bounds ids by its registered
+vocabulary: the Mac that serves the pair checks the ids its loaded pinned
+tokenizer states against it (`DistributedInstalledModel.requireTokenizerFits`,
+which refuses a tokenizer that states none), each rank's worker refuses a load
+whose token embeddings have fewer rows, or whose output head is wider
+(`LayerStageTokenTables`), and the pair's bridge, engine and workers refuse a
+prompt id outside it.
+`EngineV2Bridge.submitTokenized` then refuses a prompt with an id outside
+`0..<tokenIDLimit` with `CBv2TokenIDOutOfRange` before the prefix cache sees
+it, and `EngineV2.submit` checks again at engine admission. The error names
+the position, never the id. Gemma 4 maps a per-layer lookup id outside the
+per-layer table to row 0, and the repetition-penalty window keeps an
+out-of-vocabulary id as an empty slot, so it never changes another row's
+counts. Sources:
+`provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2TokenIDBounds.swift`,
+`provider-swift/Sources/ProviderCore/Inference/Prompting/LocalTokenizerLoader.swift`,
+`provider-swift/Sources/ProviderCore/Inference/Distributed/Engine/DistributedInstalledModel+TokenizerFit.swift`,
+`libs/darkbloom-cluster/Sources/DarkbloomClusterRuntime/Models/LayerStageTokenTables.swift`
+and `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2TokenTables.swift`.
 
 Captured metadata travels with `GenerationEvent.logprobs` and
 `MLXServerGenerationEvent.logprobs` through the same ordered stream as text.
@@ -3545,6 +3584,24 @@ retire a cancelled lane within 30 s, which withdraws the pair's capacity.
 | Qwen3.5 family (`qwen3_5`, `qwen3_5_moe`) | Embedded head (`Qwen35InlineMTPAssistant`, request-stateful) | `mtp_mode = "auto"` (default) when the checkpoint declares the embedded artifact |
 | Nemotron 3.5 Lightning (`nemotron_h`) | Embedded head (`NemotronH35MTPAssistant`, request-stateful) | Explicit `mtp_mode = "on"` only: the MTP artifact must retain the embedded module and declare it, and the non-MTP artifact remains target-only. Under `auto` it serves plain decode, which commits every 100 operations with no input-size bound (`NemotronH35DecodeCommandBuffers`). The head speculates for one row only (`maximumSpeculativeBatch` 1) and charges about 45 KB of head state per context token, so beside it a second request halved decode and the slot's token budget was about an eighth of its KV. Plain decode keeps the same outputs for a single request at temperature 0, and its complete checkpoints keep the native rows they stored beside the head. On an M3 Ultra the gain is largest with several rows at once; at one row and the artifact's default temperature 1.0 it stays about even, text the head predicted very well runs up to about 30% slower, and a row decoding beside a long prefill runs at about half the head's rate The head's private paged pool is granted what the pool's segments charge for its row (`PagedKVPool.segmentedRowReservationBytes`); before, its first step failed with `capacityExhausted` from 165,849 tokens of prompt plus output, in bands, and at every length from 176,121. |
 | Gemma 4 | Separate assistant checkpoint (`Gemma4AssistantDraftModel`, stateless) | Defaults to `auto` for exact `gemma-4-26b-qat-4bit`; other Gemma IDs require `on`. `SpecDecArtifactFunnel` resolves the catalog-declared `spec_dec` artifact, with `mtp_drafter_path` as a directory override |
+
+An assistant that holds its own token tables must agree with the target's
+(`ProviderMTPAssistantHandle.requireTokenTables`), or the slot falls back to
+target-only (`assistant_target_incompatible`). An assistant module's tables need
+a row for every id the target admits and a head no wider than the target's.
+Tables an assistant states (`CBv2MTPAssistantTokenTableProviding`) need a row
+for every id the target samples, and its drafts must be ids the target samples:
+the Inkling 2 DSpark drafter looks up its own `markov_w1` table with the
+target's sampled token and then with its drafts. Its loader
+(`Inkling2DSparkDrafter.load`) refuses the same mismatch first, and `EngineV2`
+runs a drafter whose stated tables do not fit as plain decode. An owner that is
+neither a module nor states its tables is refused. The embedded heads use the
+target's tables. The Gemma 4 assistant
+loads from the `config.json` and safetensors bytes
+`SpecDecStore.readVerifiedFiles` reads once and checks against the digests that
+admitted it, not from a second read of the directory. Its load refuses a
+`token_ordering` that is not a permutation of its vocabulary, and its masked
+embedder maps an ordered id outside its head to row 0 in the graph.
 
 The shared `MTPMode.enablesMTP` policy receives the exact model ID from both
 `ProviderLoop.specDecPreparation` and `StandaloneServer.specDecPreparation`.

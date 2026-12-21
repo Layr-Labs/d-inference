@@ -6,7 +6,7 @@ import MLXNN
 
 /// Stage 0 never computes logits: its frames end at the residual before
 /// `norm_f`. The head keeps a bounded placeholder weight and no arithmetic.
-private final class NemotronStageAbsentHead: Linear {
+private final class NemotronStageAbsentHead: Linear, LayerStageAbsentTokenTable {
     init(hiddenSize: Int, dtype: DType) {
         super.init(weight: MLXArray.zeros([1, hiddenSize], dtype: dtype))
     }
@@ -21,7 +21,7 @@ private final class NemotronStageAbsentHead: Linear {
 /// its activation and KV dtypes, in a lazy graph through private caches that
 /// is never evaluated; this answers that question in the checkpoint's
 /// activation dtype and refuses everything else.
-private final class NemotronStageResidualEmbedding: Embedding {
+private final class NemotronStageResidualEmbedding: Embedding, LayerStageAbsentTokenTable {
     private let hiddenSize: Int
     private let dtype: DType
 

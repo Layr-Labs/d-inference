@@ -96,6 +96,15 @@ struct LMStudioClientTests {
         #expect(options["include_usage"] as? Bool == true)
     }
 
+    /// Foundation's parser reads `-1e400` as negative infinity, which its JSON
+    /// writer raises on; the rewrite refuses the body instead.
+    @Test func requestRewriteRefusesANumberPastTheDoubleRange() {
+        let body = Data(#"{"model":"m","messages":[{"role":"user","content":"hi"}],"temperature":-1e400}"#.utf8)
+        #expect(throws: DecodingError.self) {
+            try LMStudioClient.streamingRequestBody(body, instanceID: "loaded-instance")
+        }
+    }
+
     @Test func streamingPreservesSSEEventBoundaries() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [LMStudioURLProtocol.self]

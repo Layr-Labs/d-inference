@@ -26,11 +26,9 @@ enum SandboxReleaseKeys {
     /// Production's release keys (`prod-addon-release-<n>`,
     /// `prod-k8s-addon-release-<n>`).
     ///
-    /// PLACEHOLDER: production's add-on release keys are not filled in yet.
-    /// An operator fills this list by the procedure in
-    /// `docs/operations/provider-release.md`, "Darkbloom Sandbox add-on release
-    /// keys", from the production add-on's own pinned list.
-    static let production = #"{}"#
+    /// From DarkbloomSandbox 1.4.2's signed release-keys.json. See
+    /// `docs/operations/provider-release.md` for the rotation procedure.
+    static let production = #"{"prod-addon-release-1":"2aa99ac8de25513fd6602a6c83e7d6f28caa16c2f7594a10469e4ec960860e11"}"#
 
     /// Development's release keys (`dev-addon-release-<n>`,
     /// `dev-k8s-addon-release-<n>`, `dev-vm-addon-release-<n>`). None is

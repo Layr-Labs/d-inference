@@ -4839,6 +4839,10 @@ see the [scheduler environment reference](../reference/configuration.md#engine-a
 
 ## LaunchAgent environment passthrough
 
+`LaunchAgentForwardingRegistry` forwards `DARKBLOOM_GEMMA_TOOL_FAST_PATH`;
+see [Gemma tool configuration](../reference/configuration.md#engine-and-scheduler)
+for its default and rollback values.
+
 `DARKBLOOM_NATIVE_REASONING_BUDGET` is forwarded to the service when the operator
 sets it (`0` turns budgets off for every family, `1` on); see [native reasoning budgets](../reference/configuration.md#native-reasoning-budgets)
 for its default, values and supported request behavior.

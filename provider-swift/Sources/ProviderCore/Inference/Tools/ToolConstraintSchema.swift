@@ -139,6 +139,9 @@ enum ToolConstraintSchemaCompiler {
     /// compile to `ToolValueSchema.boundedInteger`. Each asserts nothing on
     /// another type, as in Draft 7. Unset, they are unsupported, as before.
     @TaskLocal static var spellsFormats = false
+    /// Use the same integer DFA for complexity accounting and emission,
+    /// including each intermediate compilation during widening.
+    @TaskLocal static var gemmaIntegerCost = false
 
     static func compile(
         tools: [OpenAITool]?,
@@ -280,7 +283,10 @@ enum ToolConstraintSchemaCompiler {
         case .formatted(let format, _):
             payloadCost = format.automaton.stateCount
         case .boundedInteger(let minimum, let maximum, _):
-            payloadCost = ToolStringFormatAutomaton.integers(minimum: minimum, maximum: maximum).stateCount
+            let integers = gemmaIntegerCost
+                ? ToolStringFormatAutomaton.gemmaIntegers(minimum: minimum, maximum: maximum)
+                : ToolStringFormatAutomaton.integers(minimum: minimum, maximum: maximum)
+            payloadCost = integers.stateCount
         case .boolean(let values, _):
             payloadCost = boundedGrammarMultiply(values?.count ?? 2, 5)
         case .integer(let values, _):

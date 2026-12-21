@@ -1077,6 +1077,7 @@ public enum LaunchAgentForwardingRegistry {
         // A Gemma 4 `auto` call is held to its declarations in the sampler once
         // it opens (`GemmaAutoToolGrammar`); on by default, `0` turns it off.
         GemmaAutoToolGrammar.environmentKey,
+        GemmaToolFastPath.environmentKey,
         // Every tool call is checked against the declaration as received before
         // it leaves (`ToolCallSchemaGuard`); `0` restores calls as generated.
         ToolCallSchemaGuard.environmentKey,

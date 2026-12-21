@@ -497,21 +497,19 @@ enum ToolCallSchemaGuard {
                 .filter({ prepared.allowedToolNames.contains($0.function.name) }),
               !tools.isEmpty else { return nil }
         let draft7 = readsDraft7Nullable(modelType: modelType)
-        let asWritten: [CompiledToolSchema]? = ToolConstraintSchemaCompiler.$draft7Nullable.withValue(draft7) {
-            ToolConstraintSchemaCompiler.$spellsFormats.withValue(true) {
-                try? ToolConstraintSchemaCompiler.compile(tools: tools, mode: mode)
-            }
-        }
-        if let asWritten { return (asWritten, false) }
-        let widened: [CompiledToolSchema]? = ToolConstraintSchemaCompiler.$draft7Nullable.withValue(draft7) {
-            ToolConstraintSchemaCompiler.$spellsFormats.withValue(true) {
-                ResponseSchemaRewrite.$marksNullUnions.withValue(draft7) {
-                    ForcedToolWiden.widenedTools(tools, mode: mode)
+        let gemma = Gemma4ToolConstraintContract.supports(modelType: modelType)
+        return ToolConstraintSchemaCompiler.$gemmaIntegerCost.withValue(gemma) {
+            ToolConstraintSchemaCompiler.$draft7Nullable.withValue(draft7) {
+                ToolConstraintSchemaCompiler.$spellsFormats.withValue(true) {
+                    if let asWritten = try? ToolConstraintSchemaCompiler.compile(tools: tools, mode: mode) {
+                        return (asWritten, false)
+                    }
+                    return ResponseSchemaRewrite.$marksNullUnions.withValue(draft7) {
+                        ForcedToolWiden.widenedTools(tools, mode: mode).map { ($0, true) }
+                    }
                 }
             }
         }
-        guard let widened else { return nil }
-        return (widened, true)
     }
 
     // MARK: - Telemetry

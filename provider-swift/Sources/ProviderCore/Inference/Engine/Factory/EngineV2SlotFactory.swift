@@ -727,6 +727,14 @@ enum EngineV2SlotFactory {
             emitTelemetry: emitTelemetry,
             makeEngine: makeEngine)
         await bridge.installGLM5NextStepSetup(bytes: glm5NextStepSetupBytes)
+        // The tokenizer and stop set are slot constants. Prepare the same
+        // vocabulary a first Gemma tool request would otherwise build inline.
+        // A failure leaves the ordinary request-time fallback intact.
+        if constructionPurpose == .serving, tokenizer.toolConstraintContractVerified,
+           GemmaAutoToolGrammar.covers(modelType: modelType), ToolCallSchemaGuard.isEnabled,
+           GemmaToolFastPath.enabled {
+            _ = try? tokenizer.gemmaVocabulary(stopTokenIDs: bridge.stopTokenIds)
+        }
         if Inkling2PromptContract.applies(modelType: modelType) {
             // Per-depth warm-up engines on scratch pools (`Inkling2DepthWarmup`);
             // nil for a scripted engine or a slot off the segmented paged pool.

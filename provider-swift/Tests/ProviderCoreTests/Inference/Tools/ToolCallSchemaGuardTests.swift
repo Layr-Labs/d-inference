@@ -127,6 +127,20 @@ struct ToolCallSchemaGuardTests {
         #expect(ToolCallSchemaGuard.check(call, prepared: prepared, modelType: "gemma4_text") == .pass(call))
     }
 
+    @Test func gemmaIntegerCostIsScopedToGrammarCompilation() throws {
+        for extra in ["", #","label":{"type":"string","pattern":"^a"}"#] {
+            let parameters = #"{"type":"object","properties":{"count":{"type":"integer","minimum":37}"#
+                + extra + #"},"required":["count"]}"#
+            let prepared = try Self.prepared(Self.body(parameters))
+            let held = try #require(ToolCallSchemaGuard.grammarTools(for: prepared, modelType: "gemma4_text"))
+            #expect(!ToolConstraintSchemaCompiler.gemmaIntegerCost)
+            guard case .object(let properties, _, _) = try #require(held.compiled.first).parameters,
+                  case .boundedInteger(37, nil, false) = properties.first(where: { $0.name == "count" })?.schema
+            else { Issue.record("lost the one-sided integer bound"); return }
+            #expect(held.widened == !extra.isEmpty)
+        }
+    }
+
     @Test func theGemmaGrammarReadsNullableAsDraft7() throws {
         let prepared = try Self.prepared(Self.body(Self.openAPI, choice: #""required""#))
         let held = try #require(ToolCallSchemaGuard.grammarTools(for: prepared, modelType: "gemma4_text"))

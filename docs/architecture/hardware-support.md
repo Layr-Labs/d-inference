@@ -1795,6 +1795,11 @@ fixtures do not qualify model residency, throughput or concurrent GPU loads.
 
 ## Co-resident model memory (opt-in)
 
+For eligible Gemma 4 slots, `EngineV2SlotFactory` prepares the tool vocabulary
+at load. `TokenizerHandle.gemmaVocabulary` reuses that allocation for requests
+with the same stop set. The [tool setup](inference.md#gemma-tool-setup)
+does not change the KV allowance or admission limits.
+
 `DARKBLOOM_CORESIDENCY_MM` is an off-by-default load-time memory manager for
 Macs that keep more than one model resident. With it unset, empty or any value
 other than an explicit on word, `evictUntilAvailable` runs the parent LRU

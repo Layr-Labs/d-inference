@@ -48,6 +48,32 @@ struct GemmaGuardedAutoConstraintTests {
         }
     }
 
+    @Test func fastPathRollbackIsForwarded() {
+        let key = GemmaToolFastPath.environmentKey
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: "0"])[key] == "0")
+        if ProcessInfo.processInfo.environment[key] == nil { #expect(GemmaToolFastPath.enabled) }
+    }
+
+    @Test func guardedStringsRemainTargetOnly() throws {
+        let prefix = T().encode(text: #"<|tool_call>call:read{path:<|"|>abc"#, addSpecialTokens: false)
+        for mode in [GemmaOrphanCallGuard.Mode.on, .strict] {
+            let c = try #require(try selected(mode) as? GemmaGuardedAutoConstraint)
+            let resumed = try c.continuing(after: prefix, maxTokens: 128)
+            let state = resumed.initialState
+            let before = resumed.allowedTokenIDs(state: state, remainingTokens: 128)
+            #expect(!resumed.isFreeSpan(state: state))
+            for token in [T.id("x"), T.id("▁hello")] {
+                #expect(!resumed.isFreeSpanContinuation(state: state, tokenID: token))
+                #expect(before.maskContains(token))
+                #expect(resumed.nextState(state: state, tokenID: token) != nil)
+            }
+            for token in [-1, 1, 48, 49, 50, 52, 106, T.id("<"), T.id("é"), 262_144] {
+                #expect(!resumed.isFreeSpanContinuation(state: state, tokenID: token))
+            }
+            #expect(resumed.allowedTokenIDs(state: state, remainingTokens: 1) == before)
+        }
+    }
+
     @Test func schedulerDeclinesAndPreservesFallback() throws {
         let strict = Self.body.replacingOccurrences(of: #""name":"read""#, with: #""name":"read","strict":true"#)
         let penalty = String(Self.body.dropLast()) + #", "frequency_penalty":0.1}"#

@@ -169,7 +169,7 @@ struct GemmaByteNFABuilder {
                 literal("<|\"|>"), automaton(format.automaton), literal("<|\"|>"),
             ])
         case .boundedInteger(let minimum, let maximum, _):
-            core = automaton(ToolStringFormatAutomaton.integers(minimum: minimum, maximum: maximum))
+            core = automaton(ToolStringFormatAutomaton.gemmaIntegers(minimum: minimum, maximum: maximum))
         case .boolean(let values, _):
             core = alternate((values ?? [false, true]).map {
                 literal($0 ? "true" : "false")

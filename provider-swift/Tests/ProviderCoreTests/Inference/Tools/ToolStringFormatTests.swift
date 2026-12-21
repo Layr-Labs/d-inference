@@ -176,6 +176,21 @@ struct ToolStringFormatTests {
 
     // MARK: - Compiling
 
+    @Test func gemmaFixedWidthSuffixPreservesEveryTransition() throws {
+        for (low, high) in [(0, 9), (1, 10), (10, 99), (-100, 0), (-999, -32), (101, 9834), (1, 999_999)] {
+            let reference = ToolStringFormatAutomaton.integers(minimum: low, maximum: high)
+            let gemma = ToolStringFormatAutomaton.gemmaIntegers(minimum: low, maximum: high)
+            #expect(reference.accepting == gemma.accepting)
+            #expect(reference.distances == gemma.distances)
+            try #require(reference.stateCount == gemma.stateCount)
+            for state in reference.transitions.indices {
+                for byte in UInt8.min...UInt8.max {
+                    #expect(reference.next(Int32(state), byte) == gemma.next(Int32(state), byte))
+                }
+            }
+        }
+    }
+
     static func compiled(_ property: MLXLMCommon.JSONValue, spells: Bool) throws -> ToolValueSchema {
         let tool = OpenAITool(function: .init(name: "f", parameters: .object([
             "type": .string("object"), "properties": .object(["v": property]), "required": .array([.string("v")]),

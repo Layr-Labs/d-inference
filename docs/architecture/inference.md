@@ -4713,6 +4713,20 @@ stops advertising contract 2 and renders contract 1 everywhere.
 `ProductionPromptParityTests.gemmaPromptContractVectors` checks both contracts
 on the served artifacts against `fixtures/prompt-contract/v1/gemma4_prompt_contract_vectors.json`.
 
+### Gemma tool setup
+
+`GemmaToolFastPath` controls two optimizations independently of schema
+validation. `EngineV2SlotFactory` prepares the verified tokenizer's vocabulary
+using the bridge's stop set. `ToolStringFormatAutomaton.gemmaIntegers` builds
+one fixed-width sequence for a suffix ranging from all zeros to all nines;
+the leading digit still follows the original bounds.
+
+For guarded `auto` calls, `GemmaGuardedAutoConstraint` leaves the orphan
+mask in charge before the opener. With the default Gemma MTP settings, the
+target applies the call mask and decodes without drafting inside a call,
+including string arguments. See the
+[rollback setting](../reference/configuration.md#engine-and-scheduler).
+
 ### Gemma required and named tool-call grammar
 
 Required and named `tool_choice` on the pinned Gemma 4 contract sample under

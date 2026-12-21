@@ -143,6 +143,7 @@ struct ToolStringFormatAutomaton: Sendable {
     private enum Language: Hashable {
         case format(ToolStringFormat)
         case integers(minimum: Int?, maximum: Int?, orNull: Bool)
+        case gemmaIntegers(minimum: Int?, maximum: Int?)
     }
 
     private final class Cache: @unchecked Sendable {
@@ -188,6 +189,16 @@ struct ToolStringFormatAutomaton: Sendable {
             return orNull ? nfa.choice([integers, nfa.literal("null")]) : integers
         }
     }
+
+    static func gemmaIntegers(minimum: Int?, maximum: Int?) -> ToolStringFormatAutomaton {
+        guard GemmaToolFastPath.enabled else { return integers(minimum: minimum, maximum: maximum) }
+        let low = minimum.map { max($0, -integerMagnitudeLimit) }
+        let high = maximum.map { min($0, integerMagnitudeLimit) }
+        return cached(.gemmaIntegers(minimum: low, maximum: high)) { nfa in
+            nfa.compactDigitRanges = true
+            return nfa.integers(minimum: low, maximum: high)
+        }
+    }
 }
 
 // MARK: - Construction
@@ -195,6 +206,7 @@ struct ToolStringFormatAutomaton: Sendable {
 /// A Thompson NFA under construction. A `Piece` is used once; builders make a
 /// fresh one per use.
 private struct FormatNFA {
+    var compactDigitRanges = false
     struct Piece {
         let start: Int
         let end: Int
@@ -337,6 +349,12 @@ private struct FormatNFA {
         guard let first = low.first, let last = high.first else { return sequence([]) }
         let lowRest = low.dropFirst()
         let highRest = high.dropFirst()
+        // Every first digit in this interval admits every suffix of this
+        // length. Avoid expanding two copies of the same suffix at each depth.
+        // `naturals` has already enforced width and the leading-zero rule.
+        if compactDigitRanges, lowRest.allSatisfy({ $0 == 0x30 }), highRest.allSatisfy({ $0 == 0x39 }) {
+            return sequence([one([first ... last]), digits(lowRest.count, lowRest.count)])
+        }
         if first == last { return sequence([one([first ... first]), digitRange(lowRest, highRest)]) }
         let nines = ArraySlice(repeating: UInt8(0x39), count: lowRest.count)
         let zeros = ArraySlice(repeating: UInt8(0x30), count: highRest.count)

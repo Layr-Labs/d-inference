@@ -129,7 +129,9 @@ public enum CoordinatorEvent: Sendable {
     )
     /// `reason` is nil from a coordinator that sends none.
     case cancel(requestId: String, reason: CoordinatorCancelReason? = nil)
-    case attestationChallenge(nonce: String, timestamp: String, signingProtocol: Int?)
+    /// `modelArtifactProtocol` is the challenge's `model_artifact_protocol`:
+    /// `ModelArtifactProtocol.v1` asks for the signed model artifact digests.
+    case attestationChallenge(nonce: String, timestamp: String, signingProtocol: Int?, modelArtifactProtocol: Int? = nil)
     case codeAttestationResumeChallenge(EncryptedPayload)
     case appAttestShadow(AppAttestShadowPayload, reply: AppAttestShadowReply)
     case runtimeOutdated(mismatches: [RuntimeMismatch])
@@ -377,6 +379,8 @@ public struct AttestationResponsePayload: Sendable {
     public let activeModelHash: String?
     public let templateHashes: [String: String]
     public let modelHashes: [String: String]
+    /// Signed only when the challenge asked (`ModelArtifactProtocol.v1`).
+    public let modelArtifactHashes: [String: [String: String]]
 
     public init(
         nonce: String,
@@ -389,7 +393,8 @@ public struct AttestationResponsePayload: Sendable {
         binaryHash: String? = nil,
         activeModelHash: String? = nil,
         templateHashes: [String: String] = [:],
-        modelHashes: [String: String] = [:]
+        modelHashes: [String: String] = [:],
+        modelArtifactHashes: [String: [String: String]] = [:]
     ) {
         self.nonce = nonce
         self.signature = signature
@@ -402,6 +407,7 @@ public struct AttestationResponsePayload: Sendable {
         self.activeModelHash = activeModelHash
         self.templateHashes = templateHashes
         self.modelHashes = modelHashes
+        self.modelArtifactHashes = modelArtifactHashes
     }
 }
 

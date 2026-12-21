@@ -92,6 +92,7 @@ public enum CoordinatorClientCodec {
             toolConstraintModels: constrainedModels.isEmpty ? nil : constrainedModels,
             appAttestProtocol: 3,
             appAttestTranscript: AppAttestTranscript.v4,
+            modelArtifactProtocol: ModelArtifactProtocol.v1,
             appAttestResumeProtocol: appAttestResumeNonce == nil ? nil : 1,
             appAttestResumeNonce: appAttestResumeNonce,
             modelAutopilot: modelAutopilot,
@@ -249,7 +250,8 @@ public enum CoordinatorClientCodec {
                 binaryHash: payload.binaryHash,
                 activeModelHash: payload.activeModelHash,
                 templateHashes: payload.templateHashes,
-                modelHashes: payload.modelHashes
+                modelHashes: payload.modelHashes,
+                modelArtifactHashes: payload.modelArtifactHashes
             ))
 
         case .codeAttestationResponse(let nonce, let signature, _):

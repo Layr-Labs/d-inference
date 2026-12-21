@@ -1,6 +1,6 @@
 # Provider ↔ coordinator protocol messages
 
-> Last updated: 2026-12-18
+> Last updated: 2026-12-21
 
 Every JSON frame on the provider WebSocket (`GET /ws/provider`), with the Go
 type, the Swift type, and the presence rule for each field. Go is the canon in
@@ -350,6 +350,7 @@ connection, first.
 | `gemma_prompt_contract` | `int` | `Int?` | opt | highest [Gemma 4 prompt contract](../architecture/inference.md#gemma-4-prompt-contracts) the provider renders when an `inference_request` asks for it: `2` (the template's text parts, vLLM's prompt for system and user content). Provider-wide: it says which contract the provider can render for the Gemma 4 model types it honours (`gemma4`, `gemma4_text`), not which models it serves. Swift omits nil and 1 (contract 1 only); `DARKBLOOM_GEMMA_PROMPT_CONTRACT_V2=off` omits it. Older coordinators ignore it |
 | `terminal_fields_sealed` | `int` | `Int?` | opt | `1`: the provider sends a response's terminal fields only inside `encrypted_usage`, on every connection, and never their clear copies on `inference_complete` ([`inference_complete`](#inference_complete); `SealedTerminalFields`, `provider-swift/Sources/ProviderCore/Crypto/ResponseFrameSealer.swift`). A claim only: it proves nothing about the build that sent it. Older providers omit it; older coordinators ignore it |
 | `attestation_signing_protocol` | `int` | `Int?` | opt | `1` (`AttestationSigningProtocol.advertised`): the provider signs its [`attestation_response`](#attestation_response) signatures behind purpose labels when a challenge asks for them (`signing_protocol`). Fixed for the connection. Older providers omit it; older coordinators ignore it |
+| `model_artifact_protocol` | `int` | `Int?` | opt | `1` (`ModelArtifactProtocol.v1`): the provider reports and signs `model_artifact_hashes` in its [`attestation_response`](#attestation_response) when a challenge asks for them (`model_artifact_protocol`). Older providers omit it; older coordinators ignore it and never ask |
 | `blind_protocol` | `int` | `Int?` | opt | `1`: the provider serves [blind requests](#blind-requests). Sent only when the build pins a coordinator request-signing key for blind requests that has not expired, the Mac has its Secure Enclave signer, serves alone (never as a cluster member) and its posture holds SIP on, Secure Boot full, debugger attachment denied and core dumps off (`ProviderLoop.blindRequestRegistration`, `provider-swift/Sources/ProviderCore/ProviderLoop+BlindRequest.swift`). Omitted otherwise, and by older providers |
 | `request_signing` | `ProviderRequestSigning` | `ProviderRequestSigning?` | opt | `{"keys":[{"kid":…,"expires_at_ms":…}]}`: the coordinator request-signing keys the build pins for blind requests that have not expired by the Mac's clock (`kid` is the RFC 7638 thumbprint, unpadded base64url). Sent beside `blind_protocol` only. A hint: a peer that changes it can only cause refusals (`provider-swift/Sources/ProviderCore/Protocol/ProviderRequestSigning.swift`) |
 | `apns_device_token` | `string` | `String?` | opt | hex APNs token for the `E_K(nonce)` code-identity push |
@@ -1110,6 +1111,7 @@ Go `AttestationResponseMessage` · Swift `AttestationResponse`. Reply to
 | `rdma_disabled`, `sip_enabled`, `secure_boot_enabled` | `*bool` | `Bool?` | opt | fresh posture at challenge time; Swift always sends all three, and an omitted value fails the challenge |
 | `binary_hash`, `active_model_hash` | `string` | `String?` | opt | SHA-256 |
 | `template_hashes`, `model_hashes` | `map[string]string` | `[String: String]` | opt | Swift omits when empty |
+| `model_artifact_hashes` | `map[string]map[string]string` | `[String: [String: String]]` | opt | Sent only when the challenge's `model_artifact_protocol` is `1`, and covered by `status_signature` (`StatusCanonical`, a nested object with sorted keys). For each loaded model of `model_hashes`, the lowercase SHA-256 of each file that its load captured and built the model's tokenizer from (`VerifiedModelArtifacts`: `config.json`, `tokenizer.json`, `tokenizer_config.json`, `chat_template.jinja`, `chat_template.json`, `preprocessor_config.json`; `TokenizerHandle.artifactHashes`). A coordinator that asks compares them with its catalog's files of the revision whose weight hash the provider reports |
 
 ### `code_attestation_response`
 
@@ -1756,6 +1758,11 @@ purpose-labelled signatures for this connection (the provider registered
 `attestation_signing_protocol: 1`); absent from an older coordinator, which
 gets unlabelled signatures, as does an explicit `0`. The provider answers no
 challenge that names any other value.
+`model_artifact_protocol` (`int`, opt): `1` from a coordinator that verifies
+model artifact digests for this connection (the provider registered
+`model_artifact_protocol: 1`); the answer then carries `model_artifact_hashes`
+under its status signature. Absent from a coordinator that does not ask, whose
+status the provider signs without them.
 
 ### `code_attestation_resume_challenge`
 

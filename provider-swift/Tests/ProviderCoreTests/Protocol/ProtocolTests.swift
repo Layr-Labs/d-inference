@@ -498,6 +498,7 @@ private func fullyPopulatedRegister(attestation: RawJSON) throws -> ProviderMess
         toolConstraintModels: ["model"],
         appAttestProtocol: 3,
         appAttestTranscript: 4,
+        modelArtifactProtocol: 1,
         appAttestResumeProtocol: 1,
         appAttestResumeNonce: "bm9uY2U=",
         modelAutopilot: ModelAutopilotSnapshot(enabled: true, pinnedModels: ["model"]),
@@ -2506,4 +2507,5 @@ private enum TestFailure: Error {
     let legacy = ProviderMessage.register(ProviderMessage.Register(hardware: sampleHardware(), models: [sampleModel()], backend: "mlx_swift_lm"))
     #expect(try jsonObject(ProviderProtocolCodec.encodeProviderMessage(legacy))["app_attest_protocol"] == nil)
     #expect(try jsonObject(ProviderProtocolCodec.encodeProviderMessage(legacy))["app_attest_transcript"] == nil)
+    #expect(try jsonObject(ProviderProtocolCodec.encodeProviderMessage(legacy))["model_artifact_protocol"] == nil)
 }

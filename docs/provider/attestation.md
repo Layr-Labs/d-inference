@@ -1,6 +1,6 @@
 # Provider verification with App Attest
 
-> Last updated: 2026-12-09
+> Last updated: 2026-12-21
 
 How to check provider verification. Darkbloom verifies Macs with App Attest
 only, which needs macOS 27 or later; a `hardware` label is not required to
@@ -17,6 +17,19 @@ or proof of deployment. The connected coordinator's verdict remains authoritativ
 for serving.
 
 Optional [App Attest shadow checks](../reference/app-attest-shadow.md) run in the background. Shadow results do not change these enrollment requirements or your existing trust eligibility. Version/cohort controls protect older clients; see the [rollout procedure](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/docs/operations/app-attest-rollout.md).
+
+A provider that supports [App Attest transcript version 4](../reference/app-attest-shadow.md#wire-exchange)
+also signs how it was started (`serve` or `diagnostic`) and the coordinator host
+whose TLS certificate its connection accepted. A coordinator that supports
+version 4 authorizes public serving only for a serving process that connected
+over TLS to one of that coordinator's own hosts.
+
+A provider that supports the model artifact protocol (`model_artifact_protocol: 1`
+at registration) also signs, in each attestation challenge that asks for them,
+the SHA-256 of the configuration, tokenizer and chat template files that each
+loaded model's tokenizer was built from. A coordinator that supports it requires
+them to be the catalog's files for the model revision the provider reports, and
+counts only a challenge passed on the current connection as fresh.
 
 App Attest replies and received grant updates can progress while model loading
 is suspended. A local Apple success still does not establish coordinator

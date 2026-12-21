@@ -13,12 +13,13 @@ public struct ShadowEnrollmentAttempt: Codable, Sendable {
     let createdAt: Date
 
     func canResume(keyID: String, session: String, protocolVersion: Int?, now: Date) -> Bool {
-        // Protocol 3 has a durable enrollment context for cross-session replay;
-        // an attempt recorded under any other protocol is never resumed.
+        // Transcript versions 3 and 4 have a durable enrollment context for
+        // cross-session replay, which the coordinator hashes in the version it
+        // recorded; an attempt recorded under any other version is never resumed.
         guard self.keyID == keyID, clientHash.count == 32,
               self.session.utf8.count == 44, Data(base64Encoded: self.session)?.count == 32,
               createdAt.timeIntervalSince(now) <= 0, now.timeIntervalSince(createdAt) <= 86400,
-              self.protocolVersion == 3, protocolVersion == 3 else { return false }
+              AppAttestTranscript.isSupported(self.protocolVersion), AppAttestTranscript.isSupported(protocolVersion) else { return false }
         return true
     }
 }

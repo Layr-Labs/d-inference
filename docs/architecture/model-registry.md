@@ -1,6 +1,6 @@
 # Provider Model Registry Boundary
 
-> Last updated: 2026-12-03
+> Last updated: 2026-12-18
 
 Providers discover model identity through external registry manifests, then
 download and verify model bytes locally. The database and catalog API are owned
@@ -116,7 +116,12 @@ aggregate SHA-256 from uncached reads. The two-Mac cluster's catalog download
 sets it, so provisioning a model does not leave tens of GB in the Mac's file
 cache before a memory-gated load. `WeightHasher` reads weights for the
 provider's start-time hash with `F_NOCACHE` too (same digest; it falls back to
-the earlier readers when the uncached read fails). The cluster store clones an
+the earlier readers when the uncached read fails). A model reload reuses that
+hash only while the snapshot fingerprint is unchanged
+(`WeightHasher.snapshotFingerprint`). The fingerprint compares each weight file
+by size and modification time, and it compares the config, tokenizer and chat
+template files a load captures (`VerifiedModelArtifacts`) by content. An edit to
+one of those files therefore forces a new hash. The cluster store clones an
 installed model with the catalog's exact published `manifest.json` bytes,
 because the cluster worker pins those bytes; see
 [two Macs as one provider](../provider/two-mac-cluster.md#models).

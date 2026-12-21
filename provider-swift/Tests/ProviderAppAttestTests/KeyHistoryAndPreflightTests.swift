@@ -107,7 +107,7 @@ final class KeyHistoryAndPreflightTests: XCTestCase {
             if action != "prepare" { p.challenge = Data(repeating: 2, count: 32).base64EncodedString() }
             return p
         }
-        let proofStatus = AppAttestStatus(osVersion: "27.0.0", osBuild: "test", appVersion: "0.9.10", chip: "test", binaryHash: String(repeating: "b", count: 64))
+        let proofStatus = AppAttestStatus(osVersion: "27.0.0", osBuild: "test", appVersion: "0.9.10", chip: "test", binaryHash: String(repeating: "b", count: 64), servingMode: AppAttestServingMode.serve, coordinatorPeer: "coordinator.example")
         let ready = await client.respond(to: request("prepare"), publicKey: publicKey)
         XCTAssertEqual(ready.keyHistory?.generationsLast24h, 1)
         XCTAssertEqual(ready.keyHistory?.createdBootMatches, true)

@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-12
+> Last updated: 2026-12-21
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -2828,6 +2828,19 @@ correlates checkpoint callbacks to that receipt so delayed donor callbacks
 cannot advertise a successor's prompt. Ready anchors describe actual input
 checkpoints, and billing retains the engine's actual matched/saved token counts
 (`EngineV2Bridge+PrefixCache.swift`, `ResidentPrefixCacheEvidence.swift`).
+
+### Slot tokenizer artifacts
+
+A slot's `TokenizerHandle` keeps `artifactHashes`: the SHA-256 of each file
+the load captured and built the tokenizer from (`VerifiedModelArtifacts.fileDigests`:
+configuration, tokenizer, tokenizer configuration and chat template). Single-Mac
+loads (`TokenizerHandle.serving`), cluster pairs (`pairServing`), native MiMo and
+diffusion containers (`ProviderModelContainer.tokenizerHandle`) and the managed
+Nemotron Super owner (`NemotronSuperSlotOwner`) set them. The attestation challenge
+reports them per loaded model as `model_artifact_hashes` when the coordinator
+asks ([protocol](../reference/protocol-messages.md#attestation_response)), so a
+coordinator can compare the files a slot renders prompts with against its
+catalog revision.
 
 ### A request's cache policy
 

@@ -175,8 +175,8 @@ public actor AppAttestShadowClient {
         var calledAttestation = false
         var assertionFailures = 0
         do {
-            // Only protocol 3 (the version this provider registers) is served.
-            guard request.protocolVersion == 3,
+            // Only the transcript versions this provider signs are served.
+            guard AppAttestTranscript.isSupported(request.protocolVersion),
                   request.session.utf8.count == 44, Data(base64Encoded: request.session)?.count == 32,
                   let environment = request.environment, ["production", "development"].contains(environment),
                   Data(base64Encoded: publicKey)?.count == 32 else { throw ShadowFailure.invalidRequest }
@@ -219,9 +219,20 @@ public actor AppAttestShadowClient {
                 guard let keyScope=preparedScope else { throw ShadowFailure.invalidRequest }
                 var signedRequest=request
                 guard let status else { throw ShadowFailure.invalidRequest }
+                // Version 3 names no serving mode or coordinator peer: only a
+                // serving process that authenticated its coordinator signs
+                // it. Any other process signs version 4, which says what it is.
+                guard request.protocolVersion == AppAttestTranscript.v4 || status.isAuthenticatedServing
+                else { throw ShadowFailure.invalidRequest }
                 signedRequest.status=status; response.status=status
                 let hash = signedRequest.clientHash(publicKey: publicKey)
                 if request.action == "attest" {
+                    // A recorded enrollment signs the status it was made with, not
+                    // this one: it is replayed only to a process it describes.
+                    if key.pendingProof != nil || key.retryEnrollment != nil {
+                        let recorded = key.pendingProof != nil ? key.pendingStatus : key.retryEnrollment?.status
+                        guard status.mayReplayEnrollment(signedWith: recorded) else { throw ShadowFailure.invalidRequest }
+                    }
                     if let proof=key.pendingProof, let enrollment=key.pendingEnrollment {
                         response.proof=proof; response.enrollmentSession=enrollment; response.status=key.pendingStatus
                         response.result="ok"; return response

@@ -241,6 +241,18 @@ public enum ProviderMessage: Sendable, Equatable {
         public var apnsDeviceToken: String?
         public var apnsEnvironment: String?
         public var appAttestProtocol: Int?
+        /// The newest App Attest transcript version this provider signs
+        /// (`AppAttestTranscript.v4`): a coordinator that knows it asks
+        /// for version 4, which signs the serving mode and the coordinator
+        /// peer; any other keeps version 3. Mirrors
+        /// RegisterMessage.AppAttestTranscript (Go).
+        public var appAttestTranscript: Int?
+        /// The model artifact protocol this provider signs
+        /// (`ModelArtifactProtocol.v1`): a coordinator that knows it asks, in
+        /// each attestation challenge, for the signed digests of the
+        /// tokenizer, chat template and configuration each loaded model was
+        /// built from. Mirrors RegisterMessage.ModelArtifactProtocol (Go).
+        public var modelArtifactProtocol: Int?
         public var appAttestResumeProtocol: Int?
         public var appAttestResumeNonce: String?
         /// Provider-confirmed prefix-cache protocol version. Omitted by legacy
@@ -304,6 +316,8 @@ public enum ProviderMessage: Sendable, Equatable {
             toolConstraintProtocol: Int? = nil,
             toolConstraintModels: [String]? = nil,
             appAttestProtocol: Int? = nil,
+            appAttestTranscript: Int? = nil,
+            modelArtifactProtocol: Int? = nil,
             appAttestResumeProtocol: Int? = nil,
             appAttestResumeNonce: String? = nil,
             modelAutopilot: ModelAutopilotSnapshot? = nil,
@@ -350,6 +364,8 @@ public enum ProviderMessage: Sendable, Equatable {
             self.apnsDeviceToken = apnsDeviceToken
             self.apnsEnvironment = apnsEnvironment
             self.appAttestProtocol = appAttestProtocol
+            self.appAttestTranscript = appAttestTranscript
+            self.modelArtifactProtocol = modelArtifactProtocol
             self.appAttestResumeProtocol = appAttestResumeProtocol
             self.appAttestResumeNonce = appAttestResumeNonce
             self.prefixCacheProtocol = prefixCacheProtocol
@@ -878,6 +894,10 @@ public enum ProviderMessage: Sendable, Equatable {
         public var activeModelHash: String?
         public var templateHashes: [String: String]
         public var modelHashes: [String: String]
+        /// `model_artifact_hashes`: for each loaded model, the SHA-256 of each
+        /// model artifact its tokenizer was built from, sent only when the
+        /// challenge asked for them (`ModelArtifactProtocol.v1`).
+        public var modelArtifactHashes: [String: [String: String]]
 
         public init(
             nonce: String,
@@ -890,7 +910,8 @@ public enum ProviderMessage: Sendable, Equatable {
             binaryHash: String? = nil,
             activeModelHash: String? = nil,
             templateHashes: [String: String] = [:],
-            modelHashes: [String: String] = [:]
+            modelHashes: [String: String] = [:],
+            modelArtifactHashes: [String: [String: String]] = [:]
         ) {
             self.nonce = nonce
             self.signature = signature
@@ -903,6 +924,7 @@ public enum ProviderMessage: Sendable, Equatable {
             self.activeModelHash = activeModelHash
             self.templateHashes = templateHashes
             self.modelHashes = modelHashes
+            self.modelArtifactHashes = modelArtifactHashes
         }
     }
 
@@ -1027,6 +1049,8 @@ extension ProviderMessage: Codable {
         case apnsDeviceToken = "apns_device_token"
         case apnsEnvironment = "apns_environment"
         case appAttestProtocol = "app_attest_protocol"
+        case appAttestTranscript = "app_attest_transcript"
+        case modelArtifactProtocol = "model_artifact_protocol"
         case appAttestResumeProtocol = "app_attest_resume_protocol"
         case appAttestResumeNonce = "app_attest_resume_nonce"
         case payload
@@ -1104,6 +1128,7 @@ extension ProviderMessage: Codable {
         case binaryHash = "binary_hash"
         case activeModelHash = "active_model_hash"
         case modelHashes = "model_hashes"
+        case modelArtifactHashes = "model_artifact_hashes"
         // LoadModelStatus
         case modelId = "model_id"
         // PrefetchModelStatus
@@ -1173,6 +1198,8 @@ extension ProviderMessage: Codable {
             try container.encodeIfPresent(r.apnsDeviceToken, forKey: .apnsDeviceToken)
             try container.encodeIfPresent(r.apnsEnvironment, forKey: .apnsEnvironment)
             try container.encodeIfPresent(r.appAttestProtocol, forKey: .appAttestProtocol)
+            try container.encodeIfPresent(r.appAttestTranscript, forKey: .appAttestTranscript)
+            try container.encodeIfPresent(r.modelArtifactProtocol, forKey: .modelArtifactProtocol)
             try container.encodeIfPresent(r.appAttestResumeProtocol, forKey: .appAttestResumeProtocol)
             try container.encodeIfPresent(r.appAttestResumeNonce, forKey: .appAttestResumeNonce)
             if let version = r.prefixCacheProtocol, version != 0 {
@@ -1307,6 +1334,9 @@ extension ProviderMessage: Codable {
             }
             if !a.modelHashes.isEmpty {
                 try container.encode(a.modelHashes, forKey: .modelHashes)
+            }
+            if !a.modelArtifactHashes.isEmpty {
+                try container.encode(a.modelArtifactHashes, forKey: .modelArtifactHashes)
             }
 
         case .appAttestShadow(let p):
@@ -1476,6 +1506,8 @@ extension ProviderMessage: Codable {
                 toolConstraintModels: try container.decodeIfPresent(
                     [String].self, forKey: .toolConstraintModels),
                 appAttestProtocol: try container.decodeIfPresent(Int.self, forKey: .appAttestProtocol),
+                appAttestTranscript: try container.decodeIfPresent(Int.self, forKey: .appAttestTranscript),
+                modelArtifactProtocol: try container.decodeIfPresent(Int.self, forKey: .modelArtifactProtocol),
                 appAttestResumeProtocol: try container.decodeIfPresent(Int.self, forKey: .appAttestResumeProtocol),
                 appAttestResumeNonce: try container.decodeIfPresent(String.self, forKey: .appAttestResumeNonce),
                 modelAutopilot: try container.decodeIfPresent(ModelAutopilotSnapshot.self, forKey: .modelAutopilot),
@@ -1609,7 +1641,9 @@ extension ProviderMessage: Codable {
                 binaryHash: try container.decodeIfPresent(String.self, forKey: .binaryHash),
                 activeModelHash: try container.decodeIfPresent(String.self, forKey: .activeModelHash),
                 templateHashes: try container.decodeIfPresent([String: String].self, forKey: .templateHashes) ?? [:],
-                modelHashes: try container.decodeIfPresent([String: String].self, forKey: .modelHashes) ?? [:]
+                modelHashes: try container.decodeIfPresent([String: String].self, forKey: .modelHashes) ?? [:],
+                modelArtifactHashes: try container.decodeIfPresent(
+                    [String: [String: String]].self, forKey: .modelArtifactHashes) ?? [:]
             ))
 
         case .appAttestShadow:
@@ -1923,10 +1957,16 @@ public enum CoordinatorMessage: Sendable, Equatable {
         /// challenge (`AttestationSigningProtocol`); absent from older
         /// coordinators, which verify unlabelled signatures.
         public var signingProtocol: Int?
-        public init(nonce: String, timestamp: String, signingProtocol: Int? = nil) {
+        /// The model artifact protocol the coordinator asks for
+        /// (`ModelArtifactProtocol.v1`); absent from a coordinator that does
+        /// not verify model artifacts, whose status the provider then signs
+        /// without them.
+        public var modelArtifactProtocol: Int?
+        public init(nonce: String, timestamp: String, signingProtocol: Int? = nil, modelArtifactProtocol: Int? = nil) {
             self.nonce = nonce
             self.timestamp = timestamp
             self.signingProtocol = signingProtocol
+            self.modelArtifactProtocol = modelArtifactProtocol
         }
     }
 
@@ -2071,6 +2111,7 @@ extension CoordinatorMessage: Codable {
         case signedRequest = "signed_request"
         case nonce, timestamp
         case signingProtocol = "signing_protocol"
+        case modelArtifactProtocol = "model_artifact_protocol"
         case codeChallenge = "code_challenge"
         case payload
         case verified, mismatches
@@ -2149,6 +2190,7 @@ extension CoordinatorMessage: Codable {
             try container.encode(a.nonce, forKey: .nonce)
             try container.encode(a.timestamp, forKey: .timestamp)
             try container.encodeIfPresent(a.signingProtocol, forKey: .signingProtocol)
+            try container.encodeIfPresent(a.modelArtifactProtocol, forKey: .modelArtifactProtocol)
 
         case .appAttestShadow(let p):
             try container.encode(TypeValue.appAttestShadow, forKey: .type)
@@ -2310,7 +2352,8 @@ extension CoordinatorMessage: Codable {
             self = .attestationChallenge(AttestationChallenge(
                 nonce: try container.decode(String.self, forKey: .nonce),
                 timestamp: try container.decode(String.self, forKey: .timestamp),
-                signingProtocol: try container.decodeIfPresent(Int.self, forKey: .signingProtocol)
+                signingProtocol: try container.decodeIfPresent(Int.self, forKey: .signingProtocol),
+                modelArtifactProtocol: try container.decodeIfPresent(Int.self, forKey: .modelArtifactProtocol)
             ))
 
         case .appAttestShadow:

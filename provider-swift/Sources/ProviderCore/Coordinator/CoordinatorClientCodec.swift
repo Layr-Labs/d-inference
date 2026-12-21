@@ -1,4 +1,5 @@
 import Foundation
+import ProviderAppAttest
 
 /// Testable message construction for the NWConnection-based coordinator
 /// client. The client owns transport/reconnect concerns; this type owns the
@@ -90,6 +91,8 @@ public enum CoordinatorClientCodec {
             toolConstraintProtocol: constrainedModels.isEmpty ? nil : 1,
             toolConstraintModels: constrainedModels.isEmpty ? nil : constrainedModels,
             appAttestProtocol: 3,
+            appAttestTranscript: AppAttestTranscript.v4,
+            modelArtifactProtocol: ModelArtifactProtocol.v1,
             appAttestResumeProtocol: appAttestResumeNonce == nil ? nil : 1,
             appAttestResumeNonce: appAttestResumeNonce,
             modelAutopilot: modelAutopilot,
@@ -247,7 +250,8 @@ public enum CoordinatorClientCodec {
                 binaryHash: payload.binaryHash,
                 activeModelHash: payload.activeModelHash,
                 templateHashes: payload.templateHashes,
-                modelHashes: payload.modelHashes
+                modelHashes: payload.modelHashes,
+                modelArtifactHashes: payload.modelArtifactHashes
             ))
 
         case .codeAttestationResponse(let nonce, let signature, _):

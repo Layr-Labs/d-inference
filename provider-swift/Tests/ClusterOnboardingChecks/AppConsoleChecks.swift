@@ -193,8 +193,8 @@ extension OnboardingChecks {
         expect(run.said.contains("  Code 123 456. " + codeQuestion), "app leader: the code and its question, said first")
         run.choose(code, 0)
         let models = run.question("choose", count: 2)
-        expect(models?["options"] as? [[String]] == [["Qwen3.8-27B-4bit-mtp \u{00B7} 16.3 GB \u{00B7} pipeline"],
-                                                    ["Z.ai: GLM-5.3-Flash \u{00B7} 181.8 GB \u{00B7} tensor parallel"]],
+        expect(models?["options"] as? [[String]] == [["Qwen3.8-27B-4bit-mtp \u{00B7} 16.3 GB"],
+                                                    ["Z.ai: GLM-5.3-Flash \u{00B7} 181.8 GB"]],
                "app leader: one row per model: \(String(describing: models?["options"]))")
         run.choose(models, 0)
         let exit = run.finish()
@@ -207,11 +207,11 @@ extension OnboardingChecks {
         let keys = run.questions.filter { $0["type"] as? String == "key" }.compactMap { $0["keys"] as? [[String: String]] }
         expect(keys.first == [["key": "q", "label": "Cancel"]], "app leader: q cancels the pairing's wait: \(keys)")
         expect(keys.contains([["key": "q", "label": "Leave"]]), "app leader: q leaves the start's wait: \(keys)")
-        expect(run.said.contains("  \u{25B8} Yes") && run.said.contains("  \u{25B8} Qwen3.8-27B-4bit-mtp \u{00B7} 16.3 GB \u{00B7} pipeline"),
+        expect(run.said.contains("  \u{25B8} Yes") && run.said.contains("  \u{25B8} Qwen3.8-27B-4bit-mtp \u{00B7} 16.3 GB"),
                "app leader: each answer said as the list folds to it")
         expect(run.said.contains("  \u{2713} Paired. This Mac leads."), "app leader: paired")
         let result = run.of("result").last
-        expect(result?["ok"] as? Bool == true && result?["title"] as? String == "Serving Qwen3.8-27B-4bit-mtp through Darkbloom on both Macs (pipeline)",
+        expect(result?["ok"] as? Bool == true && result?["title"] as? String == "Serving Qwen3.8-27B-4bit-mtp on both Macs",
                "app leader: the outcome block: \(String(describing: result))")
         expect(!run.of("working").isEmpty, "app leader: live work is sent")
         expect(recorder.all == ["checkLink", "pair", "answer y", "ensureService", "reachMembers", "planModels", "recheckFit 0", "adopt 0", "serve",
@@ -228,7 +228,7 @@ extension OnboardingChecks {
         expect(run.said.contains("  \u{2713} Paired. The other Mac leads."), "app member: who leads")
         expect(run.said.contains("  " + ClusterOnboardingDriver.waitingForStartLine("Apple M5 Ultra, 256 GB")), "app member: follows the start")
         expect(run.of("result").last?["ok"] as? Bool == true, "app member: the outcome block")
-        expect(run.said.last == ClusterOnboardingDriver.closeWindowLine, "app member: whether the window may close, last: \(run.said.suffix(3))")
+        expect(run.said.last == "  " + ClusterOnboardingDriver.statusHint, "app member: status hint last: \(run.said.suffix(3))")
         expect(run.questions.filter { $0["type"] as? String == "choose" }.count == 1, "app member: one question, the code")
         expect(Array(recorder.all.prefix(4)) == ["checkLink", "pair", "answer y", "ensureService"], "app member: operations \(recorder.all)")
     }

@@ -97,6 +97,7 @@ build_module InstalledContract \
   "$task_sources/Config/ClusterRuntimeApproval.swift" "$task_sources/Protocol/ClusterRosterRegistration.swift" \
   "$task_sources/Inference/Distributed/Membership/ClusterApproval/ClusterApprovalFallback.swift" \
   "$task_sources/Diagnostics/GLM5NextGPULimitEligibility.swift" \
+  "$task_fixtures/SpecDecStoreStandIn.swift" \
   "$task_sources/Coordinator/NativePairMemberServing.swift" "$task_fixtures/AttestationSignerStandIn.swift" \
   "$task_sources/Coordinator/NativePairMemberPolicy+NativeStart.swift" \
   "$task_sources/Config/ClusterGenerationSelection.swift" \

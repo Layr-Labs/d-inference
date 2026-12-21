@@ -75,6 +75,7 @@ build_module InstalledContract \
   "$task_build/NativePairMemberRoster.swift" \
   "$task_sources/Protocol/ClusterMembership.swift" \
   "$task_sources/Config/ClusterRuntimeApproval.swift" "$task_sources/Protocol/ClusterRosterRegistration.swift" \
+  "$task_fixtures/SpecDecStoreStandIn.swift" \
   "$task_provider/Tests/ClusterInstalledSessionChecks/AttestationSignerStandIn.swift" \
   "$task_sources/Coordinator/NativePairMemberServing.swift" "$task_sources/Coordinator/NativePairMemberPolicy+NativeStart.swift" \
   "$task_sources/Inference/Distributed/Requests/DistributedRequestDeadlineContext.swift" \

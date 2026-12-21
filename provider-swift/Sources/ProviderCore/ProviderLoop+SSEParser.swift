@@ -218,7 +218,7 @@ extension ProviderLoop {
         details[tokenKey] = count
         usage[detailsKey] = details
         obj["usage"] = usage
-        guard let out = try? JSONSerialization.data(
+        guard let out = try? WritableJSON.data(
                 withJSONObject: obj, options: [.sortedKeys, .withoutEscapingSlashes]
               ),
               let json = String(data: out, encoding: .utf8)
@@ -281,7 +281,7 @@ extension ProviderLoop {
         choice["logprobs"] = logprobs
         choices[0] = choice
         obj["choices"] = choices
-        guard let out = try? JSONSerialization.data(
+        guard let out = try? WritableJSON.data(
                 withJSONObject: obj, options: [.sortedKeys, .withoutEscapingSlashes]
               ),
               let json = String(data: out, encoding: .utf8)

@@ -68,7 +68,7 @@ final class LocalDeadlineOutcome: @unchecked Sendable {
     }
 
     private static func encoded(_ object: [String: Any]) -> String? {
-        (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]))
+        (try? WritableJSON.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]))
             .map { String(decoding: $0, as: UTF8.self) }
     }
 }

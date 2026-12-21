@@ -110,7 +110,7 @@ enum InboundChatNormalization {
         }
 
         guard changed else { return data }
-        return try JSONSerialization.data(withJSONObject: root)
+        return try WritableJSON.data(withJSONObject: root)
     }
 
     /// Normalise `data` (a chat-completion request body) into a shape the
@@ -156,7 +156,7 @@ enum InboundChatNormalization {
             root["seed"] = NSNumber(value: seed)
         }
 
-        return try JSONSerialization.data(withJSONObject: root)
+        return try WritableJSON.data(withJSONObject: root)
     }
 
     /// Normalise a single `messages[]` entry: alias known roles and
@@ -188,7 +188,7 @@ enum InboundChatNormalization {
         guard let value, !(value is NSNull) else { return "{}" }
         if let string = value as? String { return string }
         if value is [String: Any] || value is [Any] {
-            let data = try JSONSerialization.data(withJSONObject: value)
+            let data = try WritableJSON.data(withJSONObject: value)
             return String(data: data, encoding: .utf8) ?? "{}"
         }
         throw MultiModelBatchSchedulerEngineError.invalidToolPayload(

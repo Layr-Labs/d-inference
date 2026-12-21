@@ -197,8 +197,8 @@ struct MediaOnEveryRoleTests {
     }
 
     /// The processor's refusals that mean "the template did not place it":
-    /// the template's own media raise and Qwen's placeholder count check, and
-    /// nothing else.
+    /// the template's own media raise and Qwen's placeholder count check (as
+    /// either SDK throws it), and nothing else.
     @Test func templatePlacementRefusalsAreRecognized() {
         #expect(EngineV2VisionPrefill.isTemplatePlacementRefusal(
             TemplateRaise(description: "TemplateException: System message cannot contain images.")))
@@ -206,6 +206,10 @@ struct MediaOnEveryRoleTests {
             TemplateRaise(description: "TemplateException: System message cannot contain videos.")))
         #expect(EngineV2VisionPrefill.isTemplatePlacementRefusal(
             VLMError.processing(EngineV2VisionPrefill.qwenPlaceholderCountMismatch)))
+        #expect(EngineV2VisionPrefill.isTemplatePlacementRefusal(
+            VLMError.mediaPlaceholderMismatch(EngineV2VisionPrefill.qwenPlaceholderCountMismatch)))
+        #expect(!EngineV2VisionPrefill.isTemplatePlacementRefusal(
+            VLMError.mediaPlaceholderMismatch("Qwen video placeholders overlap")))
         #expect(!EngineV2VisionPrefill.isTemplatePlacementRefusal(
             TemplateRaise(description: "TemplateException: System message must be at the beginning.")))
         #expect(!EngineV2VisionPrefill.isTemplatePlacementRefusal(

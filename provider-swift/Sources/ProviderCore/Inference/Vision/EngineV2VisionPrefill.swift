@@ -564,7 +564,9 @@ public enum EngineV2VisionPrefill {
     }
 
     /// Qwen's processor finding a different number of vision placeholders
-    /// than media (`QwenVL.replacePaddingTokens`, before any tower work).
+    /// than media (`QwenVL.replacePaddingTokens`, before any tower work). SDK
+    /// 0.11.0 throws it as `VLMError.mediaPlaceholderMismatch`, earlier SDKs as
+    /// `VLMError.processing`.
     static let qwenPlaceholderCountMismatch =
         "Number of placeholder tokens does not match number of frames"
 
@@ -574,8 +576,13 @@ public enum EngineV2VisionPrefill {
     /// images." / "... videos.") or Qwen's placeholder count check. Any other
     /// template or processor error keeps its existing mapping.
     static func isTemplatePlacementRefusal(_ error: Error) -> Bool {
-        if let processorError = error as? VLMError, case .processing(let detail) = processorError {
-            return detail == qwenPlaceholderCountMismatch
+        if let processorError = error as? VLMError {
+            switch processorError {
+            case .processing(let detail), .mediaPlaceholderMismatch(let detail):
+                return detail == qwenPlaceholderCountMismatch
+            default:
+                break
+            }
         }
         guard classifyInferenceErrorReason(error) == .jinjaTemplate else { return false }
         let described = String(describing: error) + "\n" + error.localizedDescription
@@ -1276,6 +1283,9 @@ public enum EngineV2VisionPrefill {
             )
         case .maskRequired, .processing:
             // Processor configuration or internal agreement, not the media.
+            return nil
+        case .mediaPlaceholderMismatch:
+            // Earlier SDKs threw this as `.processing`; it keeps that mapping.
             return nil
         }
     }

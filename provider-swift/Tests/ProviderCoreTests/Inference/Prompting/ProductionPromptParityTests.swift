@@ -59,11 +59,7 @@ struct ProductionPromptParityTests {
                 // inject response-format instructions into the engine request.
                 func tokens(_ body: Data) async throws -> [Int] {
                     let request = try ProviderLoop.decodeOpenAIRequest(body)
-                    let engine = PromptPreparationCaptureEngine()
-                    let frames = try await MLXOpenAIService(engine: engine)
-                        .streamChatCompletionFrames(request: request)
-                    for try await _ in frames {}
-                    let generationRequest = try #require(await engine.request)
+                    let generationRequest = try await PromptPreparationCaptureEngine.capture(request)
                     return try ProviderPromptContractPipeline.tokenize(
                         prepared: ToolChoicePromptPolicy.prepare(generationRequest, modelType: modelType),
                         request: generationRequest,
@@ -227,11 +223,7 @@ struct ProductionPromptParityTests {
             let providerBody = try JSONSerialization.data(
                 withJSONObject: fixture.providerBody.foundationObject())
             let request = try ProviderLoop.decodeOpenAIRequest(providerBody)
-            let engine = PromptPreparationCaptureEngine()
-            let frames = try await MLXOpenAIService(engine: engine)
-                .streamChatCompletionFrames(request: request)
-            for try await _ in frames {}
-            let generationRequest = try #require(await engine.request)
+            let generationRequest = try await PromptPreparationCaptureEngine.capture(request)
             let controls = ProviderLoop.extractChatTemplateControls(from: providerBody).resolvingPromptDate()
             func tokens(contract: Int?, promptCacheScope: String? = nil) throws -> [Int] {
                 try ProviderPromptContractPipeline.tokenize(
@@ -537,13 +529,27 @@ private enum JSONValue: Decodable {
 
 // A model-free engine captures the exact post-service request. No generated
 // content, production request, prompt logging or weight loading is involved.
-private actor PromptPreparationCaptureEngine: MLXServerEngine {
-    var request: OpenAIChatCompletionRequest?
+private struct PromptPreparationCaptureEngine: MLXServerEngine {
+    private enum Capture: Error {
+        case prepared(OpenAIChatCompletionRequest)
+        case missingRequest
+    }
+
+    static func capture(_ request: OpenAIChatCompletionRequest) async throws -> OpenAIChatCompletionRequest {
+        do {
+            _ = try await MLXOpenAIService(engine: Self()).streamChatCompletionFrames(request: request)
+            throw Capture.missingRequest
+        } catch Capture.prepared(let prepared) {
+            return prepared
+        }
+    }
+
     func availableModels() async throws -> [MLXServerModel] { [] }
     func streamChatCompletion(request: OpenAIChatCompletionRequest) async throws
         -> AsyncThrowingStream<MLXServerGenerationEvent, Error> {
-        self.request = request
-        return AsyncThrowingStream { $0.finish() }
+        // Stop at the engine boundary. Finishing an empty generation would ask
+        // the service to validate an empty answer against the fixture's schema.
+        throw Capture.prepared(request)
     }
     func tokenize(_ request: TokenizeRequest) async throws -> TokenizeResponse {
         TokenizeResponse(tokens: [])

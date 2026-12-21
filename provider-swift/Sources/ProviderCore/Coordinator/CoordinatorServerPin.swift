@@ -60,9 +60,12 @@ public enum CoordinatorServerPin {
         var value: Report? { lock.withLock { report } }
 
         /// The coordinator host this connection's TLS handshake authenticated
-        /// (`normalizedHost`), or nil while no handshake has been accepted: a
-        /// connection without TLS never has one. App Attest signs it as the
-        /// coordinator peer (`AppAttestStatus.coordinatorPeer`).
+        /// (`normalizedHost`), or nil while no handshake has been accepted that
+        /// matched the build's pin: a connection without TLS never has one,
+        /// and neither has a handshake that a build which does not enforce the
+        /// pin accepted for another host or another authority. App Attest
+        /// signs it as the coordinator peer (`AppAttestStatus.coordinatorPeer`),
+        /// which the coordinator requires to be one of its own hosts.
         var authenticatedHost: String? { lock.withLock { host } }
 
         func record(_ report: Report, authenticatedHost: String? = nil) {
@@ -142,7 +145,11 @@ public enum CoordinatorServerPin {
                          alreadyLogged: LoggedDifferences = logged, outcomes: Outcomes = outcomes) -> Bool {
         let accepted = evaluation.accepts(enforcing: enforcing)
         let authenticated = normalizedHost(host)
-        report?.record(Report(evaluation.differences), authenticatedHost: accepted && !authenticated.isEmpty ? authenticated : nil)
+        // The peer is the pinned host over a pinned authority, whether or not
+        // this build refuses other handshakes: a development build that only
+        // logs a difference must not sign the host it accepted anyway.
+        let pinned = accepted && evaluation.accepts(enforcing: true) && !authenticated.isEmpty
+        report?.record(Report(evaluation.differences), authenticatedHost: pinned ? authenticated : nil)
         log(evaluation.differences, host: host, enforcing: enforcing, reason: evaluation.refusalReason,
             logger: logger, alreadyLogged: alreadyLogged)
         outcomes.record(Outcome(host: normalizedHost(host), accepted: accepted, reason: evaluation.refusalReason,

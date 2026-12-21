@@ -444,10 +444,12 @@ public final class MockCoordinator: @unchecked Sendable {
     public func pushAttestationChallenge(
         nonce: String,
         timestamp: String,
-        signingProtocol: Int? = nil
+        signingProtocol: Int? = nil,
+        modelArtifactProtocol: Int? = nil
     ) async throws {
         let msg = CoordinatorMessage.attestationChallenge(
-            .init(nonce: nonce, timestamp: timestamp, signingProtocol: signingProtocol))
+            .init(nonce: nonce, timestamp: timestamp, signingProtocol: signingProtocol,
+                  modelArtifactProtocol: modelArtifactProtocol))
         try await sendCoordinatorMessage(msg)
     }
 

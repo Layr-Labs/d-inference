@@ -185,10 +185,16 @@ struct BlindUsageServeTests {
         try await fixture.mock.pushInferenceRequest(try request.frame(recipient: recipient))
         try await fixture.awaitSubmissions(1)
 
-        // Deliver one encrypted token on the wire before cancelling.
+        // Deliver one encrypted token on the wire before cancelling. Wait for the frame that carries it:
+        // the stream's opening frame has no content, and a cancel after it alone ends as a refund.
         fixture.engine.continuations[0].yield(.delta(text: "a", tokens: [5], logprobs: nil))
+        let client = request.client
         let streamed = try await fixture.mock.waitForSnapshot(timeout: .seconds(10)) {
-            $0.inferenceChunks.contains { $0.requestId == id }
+            $0.inferenceChunks.contains { chunk in
+                guard chunk.requestId == id, let sealed = chunk.encryptedData,
+                      let opened = try? client.decryptPayload(sealed) else { return false }
+                return ProviderLoop.parseStreamChunk(String(decoding: opened, as: UTF8.self))?.contentDelta == "a"
+            }
         }
         #expect(streamed != nil)
 

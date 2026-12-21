@@ -68,7 +68,7 @@ INSTRUCTION_PATTERNS = ("AGENTS.md", "*/AGENTS.md", "CLAUDE.md", "*/CLAUDE.md", 
 # Budgets in bytes. Every instruction file is loaded into an agent's context; grow one only
 # for a rule that no check can enforce.
 INSTRUCTION_BUDGETS = {
-    "AGENTS.md": 10_700,
+    "AGENTS.md": 10_400,
     "docs/AGENTS.md": 16_000,
     ".agents/skills/darkbloom-contributor/SKILL.md": 4_800,
     "AGENT-HANDOFF.md": 2_200,

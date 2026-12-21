@@ -3,18 +3,64 @@ import LocalAuthentication
 import Security
 import notify
 
+/// The owner's account API key and the coordinator origin (scheme, host and effective port) it was checked with when
+/// `route key` saved it. The router sends the key to that origin only.
+public struct LocalRouterAccountKey: Sendable, Equatable {
+    public let secret: String
+    /// nil for a key saved without one (before keys recorded it, or whose record doesn't match it): such a key goes
+    /// nowhere until `route key` saves it again.
+    public let issuer: AuthTokenStore.Origin?
+
+    public init(secret: String, issuer: AuthTokenStore.Origin?) {
+        self.secret = secret
+        self.issuer = issuer
+    }
+
+    /// Whether the key may be sent to `url`: its recorded coordinator has the same origin.
+    public func issued(to url: URL) -> Bool {
+        issuer != nil && AuthTokenStore.normalizedOrigin(of: url) == issuer
+    }
+}
+
 /// Where the local router keeps the owner's account API key: the one credential that lets this Mac's local API pass
 /// a request on to the owner's other Macs (`X-Darkbloom-Route: self`) or the network (`prefer`).
 ///
 /// The key never leaves this store except as the `Authorization` header of the router's own upstream request. It is
 /// never printed, logged, written to `local.json` or the TOML, or put in a response; errors carry no key characters.
 public protocol LocalRouterAccountKeyStore: Sendable {
-    /// The saved key; nil when none is saved.
-    func load() throws -> String?
-    /// Saves `key`, replacing any saved one.
-    func save(_ key: String) throws
+    /// The saved key and its coordinator; nil when no key is saved.
+    func load() throws -> LocalRouterAccountKey?
+    /// Saves `key` for the coordinator at `issuer`, replacing any saved one.
+    func save(_ key: String, issuer: AuthTokenStore.Origin) throws
     /// Removes the saved key. Removing nothing is not an error.
     func remove() throws
+}
+
+/// The record that binds a saved key to its coordinator. It names the key by its SHA-256, so a record left from an
+/// earlier key (an older build saving a new key changes only the key) never applies to another.
+struct LocalRouterAccountKeyIssuer: Codable, Equatable {
+    let issuer: AuthTokenStore.Origin
+    let keySHA256: String
+
+    init(issuer: AuthTokenStore.Origin, key: String) {
+        self.issuer = issuer
+        keySHA256 = Self.digest(key)
+    }
+
+    /// The record as the Keychain item holds it.
+    var record: String {
+        // Encoding strings and an integer cannot fail.
+        String(decoding: (try? JSONEncoder().encode(self)) ?? Data(), as: UTF8.self)
+    }
+
+    /// The coordinator `record` names for `key`; nil when it is unreadable or names another key.
+    static func issuer(in record: String, for key: String) -> AuthTokenStore.Origin? {
+        guard let value = try? JSONDecoder().decode(Self.self, from: Data(record.utf8)),
+              value.keySHA256 == digest(key) else { return nil }
+        return value.issuer
+    }
+
+    private static func digest(_ key: String) -> String { sha256Hex(Data(key.utf8)) }
 }
 
 public enum LocalRouterAccountKeyError: Error, Equatable, CustomStringConvertible {
@@ -31,15 +77,17 @@ public enum LocalRouterAccountKeyError: Error, Equatable, CustomStringConvertibl
 
 /// The account key in the macOS Keychain, as a generic password that stays on this Mac (never synchronised).
 ///
-/// Signed builds keep it in the data-protection Keychain under the app's access group, which the CLI that saves it
-/// and the service that reads it share without a prompt. Builds without that entitlement (local and ad-hoc builds)
-/// use the login keychain, as the App Attest shadow key does.
+/// Signed builds keep it in the data-protection Keychain under the current epoch's access group.
+/// The legacy login keychain can still be read by builds without the entitlement.
 public struct KeychainLocalRouterAccountKeyStore: LocalRouterAccountKeyStore {
     public static let defaultService = BuildEnvironment.current.keychainServicePrefix + ".route"
     public static let defaultAccount = "account-api-key"
 
     public let service: String
     public let account: String
+    public let accessGroup: String
+    /// The item beside the key that records its coordinator (`LocalRouterAccountKeyIssuer`).
+    var issuerAccount: String { account + "-issuer" }
 
     /// The Darwin notification posted when the key is saved or removed, so a running local API, which keeps the key in
     /// memory, reads it again: one per identity, `<keychain prefix>.route-key-changed` for the default service.
@@ -48,78 +96,191 @@ public struct KeychainLocalRouterAccountKeyStore: LocalRouterAccountKeyStore {
     /// The `SecItem` calls; a fake in tests.
     let calls: KeychainItemCalls
 
-    public init(service: String = Self.defaultService, account: String = Self.defaultAccount) {
-        self.init(service: service, account: account, calls: .system)
+    public init(service: String = Self.defaultService, account: String = Self.defaultAccount,
+                accessGroup: String = KeychainAccessGroup.ownKeys()) {
+        self.init(service: service, account: account, accessGroup: accessGroup, calls: .system)
     }
 
-    init(service: String, account: String, calls: KeychainItemCalls) {
+    init(service: String, account: String, accessGroup: String = KeychainAccessGroup.ownKeys(), calls: KeychainItemCalls) {
         self.service = service
         self.account = account
+        self.accessGroup = accessGroup
         self.calls = calls
     }
 
-    /// Never asks the user: a read that would need a Keychain dialog (a locked keychain, or an item this build may not
-    /// read without approval, as after an ad-hoc rebuild) fails at once instead, so a request never waits on one.
-    /// Data-protection items (signed builds) follow the query's `LAContext`, which may not ask. Legacy (login
-    /// keychain) items (unsigned and ad-hoc builds) ignore the query's UI keys and follow the process-wide
-    /// `SecKeychainSetUserInteractionAllowed` switch, which is off for the login-keychain read only and put back after.
-    /// Saving and removing (`route key`, at a terminal) may still ask.
-    public func load() throws -> String? {
-        try withKeychain(operation: "read", loginKeychainNeverAsks: true) { dataProtection in
-            var query = identity(dataProtection: dataProtection)
-            query[kSecReturnData as String] = true
-            query[kSecMatchLimit as String] = kSecMatchLimitOne
-            if dataProtection { query[kSecUseAuthenticationContext as String] = Self.contextThatMayNotAsk() }
-            let (status, data) = calls.copyMatching(query)
+    /// The key and the coordinator its record names. A key without a matching record (one an older build saved, or a
+    /// copy migrated from an older location) has no coordinator.
+    public func load() throws -> LocalRouterAccountKey? {
+        guard let key = try loadKey() else { return nil }
+        let issuer = try readIssuerRecord().flatMap { LocalRouterAccountKeyIssuer.issuer(in: $0, for: key) }
+        return LocalRouterAccountKey(secret: key, issuer: issuer)
+    }
+
+    /// Reads the current epoch first. An entitled build can migrate an older item if the current one is absent.
+    /// Neither a data-protection read nor a legacy login-keychain read may present an authentication dialog.
+    private func loadKey() throws -> String? {
+        let primary = identity(dataProtection: true, accessGroup: accessGroup, account: account)
+        let (status, key) = read(primary)
+        switch status {
+        case errSecSuccess:
+            return key
+        case errSecMissingEntitlement:
+            return try readLegacy(migrateTo: nil)
+        case errSecItemNotFound:
+            break
+        default:
+            throw LocalRouterAccountKeyError.keychain(operation: "read", status: status)
+        }
+
+        if accessGroup != KeychainAccessGroup.shared {
+            let shared = identity(dataProtection: true, accessGroup: KeychainAccessGroup.shared, account: account)
+            let (status, key) = read(shared)
             switch status {
             case errSecSuccess:
-                guard let data, let key = String(data: data, encoding: .utf8), !key.isEmpty else {
-                    return .done(nil)
-                }
-                return .done(key)
-            case errSecItemNotFound:
-                return .done(nil)
+                return key.flatMap { migrate($0, from: shared, to: primary) }
+            case errSecItemNotFound, errSecMissingEntitlement:
+                break
             default:
-                return .failed(status)
+                throw LocalRouterAccountKeyError.keychain(operation: "read", status: status)
+            }
+        }
+        return try? readLegacy(migrateTo: primary)
+    }
+
+    /// The coordinator record, read in the current epoch only: only a build that writes the record saves keys, always
+    /// there. nil when there is none, or this build can't use the data-protection Keychain.
+    private func readIssuerRecord() throws -> String? {
+        let (status, record) = read(identity(dataProtection: true, accessGroup: accessGroup, account: issuerAccount))
+        switch status {
+        case errSecSuccess: return record
+        case errSecItemNotFound, errSecMissingEntitlement: return nil
+        default: throw LocalRouterAccountKeyError.keychain(operation: "read", status: status)
+        }
+    }
+
+    private func read(_ identity: [String: Any]) -> (OSStatus, String?) {
+        var query = identity
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        if query[kSecUseDataProtectionKeychain as String] as? Bool == true {
+            let context = LAContext()
+            context.interactionNotAllowed = true
+            if context.interactionNotAllowed {
+                query[kSecUseAuthenticationContext as String] = context
+            } else {
+                // LocalAuthentication can be unavailable, while Security still accepts the query.
+                query[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail
+            }
+        }
+        let (status, data) = calls.copyMatching(query)
+        let key = data.flatMap { String(data: $0, encoding: .utf8) }
+        return (status, key?.isEmpty == false ? key : nil)
+    }
+
+    private func readLegacy(migrateTo primary: [String: Any]?) throws -> String? {
+        try withoutAskingTheUser {
+            let legacy = identity(dataProtection: false, accessGroup: accessGroup, account: account)
+            let (status, key) = read(legacy)
+            switch status {
+            case errSecSuccess:
+                guard let primary, let key else { return key }
+                return migrate(key, from: legacy, to: primary)
+            case errSecItemNotFound:
+                return nil
+            default:
+                throw LocalRouterAccountKeyError.keychain(operation: "read", status: status)
             }
         }
     }
 
-    /// Saves `key` and posts `changeNotification`.
-    public func save(_ key: String) throws {
-        try withKeychain(operation: "save") { dataProtection in
-            let query = identity(dataProtection: dataProtection)
-            let data = Data(key.utf8)
-            var status = calls.update(query, [kSecValueData as String: data])
-            if status == errSecItemNotFound {
-                var item = query
-                item[kSecValueData as String] = data
-                item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-                item[kSecAttrLabel as String] = "Darkbloom account API key (local router)"
-                status = calls.add(item)
+    private func migrate(_ key: String, from fallback: [String: Any], to primary: [String: Any]) -> String? {
+        guard accessGroup != KeychainAccessGroup.shared else { return key }
+        // A concurrent save in the current epoch must keep its newer value.
+        switch calls.add(item(primary, data: Data(key.utf8), label: Self.keyLabel)) {
+        case errSecSuccess:
+            _ = calls.delete(fallback)
+        case errSecDuplicateItem:
+            let (status, current) = read(primary)
+            return status == errSecSuccess ? current : nil
+        default:
+            break
+        }
+        return key
+    }
+
+    /// Saves the key and its coordinator record in the current epoch and posts `changeNotification`. The record goes
+    /// first, so a key is never read with a record it wasn't saved with; if the key then can't be written, the previous
+    /// record is put back and nothing changes.
+    public func save(_ key: String, issuer: AuthTokenStore.Origin) throws {
+        guard accessGroup != KeychainAccessGroup.shared else {
+            throw LocalRouterAccountKeyError.keychain(operation: "save", status: errSecMissingEntitlement)
+        }
+        let previous = try? readIssuerRecord()
+        try saveItem(LocalRouterAccountKeyIssuer(issuer: issuer, key: key).record, account: issuerAccount,
+                     label: Self.issuerLabel)
+        do {
+            try saveItem(key, account: account, label: Self.keyLabel)
+        } catch {
+            if let previous {
+                try? saveItem(previous, account: issuerAccount, label: Self.issuerLabel)
+            } else {
+                _ = calls.delete(identity(dataProtection: true, accessGroup: accessGroup, account: issuerAccount))
             }
-            return status == errSecSuccess ? .done(()) : .failed(status)
+            throw error
         }
         calls.announceChange(changeNotification)
     }
 
-    /// Removes the key and posts `changeNotification`.
+    private static let keyLabel = "Darkbloom account API key (local router)"
+    private static let issuerLabel = "Darkbloom account API key coordinator (local router)"
+
+    private func saveItem(_ value: String, account: String, label: String) throws {
+        let query = identity(dataProtection: true, accessGroup: accessGroup, account: account)
+        let data = Data(value.utf8)
+        let attributes = [kSecValueData as String: data]
+        var status = calls.update(query, attributes)
+        if status == errSecItemNotFound {
+            status = calls.add(item(query, data: data, label: label))
+            if status == errSecDuplicateItem { status = calls.update(query, attributes) }
+        }
+        guard status == errSecSuccess else {
+            throw LocalRouterAccountKeyError.keychain(operation: "save", status: status)
+        }
+    }
+
+    /// Removes the current-epoch key and its coordinator record, and clears legacy copies on a best-effort basis.
     public func remove() throws {
-        try withKeychain(operation: "remove") { dataProtection in
-            let status = calls.delete(identity(dataProtection: dataProtection))
-            return status == errSecSuccess || status == errSecItemNotFound ? .done(()) : .failed(status)
+        _ = calls.delete(identity(dataProtection: true, accessGroup: accessGroup, account: issuerAccount))
+        let status = calls.delete(identity(dataProtection: true, accessGroup: accessGroup, account: account))
+        if accessGroup != KeychainAccessGroup.shared {
+            _ = calls.delete(identity(dataProtection: true, accessGroup: KeychainAccessGroup.shared, account: account))
+        }
+        _ = calls.delete(identity(dataProtection: false, accessGroup: accessGroup, account: account))
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw LocalRouterAccountKeyError.keychain(operation: "remove", status: status)
         }
         calls.announceChange(changeNotification)
     }
 
-    private func identity(dataProtection: Bool) -> [String: Any] {
+    private func item(_ identity: [String: Any], data: Data, label: String) -> [String: Any] {
+        var item = identity
+        item[kSecValueData as String] = data
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        item[kSecAttrLabel as String] = label
+        return item
+    }
+
+    private func identity(dataProtection: Bool, accessGroup: String, account: String) -> [String: Any] {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
             kSecAttrSynchronizable as String: false,
         ]
-        if dataProtection { query[kSecUseDataProtectionKeychain as String] = true }
+        if dataProtection {
+            query[kSecUseDataProtectionKeychain as String] = true
+            query[kSecAttrAccessGroup as String] = accessGroup
+        }
         return query
     }
 
@@ -127,8 +288,7 @@ public struct KeychainLocalRouterAccountKeyStore: LocalRouterAccountKeyStore {
     private static let userInteractionSwitch = NSLock()
 
     /// Runs `read` with the legacy keychain's switch for asking the user off, then puts back what was set. A switch
-    /// that can't be read or turned off means no read. Only the login-keychain read needs it: data-protection items
-    /// don't follow the switch, so a signed build never touches it.
+    /// that can't be read or turned off means no read. The current-epoch read never needs the switch.
     private func withoutAskingTheUser<T>(_ read: () throws -> T) throws -> T {
         try Self.userInteractionSwitch.withLock {
             let (status, allowed) = calls.userInteractionAllowed()
@@ -143,35 +303,6 @@ public struct KeychainLocalRouterAccountKeyStore: LocalRouterAccountKeyStore {
             }
             defer { if allowed { _ = calls.setUserInteractionAllowed(true) } }
             return try read()
-        }
-    }
-
-    private static func contextThatMayNotAsk() -> LAContext {
-        let context = LAContext()
-        context.interactionNotAllowed = true
-        return context
-    }
-
-    private enum Outcome<T> {
-        case done(T)
-        case failed(OSStatus)
-    }
-
-    /// The data-protection Keychain first; the login keychain when this build lacks the entitlement for it, with the
-    /// legacy keychain's switch for asking the user off when `loginKeychainNeverAsks`.
-    private func withKeychain<T>(operation: String, loginKeychainNeverAsks: Bool = false,
-                                 _ body: (Bool) -> Outcome<T>) throws -> T {
-        switch body(true) {
-        case .done(let value):
-            return value
-        case .failed(let status) where status == errSecMissingEntitlement:
-            let login = try loginKeychainNeverAsks ? withoutAskingTheUser { body(false) } : body(false)
-            switch login {
-            case .done(let value): return value
-            case .failed(let status): throw LocalRouterAccountKeyError.keychain(operation: operation, status: status)
-            }
-        case .failed(let status):
-            throw LocalRouterAccountKeyError.keychain(operation: operation, status: status)
         }
     }
 }
@@ -213,12 +344,17 @@ struct KeychainItemCalls: Sendable {
 /// An account key held in memory: tests, and callers that must not touch the Keychain.
 public final class InMemoryLocalRouterAccountKeyStore: LocalRouterAccountKeyStore, @unchecked Sendable {
     private let lock = NSLock()
-    private var key: String?
+    private var key: LocalRouterAccountKey?
 
-    public init(_ key: String? = nil) { self.key = key }
+    /// `issuer`: the coordinator the key was saved for; nil for a key without one.
+    public init(_ key: String? = nil, issuer: AuthTokenStore.Origin? = nil) {
+        self.key = key.map { LocalRouterAccountKey(secret: $0, issuer: issuer) }
+    }
 
-    public func load() throws -> String? { lock.withLock { key } }
-    public func save(_ key: String) throws { lock.withLock { self.key = key } }
+    public func load() throws -> LocalRouterAccountKey? { lock.withLock { key } }
+    public func save(_ key: String, issuer: AuthTokenStore.Origin) throws {
+        lock.withLock { self.key = LocalRouterAccountKey(secret: key, issuer: issuer) }
+    }
     public func remove() throws { lock.withLock { key = nil } }
 }
 

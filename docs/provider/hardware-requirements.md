@@ -1,6 +1,6 @@
 # Provider hardware requirements
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-21
 
 Reference for what a Mac needs to run the `darkbloom` provider: the minimum
 requirements, the chip families the provider distinguishes, which catalog
@@ -301,7 +301,24 @@ hardware serviceability or full-context operation.
 ## Qwen4 learned-table offload
 
 The [Flash-Next candidate](../reference/qwen4-next-support.md)
-keeps learned PLE tables SSD-backed even when request prefix caching is off.
+keeps learned PLE tables SSD-backed by default, even when request prefix
+caching is off, in a build that allows SSD offload. Release network serving
+keeps them in memory, so the owned build is quoted with its whole artifact at
+the ordinary 1.2 padding: about 69.2 GiB of other weights plus a 29–31 GiB
+table, about 119 GB in all ([memory review](../reports/2026-09-17-qwen38-memory-mtp-review.md);
+`provider-swift/Tests/ProviderCoreTests/Qwen4ExpMmapFootprintTests.swift`).
+Release providers withhold Flash-Next pending qualification. For reference,
+the load budget is 90% of memory less the 5.5 GiB activation floor and 1 GiB of KV
+(`Qwen4NetworkPolicy.flashNextWithheldReason`,
+`AutopilotBuildEligibility.fitsLoadBudget`):
+
+| Unified memory | Load budget | Flash-Next on the release network |
+|---|---|---|
+| 96 GB, 128 GB (Max) | 79.9 GB, 108.7 GB | Not offered; the start says why |
+| 192 GB, 256 GB, 512 GB (Ultra) | 166.3 GB, 223.9 GB, 454.3 GB | Not offered; the start says why |
+
+This is arithmetic eligibility; Flash-Next with its table in memory has no
+full-model qualification record.
 [Qwen4-35B-A3B](../reference/qwen4-35b-a3b-support.md#n-gram-table-residency-and-memory)
 keeps its 12,800,286,720-byte n-gram table resident by default (35,215,477,491
 bytes of weights, quoted with the ordinary allowance) and takes SSD rows as an

@@ -26,14 +26,39 @@ public struct ProviderMTPStatusSnapshot: Sendable, Equatable {
     public let proposedTokens: Int
     public let acceptedDraftTokens: Int
     public let committedEmittedTokens: Int
+    /// Tokens the plain loop emitted while the drafter was attached: prefill
+    /// first tokens, seed steps and depth-zero decode
+    /// (`CBv2MTPMetrics.plainEmittedTokens`). The SDK counts them only under
+    /// `DARKBLOOM_CBV2_MTP_ACCOUNTING`, so this is nil without it, and for a
+    /// cluster pair, which reports no plain count.
+    public let plainEmittedTokens: Int?
     public let acceptanceByPosition: [Int]
     public let skippedRows: [String: Int]
     public let controllerFallbacks: [String: Int]
     /// Verify windows folded into the drafter's head ahead of their round
     /// (`CBv2MTPMetrics.prefoldWindows`): the fast path, not a fallback.
     public let prefoldWindows: Int
+    /// Planned decode steps by final draft depth, depth zero included; monotonic
+    /// (`CBv2MTPMetrics.plannedDepthSteps`).
+    public let plannedDepthSteps: [Int: Int]
+    /// Request-probe mode's completed probe windows by outcome: `won`, `lost`, `measuring`.
+    public let probeOutcomes: [String: Int]
 
-    init(status: MTPActivationStatus, metrics: CBv2MTPMetrics?) {
+    /// `DARKBLOOM_CBV2_MTP_ACCOUNTING` as the SDK's round driver reads it
+    /// (`CBv2MTPRoundDriver.envEmittedAccounting`): once per process.
+    static let plainEmissionsCounted = countsPlainEmissions(ProcessInfo.processInfo.environment)
+
+    static func countsPlainEmissions(_ environment: [String: String]) -> Bool {
+        guard let raw = environment["DARKBLOOM_CBV2_MTP_ACCOUNTING"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        else { return false }
+        return ["1", "true", "yes", "on"].contains(raw)
+    }
+
+    init(
+        status: MTPActivationStatus, metrics: CBv2MTPMetrics?,
+        plainEmissionsCounted: Bool = Self.plainEmissionsCounted
+    ) {
         let engineActive = metrics?.active == true
         // "Enabled but inert": drafter resident, engine reporting itself
         // active, zero rounds executed, and every planned row skipped as
@@ -81,10 +106,18 @@ public struct ProviderMTPStatusSnapshot: Sendable, Equatable {
         self.proposedTokens = metrics?.proposedTokens ?? 0
         self.acceptedDraftTokens = metrics?.acceptedTokens ?? 0
         self.committedEmittedTokens = metrics?.emittedTokens ?? 0
+        self.plainEmittedTokens = plainEmissionsCounted ? metrics?.plainEmittedTokens : nil
         self.acceptanceByPosition = metrics?.perPositionAccepted ?? []
         self.skippedRows = metrics?.skippedRows ?? [:]
         self.controllerFallbacks = metrics?.controllerFallbacks ?? [:]
         self.prefoldWindows = metrics?.prefoldWindows ?? 0
+        self.plannedDepthSteps = metrics?.plannedDepthSteps ?? [:]
+        self.probeOutcomes = metrics?.probeOutcomes ?? [:]
+    }
+
+    /// `depth=steps` pairs in depth order, e.g. `0=812,1=40,2=16`; empty when no step was planned.
+    var plannedDepthStepsText: String {
+        plannedDepthSteps.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ",")
     }
 }
 

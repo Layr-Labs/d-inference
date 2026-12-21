@@ -60,7 +60,7 @@ private struct DaemonPressureCoding: Codable {
 extension DaemonState {
     enum CodingKeys: String, CodingKey {
         case schema, pid, processIdentity, version, writtenAt
-        case startedAt, attestationPublicKey, trust, coordinatorUrl, currentModel
+        case startedAt, attestationPublicKey, trust, runtimeIntegrity, coordinatorUrl, currentModel
         case warmModels, advertisedModels, servingSelection, registeredModels
         case enabledModelsAtStart, enabledModelsAtLastSwitch, evictionExclusions, recentUnloads
         case startupPreloadPendingModels, selectedModelRecovery, lifecycle, modelSwitch
@@ -84,6 +84,7 @@ extension DaemonState {
         startedAt = try c.decode(Double.self, forKey: .startedAt)
         attestationPublicKey = try c.decodeIfPresent(String.self, forKey: .attestationPublicKey)
         trust = try c.decodeIfPresent(Trust.self, forKey: .trust)
+        runtimeIntegrity = try c.decodeIfPresent(RuntimeIntegrity.self, forKey: .runtimeIntegrity)
         coordinatorUrl = try c.decodeIfPresent(String.self, forKey: .coordinatorUrl)
         currentModel = try c.decodeIfPresent(String.self, forKey: .currentModel)
         warmModels = try c.decode([String].self, forKey: .warmModels)
@@ -134,6 +135,7 @@ extension DaemonState {
         try c.encode(startedAt, forKey: .startedAt)
         try c.encodeIfPresent(attestationPublicKey, forKey: .attestationPublicKey)
         try c.encodeIfPresent(trust, forKey: .trust)
+        try c.encodeIfPresent(runtimeIntegrity, forKey: .runtimeIntegrity)
         try c.encodeIfPresent(coordinatorUrl, forKey: .coordinatorUrl)
         try c.encodeIfPresent(currentModel, forKey: .currentModel)
         try c.encode(warmModels, forKey: .warmModels)

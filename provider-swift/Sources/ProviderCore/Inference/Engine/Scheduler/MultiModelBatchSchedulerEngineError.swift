@@ -70,6 +70,13 @@ public enum MultiModelBatchSchedulerEngineError: Error, LocalizedError, Equatabl
     /// `media_memory_unavailable`, which the coordinator re-routes without a
     /// capacity strike or a budget clamp.
     case mediaMemoryUnavailable
+    /// Media preparation failed on this machine for a cause that is not the
+    /// request's media and not this slot's text/KV capacity: the vision tower's
+    /// budget on this GPU, an MLX allocation or fault, a processor or span
+    /// mismatch (`EngineV2VisionPrefill.constructionRefusal`). Another provider
+    /// may prepare the same media, so 503 with error reason
+    /// `media_preparation_refused`. `message` holds content-free detail for logs.
+    case mediaPreparationRefused(String)
     /// Pending request queue is full. Surfaces as 429 so clients can
     /// honour a retry-after.
     case queueFull(String)
@@ -81,8 +88,10 @@ public enum MultiModelBatchSchedulerEngineError: Error, LocalizedError, Equatabl
     /// a usable vision-language model (not VLM-capable, or its container is
     /// unavailable for the non-batched vision path). A client fault that
     /// will fail identically on retry, so it surfaces as 400 — never let
-    /// media silently fall through to the text-only path.
-    case mediaUnsupportedByModel(String)
+    /// media silently fall through to the text-only path. `reason`, when
+    /// given, is fixed policy text naming why this model's media is refused
+    /// here (`MuseGlimmerVisionPolicy.Refusal`), never request content.
+    case mediaUnsupportedByModel(String, reason: String? = nil)
     /// The v2 engine rejected a vision (multimodal) submission at submit
     /// time (`CBv2MultimodalError` → the canonical `multimodal_rejected:`
     /// message, see `EngineV2Translation.admissionErrorMessage`), or media
@@ -157,13 +166,16 @@ public enum MultiModelBatchSchedulerEngineError: Error, LocalizedError, Equatabl
             return message
         case .mediaMemoryUnavailable:
             return "Media preparation is temporarily unavailable on this provider"
+        case .mediaPreparationRefused(let message):
+            return message
         case .queueFull(let message):
             return message
         case .requestRejected(let message):
             return message
-        case .mediaUnsupportedByModel(let id):
+        case .mediaUnsupportedByModel(let id, let reason):
             return
                 "Model '\(id)' does not support image or video input on this provider"
+                + (reason.map { ": " + $0 } ?? "")
         case .multimodalRejected(let message):
             return message
         case .advertisedContextExceeded:

@@ -1,6 +1,6 @@
 # Provider Encryption And Privacy
 
-> Last updated: 2026-12-16
+> Last updated: 2026-12-21
 
 This page describes the provider's plaintext boundary, encrypted network traffic
 and local cache storage. Backend cryptographic implementation and consumer
@@ -77,6 +77,40 @@ Consumer-facing verification copy therefore describes process protections.
 is an independent path and never implies legacy APNs verification; see
 [`attestation.md`](./attestation.md).
 
+### Legacy APNs registration
+
+APNs registration runs in the serving process, as in 0.10.28; the AppKit split
+is deferred to 0.11.1. A start that serves in its own process
+(`ProviderAppKitHost.shouldHost`: the launchd `--foreground` daemon, a cluster
+part, or `--local` serving here) runs under `NSApplication(.accessory)` in the
+signed `darkbloom` CLI. It calls `registerForRemoteNotifications()` and never
+requests user-notification authorization, so an alert-mode push is never
+stored in the Notification Center database. The app delegate hands the device
+token and each push to `APNsBridge`. Every loop the process starts waits for
+the token before registering (`apnsStartupTokenWaitSeconds: Double = 10`),
+answers code-identity pushes and reconnects when a late token arrives
+(`apnsLateTokenWaitSeconds: Double = 60`); see `InProcessAPNsRegistration` and
+`ProviderLoopConfig.apnsRelayAvailable`. The
+loop that holds the keys decrypts and signs each challenge. AppKit therefore
+runs in the process that holds the keys. The release binary gate allows AppKit
+in the main CLI only; see
+[Signing Validation](../../operations/provider-release.md#signing-validation).
+See `provider-swift/Sources/darkbloom/ProviderAppKitHost.swift`
+(`ProviderAppDelegate`).
+
+The optional `darkbloom-apns-relay` executable is not shipped, and no release
+launches it. It would move AppKit and APNs registration out of the serving
+process. Returning to an AppKit-free CLI requires relay provisioning and
+hardware qualification. In that design, the CLI passes the private Unix socket in
+`DARKBLOOM_APNS_RELAY_SOCKET` and allowlists the helper's environment. Each
+side verifies the peer's effective user ID. The CLI checks the PID of the
+helper it launched, and the helper checks that the listener is its parent
+process. The socket accepts bounded frames for a device token, a registration error or an opaque
+push dictionary. Challenge decryption and signing stay in the serving
+process. The relay requests remote notification registration only.
+See `provider-swift/Sources/ProviderCore/Apns/APNsRelay.swift` (`APNsRelayServer`)
+and `provider-swift/Sources/darkbloom-apns-relay/main.swift` (`RelayDelegate`).
+
 ## Mechanism
 
 The external coordinator decrypts requests transiently for routing/billing, then
@@ -137,7 +171,17 @@ the sealer also keeps SHA-256 over the raw `nonce ‖ box` of each frame it
 seals, in order (`ResponseFrameSealer.framesSHA256`). The Mac signs that
 digest, the sealed usage's digest and the usage in the request's
 `blind_usage`, so a client can check that the frames it received are the ones
-the Mac sent.
+the Mac sent. Blind requests honor the consumer's sealed `cache_policy`
+(narrowed by any plaintext frame hint, so sealed `memory_only` is never
+ignored), and the replay cache (`CoordinatorServedRequests`) fails closed at
+its 65,536-entry capacity instead of evicting still-live unexpired entries.
+
+WebSocket code-identity resume challenges (`code_attestation_resume_challenge`)
+are domain-separated from APNs push and `app_attest_shadow` `assert` nonces:
+`ProviderLoop` requires a one-shot per-connection pending resume state and
+`SealedChallengeShape.isCodeIdentityResumeNonce` accepts only the 88-byte
+`<44-byte-base64>.<43-byte-base64url>` shape, refusing bare 44-byte push or
+`assert` nonces on the resume handler.
 
 **Wire v2 streaming session (default on, negotiated).** With `DARKBLOOM_WIRE_V2` on a
 provider (default on; `0`/`false`/`no`/`off` disables) and `EIGENINFERENCE_WIRE_V2=1` on the coordinator, a connection can
@@ -162,6 +206,45 @@ Provider cryptography is implemented by
 `provider-swift/Sources/ProviderCore/Crypto/NodeKeyPair.swift` and the provider loop.
 Authentication, code identity and encrypted transport are distinct properties.
 No inference result is proven correct merely by attesting its executable.
+
+The provider puts the ephemeral node private key on a locked, non-inherited
+page when macOS permits it. If locking fails, the key is still zeroed on wipe
+and deallocation. A system sleep notification wipes the key, closes request
+admission and starts teardown of the serving connection and inference work.
+The provider releases the RAM-only checkpoint pool and drains queued plaintext
+wipes. It acknowledges the notification when teardown finishes or after
+10 seconds (`ProviderLoop.handleSystemWillSleep`); a longer teardown continues
+in the background, so its remaining buffers can still be in RAM when the Mac
+sleeps. It logs when the Mac's hibernation mode can write RAM to disk or cannot
+be verified.
+
+Daemon status lists progress only for explicitly local requests. It omits
+remote request counts, and a model protected from eviction by active network
+requests reports only that it is serving requests.
+
+### Ephemeral Secure Enclave key agreement
+
+A solo provider with a Secure Enclave and an attestation signer advertises a
+rotating P-256 key alongside its X25519 identity. The provider keeps only
+in-memory Secure Enclave key handles. It rotates on the first access at or
+after expiry, keeps one prior key for in-flight requests during grace measured
+from the old expiry, and releases both handles on shutdown. Rotation defaults
+to 30 minutes (15–60 allowed). Grace defaults to 120 seconds and is capped at
+the lesser of 300 seconds or half the rotation interval. Solo providers
+advertise only hardware keys.
+
+The envelope opener matches a verified coordinator signature or JWS to the
+recipient's X25519 key, request ID, reservation ID and digest of the sealed body
+before it takes the key manager lock. It checks the epoch and the sender's
+uncompressed P-256 point before calling Secure Enclave ECDH. HKDF-SHA256 derives
+an AES-256-GCM key from the shared secret and request transcript. AES-GCM also
+authenticates the transcript, and the opener clears its local derived-key byte
+buffer when it returns. Plaintext is available inside the provider process.
+
+The provider's existing request dispatch continues to use its X25519 path.
+The implementation is in `provider-swift/Sources/ProviderCore/Crypto/SEPEphemeralKeyAgreement.swift`
+(`SEPEphemeralKeyManager`, `SEPVerifiedRequestAuth`, `SEPEphemeralEnvelope`).
+See the [wire format and canonical bytes](../../reference/protocol-messages.md#sep_ephemeral_key_agreement).
 
 ### Coordinator connection
 
@@ -190,13 +273,16 @@ including one restricted with `SecTrustSetAnchorCertificatesOnly`, is sent to
 substituted trust service could answer it. Instead the provider:
 
 - takes the leaf whose key the handshake proved (`SecTrustCopyKey`, which reads
-  the input leaf locally, `SecTrust.c`);
+  the input leaf locally, `SecTrust.c`), enforcing canonical DER minimal
+  long-form lengths, strict booleans (`0x00`/`0xFF`), and unique extension OIDs;
 - requires a subjectAltName dNSName for the host (RFC 6125 matching: one
-  left-most wildcard label at most);
+  left-most wildcard label at most), leaf `digitalSignature` `KeyUsage` and
+  `serverAuth` `ExtendedKeyUsage`;
 - follows issuers whose signatures verify under the next key, each a
-  certificate authority (basicConstraints cA), each within its validity, none
-  carrying a critical extension the check does not read (so a name-constrained
-  authority is not followed), up to four issuers;
+  certificate authority (`BasicConstraints` `cA` and `pathLenConstraint`) with
+  `keyCertSign` `KeyUsage`, each within its validity, none carrying a critical
+  extension the check does not genuinely evaluate (including critical
+  `certificatePolicies` or `nameConstraints`), up to four issuers;
 - stops when one of the pinned keys verifies a signature. Verification uses
   public `SecKey`s, which verify in this process (corecrypto: `SecECKey.m`
   `SecECPublicKeyCopyOperationResult`, `SecRSAKey.c`).
@@ -320,6 +406,41 @@ This table is the privacy statement. [../../consumer/privacy-expectations.md](ht
 | Provider X25519 private key, SE private key | no | no | own process / Secure Enclave |
 | Other consumers' prompts | no | for requests it processes | only requests routed to that provider; it may serve multiple accounts |
 
+## Sovereign serving primitives
+
+The confidential hardware assessment requires Apple M3 or newer and
+`hw.optional.arm.FEAT_DIT`. The synchronous timing guard saves and restores
+the calling thread's DIT bit. The enforced variant requires a successful
+readback before running the closure. KV key wrapping, memory-only checkpoint
+hashing and TOPLOC signing use the best-effort variant.
+`provider-swift/Sources/ProviderCore/Security/Sovereign/DataIndependentTimingGuard.swift`
+(`AppleSiliconFloorEvaluator`, `DataIndependentTimingGuard`).
+
+`SovereignWeightVault` reads pinned safetensors into anonymous pages, closes
+the shard descriptor after the parallel read, verifies the SHA-256 or
+domain-separated Merkle pin, then protects the pages read-only. A Merkle-only
+pin hashes each chunk once. The optional Metal buffer retains the mapping
+through its own lifetime. The receipt cache binds the path, device, inode,
+modification time, change time and size. It records verification evidence for
+the opened file identity. The separate `SovereignSensitiveArena` calls
+`mlock()` for prompt and token buffers, with a 16 MiB default and a 64 MiB cap.
+`provider-swift/Sources/ProviderCore/Security/Sovereign/SovereignWeightVault.swift`.
+
+`ProviderLoopConfig.enforceSovereignWeightAdmission` opts the coordinated
+model-load hook into refusing file-backed mmap and lazy pread. The hook checks
+the resolved Qwen4 SSD residency. `DARKBLOOM_DISABLE_SOVEREIGN=1` bypasses
+enforcement only in debug builds. Vaulted weights are available through an
+explicit pinned-load helper. The stock model factories still own their tensor
+loading.
+
+TOPLOC commits up to 128 BF16 activations per chunk of up to 32 tokens. The
+collector flushes a trailing partial chunk and signs the canonical,
+length-prefixed envelope with the provider's P-256 attestation signer. The
+collector and signer accept opt-in auditable or canary requests. Opaque-blind
+requests are refused before collection or signing. The signing hook provides
+the envelope to its caller.
+`provider-swift/Sources/ProviderCore/Security/Sovereign/TOPLOCCommitment.swift`.
+
 ## Provider cache storage
 
 The provider encrypts attention blocks and complete checkpoints before disk I/O
@@ -357,7 +478,16 @@ a keychain an owner copied before the update stay readable with each other on
 that Mac: the epoch protects what is written after it.
 That key material sits on disk protected only by file ownership, mode `0600`
 and the volume's encryption, not the Secure Enclave; release builds do not
-contain this path. Lookup names remain keyed HMACs. Some operational
+contain this path. The variable is a `DeveloperSwitch`
+(`provider-swift/Sources/ProviderBuildEnvironment/DeveloperSwitch.swift`)
+declared `debugOnly`, as are `DARKBLOOM_DEBUG_SE_KEY_FILE` and
+`DARKBLOOM_KEYCHAIN_ACCESS_GROUP`: `value(environment:posture:)` returns nil in
+every signed build, production's and DevNet's, and the two key-file reads also
+sit inside `#if DEBUG` blocks
+([developer switches](../../reference/configuration.md#build-posture-and-developer-switches)).
+`SignedReleaseIdentity.verifyCurrent`, without which benchmark evidence is not
+labelled signed, takes the release configuration from the same
+`BuildPosture.current`. Lookup names remain keyed HMACs. Some operational
 metadata (sizes, model/layout binding and times) remains visible; the precise
 [format and observable fields](../../reference/ssd-kv-cache.md#dbk3-file-format)
 list it. A delta checkpoint names its parent only through a keyed commitment, so

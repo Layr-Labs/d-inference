@@ -186,6 +186,8 @@ enum InklingAutoCallRetry {
         forced.glmResponseFormat = prepared.glmResponseFormat
         forced.glm5PairPostValidation = prepared.glm5PairPostValidation
         forced.declaredTools = prepared.declaredTools
+        forced.guardModelID = prepared.guardModelID
+        forced.guardModelType = prepared.guardModelType
         forced.argumentTools = prepared.argumentTools
         forced.cutAnswersEndAtLength = prepared.cutAnswersEndAtLength
         forced.strictCallsAsGenerated = prepared.strictCallsAsGenerated
@@ -228,6 +230,8 @@ enum InklingAutoCallRetry {
         forced.forcedSchemaWidened = widened
         forced.responseFormat = prepared.responseFormat
         forced.declaredTools = prepared.declaredTools
+        forced.guardModelID = prepared.guardModelID
+        forced.guardModelType = prepared.guardModelType
         forced.argumentTools = prepared.argumentTools
         forced.cutAnswersEndAtLength = prepared.cutAnswersEndAtLength
         forced.strictCallsAsGenerated = prepared.strictCallsAsGenerated

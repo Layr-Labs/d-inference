@@ -1,6 +1,6 @@
 # Provider process
 
-> Last updated: 2026-12-16
+> Last updated: 2026-12-21
 
 The provider is the Apple Silicon Mac that decrypts prompts and runs inference.
 It ships as one Swift package (`provider-swift/`) producing the `darkbloom` CLI,
@@ -26,7 +26,8 @@ lives inside this one hardened process. The authoritative provider version is
 
 | Product | Kind | Role |
 |---|---|---|
-| `darkbloom` | executable | CLI: `start`, `status`, `doctor`, `logs`, `benchmark`, `models`, `fan`, `watchdog`; long-running serve modes host an `NSApplication(.accessory)` run loop for APNs pushes (`provider-swift/Sources/darkbloom/main.swift`, `provider-swift/Sources/darkbloom/Darkbloom.swift`) |
+| `darkbloom` | executable | CLI: `start`, `status`, `doctor`, `logs`, `benchmark`, `models`, `fan`, `watchdog`; long-running serve modes host an `NSApplication(.accessory)` run loop that registers for [legacy APNs](../security/encryption.md#legacy-apns-registration) in process and owns their drain signals (`ProviderAppKitHost.shouldHost`, `provider-swift/Sources/darkbloom/ProviderAppKitHost.swift`) |
+| `darkbloom-apns-relay` | executable, not shipped | Would own AppKit and the APNs callbacks outside the serving process; no release stages or launches it ([legacy APNs](../security/encryption.md#legacy-apns-registration)) |
 | `darkbloom-enclave` | executable | Secure Enclave helper used by [coordinator/api/install.sh](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/api/install.sh) before the daemon runs: `attest`, `sign`, `info` (`provider-swift/Sources/darkbloom-enclave-cli/`) |
 | `darkbloom-fan-helper` | executable | Opt-in root LaunchDaemon for fan control; never installed by default (`provider-swift/Sources/DarkbloomFanHelper/`) |
 | `ProviderCore` | library | Everything below; shared by the CLI and helpers |
@@ -157,8 +158,12 @@ the [protocol-1 resumption responder](../../reference/protocol-messages.md#app-a
 without requiring the worker flag. It is synchronous, with no Apple operation,
 model-state change or key persistence. It proves custody only; the platform decides
 whether the new connection may serve. Unexpected disconnect still cancels that
-connection's inference requests; this does not resume interrupted completions
-or prove two-minute engine continuity.
+connection's inference requests, except the ones a coordinator marked
+resumable ([request resume v1](../../reference/protocol-messages.md#request-resume-v1)):
+those keep running for up to 15 s, and a matching dispatch from a surviving
+coordinator, on the new connection, takes their whole answer. Endpoint
+resumption itself does not resume interrupted completions or prove two-minute
+engine continuity.
 
 A link can die with no TCP reset and no close frame, for example when the
 coordinator node is hard-reset. `sessionLoop` pings every `pingInterval` (2 s)
@@ -203,7 +208,11 @@ attempt ended, and `runLoop` draws the wait at random from that range.
 `register` frame. It also records the code of a close frame from the coordinator
 side. A session that stayed open for `stableSessionDuration` or more resets the
 backoff. A drop after a long session then does not pay the waits that earlier
-drops grew. A close frame with code `1001` (going away) or `1012` (service
+drops grew. A close frame with code `1012` and the reason `planned move` gives
+`plannedCloseRange`, no wait, and the backoff does not grow: only the
+coordinator's close pacer sends it, at a bounded rate, the members of a pair
+first, so the provider reconnects at once. Any other close frame with code
+`1001` (going away) or `1012` (service
 restart) gives `fleetCloseDelayRange`, and the backoff does not grow: the server
 side sends these codes to every provider at once, for example when a proxy
 reloads or a coordinator stops, and the spread keeps the reconnects of a fleet
@@ -217,7 +226,8 @@ records the close code on the connection queue, because the transport state
 change that follows the frame can end the session first. Network.framework
 reports a code that it does not name, such as `1012`, as `noStatusReceived`;
 the callback then reads the code from the first two bytes of the frame's
-payload (`sentCloseCode`). The
+payload (`sentCloseCode`) and the reason from the bytes after them
+(`sentCloseReason`). The
 [close codes](../../reference/protocol-messages.md#close-codes-and-the-reconnect-wait)
 and the [runtime constants](../../provider/cli-reference.md#runtime-constants)
 give the codes and the values. Sources:

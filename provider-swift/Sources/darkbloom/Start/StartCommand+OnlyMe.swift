@@ -95,7 +95,7 @@ extension Start {
                       scan: (() -> [ModelInfo])? = nil) async throws -> [String] {
         let onThisMac = Self.locallyServable(
             advertisedModels(from: snapshot.models, config: config, includeDisabled: true,
-                             runtimeCapabilities: runtimeCapabilities),
+                             runtimeCapabilities: runtimeCapabilities, hardware: snapshot.hardware),
             mtpMode: config.backend.mtpMode).servable.map(\.id)
         let asks = model.isEmpty && !all
         let picked: [String]
@@ -107,7 +107,8 @@ extension Start {
             } else {
                 picked = try await selectStartupModels(
                     snapshot: snapshot, config: config, coordinatorURL: coordinatorURL,
-                    runtimeCapabilities: runtimeCapabilities, autopilot: false, whenCatalogUnreachable: { onThisMac })
+                    runtimeCapabilities: runtimeCapabilities, autopilot: false, localOnly: true,
+                    whenCatalogUnreachable: { onThisMac })
             }
             if asks, picked.isEmpty { throw ValidationError("No models selected.") }
         }

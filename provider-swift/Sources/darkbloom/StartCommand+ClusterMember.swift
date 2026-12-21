@@ -32,9 +32,9 @@ extension Start {
         }
         let hardware = try HardwareDetector.detect()
         let config = try ConfigManager.load(from: path)
-        // The existing binder copies/hashes an anonymous read-only snapshot
-        // and sets MLX's path string only; it performs no GPU initialization.
-        // Without it metallibHash() is nil and fresh release attestation fails.
+        // The binder reads the colocated metallib once, hashes those bytes and
+        // gives them to MLX; it performs no GPU initialization. Without it
+        // metallibHash() is nil and fresh release attestation fails.
         guard bindRuntimeMetallibForMLX(from: nil) != nil else {
             throw ClusterMemberControlError.incompatibleConfiguration
         }
@@ -61,13 +61,14 @@ extension Start {
         let loopConfig = ProviderLoopConfig(
             coordinatorURL: coordinator,
             hardware: hardware, models: [prepared.model], config: config,
-            authToken: AuthTokenStore.load(), runtimeHashes: hashes,
+            authToken: Self.providerToken(for: coordinator), runtimeHashes: hashes,
             runtimeCapabilities: capabilities,
             modelHashes: prepared.model.weightHash.map { [prepared.model.id: $0] } ?? [:],
             localEndpoint: endpoint,
             executionRole: .clusterMember, clusterMemberStopsOnDisconnect: stopOnDisconnect,
             clusterMemberAnswersUpdateDrain: answersUpdateDrain,
-            pairServingGrantedModelIDs: [prepared.model.id])
+            pairServingGrantedModelIDs: [prepared.model.id],
+            apnsRelayAvailable: Self.servingAPNsAvailable)
         let loop = try ProviderLoop(config: loopConfig)
         if let installation {
             do { try await loop.installNativePairMember(installation) } catch {

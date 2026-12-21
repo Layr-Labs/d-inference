@@ -1,0 +1,3 @@
+### Draining status says no new earnings accrue, and the app stays draining for every drain outcome
+
+`darkbloom status` now says that draining finishes accepted work only: new requests are refused and no new earnings accrue until it finishes. A stuck drain with no unfinished requests names the sealed or still-retiring model engine instead of reporting zero unfinished requests. The app now treats a timed-out, busy, drained or forced lifecycle drain that still refuses new work as draining rather than running, and Home and This Mac say plainly that draining takes no new requests and earns nothing new until this Mac resumes serving.

@@ -265,7 +265,13 @@ public enum ProviderSwitchActivationMatrix {
                 onByDefault: gemma4.onByDefault
             ))
         }
-        let cells = probeValues.map { probe(key: key, value: $0) }
+        // A shipping-profile key is also probed at its installed value and its
+        // rollback, which the shared spellings need not include.
+        var values = probeValues
+        if let setting = SDKFeatureDefaults.shippingSettings[key] {
+            for value in [setting.value, setting.rollback] where !values.contains(value) { values.append(value) }
+        }
+        let cells = values.map { probe(key: key, value: $0) }
         let forwardingRule = classify(
             cells: cells, qwen4: qwen4, gemma4: gemma4)
         let forwarded = cells.filter { $0.installedService != nil }.map(\.input)

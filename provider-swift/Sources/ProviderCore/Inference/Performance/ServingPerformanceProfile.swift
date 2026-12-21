@@ -187,7 +187,8 @@ public enum ServingPerformanceProfiles {
                 return (try? EngineV2KVQuantizationPolicy.parseSelection(
                     environment[key] ?? "", purpose: .checkpoint)) == nil
             }
-            return key.hasPrefix("DARKBLOOM_CBV2_") || key.hasPrefix("DARKBLOOM_QWEN4_")
+            return key == "MLXFAST_QWEN4_HC_PAIRS"
+                || key.hasPrefix("DARKBLOOM_CBV2_") || key.hasPrefix("DARKBLOOM_QWEN4_")
                 || key.hasPrefix("DARKBLOOM_GEMMA4_") || key.hasPrefix("DARKBLOOM_GEMMA_")
         }
     }

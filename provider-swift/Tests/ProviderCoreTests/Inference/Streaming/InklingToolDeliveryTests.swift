@@ -7,7 +7,9 @@ import Testing
 
 @testable import ProviderCore
 
-@Suite("Inkling emitted calls after visible reasoning")
+// Pins the pre-guard rules (`DARKBLOOM_TOOL_CALL_SCHEMA_GUARD=0`, the rollback);
+// `ToolCallSchemaGuardTests` covers the default (TC).
+@Suite("Inkling emitted calls after visible reasoning", .toolCallSchemaGuardOff)
 struct InklingToolDeliveryTests {
     typealias Fixture = Inkling2ToolStreamRouterTests
 

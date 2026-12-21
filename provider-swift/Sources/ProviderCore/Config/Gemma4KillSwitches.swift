@@ -63,6 +63,9 @@ public enum Gemma4KillSwitches {
         // T3-CB decode scaling opt-ins (default off, restored/default values keep).
         Switch("DARKBLOOM_GEMMA4_CBV2_BATCH_DECODE_SCOPE", .offWord),
         Switch("DARKBLOOM_GEMMA4_MTP_ROW_WIDTHS", .offWord),
+        Switch("DARKBLOOM_GEMMA4_CERTIFIED_HEAD", .offWord),
+        Switch("DARKBLOOM_GEMMA4_CERTIFIED_HEAD_MULTI_ROW", .offWord),
+        Switch("DARKBLOOM_GEMMA4_CERTIFIED_HEAD_TEMPERATURE", .offWord),
         Switch("DARKBLOOM_GEMMA4_PARALLEL_ARGMAX", .offWord),
         Switch("DARKBLOOM_GEMMA4_IDLE_WAKE", .offWord),
         Switch("DARKBLOOM_GEMMA4_IDLE_WAKE_LONG_BACKOFF", .offWord),

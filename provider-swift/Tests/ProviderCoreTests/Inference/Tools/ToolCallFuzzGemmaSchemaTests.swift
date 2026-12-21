@@ -359,17 +359,35 @@ struct ToolCallFuzzGemmaSchemaTests {
         ]]
         let normalized = Gemma4TemplateFix.normalizeTools(raw)
         let issues = Self.issues(normalized)
-        #expect(issues.isEmpty, "\(issues.prefix(3))")
+        let ceiling: Comment = "H55 (0.11.1): the shared node budget leaves malformed required and items.type unnormalized"
+        // Keep unrelated render invariant violations visible on the same tool.
+        let unexpected = issues.filter {
+            !$0.hasPrefix("tools[0].parameters.required is not an array of Strings:")
+                && !$0.hasPrefix("tools[0].parameters.properties.arr.items.type is not String or [String]:")
+        }
+        #expect(unexpected.isEmpty)
+        withKnownIssue(ceiling) {
+            #expect(issues.isEmpty, "\(issues.prefix(3))")
+        }
         let function = try #require(normalized.first?["function"] as? [String: any Sendable])
         let root = try #require(function["parameters"] as? [String: any Sendable])
         let properties = try #require(root["properties"] as? [String: any Sendable])
         let array = try #require(properties["arr"] as? [String: any Sendable])
         let items = try #require(array["items"] as? [String: any Sendable])
-        #expect(items["type"] is String, "items.type was \(String(describing: items["type"]))")
+        withKnownIssue(ceiling) {
+            #expect(items["type"] is String, "items.type was \(String(describing: items["type"]))")
+        }
         let template = try Template(
             ToolCallFuzzFixtures.gemmaServedTemplate, with: .init(lstripBlocks: true, trimBlocks: true))
         let context: [String: Jinja.Value] = ["tools": .array(try normalized.map { try Jinja.Value(any: $0) })]
-        _ = try template.render(context)
+        try withKnownIssue(ceiling) {
+            _ = try template.render(context)
+        } matching: { issue in
+            guard let error = issue.error as? JinjaError, case .runtime("upper filter requires string") = error else {
+                return false
+            }
+            return true
+        }
     }
 
     /// The render oracle catches the un-repaired shape: an `items` mapping

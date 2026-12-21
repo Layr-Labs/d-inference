@@ -180,13 +180,21 @@ struct GemmaToolReasoningHoldTests {
         #expect(before.count <= 1)
         #expect(before.allSatisfy { $0.hasPrefix("content:") && $0.contains("The user wants the weather.") })
 
-        // Off the coordinator path, or with the switch off (`0`), nothing is
-        // held: the thought starts the response, and the call leaves as
-        // generated, as in 0.10.25.
+        // Without the hold, the thought starts the response. Only rollback
+        // lets the call missing its required location leave after that point.
         for (coordinator, enabled) in [(false, true), (true, false)] {
-            let unheld = try await Self.serve(thought + [missing], coordinator: coordinator, enabled: enabled)
-            #expect(unheld.error == nil)
-            #expect(unheld.events.last == "call:get_weather")
+            for guarded in [true, false] {
+                let unheld = try await ToolCallSchemaGuard.$enabled.withValue(guarded) {
+                    try await Self.serve(thought + [missing], coordinator: coordinator, enabled: enabled)
+                }
+                #expect(unheld.error == nil)
+                if guarded {
+                    #expect(unheld.events.allSatisfy { $0.hasPrefix("content:") })
+                    #expect(unheld.events.map { $0.dropFirst("content:".count) }.joined() == thought.joined())
+                } else {
+                    #expect(unheld.events.last == "call:get_weather")
+                }
+            }
         }
     }
 

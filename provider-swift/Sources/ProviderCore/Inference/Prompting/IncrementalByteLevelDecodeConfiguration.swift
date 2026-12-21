@@ -1,8 +1,8 @@
 // Copyright © 2026 Eigen Labs.
 //
 // Eligibility extraction for the incremental byte-level detokenizer from the
-// tokenizer's own configurations. Constructed only when
-// `DARKBLOOM_INCREMENTAL_DETOKENIZER` is on; a nil vocabulary falls back to the
+// tokenizer's own configurations. Used by incremental decoding and the opt-in
+// Qwen4 SDK batch fallback; a nil vocabulary falls back to the
 // parent streaming detokenizer unchanged.
 
 import Foundation

@@ -31,6 +31,25 @@ struct ServiceDrainWaitTests {
         }
     }
 
+    @Test("a drain stuck retiring a model engine does not report zero unfinished requests")
+    func engineRetirementStuck() async throws {
+        let root = mailboxFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let request = ProviderDrainRequest(target: try #require(ProcessIdentity.current()), timeoutSeconds: 5)
+        let mailbox = LifecycleMailbox(identity: request.target, directory: root)
+        try mailbox.writeStatus(.init(requestID: request.id, outcome: .timedOut, remaining: 0))
+        do {
+            _ = try await ServiceDrain.wait(request: request, mailbox: mailbox)
+            Issue.record("a provider whose native engine could not retire must not count as drained")
+        } catch {
+            let text = String(describing: error)
+            #expect(text.contains("no unfinished requests remain"))
+            #expect(text.contains("check coordinator acknowledgement, App Attest"))
+            #expect(text.contains("sealed or still-retiring native model"))
+            #expect(!text.contains("0 unfinished request(s)"))
+        }
+    }
+
     @Test("a forced outcome is a completed drain")
     func forcedCompletes() async throws {
         let root = mailboxFolder()

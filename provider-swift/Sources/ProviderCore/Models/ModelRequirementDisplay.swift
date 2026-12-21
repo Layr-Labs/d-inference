@@ -9,6 +9,7 @@ public enum ProviderCapabilityLabels {
         case .appleM5: return "Apple M5"
         case .mlxNAX: return "NAX runtime"
         case .glm5Next: return "M5 Max/Ultra with 256 GB"
+        case .museGlimmer: return "Apple M5 Ultra with 96 GB"
         default: return capability.rawValue
         }
     }
@@ -50,8 +51,29 @@ public enum ModelRequirementLine {
     public static func lines(
         modelID: String,
         catalogRequirements: [ProviderRuntimeCapability]?,
-        available: Set<ProviderRuntimeCapability>?
+        available: Set<ProviderRuntimeCapability>?,
+        isLocalOnly: Bool = false,
+        hardware: HardwareInfo? = nil
     ) -> [String] {
+        if isLocalOnly, ModelRuntimeRequirements.museGlimmerModelIDs.contains(modelID) {
+            var lines = ["requires: Apple Silicon with \(MuseGlimmerLocalHardwareRequirement.minimumMemoryGiB) GB"]
+            let catalogRequired = Set(catalogRequirements ?? [])
+            if let hardware {
+                if let refusal = MuseGlimmerLocalHardwareRequirement.refusal(hardware: hardware) {
+                    lines.append("not eligible on this machine (\(refusal))")
+                }
+            } else if available == nil {
+                lines.append(hardwareUnknown)
+            }
+            if !catalogRequired.isEmpty {
+                if let available {
+                    if let verdict = ineligible(missing: catalogRequired.subtracting(available)) {
+                        lines.append(verdict)
+                    }
+                }
+            }
+            return lines
+        }
         let eligibility = ModelRuntimeRequirements.evaluate(
             modelID: modelID,
             catalogRequirements: catalogRequirements,

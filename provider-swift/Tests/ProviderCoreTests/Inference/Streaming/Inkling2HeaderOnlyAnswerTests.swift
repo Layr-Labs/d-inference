@@ -77,7 +77,8 @@ struct Inkling2HeaderOnlyAnswerTests {
 
     /// Every way a header-only message can end: `<|end_message|>`, EOS,
     /// another message, the end of generation (with or without a marker
-    /// prefix), a `<` that opens no marker, and a header over the name bound.
+    /// prefix, or a lone `<`, which spells no marker yet and is the answer's
+    /// last text), a `<` that opens no marker, and a header over the name bound.
     @Test func everyEndOfAHeaderOnlyMessage() {
         let m = "<|message_model|>"
         let cases: [(String, String)] = [
@@ -87,6 +88,8 @@ struct Inkling2HeaderOnlyAnswerTests {
             (m + "a(b)" + m + "<|content_text|>c<|end_message|>", "a(b)c"),
             (m + "a(b)", "a(b)"),
             (m + "a(b)<|end_mess", "a(b)"),
+            (m + "a(b) <", "a(b) <"),
+            (m + "a(b)<|", "a(b)"),
             (m + "a<b) c<|end_message|>", "a<b) c"),
             (m + String(repeating: "x", count: 300) + "<|end_message|>", String(repeating: "x", count: 300)),
         ]
@@ -109,7 +112,8 @@ struct Inkling2HeaderOnlyAnswerTests {
     /// Once a header-only answer goes on as text (past the name bound, or
     /// after a `<` that opens no marker), the next control marker ends it and
     /// is read as a marker: a later message is its own, a thought stays
-    /// reasoning, and no marker or its prefix is ever answer text.
+    /// reasoning, and no marker or its prefix (`<|…`) is ever answer text. A
+    /// lone `<` at the end spells none yet: it is the answer's last text.
     @Test func answerGoingOnEndsAtTheNextMarker() {
         let m = "<|message_model|>"
         let long = String(repeating: "x", count: 300)
@@ -121,6 +125,8 @@ struct Inkling2HeaderOnlyAnswerTests {
             (m + "a<b<|content_invoke_tool_json|>{}<|end_message|>", "a<b{}", ""),
             (m + "a<b<|message_user|>ignored", "a<b", ""),
             (m + long + "<|end_mess", long, ""),
+            (m + long + "<", long + "<", ""),
+            (m + "a<b <", "a<b <", ""),
         ]
         for (output, content, reasoning) in cases {
             for width in [1, 3, 4096] {

@@ -84,6 +84,18 @@ enum MTPPrometheusRenderer {
         family("mtp_tokens_accepted_total", "counter") {
             "mtp_tokens_accepted_total{\(label($0))} \($0.snapshot.acceptedDraftTokens)"
         }
+        // Exact accounting, only where the SDK counts the plain loop
+        // (`DARKBLOOM_CBV2_MTP_ACCOUNTING`): every token the slot emitted while
+        // its drafter was attached, verify rounds plus the plain loop
+        // (`CBv2MTPMetrics.totalEmittedTokens`), and the plain share alone.
+        family("mtp_tokens_emitted_total", "counter") { sample in
+            guard let plain = sample.snapshot.plainEmittedTokens else { return nil }
+            return "mtp_tokens_emitted_total{\(label(sample))} \(sample.snapshot.committedEmittedTokens + plain)"
+        }
+        family("mtp_tokens_plain_emitted_total", "counter") { sample in
+            guard let plain = sample.snapshot.plainEmittedTokens else { return nil }
+            return "mtp_tokens_plain_emitted_total{\(label(sample))} \(plain)"
+        }
         // The depth controller's reasons as the SDK counts them
         // (`CBv2MTPMetrics.controllerFallbacks`): every planned round with
         // decode rows under its decision reason, plus skipped rows and
@@ -106,6 +118,23 @@ enum MTPPrometheusRenderer {
         family("mtp_prefold_windows_total", "counter") { sample in
             guard sample.snapshot.prefoldWindows > 0 else { return nil }
             return "mtp_prefold_windows_total{\(label(sample))} \(sample.snapshot.prefoldWindows)"
+        }
+        // The controller's chosen depth: planned decode steps by final draft
+        // depth, depth zero (ordinary decode) included. Each plan is counted
+        // once after its last clamp, so the counter never decreases.
+        family("mtp_depth_steps_total", "counter") { sample in
+            let depths = sample.snapshot.plannedDepthSteps.sorted { $0.key < $1.key }
+            guard !depths.isEmpty else { return nil }
+            return depths.map { "mtp_depth_steps_total{\(label(sample)),depth=\"\($0.key)\"} \($0.value)" }
+                .joined(separator: "\n")
+        }
+        // Request-probe mode only: completed probe windows by outcome.
+        family("mtp_probe_windows_total", "counter") { sample in
+            let outcomes = sample.snapshot.probeOutcomes.sorted { $0.key < $1.key }
+            guard !outcomes.isEmpty else { return nil }
+            return outcomes.map {
+                "mtp_probe_windows_total{\(label(sample)),outcome=\"\(escapeLabel($0.key))\"} \($0.value)"
+            }.joined(separator: "\n")
         }
         // Present whenever MTP is not PRODUCTIVELY running — the same
         // omitted-when-healthy contract as the telemetry field, and the line
@@ -222,6 +251,7 @@ where Inner.Context == BasicRequestContext {
         }
         var extra = MTPPrometheusRenderer.render(await mtpSlots()) + GLM5NextLoadFaultState.diagnosticMetrics
             + RequestCachePolicyCounters.shared.prometheusMetrics
+            + ToolCallSchemaCounters.shared.prometheusMetrics
             + MemoryOnlyCheckpointPool.shared.prometheusMetrics
             + SSDWriteAdmissionMetrics.shared.prometheusMetrics
             + PressurePrometheusRenderer.render(await pressureSample())

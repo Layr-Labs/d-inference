@@ -19,6 +19,9 @@ struct SDKGemma4ConcurrentDecodeSwitchTests {
     ]
     static let forwardedCrossBranchKeys = [
         "DARKBLOOM_CERTIFIED_TOKENS",
+        "DARKBLOOM_GEMMA4_CERTIFIED_HEAD",
+        "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_MULTI_ROW",
+        "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_TEMPERATURE",
         "DARKBLOOM_GEMMA4_NAX_GROUP32",
     ]
     static let allForwardedKeys = keys + forwardedCrossBranchKeys
@@ -44,7 +47,7 @@ struct SDKGemma4ConcurrentDecodeSwitchTests {
     @Test func theProviderSetsNoDefault() {
         let m5Ultra = SDKFeatureDefaults.plan(
             onByDefault: SDKFeatureDefaults.m5UltraOnly, environment: [:])
-        for key in Self.allForwardedKeys {
+        for key in Self.allForwardedKeys where !key.hasPrefix("DARKBLOOM_GEMMA4_CERTIFIED_HEAD") {
             #expect(!SDKFeatureDefaults.onByDefault.contains(key), "\(key)")
             #expect(!SDKFeatureDefaults.injectableKeys.contains(key), "\(key)")
             #expect(!SDKFeatureDefaults.m5UltraOnly.contains(key), "\(key)")

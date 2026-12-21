@@ -1,7 +1,8 @@
 import Foundation
 
-/// A release build serves only over a coordinator connection with TLS. The
-/// connection uses TLS for a `wss://` or `https://` URL
+/// A build for production serves only over a coordinator connection with TLS
+/// (`BuildPosture.isProduction`: the environment, in either configuration).
+/// The connection uses TLS for a `wss://` or `https://` URL
 /// (`CoordinatorClient.connectionParameters`, which parses the URL the same
 /// way); any other URL would connect without it, so a release build refuses
 /// it before a start that would register reaches the network, and so does a

@@ -26,7 +26,8 @@ struct JSONAnswerFormat: Sendable {
 
     /// Compiles a format whose `requiresJSONOutput` is true: `json_object`, or
     /// a `json_schema` within the shared fail-closed subset.
-    init(_ format: OpenAIResponseFormat, forbidding markup: [[UInt8]], family: String) throws {
+    init(_ format: OpenAIResponseFormat, forbidding markup: [[UInt8]], family: String,
+         propertyNames: ToolConstraintSchemaCompiler.PropertyNames = .response) throws {
         self.family = family
         guard format.type == .jsonSchema else {
             grammar = try FlintJSONGrammar(schema: nil, forbidding: markup, family: family)
@@ -36,7 +37,7 @@ struct JSONAnswerFormat: Sendable {
         guard let payload = format.jsonSchema else {
             throw ToolConstraintSchemaError.invalid("json_schema requires a json_schema payload")
         }
-        let compiled = try ToolConstraintSchemaCompiler.compileResponseSchema(payload.schema)
+        let compiled = try ToolConstraintSchemaCompiler.compileResponseSchema(payload.schema, propertyNames: propertyNames)
         grammar = try FlintJSONGrammar(schema: compiled, forbidding: markup, family: family)
         schema = compiled
     }
@@ -77,7 +78,10 @@ struct JSONAnswerFormat: Sendable {
 
     private func decodedValue(_ content: String, finishReason: String) throws -> MLXLMCommon.JSONValue {
         let truncated = finishReason == "length"
-        guard let value = try? JSONDecoder().decode(MLXLMCommon.JSONValue.self, from: Data(content.utf8)) else {
+        // Generated JSON is read only as deep as a request body may nest.
+        let data = Data(content.utf8)
+        guard !JSONNestingLimit.refuses(data),
+              let value = try? JSONDecoder().decode(MLXLMCommon.JSONValue.self, from: data) else {
             throw failure(truncated
                 ? "output budget ended before the JSON value was complete"
                 : "content is not a single JSON value")

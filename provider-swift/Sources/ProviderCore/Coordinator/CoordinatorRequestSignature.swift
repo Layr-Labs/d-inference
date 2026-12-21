@@ -85,6 +85,18 @@ public struct CoordinatorRequestSignature: Codable, Sendable, Equatable {
     }
 }
 
+/// What the receive path learned of one request's coordinator signature. A
+/// request whose signature fails, or that the build requires to be signed and
+/// is not, never reaches the loop.
+public enum CoordinatorSignatureCheck: Sendable, Equatable {
+    /// The build pins no key: signatures are not checked.
+    case notChecked
+    /// It carries a signature that verifies against a pinned key.
+    case verified
+    /// The build pins a key but does not require one, and it carries none.
+    case unsigned
+}
+
 /// What a provider build requires of the coordinator's request signatures.
 ///
 /// With no key, a signature is ignored and every request is served as before.
@@ -162,7 +174,7 @@ public struct CoordinatorRequestVerifier: Sendable {
 
 /// The signed requests served within their freshness window, by the SHA-256 of
 /// their signed statement, so each is served at most once. An entry leaves
-/// once its window has passed; at capacity the entry nearest expiry leaves first.
+/// once its window has passed. A full cache refuses new requests until space opens.
 public struct CoordinatorServedRequests: Sendable {
     public static let defaultCapacity = 65_536
 
@@ -174,17 +186,15 @@ public struct CoordinatorServedRequests: Sendable {
 
     public var count: Int { expiries.count }
 
-    /// Records `digest` until `expiry`; false if it is already recorded and
-    /// not yet expired.
+    /// Records `digest` until `expiry`. Refuses live duplicates and new entries
+    /// when all available slots contain live entries.
     mutating func admit(_ digest: Data, until expiry: Date, now: Date) -> Bool {
         if let previous = expiries[digest], previous.timeIntervalSince(now) >= 0 { return false }
         if now.timeIntervalSince(nextPrune) >= 0 || expiries.count >= capacity {
             expiries = expiries.filter { $0.value.timeIntervalSince(now) >= 0 }
             nextPrune = now.addingTimeInterval(60)
         }
-        if expiries.count >= capacity, let nearest = expiries.min(by: { $0.value < $1.value }) {
-            expiries[nearest.key] = nil
-        }
+        guard expiries.count < capacity else { return false }
         expiries[digest] = expiry
         return true
     }

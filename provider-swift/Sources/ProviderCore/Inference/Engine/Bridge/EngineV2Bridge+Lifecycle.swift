@@ -52,6 +52,7 @@ extension EngineV2Bridge {
         if schedulingFairnessWaitingIDs.contains(requestId) {
             cancelSchedulingFairnessWaiter(id: requestId)
         }
+        noteCancelledRowHoldsSlot(requestId)
         if let cbv2Id = idMap[requestId] {
             ownedEngine?.cancel(cbv2Id)
         }
@@ -74,6 +75,15 @@ extension EngineV2Bridge {
         for requestID in Array(active.keys) + Array(pendingSubmissionIDs) + Array(schedulingFairnessWaitingIDs)
             + Array(schedulingFairnessPromotedIDs) {
             cancel(requestId: requestID)
+        }
+    }
+
+    /// A cancelled row keeps its slot until its pump releases it, after the
+    /// engine's next step: until then a capacity refusal may wait for it
+    /// (`waitForCancelledRowRelease`).
+    private func noteCancelledRowHoldsSlot(_ requestId: String) {
+        if active[requestId] != nil || pendingSubmissionIDs.contains(requestId) {
+            cancelledRowsAwaitingRelease.insert(requestId)
         }
     }
 
@@ -159,6 +169,7 @@ extension EngineV2Bridge {
             } else if pendingSubmissionIDs.contains(requestId) {
                 latchPendingCancel(id: requestId)
             }
+            noteCancelledRowHoldsSlot(requestId)
             engine.cancel(cbv2Id)
             return true
         }
@@ -205,6 +216,7 @@ extension EngineV2Bridge {
     /// await the engine drain.
     public func shutdown() async {
         cancelAllSchedulingFairnessRequests()
+        visionFeatureCache.close()
         if glm5NextNativeOwner != nil {
             do {
                 try await shutdownGLM5NextReportingCompletion()
@@ -252,6 +264,9 @@ extension EngineV2Bridge {
         if let engine = ownedEngine {
             await engine.shutdown()
         }
+        // Engine closure/cancellation precedes any preparation wait. Retain
+        // cache bytes and the concrete engine until producers/readers really exit.
+        await visionFeatureCache.closeAndDrain()
         await calibrationTask?.value
         for task in live.values {
             await task.value

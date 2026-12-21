@@ -202,13 +202,6 @@ struct Start: AsyncParsableCommand {
         }
     }
 
-    /// Only the process actually owned by launchd ignores stale baked argv.
-    /// A manually launched foreground command retains explicit --model priority.
-    static func usesPinnedModelSelection(configPath: URL, launchManaged: Bool) -> Bool {
-        guard launchManaged, let content = try? String(contentsOf: configPath, encoding: .utf8) else { return false }
-        return tomlKeyPresent(content, section: "backend", key: "enabled_models")
-    }
-
     /// Public URL of the Darkbloom Terms of Service.
     static let termsURL = "https://darkbloom.dev/terms.html"
 
@@ -533,6 +526,7 @@ struct Start: AsyncParsableCommand {
             scheduleEdit = (current, draft)
         }
 
+        if !localOnly { Qwen4NgramResidency.enforceMemoryResidencyForNetworkServing() }
         let snapshot = try loadRuntimeSnapshot(configOptions: configOptions)
         try CacheStorage.configure(snapshot.config.cache)
         let effectiveCoordinator = coordinatorURL ?? snapshot.config.coordinator.url
@@ -544,8 +538,7 @@ struct Start: AsyncParsableCommand {
         if !localOnly { try effectiveConfig.schedule?.validate() }
         if localOnly {
             if autopilot == true { throw ValidationError("Autopilot requires a network provider.") }
-            // A standalone local invocation does not inherit network residency
-            // restrictions or change the saved network enrollment.
+            // Only me does not change the saved network enrollment.
             effectiveConfig.backend.modelAutopilot.enabled = false
         }
         if let idleTimeout {
@@ -575,6 +568,7 @@ struct Start: AsyncParsableCommand {
 
         // Applied in main.swift (process-wide) and per engine; name what is on.
         if let sdkDefaults = SDKFeatureDefaults.summary() { print(sdkDefaults) }
+        if let shippingProfile = SDKFeatureDefaults.appliedShippingProfileLine { print(shippingProfile) }
 
         // These controls are process-start latches in MLX/MLXLM. Project the
         // authoritative TOML, bind the immutable default runtime metallib, and
@@ -671,7 +665,12 @@ struct Start: AsyncParsableCommand {
     /// goes ahead.
     /// `saved`: the [local] settings this start already read and checked (a paired Mac's, before the pair is touched);
     /// nil reads them now.
-    func resolveServing(environment: ServingEnvironment = .live, saved checked: LocalSettings?? = nil) throws -> StartServing {
+    func resolveServing(
+        environment: ServingEnvironment? = nil,
+        saved checked: LocalSettings?? = nil
+    ) throws -> StartServing {
+        let environment = environment ?? .live(
+            coordinatorURL: coordinatorURL ?? (try? savedConfig(configPath: configOptions.config))?.coordinator.url)
         let saved = try checked ?? savedLocalSettings(configPath: configOptions.config)
         let serving = try StartServingResolver.resolve(localFirstOptions, saved: saved, environment: environment)
         if serving.mode == .local, !local {
@@ -706,9 +705,16 @@ struct Start: AsyncParsableCommand {
             + "`\(BuildEnvironment.current.cliName) local` for local only."
     }
 
-    /// Whether the local router's account key is in this Mac's Keychain. Never prints it.
-    static func accountKeySaved(_ store: any LocalRouterAccountKeyStore = KeychainLocalRouterAccountKeyStore()) -> Bool {
-        (try? store.load())?.isEmpty == false
+    /// The saved provider token for registering with `coordinatorURL`: only when that coordinator issued it
+    /// (`AuthTokenStore.load(forOrigin:)`). Otherwise this Mac registers unlinked, and says how to link it there.
+    static func providerToken(for coordinatorURL: String, say: (String) -> Void = { print($0) }) -> String? {
+        if let token = AuthTokenStore.load(forOrigin: coordinatorURL) { return token }
+        if AuthTokenStore.load() != nil {
+            let cli = BuildEnvironment.current.cliName
+            say("  The saved login is for another coordinator, so this Mac registers without it. To link this Mac to "
+                + "the configured coordinator: \(cli) logout, then \(cli) login.")
+        }
+        return nil
     }
 
     /// Backward-compatible forwarding shim for the process-start environment

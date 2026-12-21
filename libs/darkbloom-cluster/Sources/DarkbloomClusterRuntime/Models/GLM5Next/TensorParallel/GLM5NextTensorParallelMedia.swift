@@ -370,6 +370,7 @@ final class GLM5NextTensorParallelMedia {
     /// and only once its header states `size`, the source size its
     /// reservation charged: nothing is decoded otherwise.
     static func image(_ data: Data, source size: ClusterGLMMedia.SourceSize) throws -> UserInput.Image {
+        try requireImageDiagnosticsOff()
         guard InProcessImageTypes.refusal(for: data) == nil else {
             throw ProbeError("GLM media image type is not one decoded in process")
         }

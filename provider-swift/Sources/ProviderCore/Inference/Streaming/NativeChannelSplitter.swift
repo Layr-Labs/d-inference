@@ -11,6 +11,15 @@ import MLXLMServer
 /// when explicitly enabled, a close already in content is absorbed and the text
 /// before it stays content. It is never reinterpreted as a reasoning boundary,
 /// except for frames held after a closed thought (`holdsFramesAfterThought`).
+///
+/// A thought opens only where one can start: from the prompt (`<think>`), or
+/// with a `<think>` before any other output (framing whitespace aside,
+/// `ToolChoiceEnforcementPolicy.isFramingWhitespace`; a stray close that
+/// `absorbStrayThinkClose` drops is no output). Once answer text or a call
+/// frame has left with no thought opened, a `<think>` is the answer's own
+/// text (an answer that writes about the tag), and so is every think marker
+/// after it (`thinkMarkersAreText`). After a thought that opened, every rule
+/// above stays as it was, a later `<think>` reopening reasoning included.
 struct NativeChannelSplitter {
     private enum State { case content, reasoning, tool(end: String) }
     private var state: State
@@ -35,6 +44,13 @@ struct NativeChannelSplitter {
     /// The open thought's text (kept only with `promotesTrailingCalls`).
     private var openThought = ""
     private var innerReasoningDepth = 0
+    /// The prompt left a thought open, or the output opened one.
+    private var thoughtOpened: Bool
+    /// Output other than framing whitespace left before any thought opened.
+    private var answerStarted = false
+    /// The answer wrote a `<think>` after such output with no thought opened:
+    /// no think marker is a marker for the rest of the output.
+    private var thinkMarkersAreText = false
     /// Markers found, held and cut by scalar (`searchesByScalar`), fixed for
     /// the stream when the splitter is made.
     private let byScalar = NativeChannelSplitter.searchesByScalar
@@ -89,6 +105,7 @@ struct NativeChannelSplitter {
          preserveInnerReasoningSpans: Bool = false, absorbStrayThinkClose: Bool = false,
          holdsFramesAfterThought: Bool = false, promotesTrailingCalls: Bool = false) {
         state = prefix == "<think>" ? .reasoning : .content
+        thoughtOpened = prefix == "<think>"
         self.protectToolFrames = protectToolFrames
         self.qwenStructuredFrames = qwenStructuredFrames
         self.flintFrames = flintFrames
@@ -258,8 +275,8 @@ struct NativeChannelSplitter {
             let reasoning: Bool
             switch state {
             case .content:
-                var contentMarkers = ["<think>"]
-                if absorbStrayThinkClose { contentMarkers.append("</think>") }
+                var contentMarkers = thinkMarkersAreText ? [] : ["<think>"]
+                if absorbStrayThinkClose, !thinkMarkersAreText { contentMarkers.append("</think>") }
                 if protectToolFrames { contentMarkers += ["<tool_call>", "<function="] }
                 markers = contentMarkers
                 reasoning = false
@@ -277,8 +294,15 @@ struct NativeChannelSplitter {
                 switch state {
                 case .content:
                     append(bufferPrefix(upTo: range.lowerBound), reasoning: false, to: &result)
-                    if marker == "<think>" { state = .reasoning; openThought = "" }
-                    else if marker == "</think>" {
+                    if marker == "<think>", answerStarted, !thoughtOpened {
+                        // The answer writes the tag itself: its text, byte for byte.
+                        thinkMarkersAreText = true
+                        append(marker, reasoning: false, to: &result)
+                    } else if marker == "<think>" {
+                        state = .reasoning
+                        openThought = ""
+                        thoughtOpened = true
+                    } else if marker == "</think>" {
                         // Stray close after a prompt-side `<think></think>` (or a
                         // duplicate close): drop the marker, stay in content.
                         if let held = heldFrames {
@@ -354,6 +378,13 @@ struct NativeChannelSplitter {
 
     private mutating func append(_ text: String, reasoning: Bool, to result: inout [ParsedReasoning]) {
         guard !text.isEmpty else { return }
+        // Any output other than framing whitespace, a call frame's included,
+        // starts the answer while no thought has opened. The token readers
+        // (`ReasoningSpanCounter`, `WithheldReasoningLogprobsFilter`) and the
+        // loop guard (`GenerationLoopGuard`) follow the same rule.
+        if !reasoning, !thoughtOpened, !answerStarted, !ToolChoiceEnforcementPolicy.isFramingWhitespace(text) {
+            answerStarted = true
+        }
         if !reasoning, heldFrames != nil {
             heldFrames! += text
             return

@@ -72,10 +72,13 @@ extension ProviderMTPStatusSnapshot {
         proposedTokens = totals.proposed
         acceptedDraftTokens = totals.accepted
         committedEmittedTokens = 0
+        plainEmittedTokens = nil
         acceptanceByPosition = []
         skippedRows = [:]
         controllerFallbacks = [:]
         prefoldWindows = 0
+        plannedDepthSteps = [:]
+        probeOutcomes = [:]
     }
 }
 

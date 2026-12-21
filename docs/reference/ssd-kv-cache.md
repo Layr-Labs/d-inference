@@ -1,6 +1,9 @@
 # SSD KV cache reference
 
-> Last updated: 2026-12-17
+> Last updated: 2026-12-21
+
+Set `DARKBLOOM_USAGE_SQLITE=0` and restart the provider to resume JSON snapshot writes.
+Existing SQLite history remains readable. Restoring the default imports JSON on the next write.
 
 Exact on-disk format, paths, identity binding, environment knobs, size and
 eviction rules, and per-family reuse capability of the provider's encrypted SSD
@@ -88,13 +91,32 @@ None holds prompt or output text, media, token IDs or a prompt digest:
 
 | File | Written when | Holds |
 |---|---|---|
-| `~/.darkbloom/usage-history.json` (owner-only, the last 4,096 records) and its key, `usage-history.key` (owner-only, 32 random bytes) | Each completed coordinator request (`ProviderUsageHistory`, from `ProviderLoop.handleInferenceRequest`) | The request ID's HMAC-SHA256 under that key (not the ID itself; the desktop joins settlements by the same digest), session start, completion time, model, input, output, cached and reasoning token counts |
+| `~/.darkbloom/usage-history.sqlite3`, its `-wal` and `-shm` files, and `usage-history.key` (owner-only, 32 random bytes) | `ProviderUsageHistory` queues each completed coordinator request. `UsageJournal` commits queued records together and retains the latest 4,096 rows. | The request ID's HMAC-SHA256 under that key (not the ID itself; the desktop joins settlements by the same digest), session start, completion time, model, input, output, cached and reasoning token counts |
 | `~/.darkbloom/daemon-state.json` | While requests run (`DaemonStateFile`) | Each running request's model, the first 8 hex digits of its request ID's HMAC-SHA256 under a random key the process keeps in memory only (`RunningRequestProgressTracker.ref`), elapsed time, output tokens and speed; served and cached token counters; the last request's time |
 | `~/.darkbloom/provider.log` (owner-only, `ProviderLogFile`) | The background service's output (`LaunchAgent`) | Debug builds: request IDs, prompt token counts and timings. Release builds: a fixed line (logger label and call site) for every line outside a short list of request-independent loggers, with no metadata (`ProviderLogRedaction`, `WithheldLogLineHandler`) |
 | Unified log | During the request (`ProviderLogger`) | Public lines of a fixed vocabulary with model IDs, counts and timings, and a loop-guard stop's public line with the model, period and span (a debug build adds the request ID and token count; `EngineV2Bridge.loopGuardLine`); a release build logs every free-form line, and every MLX library line, as only the logger's category and call site (`ProviderLogger.unifiedLogRecord`, `ProviderLogRedaction.installMLXLogHandler`); a debug build logs a free-form line private, so macOS stores it redacted, and keeps MLX's lines as MLX logs them |
 | `~/.darkbloom/cluster/pair-telemetry.json`, `served-speed.json`, on a pair's leader | Each finished pair request (`ClusterPairTelemetry`) | The engine's generation ID, model, mode, prompt, cached and completion token counts, first-token time, speed, outcome, route and ranks |
 | `worker.log` in a pair's setup folder, on each Mac (owner-only, 4 MiB, then rotated) | Each pair request (`ClusterWorkerDiagnosticsLog`) | Worker request IDs and prompt, reused and stored token counts |
 | `~/.darkbloom/desktop/usage-history.json` | While the desktop app is open (`DesktopUsageArchive`) | The coordinator's settled records for this Mac: request and job IDs, completion time, token counts, earnings |
+
+On the first write after upgrade, `UsageJournal.migrate` imports the local
+`~/.darkbloom/usage-history.json` records using the existing key. It removes
+the JSON only after commit, and removes a JSON file it can never read (empty,
+truncated, not this user's regular file, or over 4 MB) instead of failing every
+write. Into a journal that already holds rows, records older than its oldest go
+before it, so an evicted record does not return. Older providers and readers
+only understand JSON, so they cannot display the SQLite history after a
+downgrade. While an older provider still writes the JSON beside the journal,
+`ProviderUsageHistory.read` adds the JSON's records not yet imported. The
+desktop settlement archive under `desktop/` is separate.
+
+The provider restores an owner-only mode on the journal's files at its next
+record. It moves a journal that is corrupt, linked or not this user's file
+aside as `usage-history.sqlite3.unusable-<UUID>` (with its sidecars), starts a
+new one, and reopens a journal deleted or replaced while it runs. A new
+database first removes `-wal`, `-shm` and `-journal` files older than itself,
+so it never replays another database's WAL. A batch whose commit fails stays
+queued ahead of later records and is retried with backoff up to 60 seconds.
 
 MLX and Metal caches (the metallib, compiled kernels and pipelines) belong to
 the model and binary and hold no request data; nor does the state a request's
@@ -104,6 +126,18 @@ of a request in flight to its encrypted swap file and, on a Mac that
 hibernates, to its sleep image; the RAM-only tier's entries are wired, so never
 swapped, and released before the Mac sleeps. Model-weight files are described
 in their own references.
+
+## GPU KV buffer retirement
+
+`SovereignGPUKVScrubber` fills submitted Metal KV buffers with zero on a
+dedicated blit queue. Submit a buffer once its producing GPU work has finished.
+A consumer on another queue calls `SovereignGPUKVScrubTicket.encodeWait`
+before using the buffer. CPU access waits for `wait()` to return successfully.
+The add-on hold waits for pending scrubs after releasing reclaimable memory
+and keeps the handoff unsettled if a submitted scrub fails. Coverage applies
+to buffers explicitly submitted by their owners. SSD checkpoint encryption and
+retention have their own rules below.
+`provider-swift/Sources/ProviderCore/Security/Sovereign/SovereignGPUKVScrubber.swift`.
 
 ## DBK3 file format
 
@@ -174,6 +208,13 @@ scan-ready observers (`addOnScanReadyObserver`, `EngineV2Runtime.prefixCacheRead
 when `scanReady` flips `false -> true`, immediately refreshing bridge telemetry
 and firing an event heartbeat instead of waiting up to 5 s for the next baseline
 heartbeat.
+
+Ordinary and hybrid startup scans, including the hybrid store's pinned-descriptor
+recovery scan (`SSDRecoveryPinnedScanner`), require exactly 60 wrapped-key bytes
+and limit metadata to 1 MiB per file. Each charges header reads against a
+cumulative 16 MiB budget (`SSDBlockStore.defaultMaximumScanHeaderBytes`) before
+reading. Exhausting the budget discards the partial index and leaves SSD reuse
+unavailable for that scan.
 
 ## Bounded attention-block staging
 
@@ -495,6 +536,12 @@ before its terminal, but on a busy provider the event pump can take longer than
 its log line still mentions a checkpoint publication. The mark exists only in
 the provider log (the `engine_health` event never leaves the provider), so an
 A/B of the flag must read provider logs, or add a telemetry field first.
+
+`PrefixCacheTestEnvironment.honoredInThisBuild` accepts test settings from the
+process environment only in debug builds or builds compiled with
+`DARKBLOOM_ALLOW_PREFIX_CACHE_TEST_ENV`. `SSDPrefixCacheFactory` also accepts
+explicit dictionaries from benchmark code in any build. Both paths use the
+same `DeveloperSwitch` names.
 
 An isolated restart benchmark sets `DARKBLOOM_PREFIX_CACHE_ALLOW_EPHEMERAL=1`
 to enable `DARKBLOOM_PREFIX_CACHE_TEST_ROOT`, then sets
@@ -879,3 +926,7 @@ and `MiMoV26MTPHistoryStorage` in
 The Qwen27 TP batch prefix cache is resident memory only. It does not read,
 write or reinterpret an encrypted SSD checkpoint. Its keys, bounded storage
 and bilateral lifetime are described in the [prefix architecture](../architecture/prefix-cache.md#cluster-sliding-prefix-adoption).
+
+## Muse Glimmer activation
+
+Recognized Muse Glimmer 30B model IDs participate in default SSD activation. The existing cache identity, capability and request policy checks still apply. A local catalog listing grants no permission to reuse another model’s checkpoints.

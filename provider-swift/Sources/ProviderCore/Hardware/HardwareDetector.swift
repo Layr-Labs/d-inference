@@ -19,7 +19,7 @@ extension HardwareInfo: CustomStringConvertible {
 
 // MARK: - Detection
 
-private let osMemoryReserveGB: UInt64 = 4
+let osMemoryReserveGB: UInt64 = 4
 
 public enum HardwareDetector: Sendable {
 

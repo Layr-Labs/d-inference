@@ -35,7 +35,43 @@ struct ProviderSwitchActivationMatrixTests {
             .union(Gemma4KillSwitches.all.map(\.key))
             .union(ProviderSwitchActivationMatrix.specialKeys)
         #expect(Set(keys) == expected)
-        #expect(rows.allSatisfy { $0.cells.map(\.input) == ProviderSwitchActivationMatrix.probeValues })
+        for row in rows {
+            // Shipping-profile keys are also probed at their installed value and rollback.
+            let probes = ProviderSwitchActivationMatrix.probeValues
+            let shipped = SDKFeatureDefaults.shippingSettings[row.key].map { [$0.value, $0.rollback] } ?? []
+            var expectedProbes = probes
+            for value in shipped where !expectedProbes.contains(value) { expectedProbes.append(value) }
+            #expect(row.cells.map(\.input) == expectedProbes, "\(row.key)")
+        }
+    }
+
+    /// The matrix probes operator input only. An operator's rollback of a
+    /// shipping-profile key always reaches the service; the profile's own value
+    /// does so only where the key's own rule already forwarded it, because a
+    /// profile value is not operator input and never written into a plist.
+    @Test func shippingProfileKeysForwardOperatorRollbacksButNotProfileValues() {
+        for setting in SDKFeatureDefaults.shippingSettings.values {
+            guard let row = Self.byKey[setting.key] else {
+                Issue.record("missing shipping-profile key \(setting.key)")
+                continue
+            }
+            let forwarded = row.serviceForwardedValues
+            if let kill = Qwen4KillSwitches.byKey[setting.key] {
+                #expect(row.rule == .restoringOnly, "\(setting.key)")
+                #expect(setting.rollback == setting.value || kill.restores(setting.rollback), "\(setting.key)")
+                #expect(forwarded.contains(setting.value) == kill.restores(setting.value), "\(setting.key)")
+            } else if LaunchAgentForwardingRegistry.shippingProfileRules[setting.key] != nil {
+                #expect(row.rule == .selectedValues, "\(setting.key)")
+                #expect(forwarded == [setting.rollback], "\(setting.key)")
+            } else {
+                // Keys with their own rule (scheduler sizes, the stripe, typed sweep
+                // values) forwarded the profile's value before the profile existed.
+                #expect(forwarded.contains(setting.value), "\(setting.key)")
+            }
+            if setting.rollback != setting.value {
+                #expect(forwarded.contains(setting.rollback), "\(setting.key)")
+            }
+        }
     }
 
     @Test func everyCellMatchesTheProductionForwardingFunctions() {
@@ -110,6 +146,12 @@ struct ProviderSwitchActivationMatrixTests {
             CapacityHeartbeatThrottle.environmentKey,
             PrefixCachePolicy.statsIntervalEnvironmentFlag,
         ]).union(qwen4BoundedStorageOverrides)
+            // Typed sweep values and shipping-profile rollbacks forward exact values;
+            // the reviewed arms forward their canonical on token or `0`
+            // (`Qwen4ExpProductionArms.forwarding`).
+            .union(LaunchAgentForwardingRegistry.sweepRules.keys)
+            .union(LaunchAgentForwardingRegistry.shippingProfileRules.keys)
+            .union(LaunchAgentForwardingRegistry.installedArmKeys)
         #expect(selected == expectedSelected)
         let restoringOnly = Set(Self.rows.filter { $0.rule == .restoringOnly }.map(\.key))
         let expectedRestoring = Set(Qwen4KillSwitches.all.map(\.key)

@@ -5,14 +5,13 @@ import ProviderCore
 extension DesktopBackend {
   /// Called by state polling, with one network refresh shared across readers.
   func refreshUsageHistoryIfNeeded(daemon: DaemonState, now: Date) {
-    guard let token = usageCredentialToken(), let identity = daemon.attestationPublicKey else {
+    guard let account = usageAccountRead(), let identity = daemon.attestationPublicKey else {
       usageArchive = DesktopUsageArchive()
       return
     }
-    let configuredBase = coordinatorHTTPBase((try? configuration().config.coordinator.url) ?? "")
-    let base = coordinatorHTTPBase(daemon.coordinatorUrl ?? configuredBase)
+    let (base, token) = (account.base, account.token)
     // A daemon from another coordinator must never receive this account session.
-    guard base == configuredBase else { return }
+    guard coordinatorHTTPBase(daemon.coordinatorUrl ?? base) == base else { return }
     let scope = SHA256.hash(data: Data("\(base)\n\(identity)\n\(token)".utf8)).map { String(format: "%02x", $0) }.joined()
     if usageArchive.scope != scope {
       let saved = DesktopStorage.read(DesktopUsageArchive.self, name: "usage-history.json")
@@ -33,7 +32,7 @@ extension DesktopBackend {
         async let roster = cachedResource(token.hasPrefix("darkbloom-at-") ? "owned-providers" : "legacy-roster", base: base, token: token.hasPrefix("darkbloom-at-") ? token : nil, ttl: 300)
         async let ledger = accountEarnings(base: base, token: token)
         let (providers, history) = try await (roster, ledger)
-        guard generation == resourceGeneration, usageCredentialToken() == token, usageArchive.scope == scope,
+        guard generation == resourceGeneration, usageAccountRead() == account, usageArchive.scope == scope,
           DaemonStateFile.read()?.startedAt == daemon.startedAt,
           let provider = providers.field("providers").values.first(where: { $0.field("se_public_key").text == identity }),
           let providerID = provider.field("id").text ?? provider.field("provider_id").text else { return }
@@ -62,8 +61,14 @@ extension DesktopBackend {
     url.queryItems = !query.isEmpty ? query : (path == "/v1/provider/account-earnings" ? [URLQueryItem(name: "limit", value: "1000")] : nil)
     guard let endpoint = url.url else { throw URLError(.badURL) }
     var request = URLRequest(url: endpoint); request.timeoutInterval = 15
-    if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-    let (data, response) = try await CoordinatorURLSession.shared.data(for: request)
+    if let token {
+      // The saved provider token goes only to the origin of the coordinator that issued it, checked against this URL.
+      if token == AuthTokenStore.load(), !AuthTokenStore.issued(token, to: endpoint.absoluteString) {
+        throw URLError(.userAuthenticationRequired)
+      }
+      request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+    }
+    let (data, response) = try await CoordinatorURLSession.shared.data(for: request, delegate: token == nil ? nil : NoRedirects())
     if let status = (response as? HTTPURLResponse)?.statusCode, [401, 403].contains(status), token?.hasPrefix("darkbloom-at-") == true { throw URLError(.userAuthenticationRequired) }
     guard (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 4_000_000 else { throw URLError(.badServerResponse) }
     return try JSONDecoder().decode(JSONValue.self, from: data)

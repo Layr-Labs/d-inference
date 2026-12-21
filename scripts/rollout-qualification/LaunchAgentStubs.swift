@@ -374,12 +374,6 @@ enum Qwen4ExpPLEResidency {
 enum Qwen4ImageReservation {
   static let environmentKey = "DUMMY"
 }
-enum Qwen4KillSwitches {
-  enum Restore: Sendable, Equatable { case zero, offWord, onWord, exactly(String), oneOf([String]) }
-  struct Switch: Sendable, Equatable { let key: String; let restore: Restore }
-  static let all: [Switch] = []
-  static func passthrough(from environment: [String:String]) -> [String:String] { [:] }
-}
 enum Qwen4LogprobsThinkingDefault {
   static let environmentKey = "DUMMY"
 }
@@ -446,6 +440,9 @@ enum ReturnedThoughtLogprobs {
   static let environmentKey = "DUMMY"
 }
 enum SDKFeatureDefaults {
+  static func installedShippingProfile(arguments: [String], environment: [String:String]) -> [String:String] { [:] }
+  static let qwen4GrammarMTPKey = "DARKBLOOM_QWEN4_MTP_GRAMMAR"
+  static let qwen4StopStringMTPKey = "DARKBLOOM_QWEN4_MTP_STOP_STRINGS"
   static let injectedMarkerKey = "DARKBLOOM_SDK_FEATURE_DEFAULTS_INJECTED"
   static var injectedKeys: Set<String> { [] }
   static func isInjected(_ key: String, in environment: [String:String], injected: Set<String> = []) -> Bool { false }
@@ -543,7 +540,7 @@ enum CapacityHeartbeatThrottle {
 }
 enum CoResidencyMemoryPolicy {
   static let environmentKey = "DUMMY"
-  static let mmapWeightsEnvironmentKey = "DUMMY"
+  static let mmapWeightsEnvironmentKey = "DARKBLOOM_MMAP_WEIGHTS"
 }
 enum IdleResidencyHeartbeat {
   static let environmentKey = "DUMMY"

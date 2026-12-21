@@ -229,6 +229,7 @@ struct Benchmark: AsyncParsableCommand {
     var promptPrepLengths = "2048,8192,32768"
 
     mutating func run() async throws {
+        try FlashNextLoadRefusal.check(model)
         if let conflict = benchmarkModeConflict() {
             printError(conflict)
             throw ExitCode(2)
@@ -334,6 +335,7 @@ struct Benchmark: AsyncParsableCommand {
             throw ExitCode.failure
         }
 
+        try FlashNextLoadRefusal.check(selectedModel.id, type: selectedModel.modelType)
         guard let modelPath = ModelScanner.resolveLocalPath(modelID: selectedModel.id) else {
             printError("could not resolve local path for model '\(selectedModel.id)'")
             throw ExitCode.failure
@@ -343,11 +345,10 @@ struct Benchmark: AsyncParsableCommand {
             modelType: selectedModel.modelType, global: snapshot.config.backend.engineV2KVQuantization,
             byModel: snapshot.config.backend.engineV2KVQuantizationByModel,
             modelID: selectedModel.id, environment: ProcessInfo.processInfo.environment)
-        let checkpointPrecision = try EngineV2KVQuantizationPolicy.resolve(
+        let checkpointPrecision = try EngineV2KVQuantizationPolicy.resolveProviderCheckpoint(
             modelType: selectedModel.modelType, global: snapshot.config.backend.engineV2KVCheckpointQuantization,
             byModel: snapshot.config.backend.engineV2KVCheckpointQuantizationByModel,
-            modelID: selectedModel.id, environment: ProcessInfo.processInfo.environment,
-            purpose: .checkpoint)
+            modelID: selectedModel.id, environment: ProcessInfo.processInfo.environment)
         setenv(EngineV2KVQuantizationPolicy.environmentKey, precision.rawValue, 1)
 
         if let error = nativeBlockModeError(modelType: selectedModel.modelType) {

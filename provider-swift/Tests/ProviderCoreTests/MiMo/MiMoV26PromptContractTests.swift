@@ -28,11 +28,7 @@ final class MiMoV26PromptContractTests: XCTestCase {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
     private func inputs() throws -> (URL, Corpus, [String]) {
-        let env = ProcessInfo.processInfo.environment
-        let directory = URL(fileURLWithPath: try XCTUnwrap(env["MIMO_PROMPT_ARTIFACT_DIRECTORY"],
-            "Set MIMO_PROMPT_ARTIFACT_DIRECTORY to the pinned metadata-only directory"))
-        let vectorURL = URL(fileURLWithPath: try XCTUnwrap(env["MIMO_PROMPT_REFERENCE_VECTORS"],
-            "Set MIMO_PROMPT_REFERENCE_VECTORS to the additional reference-01/vectors.json"))
+        let (directory, vectorURL) = try MiMoPromptFixtureInputs.paths()
         let data = try Data(contentsOf: vectorURL)
         XCTAssertEqual(sha(data), "66e6a49a23509fbc99e5389fa4687f2b6175f96d05d7a8be0f323bf4986049bb")
         let corpus = try JSONDecoder().decode(Corpus.self, from: data)

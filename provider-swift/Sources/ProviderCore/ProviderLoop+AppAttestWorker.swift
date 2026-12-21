@@ -60,7 +60,8 @@ extension ProviderLoop {
             cpuTotal: String(loopConfig.hardware.cpuCores.total),
             cpuPerformance: String(loopConfig.hardware.cpuCores.performance),
             cpuEfficiency: String(loopConfig.hardware.cpuCores.efficiency),
-            gpuCores: String(loopConfig.hardware.gpuCores), attestationPublicKey: signer?.publicKeyBase64)
+            gpuCores: String(loopConfig.hardware.gpuCores), attestationPublicKey: signer?.publicKeyBase64,
+            servingMode: loopConfig.appAttestServingMode, coordinatorPeer: reply.coordinatorPeer)
         appAttestShadowTask = Task.detached(priority: .utility) { [weak self] in
             // Disconnect retirement must finish before the next transport can
             // start verification. An old cancellation cannot kill a successor.
@@ -109,7 +110,7 @@ extension ProviderLoop {
     private nonisolated static func workerUnavailableReply(to request: AppAttestShadowPayload) -> AppAttestShadowPayload {
         let action = request.action == "prepare" ? "ready" : request.action == "attest" ? "attestation" : "assertion"
         var reply = AppAttestShadowPayload(action: action, session: request.session)
-        reply.protocolVersion = 3
+        reply.protocolVersion = request.protocolVersion
         // Infrastructure errors must not masquerade as Apple's invalid-key
         // result and spend credential-rotation budgets.
         reply.result = "busy"

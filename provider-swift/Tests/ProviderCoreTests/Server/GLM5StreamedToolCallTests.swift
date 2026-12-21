@@ -9,7 +9,7 @@ import Testing
 /// GLM-5.3-Flash tool calls to a client that streams, through the production
 /// coordinator handler from scripted engine output (not a model-quality
 /// assertion). The prompt opens the thought, as GLM's template does.
-@Suite("GLM-5.3-Flash streamed tool calls", .serialized)
+@Suite("GLM-5.3-Flash streamed tool calls", .serialized, .toolCallSchemaGuardOff)
 struct GLM5StreamedToolCallTests {
     static let modelID = "test/glm5-streamed-tools"
 
@@ -74,7 +74,33 @@ struct GLM5StreamedToolCallTests {
         try JSONDecoder().decode([String: MLXLMCommon.JSONValue].self, from: Data(call.arguments.utf8))
     }
 
+    /// The default withholds every GLM choice. The fragment timing tests
+    /// below exercise operator rollback, through this same relay.
+    @Test(arguments: [auto, required, named])
+    func guardedGLMCallsLeaveWhole(choice: String) async throws {
+        let run = try await ToolCallSchemaGuard.$enabled.withValue(true) {
+            try await Self.relay(choice: choice, output: ["Plan.", "</think>"]
+                + Self.pieces(Self.write("long.py", "print(42)")))
+        }
+        #expect(run.errors.isEmpty)
+        #expect(run.toolFrames == 1)
+        #expect(run.finishReason == "tool_calls")
+        #expect(run.calls.map(\.name) == ["write_file"])
+        #expect(try run.calls.map(Self.arguments) == [["path": .string("long.py"), "content": .string("print(42)")]])
+    }
+
     // MARK: - Red: a long tool answer had no first content before the end
+
+    @Test(arguments: [auto, required, named])
+    func guardedGLMRejectsMissingRequiredContentBeforeAnyFragment(choice: String) async throws {
+        let incomplete = "<tool_call>write_file<arg_key>path</arg_key><arg_value>a.py</arg_value></tool_call>"
+        let run = try await ToolCallSchemaGuard.$enabled.withValue(true) {
+            try await Self.relay(choice: choice, output: ["</think>"] + Self.pieces(incomplete))
+        }
+        #expect(run.toolFrames == 0)
+        #expect(run.calls.isEmpty)
+        #expect(run.finishReason != "tool_calls")
+    }
 
     /// GLM held every tool answer back until generation ended (`.glm5` was
     /// not a streamed format, and forced calls were withheld), so a long one

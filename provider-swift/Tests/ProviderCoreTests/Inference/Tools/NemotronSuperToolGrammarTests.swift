@@ -154,6 +154,125 @@ struct NemotronSuperToolGrammarTests {
         #expect(!L.allows("<parameter=title>\n", constraint, after: open))
         #expect(!L.allows("<parameter=pin>\nmaybe", constraint, after: open))
     }
+
+    // MARK: - The grammar and the owner's validator
+
+    /// One `auto` answer the grammar admits for a `store(meta: { v })` tool.
+    struct AdmittedCall: Sendable, CustomTestStringConvertible {
+        let name: String
+        /// The declaration of `v`, and whether the tool is `strict`.
+        let value: String
+        let strict: Bool
+        var testDescription: String { name }
+
+        var tools: String {
+            #"[{"type":"function","function":{"name":"store","strict":"# + (strict ? "true" : "false")
+                + #","parameters":{"type":"object","properties":{"meta":{"type":"object","properties":{"v":"#
+                + value + #"},"required":["v"],"additionalProperties":false}},"required":["meta"],"#
+                + #""additionalProperties":false}}}]"#
+        }
+
+        static let answer = "Storing.</think><tool_call>\n<function=store>\n<parameter=meta>\n{\"v\": 42}\n"
+            + "</parameter>\n</function>\n</tool_call>"
+
+        static let all = [
+            AdmittedCall(name: "strict, a number for a nested integer", value: #"{"type":"integer"}"#, strict: true),
+            AdmittedCall(name: "strict, a number for a nested property without a type",
+                value: #"{"description":"any value"}"#, strict: true),
+            AdmittedCall(name: "not strict, a number for a nested property without a type",
+                value: #"{"description":"any value"}"#, strict: false),
+        ]
+    }
+
+    /// Calls the grammar admits that the owner's rollback validator refuses.
+    /// On rollback the validator still reads the rendered declaration where
+    /// ingress normalization supplied a string type. Only strict auto calls
+    /// are held to it in that mode.
+    static let knownValidatorDivergences: Set<String> = [
+        "strict, a number for a nested property without a type",
+    ]
+
+    @Test("the guard reads the same declarations as the grammar; rollback keeps the listed divergence",
+          arguments: AdmittedCall.all, [false, true])
+    func theOwnersValidatorAcceptsWhatTheGrammarAdmits(call: AdmittedCall, guarded: Bool) throws {
+        try ToolCallSchemaGuard.$enabled.withValue(guarded) {
+            try checkAdmission(call, guarded: guarded)
+        }
+    }
+
+    private func checkAdmission(_ call: AdmittedCall, guarded: Bool) throws {
+        let body = F.body(image: false, tools: call.tools)
+        let constraint = try #require(try F.constraint(body))
+        #expect(L.walk(AdmittedCall.answer, constraint) != nil, "the grammar admits the call")
+        var refusal: ToolNoncomplianceCheck?
+        do {
+            let calls = try F.calls(AdmittedCall.answer, body)
+            #expect(calls.first?.function.arguments["meta"] == .object(["v": .int(42)]))
+        } catch {
+            refusal = classifyToolNoncomplianceCheck(error) ?? .other
+        }
+        if !guarded && Self.knownValidatorDivergences.contains(call.name) {
+            #expect(refusal == .schema, "\(call.name) is accepted now: remove it from knownValidatorDivergences")
+        } else {
+            #expect(refusal == nil, "\(call.name)")
+        }
+    }
+
+    @Test(arguments: [true, false], [true, false])
+    func superTypelessNumberAfterOutput(guarded: Bool, strict: Bool) throws {
+        try ToolCallSchemaGuard.$enabled.withValue(guarded) {
+            let tool = AdmittedCall(name: "typeless", value: #"{"description":"any value"}"#, strict: strict)
+            let body = F.body(image: false, tools: tool.tools, extra: #", "stream":false"#)
+            let plan = try F.plan(body)
+            #expect((plan.toolPolicy.declaredTools != nil) == guarded)
+            var output = try NemotronSuperLocalOutput(plan: plan, streaming: true)
+            let early = try output.append("Starting. ")
+            let more = try output.append(AdmittedCall.answer)
+            #expect(!early.isEmpty || !more.isEmpty)
+            do {
+                let calls = try output.finish().result.calls
+                #expect(guarded || !strict)
+                #expect(calls.first?.function.arguments["meta"] == .object(["v": .int(42)]))
+            } catch {
+                #expect(!guarded && strict && classifyToolNoncomplianceCheck(error) == .schema)
+            }
+        }
+    }
+
+    // H45: the string satisfies the enum and date format, but cannot be
+    // an integer. The negated schema therefore permits this date.
+    @Test(arguments: [true, false], [true, false])
+    func superKeepsValidNegatedDate(guarded: Bool, streaming: Bool) throws {
+        try ToolCallSchemaGuard.$enabled.withValue(guarded) {
+            let tools = #"[{"type":"function","function":{"name":"store","parameters":{"type":"object","properties":{"v":{"type":"string","not":{"type":"integer","enum":[1,"2026-12-21"],"format":"date"}}},"required":["v"]}}}]"#
+            let body = F.body(image: false, tools: tools, extra: #", "stream":false"#)
+            var output = try NemotronSuperLocalOutput(plan: F.plan(body), streaming: streaming)
+            let early = try output.append("Recording the date.</think>Ready. ")
+            #expect(early.isEmpty == !streaming)
+            _ = try output.append("<tool_call>\n<function=store>\n<parameter=v>\n2026-12-21\n</parameter>\n</function>\n</tool_call>")
+            let calls = try output.finish().result.calls
+            #expect(calls.count == 1)
+            #expect(calls.first?.function.arguments["v"] == .string("2026-12-21"))
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func guardedSuperRefusesAnAuthoredNestedTypeMismatch(strict: Bool) throws {
+        try ToolCallSchemaGuard.$enabled.withValue(true) {
+            let tool = AdmittedCall(name: "integer is not a boolean", value: #"{"type":"boolean"}"#, strict: strict)
+            let body = F.body(image: false, tools: tool.tools)
+            do {
+                _ = try F.calls(AdmittedCall.answer, body)
+                Issue.record("Super exposed a number against an explicit boolean declaration")
+            } catch {
+                #expect(classifyToolNoncomplianceCheck(error) == .schema)
+            }
+        }
+    }
+
+    @Test func everyListedValidatorDivergenceIsACase() {
+        #expect(Self.knownValidatorDivergences.isSubset(of: Set(AdmittedCall.all.map(\.name))))
+    }
 }
 
 /// `DARKBLOOM_TEST_NEMOTRON_SUPER_TOKENIZER_DIR=<Super snapshot>` (its

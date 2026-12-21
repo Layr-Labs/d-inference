@@ -274,6 +274,8 @@ public enum EngineV2Factory {
                     ?? Qwen4SupportPolicy.contextLimit(
                         modelID: modelId, environment: runtimePolicyEnvironment),
                 terminalBeforeCheckpointPublication: terminalBeforeCheckpointPublication,
+                turnContinuationCells: runtimePolicyEnvironment[EngineV2Factory.turnContinuationKey] != "0"
+                    ? build.turnContinuationCells : nil,
                 glm5NextNativeOwner: glmOwner,
                 logitsWidth: logitsWidth,
                 tokenTableRowCount: tokenTableRowCount,

@@ -19,6 +19,15 @@ import Foundation
 
 enum SSDPrefixCachePolicy {
 
+    /// Explicit experiment: encoded length is content-dependent even though
+    /// plaintext and byte-plane width remain inside authenticated encryption.
+    static let compressionEnvironmentFlag = "DARKBLOOM_PREFIX_CACHE_SSD_COMPRESSION"
+
+    static func losslessCompressionEnabled(modelId: String, environment: [String: String]) -> Bool {
+        !modelId.lowercased().contains("mimo")
+            && ["1", "lz4"].contains(environment[compressionEnvironmentFlag]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "lz4")
+    }
+
     // MARK: - TTL
 
     /// Sliding TTL override (seconds): **30 minutes MAXIMUM**, sliding on
@@ -64,6 +73,17 @@ enum SSDPrefixCachePolicy {
             !raw.isEmpty
         else { return .sliding }
         return raw == TTLMode.sliding.rawValue ? .sliding : .fixed
+    }
+
+    // MARK: - Speculative first-sight writes
+
+    /// Speculative first-sight checkpoints' own daily share: one TTL's worth
+    /// of the daily cap (2.08% at the 30-minute TTL), in a separate ledger.
+    /// They still count in the shared budget but never spend its last share,
+    /// and pause for a day after a proven or novel write finds the total
+    /// budget exhausted (`SSDWriteRateLimiter.consumeSpeculative`).
+    static func speculativeHeadroomFraction(ttlSeconds: Int64) -> Double {
+        Double(min(max(0, ttlSeconds), maxTTLSeconds)) / 86_400
     }
 
     // MARK: - Endurance (daily write cap)
@@ -202,8 +222,12 @@ enum SSDPrefixCachePolicy {
         configuredMaxStageBytes(environment: environment) ?? defaultMaxStageBytes
     }
 
-    private static func configuredMaxStageBytes(environment: [String: String]) -> Int? {
-        guard let raw = environment[maxStageMBFlag],
+    static let checkpointMaxStageMBFlag = "DARKBLOOM_PREFIX_CACHE_SSD_CHECKPOINT_MAX_STAGE_MB"
+
+    private static func configuredMaxStageBytes(
+        environment: [String: String], flag: String = maxStageMBFlag
+    ) -> Int? {
+        guard let raw = environment[flag],
             let mb = Int(raw.trimmingCharacters(in: .whitespaces)), mb > 0,
             mb < Int.max / 1_048_576
         else { return nil }
@@ -254,10 +278,15 @@ enum SSDPrefixCachePolicy {
         environment: [String: String] = ProcessInfo.processInfo.environment,
         physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory
     ) -> Int {
-        if let configured = configuredMaxStageBytes(environment: environment) { return configured }
+        if let configured = configuredMaxStageBytes(environment: environment, flag: checkpointMaxStageMBFlag)
+            ?? configuredMaxStageBytes(environment: environment)
+        {
+            return configured
+        }
         if physicalMemoryBytes >= elevatedMemoryThresholdBytes, environment[elevatedStageFlag] == "1" {
             return elevatedMemoryCompleteCheckpointStageBytes
         }
+        if physicalMemoryBytes >= 256 << 30 { return 12 << 30 }
         return physicalMemoryBytes >= largeMemoryThresholdBytes
             ? largeMemoryCompleteCheckpointStageBytes : defaultMaxStageBytes
     }
@@ -288,6 +317,19 @@ enum SSDPrefixCachePolicy {
         let estimate = (Double(bytes) / conservativeStageBytesPerSecond) * 1000.0
         guard estimate.isFinite else { return PrefixCacheReadyResult.maxStageMs }
         return min(PrefixCacheReadyResult.maxStageMs, max(1, estimate.rounded(.up)))
+    }
+
+    // MARK: - Measured retention experiment
+
+    static let utilityRetentionFlag = "DARKBLOOM_PREFIX_CACHE_SSD_UTILITY_RETENTION"
+
+    /// MiMo always keeps its existing policy.
+    static func utilityRetentionEnabled(
+        environment: [String: String] = ProcessInfo.processInfo.environment, modelId: String
+    ) -> Bool {
+        guard !modelId.lowercased().contains("mimo") else { return false }
+        let value = environment[utilityRetentionFlag]?.trimmingCharacters(in: .whitespaces).lowercased()
+        return ["1", "true", "yes", "on"].contains(value ?? "1")
     }
 
     // MARK: - Low-disk guard
@@ -418,6 +460,11 @@ enum SSDPrefixCachePolicy {
     /// backlog a deeper queue trades longer-held donor memory, and stream-end
     /// latency where the terminal waits, for fewer dropped checkpoints.
     static let writeQueueMaxJobs = 6
+    /// Unsettled speculative first-sight jobs on their own writer lane, the
+    /// one being written included. A queued job holds its donor's checkpoint
+    /// state, so the lane stays shallow; overflow is refused as
+    /// `skipped_novel`.
+    static let speculativeWriteQueueMaxJobs = 2
     /// Floor on host bytes queued across buffered donation jobs. The
     /// effective cap is `max(this, maxStageBytes + writeQueueSlackBytes)`
     /// (SSDPrefixCache init) so ONE full max-size donation — a ~600 MB

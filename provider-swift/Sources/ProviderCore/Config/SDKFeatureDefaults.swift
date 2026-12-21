@@ -1,5 +1,6 @@
 import Foundation
 import Logging
+import Metal
 import MLXLMCommon
 import ProviderCoreFoundation
 #if canImport(Darwin)
@@ -28,6 +29,10 @@ import Darwin
 ///   parent's (`injectedMarkerKey`), is never the operator's: it is not written
 ///   into a service plist (`LaunchAgent.passthroughEnvironment`), so an
 ///   installed service follows the running release's defaults.
+/// - Per start (`shippingProfile`): a start that serves one Qwen4-35B-A3B
+///   model on a profiled GPU sets that GPU's measured settings at the same
+///   point, over chip defaults for the same keys, recorded in the same marker.
+///   That process then loads no other model (`shippingProfileRefusal`).
 public enum SDKFeatureDefaults {
     /// #2090 / SDK #408: Gemma quoted numeric tool arguments typed by the
     /// schema. One process-wide parser switch (`GemmaFunctionParser`).
@@ -202,6 +207,38 @@ public enum SDKFeatureDefaults {
     public static let onByDefault: [String] =
         gemmaQuotedNumbers + (reasoningBudgetFamilies.isEmpty ? [] : [NativeReasoningBudget.environmentKey])
         + gemmaReopenedThoughts + finishingPromptLane + topKFirst + qwen4DecodeTextPositions
+        + qualifiedProviderDefaults
+
+    // Promote independently after paired parity, performance and rollback proof.
+    // Only enabled entries enter the launch plan. The feature readers retain
+    // their model, negotiation, vocabulary and checkpoint eligibility checks.
+    // Keep retired keys here with false so older parents' marked values can be cleared.
+    static let providerPromotions: [String: Bool] = [
+        "DARKBLOOM_COMPACT_FRAMING": false,
+
+        "DARKBLOOM_CORESIDENCY_MM": false,
+
+        "DARKBLOOM_GEMMA4_NATIVE_ENCODER": false,
+
+        "DARKBLOOM_GPTOSS_DECODE_STEPS_BETWEEN_CHUNKS": false,
+
+        "DARKBLOOM_HARDWARE_TELEMETRY": false,
+
+        "DARKBLOOM_PREFIX_CACHE_SSD_DUPLICATE_IDENTITY_CACHE": false,
+
+        "DARKBLOOM_PREFIX_CHECKPOINT_GENERATED": false,
+
+        "DARKBLOOM_QWEN4_DETOK_BATCH": false,
+
+        "DARKBLOOM_QWEN4_NEAR_END_CHECKPOINT": false,
+
+        "DARKBLOOM_GEMMA4_CERTIFIED_HEAD": false,
+        "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_MULTI_ROW": false,
+        "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_TEMPERATURE": false,
+
+        "DARKBLOOM_UNIFIED_MEMORY_BUDGET": false,
+    ]
+    static let qualifiedProviderDefaults = providerPromotions.compactMap { $0.value ? $0.key : nil }.sorted()
 
     /// #2089 / SDK #407: reopened Gemma 4 thoughts go to reasoning and stray
     /// closes are absorbed. One process-wide parser switch
@@ -269,6 +306,371 @@ public enum SDKFeatureDefaults {
 
     static let m5UltraOnly: [String] = gemmaFusedDecode
 
+    /// One shipping-profile setting: the value the profile sets and the value
+    /// an operator sets to roll that one key back, which reaches an installed
+    /// service wherever it differs from the value. A rollback reproduces the
+    /// key's unset behaviour given the rest of the profile unless its entry says
+    /// otherwise; one equal to the value marks a key the profile pins at a value
+    /// that behaves as unset.
+    struct ShippingSetting: Sendable, Equatable {
+        let key: String
+        let value: String
+        let rollback: String
+    }
+
+    /// Qwen4-35B-A3B on M5 Ultra: the measured three-prompt overlap policy
+    /// (three partial prefills on the 2,048 grid in 6,208-token steps) with
+    /// its kernel, MTP and scheduling settings, the wide sparse selector with
+    /// key-major three-row scores and deferred recurrent commits; the copy
+    /// head keeps the SDK default (no wait). Both prefix caches stay at their
+    /// defaults; the measurement turned them off only to keep runs repeatable.
+    /// An operator's value for any key wins over the profile. Prompt replay
+    /// comes from the SDK's default, never from
+    /// `DARKBLOOM_QWEN4_MTP_SKIP_PROMPT_REPLAY`: any value of that key turns
+    /// off three-row drafts. The n-gram table keeps the SDK's per-type
+    /// residency, so `DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD` and the `provider.toml`
+    /// residency map still decide it. Union arms join after their own
+    /// measurement.
+    static let qwen4A3BUltraSettings: [ShippingSetting] = [
+        ShippingSetting(key: "DARKBLOOM_CBV2_MAX_PARTIAL_PREFILLS", value: "3", rollback: "1"),
+        ShippingSetting(key: "DARKBLOOM_CBV2_MTP_ACCOUNTING", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_CBV2_MTP_COLD_REFRESH", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_CBV2_MTP_FIXED_DEPTH_GATE", value: "0", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_CBV2_SHARED_INDEX_RAMP", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_CBV2_STEP_TOKENS", value: "6208", rollback: "2048"),
+        ShippingSetting(key: "DARKBLOOM_MTP_DEFER_RECURRENT_COMMIT", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE", value: "2048", rollback: "4096"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS", value: "2", rollback: "1"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_DRAFT_LIST_FUSED", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_DRAFT_RESCORE_FAST", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_DRAFT_RESCORE_FUSED", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_DRAFT_RESCORE_PANEL", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_DRAFT_RESCORE_TILES", value: "0", rollback: "0"),
+        // The SDK's readers disagree on unset (some take it as on, others as
+        // off), so no value reproduces it; `0` turns every reader off.
+        ShippingSetting(key: "DARKBLOOM_QWEN4_EXACT_SHARED_GATE", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_FUSED_OUTPUT_SUMS", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_GDN_W23_VEC", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_HC_DOWN_16K", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_HC_FOLD_OPT", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_HC_PAIR_FIXED", value: "1", rollback: "0"),
+        // The SDK takes this path only at exactly `1`; unset and `0` leave it off.
+        ShippingSetting(key: "DARKBLOOM_QWEN4_HC_PREFILL_NAX", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_HC_PREFILL_NAX_RACE", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_INDEX_QUERY_NARROW_SG1", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MAGIC_PROMPT_EXPERT", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MOE_DOWN_SB", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MOE_FRONT_WORDS_COMPACT", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MOE_ROUTE_ONCE", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_COHORT_SMALL_PLAN_CAP", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_COPY_PACK", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_COPY_REALIGN_CONTIGUOUS", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_COPY_REALIGN_LONG_MIN", value: "28", rollback: "28"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_DEPTH_POLICY", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_DRAFT_PICK", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_FIXED_DEPTH", value: "3", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_FUSE_EMBED_NORMS", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_FUSE_FC_LOWGPR", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_FUSE_FINAL_HC_RESIDUAL", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_NEXT_STATE", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_PAIR_DEDUP_HEAVY_FIRST", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_PAIR_FILL", value: "2", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_PAIR_FILL_AFTER", value: "1", rollback: "0"),
+        // Unset, the SDK leads by 19 layers and starts all but two of the lead's
+        // layers beside the round: 19 of the profile's 21.
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_PAIR_LEAD", value: "21", rollback: "19"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_PAIR_LEAD_BESIDE", value: "18", rollback: "19"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_PAIR_LEAD_LATE", value: "1", rollback: "1"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_PAIR_LEAD_WEAVE_EVERY", value: "3", rollback: "2"),
+        // No exact rescoring, pinned against a later SDK default; `8`
+        // restores the overlap measurement's rescoring.
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_RESCORE_K", value: "0", rollback: "8"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_ROUTE_ONCE", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_PACKED_HEAD_COMPACT", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_PACKED_HEAD_R1", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_PAIR_QSA_8X3X2", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_PAIR_QSA_SUMS", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_PFMOE_AHEAD", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_PFMOE_AHEAD_DOWN", value: "1ec", rollback: "1ec"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_PFMOE_AHEAD_UP", value: "3ec", rollback: "3ec"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_PFMOE_AHEAD_V2", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_PFMOE_REGFAST_VEC", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_PFMOE_REG_FAST_WIDE", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_PFMOE_SPLIT_EARLY", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_PFMOE_WIDE_EARLY", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_PLANE_HEAD_FP16", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_PLANE_HEAD_PAIR8", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_PLANE_V3_F16", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_PROMPT_TAIL_1ROW_COALESCED", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_PROMPT_TAIL_1ROW_ROLL2", value: "1", rollback: "0"),
+        // Key-major scores for three-row plans (`Qwen4ExpWideSelect.keyMajorRequested`): needs the
+        // wide selector at exactly `1` and neither `DARKBLOOM_QWEN4_PLAIN_LONGCTX_STACK` nor
+        // `DARKBLOOM_QWEN4_QSA_BLOCK_BITMAP`; one-row decode is unchanged.
+        ShippingSetting(key: "DARKBLOOM_QWEN4_QSA_B3_K_FIRST", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_QSA_PAIR8_SDPA", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_QSA_QK_FAST", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_QSA_SPARSE_SPLIT_W4", value: "race", rollback: "0"),
+        // Eight-key subtiles for the decode wide scorer (more warps at long
+        // context, same score bits); `32` is the parent kernel.
+        ShippingSetting(key: "DARKBLOOM_QWEN4_QSA_WIDE_BN", value: "8", rollback: "32"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_RECURRENT_SPEC_CACHE", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_RESCORE_CONF", value: "stock", rollback: "stock"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_RESERVED_TOKEN_MASK", value: "1", rollback: "1"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_SINGLE_DEDUP_FRONT", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_SINGLE_TAIL_TGP", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_SMALL_MIXER_2", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_SMALL_MIXER_3", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_SPARSE_SELECT_WIDE", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_SPARSE_VERIFY_BATCH", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_VERIFY_FIRST_MIXER_SUBMIT", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_VERIFY_TILE8_W23_OUT", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_WAVE6_KERNEL_PINS", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_WAVE6_PREFOLD_HEAD_SKIP", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_WIRED_LIMIT", value: "1", rollback: "0"),
+        ShippingSetting(key: "MLXFAST_QWEN4_HC_PAIRS", value: "1", rollback: "1"),
+        ShippingSetting(key: "MLXFAST_QWEN4_HC_SHORT_HOST", value: "1", rollback: "1"),
+        ShippingSetting(key: "MLXFAST_QWEN4_HC_WINDOW", value: "1", rollback: "1"),
+        ShippingSetting(key: "MLXFAST_QWEN4_ROUTER_MT", value: "1", rollback: "1"),
+        ShippingSetting(key: "MLX_ENABLE_TF32", value: "0", rollback: "1"),
+    ]
+
+    /// The Qwen4-35B-A3B profile's settings that reach any other model in the
+    /// same process: MLX reads `MLX_ENABLE_TF32` once for every float32
+    /// product; the SDK reads the MTP keys once for every MTP engine; the
+    /// provider reads the step budget and partial-prefill cap for every slot;
+    /// the wired limit stays installed once the A3B loads. The rest are read
+    /// on Qwen4 paths only, except `DARKBLOOM_CBV2_MTP_FIXED_DEPTH_GATE`, whose
+    /// profile value `0` is the SDK's unset. A refusal names the ones its
+    /// process set (`shippingProfileRefusal`).
+    static let processWideShippingKeys: [String] = [
+        "DARKBLOOM_CBV2_MAX_PARTIAL_PREFILLS", "DARKBLOOM_CBV2_MTP_ACCOUNTING", "DARKBLOOM_CBV2_MTP_COLD_REFRESH",
+        "DARKBLOOM_CBV2_STEP_TOKENS", "DARKBLOOM_MTP_DEFER_RECURRENT_COMMIT", "DARKBLOOM_QWEN4_WIRED_LIMIT",
+        "MLX_ENABLE_TF32",
+    ]
+
+    // Populate each architecture independently after its parity and speed gates.
+    // Applied at process start (`apply`), before SDK process snapshots, never in
+    // a slot initializer that would mutate the environment of other resident models.
+    static let shippingProfiles: [String: [String: String]] = [
+        "applegpu_g17d": Dictionary(uniqueKeysWithValues: qwen4A3BUltraSettings.map { ($0.key, $0.value) }), // M5 Ultra
+        "applegpu_g17s": [:], // M5 Max: not yet measured
+    ]
+
+    /// Each setting a shipping profile sets, by key.
+    static let shippingSettings: [String: ShippingSetting] =
+        Dictionary(uniqueKeysWithValues: qwen4A3BUltraSettings.map { ($0.key, $0) })
+
+    /// The whole-profile switch, read at process start: exactly `0` applies no
+    /// Qwen4-35B-A3B shipping profile; unset or `1` applies the one that
+    /// matches. Other spellings are not read, and the LaunchAgent forwards only
+    /// `0` and `1`.
+    public static let shippingProfileKey = "DARKBLOOM_QWEN4_SHIPPING_PROFILE"
+
+    static let inklingBoundedPrefillDefault = false
+    static let inklingBoundedPrefillKey = "DARKBLOOM_INKLING2_BOUNDED_PREFILL"
+
+    /// Keys an earlier release's shipping profile set and this one no longer
+    /// does. Keep a key here when it leaves every profile, so a parent's marked
+    /// value is still cleared, as `providerPromotions` keeps retired keys.
+    static let retiredShippingKeys: Set<String> = []
+
+    /// Every key a shipping profile of this release or an earlier one may set.
+    /// A key named in a parent's marker is the release's at any value: a
+    /// profile value differs across releases (an in-place update re-execs
+    /// with the old process's environment), and an operator value is never
+    /// marked. So the child drops it and decides the profile again.
+    static let shippingProfileKeys: Set<String> =
+        Set(shippingSettings.keys).union([inklingBoundedPrefillKey]).union(retiredShippingKeys)
+
+    /// A shipping profile this serving process applies at start.
+    public struct ShippingProfile: Sendable, Equatable {
+        /// What it was measured for, for the startup line.
+        public let name: String
+        /// The one model the start serves, which the profile was decided for.
+        public let model: String
+        /// Every setting, before operator values are taken out (`plan`).
+        public let settings: [String: String]
+    }
+
+    /// The shipping profile `apply` applied: the model it was decided for and
+    /// the settings it set, operator values excluded.
+    struct AppliedShippingProfile: Sendable, Equatable {
+        let name: String
+        let model: String
+        let settings: [String: String]
+
+        /// Whether the process loads only `model`'s build (`shippingProfileRefusal`): false when operator values
+        /// kept every setting.
+        var limitsLoads: Bool { !settings.isEmpty }
+    }
+
+    /// What a `start`'s config file says about the models it serves.
+    struct SavedServing: Equatable {
+        /// `[backend] enabled_models`; empty when unset.
+        var enabledModels: [String] = []
+        /// Saved Autopilot consent (`ModelAutopilotSettings.hasConsent`).
+        var autopilotConsent = false
+    }
+
+    /// The system GPU's name and architecture.
+    static func systemDevice() -> (name: String, architecture: String)? {
+        guard let gpu = MTLCreateSystemDefaultDevice() else { return nil }
+        return (gpu.name, gpu.architecture.name)
+    }
+
+    /// The one model a single-Mac `darkbloom start` argv serves, resolved as
+    /// the start resolves it, for its shipping profile; nil unless that is
+    /// provably exactly one model:
+    /// - launchd's network child (`--foreground` without `--local`) serves its
+    ///   config's `[backend] enabled_models` over the `--model`s baked into its
+    ///   job once the file names that key (`pinnedSelection`,
+    ///   `LaunchAgent.usesPinnedModelSelection`), so a relaunch after
+    ///   `darkbloom switch` decides for the models it serves;
+    /// - otherwise a serving start (`--foreground`, `--local --here`) serves
+    ///   its `--model`s, else with `--all` every model, else the saved
+    ///   selection, else every model (`advertisedModels`);
+    /// - a network start with saved Autopilot consent also serves its Autopilot
+    ///   set, every verified catalog build in its cache: never one model;
+    /// - a start that installs a service serves nothing itself: its only
+    ///   `--model`, for its startup line; the service decides again.
+    /// nil for any other command, a cluster member or session, `--model=`, a
+    /// `--model` without a value, and a config `saved` cannot read.
+    static func servedModel(arguments: [String], saved: () -> SavedServing?,
+                            pinnedSelection: () -> Bool = { false }) -> String? {
+        guard LaunchAgent.isSingleMacStartJob(arguments),
+              !arguments.contains(where: {
+                  $0.hasPrefix("--model=") || $0.hasPrefix("--distributed=") || $0.hasPrefix("--cluster-member=")
+              }) else { return nil }
+        let flags = arguments.indices.filter { arguments[$0] == "--model" }
+        guard flags.allSatisfy({ $0 + 1 < arguments.count }) else { return nil }
+        let named = flags.map { arguments[$0 + 1] }
+        let local = arguments.contains("--local")
+        guard arguments.contains("--foreground") || (local && arguments.contains("--here")) else {
+            return named.count == 1 ? named[0] : nil
+        }
+        guard let saved = saved() else { return nil }
+        // Empty: every model on this Mac.
+        let served = LaunchAgent.effectiveModels(named: named, saved: saved.enabledModels,
+            all: arguments.contains("--all"), pinned: !local && pinnedSelection())
+        guard local || !saved.autopilotConsent, served.count == 1 else { return nil }
+        return served[0]
+    }
+
+    /// The config a `start` argv names (`--config` or `-c`, else the default
+    /// path); nil when it spells the path in a form this reader does not parse.
+    static func startConfigPath(arguments: [String]) -> URL? {
+        guard !arguments.contains(where: { $0.hasPrefix("--config=") || ($0.hasPrefix("-c") && $0 != "-c" && !$0.hasPrefix("--")) })
+        else { return nil }
+        let named = arguments.indices.compactMap { i -> String? in
+            ["--config", "-c"].contains(arguments[i]) && i + 1 < arguments.count ? arguments[i + 1] : nil
+        }.last
+        if let named { return URL(fileURLWithPath: (named as NSString).expandingTildeInPath) }
+        return try? ConfigManager.defaultConfigPath()
+    }
+
+    /// What the config at `path` says about the models a start serves; the
+    /// defaults when no file exists; nil when the file cannot be read.
+    static func savedServing(at path: URL) -> SavedServing? {
+        guard FileManager.default.fileExists(atPath: path.path) else { return SavedServing() }
+        guard let config = try? ConfigManager.load(from: path) else { return nil }
+        return SavedServing(enabledModels: config.backend.enabledModels,
+                            autopilotConsent: config.backend.modelAutopilot.hasConsent)
+    }
+
+    /// The shipping profile a process started with `arguments` applies: the
+    /// measured Qwen4-35B-A3B settings for this GPU when the start serves that
+    /// model alone (`servedModel`) on a profiled M5 Ultra or Max, unless
+    /// `DARKBLOOM_QWEN4_KERNEL_PROFILE` is set or `shippingProfileKey` is `0`.
+    /// Pure given its inputs; `device` is read only when everything else matches.
+    static func shippingProfile(
+        arguments: [String], environment: [String: String],
+        saved: () -> SavedServing? = { SavedServing() },
+        pinnedSelection: () -> Bool = { false },
+        profiles: [String: [String: String]] = shippingProfiles,
+        inklingBoundedPrefill: Bool = inklingBoundedPrefillDefault,
+        device: () -> (name: String, architecture: String)? = systemDevice
+    ) -> ShippingProfile? {
+        guard let model = servedModel(arguments: arguments, saved: saved, pinnedSelection: pinnedSelection)
+        else { return nil }
+        if Inkling2ModelIdentity.isServedModelID(model) {
+            return inklingBoundedPrefill
+                ? ShippingProfile(name: model, model: model, settings: [inklingBoundedPrefillKey: "1"]) : nil
+        }
+        guard environment[shippingProfileKey] != "0",
+              profiles.values.contains(where: { !$0.isEmpty }),
+              Qwen4ModelIdentity.build(for: model) == .qwen4MoE35BA3B,
+              environment["DARKBLOOM_QWEN4_KERNEL_PROFILE"] == nil,
+              let gpu = device() else { return nil }
+        switch (gpu.name, gpu.architecture) {
+        case ("Apple M5 Ultra", "applegpu_g17d"), ("Apple M5 Max", "applegpu_g17s"): break
+        default: return nil
+        }
+        guard let settings = profiles[gpu.architecture], !settings.isEmpty else { return nil }
+        return ShippingProfile(name: "Qwen4-35B-A3B, \(gpu.name)", model: model, settings: settings)
+    }
+
+    /// The profile this process applies, from its own argv, config,
+    /// environment and GPU. launchd is asked whether it runs this process only
+    /// for a network child whose config names `[backend] enabled_models`.
+    public static func launchShippingProfile() -> ShippingProfile? {
+        let arguments = CommandLine.arguments
+        let configPath = startConfigPath(arguments: arguments)
+        return shippingProfile(
+            arguments: arguments, environment: ProcessInfo.processInfo.environment,
+            saved: { configPath.flatMap(savedServing(at:)) },
+            pinnedSelection: {
+                configPath.map {
+                    LaunchAgent.usesPinnedModelSelection(configPath: $0, launchManaged: LaunchAgent.isCurrentProcessJobOnce)
+                } ?? false
+            })
+    }
+
+    /// Whether a start serving `candidate` alone would take the profile decided
+    /// for `model`: the same ID, or another ID of the same qualified Qwen4 build.
+    static func takesSameShippingProfile(_ candidate: String, as model: String) -> Bool {
+        guard candidate != model else { return true }
+        guard let build = Qwen4ModelIdentity.build(for: candidate) else { return false }
+        return Qwen4ModelIdentity.build(for: model) == build
+    }
+
+    /// The first of `modelIDs` that `applied` refuses (`shippingProfileRefusal`), without its reason or log line;
+    /// nil when it refuses none.
+    static func modelRefusedByShippingProfile(_ modelIDs: [String], applied: AppliedShippingProfile?) -> String? {
+        guard let applied, applied.limitsLoads else { return nil }
+        return modelIDs.first { !takesSameShippingProfile($0, as: applied.model) }
+    }
+
+    /// Why this process refuses `modelIDs` (one load, or a `darkbloom switch`
+    /// selection), naming the first that does not take the profile: it applied
+    /// a shipping profile at start for the one model it served, measured for
+    /// that model alone, and the profile's settings are process-wide (MLX, the
+    /// SDK and every slot read them; `processWideShippingKeys`), so any other
+    /// model would run under them. The start decides again for a new
+    /// selection. nil when this process applied none (none matched,
+    /// `shippingProfileKey` is `0`, or operator values kept every setting) or
+    /// each ID takes the same profile (`takesSameShippingProfile`). The reason,
+    /// also the serve log's line, names keys and never their values.
+    static func shippingProfileRefusal(
+        loading modelIDs: [String], applied: AppliedShippingProfile? = appliedProfile
+    ) -> String? {
+        guard let applied, let other = modelRefusedByShippingProfile(modelIDs, applied: applied) else { return nil }
+        let keys = processWideShippingKeys.filter { applied.settings[$0] != nil }
+        let reason = "'\(other)' does not load in this process: it started with the shipping profile (\(applied.name)) "
+            + "for \(applied.model) alone, whose settings apply process-wide ("
+            + (keys.isEmpty ? "\(applied.settings.count) settings" : keys.joined(separator: ", "))
+            + "). To serve '\(other)', start again naming the models to serve (`\(BuildEnvironment.current.cliName) "
+            + "start --model ...`), which decides the profile for them; \(shippingProfileKey)=0 turns it off."
+        slotLogger.warning("\(reason)")
+        return reason
+    }
+
+    /// The startup line naming the shipping profile `apply` applied: how many
+    /// settings are built in, and which keys the operator's values kept.
+    static func shippingProfileLine(name: String, applied: Int, operatorKeys: [String]) -> String {
+        "Shipping profile (\(name)): \(applied) built-in settings; \(operatorKeys.count) left to operator values"
+            + (operatorKeys.isEmpty ? "" : " (\(operatorKeys.joined(separator: ", ")))")
+    }
+
     private static func defaultValue(for key: String) -> String {
         key == qwen4CohortRowsKey ? "2" : "1"
     }
@@ -307,7 +709,8 @@ public enum SDKFeatureDefaults {
             + (modelType.map { " (model type \($0))" } ?? "")
     }
 
-    /// The serve log's copy of `slotLine` (stderr, as the layer-submission line).
+    /// The serve log (stderr, as the layer-submission line): its copy of
+    /// `slotLine`, and a shipping-profile refusal (`shippingProfileRefusal`).
     /// The slot factory's own info sink is the unified log on the local server,
     /// where an info line is not kept and its text is private.
     static let slotLogger = Logging.Logger(label: "darkbloom.SDKFeatureDefaults")
@@ -331,13 +734,17 @@ public enum SDKFeatureDefaults {
         // or a build with the M5 Ultra row-block default passes it marked.
         qwen4CohortRowsKey,
         "DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS",
-    ]).union(m5UltraOnly).union(m5MaxDefaults)
+    ]).union(m5UltraOnly).union(m5MaxDefaults).union(providerPromotions.keys)
 
-    /// The keys a parent `darkbloom` injected: named in `environment`'s marker,
-    /// injectable, with the release value still present.
-    static func inherited(_ environment: [String: String]) -> Set<String> {
-        Set((environment[injectedMarkerKey] ?? "").split(separator: ",").map(String.init))
-            .filter { injectableKeys.contains($0) && environment[$0] == defaultValue(for: $0) }
+    /// The keys a parent `darkbloom` injected: named in `environment`'s marker
+    /// and still set, injectable at the release value, or a shipping-profile
+    /// key at any value (`shippingProfileKeys`).
+    static func inherited(_ environment: [String: String],
+                          profileKeys: Set<String> = shippingProfileKeys) -> Set<String> {
+        Set((environment[injectedMarkerKey] ?? "").split(separator: ",").map(String.init)).filter { key in
+            guard let value = environment[key] else { return false }
+            return (injectableKeys.contains(key) && value == defaultValue(for: key)) || profileKeys.contains(key)
+        }
     }
 
     /// Whether `key`'s value is the release's (this process's, or a parent's
@@ -492,17 +899,34 @@ public enum SDKFeatureDefaults {
         var unset: [String] = []
         /// The switches this release turned on, not the operator; sorted.
         var injected: [String] = []
+        /// The shipping-profile keys an operator's value kept; sorted.
+        var operatorShippingKeys: [String] = []
     }
 
-    /// A key a parent `darkbloom` injected (named in its marker, value still
-    /// the release default) counts as unset, so this release's list decides it again: re-set
+    /// A key a parent `darkbloom` injected (`inherited`: named in its marker,
+    /// value still the release default, or any value of a shipping-profile
+    /// key) counts as unset, so this release decides it again: re-set
     /// and recorded as injected if listed, unset if not. Every listed key the
     /// environment leaves unset or empty is turned on; the marker names them.
-    static func plan(onByDefault: [String] = onByDefault, environment: [String: String]) -> Plan {
-        let fromParent = inherited(environment)
+    /// A shipping profile's setting fills each key the operator left unset or
+    /// empty, over a chip default for the same key, and is recorded as
+    /// injected too; any operator value, a rollback included, wins over both.
+    static func plan(
+        onByDefault: [String] = onByDefault, shippingProfile: [String: String] = [:],
+        environment: [String: String], profileKeys: Set<String> = shippingProfileKeys
+    ) -> Plan {
+        let fromParent = inherited(environment, profileKeys: profileKeys)
         var operatorEnvironment = environment
         for key in fromParent { operatorEnvironment[key] = nil }
         var changes = Plan(set: projection(onByDefault: onByDefault, environment: operatorEnvironment))
+        for (key, value) in shippingProfile {
+            if operatorEnvironment[key]?.isEmpty ?? true {
+                changes.set[key] = value
+            } else {
+                changes.operatorShippingKeys.append(key)
+            }
+        }
+        changes.operatorShippingKeys.sort()
         changes.injected = changes.set.keys.sorted()
         changes.unset = fromParent.subtracting(changes.injected).sorted()
         if !changes.injected.isEmpty {
@@ -513,19 +937,32 @@ public enum SDKFeatureDefaults {
         return changes
     }
 
-    /// Apply the plan to this process and remember what it injected.
+    /// Apply the plan to this process and remember what it injected, the
+    /// shipping profile this start serves (`launchShippingProfile`) included.
     /// Returns the keys it turned on.
     @discardableResult
     public static func apply(
         onByDefault: [String] = resolvedOnByDefault,
-        environment: [String: String] = ProcessInfo.processInfo.environment
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        shippingProfile: ShippingProfile? = launchShippingProfile()
     ) -> [String] {
-        let changes = plan(onByDefault: onByDefault, environment: environment)
+        let changes = plan(onByDefault: onByDefault, shippingProfile: shippingProfile?.settings ?? [:],
+                           environment: environment)
         for (key, value) in changes.set { setenv(key, value, 1) }
         for key in changes.unset { unsetenv(key) }
         injected.add(changes.injected)
+        if let shippingProfile {
+            let applied = shippingProfile.settings.filter { changes.set[$0.key] == $0.value }
+            appliedShippingProfile.record(
+                AppliedShippingProfile(name: shippingProfile.name, model: shippingProfile.model, settings: applied),
+                line: shippingProfileLine(
+                    name: shippingProfile.name, applied: applied.count, operatorKeys: changes.operatorShippingKeys))
+        }
         return changes.injected
     }
+
+    /// The startup line naming the shipping profile this process applied; nil when none.
+    public static var appliedShippingProfileLine: String? { appliedShippingProfile.line }
 
     /// The `start` / `benchmark` line naming what is on by default (and for
     /// which builds or families); nil if nothing.
@@ -534,6 +971,7 @@ public enum SDKFeatureDefaults {
         injected: Set<String> = injectedKeys
     ) -> String? {
         summary(environment: environment, injected: injected,
+                shippingProfile: appliedShippingProfile.settings,
                 spansBuilds: constraintSpansBuilds, grammarBuilds: grammarMTPBuilds,
                 nativeGrammarBuilds: nativeGrammarMTPBuilds,
                 penaltyBuilds: CBv2MTPConfig.envPenaltySpeculation ? penaltyRowBuilds : [],
@@ -545,6 +983,7 @@ public enum SDKFeatureDefaults {
     }
 
     static func summary(environment: [String: String], injected: Set<String>,
+                        shippingProfile applied: [String: String] = [:],
                         spansBuilds: Set<String>, grammarBuilds: Set<String>,
                         nativeGrammarBuilds: Set<String> = [],
                         penaltyBuilds: Set<String> = [],
@@ -554,6 +993,8 @@ public enum SDKFeatureDefaults {
                         logitBiasBuilds: Set<String> = []) -> String? {
         var on = injected.sorted().map { key in
             if key == qwen4CohortRowsKey { return "\(key)=\(defaultValue(for: key))" }
+            // A built-in shipping-profile setting, with its value.
+            if let value = applied[key] { return "\(key)=\(value)" }
             return key == NativeReasoningBudget.environmentKey
                 ? "\(key) (\(reasoningBudgetFamilies.map { "\($0)" }.sorted().joined(separator: ", ")))" : key
         }
@@ -586,7 +1027,23 @@ public enum SDKFeatureDefaults {
     /// Keys this process set itself (not the operator's): never persisted.
     public static var injectedKeys: Set<String> { injected.all }
 
+    /// The shipping profile this process applied at start; nil when none.
+    static var appliedProfile: AppliedShippingProfile? { appliedShippingProfile.profile }
+
     private static let injected = InjectedKeys()
+    private static let appliedShippingProfile = AppliedShippingProfileRecord()
+
+    private final class AppliedShippingProfileRecord: @unchecked Sendable {
+        private let lock = NSLock()
+        private var applied: AppliedShippingProfile?
+        private var startupLine: String?
+        func record(_ profile: AppliedShippingProfile, line: String) {
+            lock.lock(); applied = profile; startupLine = line; lock.unlock()
+        }
+        var profile: AppliedShippingProfile? { lock.lock(); defer { lock.unlock() }; return applied }
+        var settings: [String: String] { profile?.settings ?? [:] }
+        var line: String? { lock.lock(); defer { lock.unlock() }; return startupLine }
+    }
 
     private final class InjectedKeys: @unchecked Sendable {
         private let lock = NSLock()

@@ -71,7 +71,8 @@ extension CapacityRejectionReason {
             self = .deadline
         case .jinjaChannelTags, .jinjaNullBridge, .jinjaTemplate:
             self = .template
-        case .cancelled, .clientError, .toolNoncompliance, .mediaMemoryUnavailable:
+        case .cancelled, .clientError, .toolNoncompliance, .mediaMemoryUnavailable,
+            .mediaPreparationRefused:
             return nil
         }
     }

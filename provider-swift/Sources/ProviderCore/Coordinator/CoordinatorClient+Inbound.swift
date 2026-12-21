@@ -237,6 +237,10 @@ extension CoordinatorClient {
                     serviceReservationID: request.serviceReservationID)
                 return
             }
+            var signature = CoordinatorSignatureCheck.notChecked
+            if config.requestVerifier.checksRequests {
+                signature = request.coordinatorSignature == nil ? .unsigned : .verified
+            }
             // A blind frame is verified by its own signature (`signed_request`)
             // in the handler; `coordinator_signature` is not read for it.
             if request.blind == nil, config.requestVerifier.checksRequests, let refusal = config.requestVerifier.check(
@@ -267,9 +271,11 @@ extension CoordinatorClient {
                 senderPublicKey: senderKeyBytes,
                 cacheReceiptNonce: request.cacheReceiptNonce,
                 cacheScope: request.cacheScope,
+                visionCacheScope: request.visionCacheScope,
                 prefixCacheProtocol: request.prefixCacheProtocol,
                 cacheReceiptBoundaryMode: request.cacheReceiptBoundaryMode,
                 cacheRepeatedPrefixTokens: request.cacheRepeatedPrefixTokens,
+                cacheFirstSightTokens: request.cacheFirstSightTokens,
                 toolSchemaMetadataProtocol: request.toolSchemaMetadataProtocol,
                 firstContentDeadline: firstContentDeadline,
                 receivedAt: receivedAt,
@@ -281,7 +287,8 @@ extension CoordinatorClient {
                 frameCachePolicy: request.frameCachePolicy,
                 answerPrefill: request.answerPrefill,
                 blind: request.blind,
-                wireV2: request.blind == nil ? wireV2.responseContext(for: requestId) : nil
+                wireV2: request.blind == nil ? wireV2.responseContext(for: requestId) : nil,
+                coordinatorSignature: signature
             ))
 
         case .cancel(let cancel):

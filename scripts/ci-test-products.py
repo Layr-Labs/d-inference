@@ -25,6 +25,13 @@ another commit or of another Swift, Xcode or SDK version, and warns when only
 the builds of that version differ (the runner images of Blacksmith and
 Darkbloom can carry different builds of one Xcode version).
 
+Identical files (the staged `mlx.metallib` and its two copies in the test
+bundle) become hard links of one file before the archive is made, so tar
+stores and extracts their content once: each test job writes one copy.
+
+The worker lane holds the worker package's test bundle, which the cluster
+build job builds beside the cluster products; one runtime shard runs it.
+
 The test jobs do not need their build job: they start beside it, so their
 runner, checkout and toolchain are ready when the products are, and `wait`
 holds the download until the build job has ended. Its products are those of
@@ -42,6 +49,7 @@ Subcommands:
 """
 
 import argparse
+import hashlib
 import http.client
 import json
 import os
@@ -57,7 +65,8 @@ import urllib.request
 
 
 FIXED_ROOT = Path("/private/tmp/dinf")
-LANES = {"provider": "provider-swift", "cluster": "libs/darkbloom-cluster"}
+LANES = {"provider": "provider-swift", "cluster": "libs/darkbloom-cluster",
+         "worker": "libs/darkbloom-cluster-worker"}
 # Directories inside .build/<triple>/<configuration>/ that only the compiler
 # reads. `unread` drops `Modules-tool` with the host tools, by their `-tool`
 # suffix.
@@ -74,12 +83,25 @@ MANIFEST = "ci-test-products.json"
 STAMP = "CI_TEST_PRODUCTS_STARTED"
 # The build job of each lane, by its name in provider-tests.yml. The API names
 # a called workflow's job after its caller's job too ("Tests / Build ...").
-BUILD_JOBS = {"provider": "Build provider test products", "cluster": "Build cluster test products"}
+BUILD_JOBS = {"provider": "Build provider test products", "cluster": "Build cluster test products",
+              "worker": "Build cluster test products"}
+# Files from this size on are compared for hard links: the 213 MiB metallib
+# copies. Smaller files cost little, and SwiftPM rewrites some of its build
+# records in place, which a link would carry over to their identical twins.
+LINK_MIN_BYTES = 64 << 20
+# The step of each build job that packs and uploads the lane's products.
+UPLOAD_STEPS = {"provider": "Upload provider test products", "cluster": "Upload cluster test products", "worker": "Upload worker test products"}
 # A cold provider build took up to 9 minutes on Darkbloom. The wait counts
 # against the test job's own 60-minute timeout (provider-tests.yml), so the
 # limit ends it with a message first. Each poll is one request of the
 # repository's token budget.
 WAIT_POLL_SECONDS = 15
+# Once the build job's upload step has started, the build ends 39 s later
+# (p50; 108 s p90) in the 74 successful pull request provider builds of
+# 2026-11-23, so the wait polls this often from then on. At 15 s the last
+# provider test job saw the build's end 11.8 s late (p50, 2 to 18 s); at 3 s
+# that is about 6 s sooner, for about 10 more requests per test job.
+UPLOAD_POLL_SECONDS = 3
 WAIT_LIMIT_SECONDS = 50 * 60
 # How long GitHub asks a rate-limited client to wait when its answer names no time.
 RATE_LIMIT_PAUSE_SECONDS = 60
@@ -167,6 +189,38 @@ def product_paths(directory):
     return paths
 
 
+def link_duplicates(directory, paths):
+    """Replace each regular file that repeats another's content and mode with a hard link to it.
+
+    Returns the number of files linked and the bytes no longer stored twice.
+    """
+    by_size = {}
+    for path in paths:
+        entry = os.lstat(directory / path)
+        if stat.S_ISREG(entry.st_mode) and entry.st_size >= LINK_MIN_BYTES:
+            by_size.setdefault((entry.st_size, entry.st_mode), []).append(path)
+    linked = saved = 0
+    for (size, _), group in by_size.items():
+        if len(group) < 2:
+            continue
+        first_by_digest = {}
+        for path in group:
+            digest = hashlib.sha256()
+            with open(directory / path, "rb") as handle:
+                for chunk in iter(lambda: handle.read(1 << 20), b""):
+                    digest.update(chunk)
+            digest = digest.hexdigest()
+            first = first_by_digest.setdefault(digest, path)
+            if first == path or os.lstat(directory / first).st_ino == os.lstat(directory / path).st_ino:
+                continue
+            staged = (directory / path).with_name(f".{(directory / path).name}.link")
+            os.link(directory / first, staged)
+            os.replace(staged, directory / path)
+            linked += 1
+            saved += size
+    return linked, saved
+
+
 def commit(root):
     return command("git", "rev-parse", "HEAD", cwd=root)
 
@@ -206,9 +260,15 @@ def pack(root, lane, archive):
     directory = package(root, lane)
     started = time.monotonic()
     paths = product_paths(directory)
-    # Regular files only: a link or a directory adds its entry, not its target.
-    files = sum(entry.st_size for entry in (os.lstat(directory / path) for path in paths)
-                if stat.S_ISREG(entry.st_mode))
+    linked, saved = link_duplicates(directory, paths)
+    # Regular files only, each inode once: a link or a directory adds its
+    # entry, not its target, and a hard link adds no content.
+    inodes = {}
+    for path in paths:
+        entry = os.lstat(directory / path)
+        if stat.S_ISREG(entry.st_mode):
+            inodes[entry.st_ino] = entry.st_size
+    files = sum(inodes.values())
     manifest = {"lane": lane, "commit": commit(root), "toolchain": toolchain(), "entries": len(paths)}
     (directory / ".build" / MANIFEST).write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     paths.append(Path(".build") / MANIFEST)
@@ -220,7 +280,8 @@ def pack(root, lane, archive):
                ["zstd", "-T0", *COMPRESSION, "-q", "-f", "-o", str(archive)])
     start_clock()
     print(f"{lane} test products: {len(paths)} entries, {files / 2**20:.1f} MiB of files, "
-          f"{mebibytes(archive)} compressed, packed in {time.monotonic() - started:.1f} s")
+          f"{mebibytes(archive)} compressed, packed in {time.monotonic() - started:.1f} s; "
+          f"{linked} identical files hard-linked, {saved / 2**20:.1f} MiB stored once")
 
 
 def uploaded(archive):
@@ -249,6 +310,15 @@ def build_job(jobs, lane):
     if len(matches) > 1:
         raise ProductsError(f"{len(matches)} jobs of this run are named {name!r}")
     return matches[0] if matches else None
+
+
+def upload_started(job, lane):
+    """Whether the build job's upload step has started (the jobs API lists each job's steps).
+
+    A skipped upload step counts too: the build job then ends within seconds.
+    """
+    return any(step.get("name") == UPLOAD_STEPS[lane] and step.get("status") in ("in_progress", "completed")
+               for step in job.get("steps") or ())
 
 
 def retry_pause(failure, poll):
@@ -288,12 +358,13 @@ def names_rate_limit(failure):
 
 
 def wait(lane, poll=WAIT_POLL_SECONDS, limit=WAIT_LIMIT_SECONDS, missing=WAIT_MISSING_SECONDS,
-         clock=time.monotonic, sleep=time.sleep):
+         clock=time.monotonic, sleep=time.sleep, upload_poll=UPLOAD_POLL_SECONDS):
     """Return once the lane's build job ended successfully; raise when it ended otherwise.
 
-    A failed request is retried until the limit (the products may still
-    come), a rate-limited one after the pause GitHub asks for, unless the
-    token is refused.
+    It polls every `poll` seconds, and every `upload_poll` seconds once the
+    build job's upload step has started. A failed request is retried until
+    the limit (the products may still come), a rate-limited one after the
+    pause GitHub asks for, unless the token is refused.
     """
     started = clock()
     last = None
@@ -312,6 +383,8 @@ def wait(lane, poll=WAIT_POLL_SECONDS, limit=WAIT_LIMIT_SECONDS, missing=WAIT_MI
             print(f"{job.get('name')} succeeded; waited {waited:.0f} s for the {lane} products")
             return
         state = f"request failed: {error}" if error else (job.get("status") if job else "not listed")
+        if job and upload_started(job, lane):
+            state, pause = f"{state}, {UPLOAD_STEPS[lane]} started", upload_poll
         if state != last:
             print(f"{BUILD_JOBS[lane]} at {waited:.0f} s: {state}", flush=True)
             last = state

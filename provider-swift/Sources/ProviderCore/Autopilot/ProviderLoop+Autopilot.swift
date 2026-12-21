@@ -11,6 +11,11 @@ extension ProviderLoop {
             && control.expiresAtMs > Int64(Date().timeIntervalSince1970 * 1_000)
     }
 
+    /// Whether Autopilot may place other models onto this Mac: not while this process applied a shipping profile
+    /// at start, which loads no model but the one it was decided for (`SDKFeatureDefaults.shippingProfileRefusal`).
+    /// A consented snapshot reports `plannable: false` with its reason (`attachAutopilotProviderReport`).
+    var autopilotPlannable: Bool { appliedShippingProfile?.limitsLoads != true }
+
     var autopilotPinnedModels: Set<String> {
         var pins = Set(autopilotSettings.pinnedModels)
         if let model = loopConfig.config.backend.model, !model.isEmpty { pins.insert(model) }
@@ -82,6 +87,11 @@ extension ProviderLoop {
         snapshot.transitionStalls = transitionWatchdog.report
         if autopilotDownloadsEnabled, autopilotDownloadStorage == nil { refreshAutopilotDownloadStorage() }
         snapshot.downloadStorage = autopilotDownloadsEnabled ? autopilotDownloadStorage : nil
+        // Only `false` is ever sent: absent is plannable, as from a provider that predates the field.
+        if !autopilotPlannable {
+            snapshot.plannable = false
+            snapshot.unplannableReason = ModelAutopilotUnplannableReason.shippingProfile.rawValue
+        }
     }
 
     private static func autopilotSeconds(_ duration: Duration) -> Int {
@@ -105,6 +115,28 @@ extension ProviderLoop {
     }
 
     static var autopilotNowMs: Int64 { Int64(Date().timeIntervalSince1970 * 1_000) }
+
+    /// The `error` a failed `model_autopilot_status` or `load_model_status` reports for `error`: its closed code.
+    /// The coordinator keeps only an exact code it knows and reads anything else as a provider error. A code the
+    /// load path throws as `InferenceError.modelLoadFailed` (`provider_draining`, `model_not_cached`,
+    /// `autopilot_activation_reserve`, …) is reported as it is, since `InferenceError` has no description of its
+    /// own; any other error reports its description, which for an `InferenceError` carries no text.
+    static func statusErrorCode(for error: any Error) -> String {
+        if case .modelLoadFailed(let message)? = error as? InferenceError, isClosedCode(message) { return message }
+        return error.localizedDescription
+    }
+
+    /// The shape of a closed code: lowercase ASCII letters, digits and underscores, starting with a letter, at
+    /// most 64 bytes. Free-form load messages all contain a space.
+    private static func isClosedCode(_ text: String) -> Bool {
+        let bytes = Array(text.utf8)
+        guard let first = bytes.first, bytes.count <= 64, (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(first)
+        else { return false }
+        return bytes.allSatisfy {
+            (UInt8(ascii: "a")...UInt8(ascii: "z")).contains($0) || (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0)
+                || $0 == UInt8(ascii: "_")
+        }
+    }
 
     func handleModelAutopilot(_ command: ModelAutopilotCommand, send: SendHandle) {
         refreshAutopilotSettings()
@@ -150,6 +182,9 @@ extension ProviderLoop {
 
     /// A `provider_busy` rejection carries its first busy reason as `detail`.
     private func autopilotRejection(_ command: ModelAutopilotCommand) -> AutopilotFailure? {
+        if let target = command.loadModelId, FlashNextLoadRefusal.blocks(target, type: autopilotModelInfo(target)?.modelType) {
+            return AutopilotFailure(FlashNextLoadRefusal.code)
+        }
         refreshAutopilotSettings()
         publishModelAutopilotSnapshot()
         guard let snapshot = state.modelAutopilot else { return AutopilotFailure("not_opted_in") }
@@ -158,15 +193,35 @@ extension ProviderLoop {
             busy: !busyReasons.isEmpty, nowMs: Self.autopilotNowMs) {
             return AutopilotFailure(code, detail: code == "provider_busy" ? busyReasons.first?.rawValue : nil)
         }
+        // A process that applied a shipping profile at start loads no other model: a command whose target it
+        // would refuse is refused here, before it reserves residency or unloads anything, never after its
+        // victims left. The load guard (`ensureModelLoaded`) stays behind this.
+        if let target = command.loadModelId, shippingProfileRefusal(loading: [target]) != nil {
+            return AutopilotFailure(ShippingProfileLoadRefusal.code)
+        }
         if command.unloadModelIds.contains(where: {
             autopilotLeaseUntil[$0].map { ContinuousClock.now < $0 } ?? false
         }) { return AutopilotFailure("active_lease") }
         if let target = command.loadModelId {
+            if advertisedModels[target] == nil, autopilotTargetUnavailable(target) {
+                return AutopilotFailure("model_not_cached")
+            }
             guard autopilotModelInfo(target) != nil,
                   ModelScanner.resolveLocalPath(modelID: target) != nil
             else { return AutopilotFailure("model_not_cached") }
-            guard ModelRuntimeRequirements.isEligible(modelID: target,
-                available: loopConfig.runtimeCapabilities) else { return AutopilotFailure("hardware_ineligible") }
+            guard ModelRuntimeRequirements.isNetworkEligible(
+                modelID: target,
+                modelType: autopilotModelInfo(target)?.modelType,
+                localOnlyModelIDs: loopConfig.localOnlyModelIDs,
+                available: loopConfig.runtimeCapabilities)
+            else {
+                let code = ModelRuntimeRequirements.isLocalOnly(
+                    modelID: target,
+                    modelType: autopilotModelInfo(target)?.modelType,
+                    localOnlyModelIDs: loopConfig.localOnlyModelIDs)
+                    ? "model_local_only" : "hardware_ineligible"
+                return AutopilotFailure(code)
+            }
         }
         return nil
     }
@@ -209,6 +264,8 @@ extension ProviderLoop {
                 let releaseStart = ContinuousClock.now
                 defer { autopilotLastReleaseMs = (ContinuousClock.now - releaseStart).autopilotMilliseconds }
                 for victim in command.unloadModelIds {
+                    if let target = command.loadModelId, advertisedModels[target] == nil,
+                       autopilotTargetUnavailable(target) { throw AutopilotFailure("model_not_cached") }
                     try Task.checkCancellation()
                     try checkAutopilotLoadOwnership(command.commandId)
                     guard !isShuttingDown, !isDraining,
@@ -245,7 +302,7 @@ extension ProviderLoop {
             autopilotLastElapsedMs = (ContinuousClock.now - operationStart).autopilotMilliseconds
             let stalled = autopilotStalledCommandId == command.commandId && error is CancellationError
             withdrewOnFinish = finishModelAutopilot(command, status: .failed,
-                error: stalled ? Self.transitionStalledError : error.localizedDescription,
+                error: stalled ? Self.transitionStalledError : Self.statusErrorCode(for: error),
                 detail: (error as? AutopilotFailure)?.detail, send: send)
         }
         await syncIdleResidencyHeartbeatSuppression()

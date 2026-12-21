@@ -35,6 +35,8 @@ public enum TeacherForcedBenchmark {
         let metallibSHA256: String
         let modelDirectory: String
         let resolvedBackend: String
+        let selectiveKVMode: String
+        let selectiveKVStatistics: CBv2SelectiveKVStatistics?
         let kvQuantization: String
         let kvCheckpointQuantization: String
         let checkpointBackendLayout: String?
@@ -93,6 +95,7 @@ public enum TeacherForcedBenchmark {
         checkpointQuantizationConfig: String = "balanced") async throws
         -> (json: String, controlsPassed: Bool)
     {
+        try FlashNextLoadRefusal.checkBenchmark(modelID, directory: modelDirectory)
         try validateBackend(backend)
         let bytes = try TeacherForcedBenchmarkInput.readBounded(inputURL)
         let input = try JSONDecoder().decode(TeacherForcedBenchmarkInput.self, from: bytes)
@@ -125,6 +128,14 @@ public enum TeacherForcedBenchmark {
         var environment = ProcessInfo.processInfo.environment
         environment["DARKBLOOM_PREFIX_CACHE"] = "0"
         environment["DARKBLOOM_PREFIX_CACHE_MEMORY"] = "0"
+        let selectiveKey = "DARKBLOOM_CBV2_SELECTIVE_KV"
+        if backend == "contiguous", environment[selectiveKey] == nil {
+            let eligible = await container.perform { ctx in
+                ctx.model is GPTOSSModel || ctx.model is Gemma4Model || ctx.model is Gemma4TextModel
+                    || ctx.model is MLXVLM.Gemma4
+            }
+            if eligible { environment[selectiveKey] = "full" }
+        }
         let session = try await EngineV2Factory.makeBenchmarkSession(
             modelId: modelID, modelDirectory: modelDirectory, isVLM: isVLM,
             container: container, tokenizer: tokenizer, verifiedWeightHash: verified,
@@ -154,12 +165,16 @@ public enum TeacherForcedBenchmark {
                 Activity(before: afterFirst, after: afterRepeated)]
             let reasons = controlReasons(plain: plain, first: first, repeated: repeated,
                 activity: activity, count: request.continuation.count)
+            let retention = engine.selectiveKVStatistics()
+            guard (retention != nil) == (environment[selectiveKey] == "full"),
+                (retention?.tokenEntriesRemoved ?? 0) == 0 else { throw Failure.unexpectedServingMode }
             let report = Report(status: reasons.isEmpty ? "observed" : "inconclusive",
                 inconclusiveReasons: reasons, input: input,
                 inputSHA256: SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined(),
                 verifiedModelAggregateSHA256: verified, executableSHA256: executable,
                 metallibSHA256: metallib, modelDirectory: modelDirectory.path,
-                resolvedBackend: session.backend, kvQuantization: session.kvQuantization.rawValue,
+                resolvedBackend: session.backend, selectiveKVMode: retention == nil ? "0" : "full",
+                selectiveKVStatistics: retention, kvQuantization: session.kvQuantization.rawValue,
                 kvCheckpointQuantization: session.kvCheckpointQuantization.rawValue,
                 checkpointBackendLayout: session.checkpointBackendLayout,
                 peakMLXMemoryBytes: Memory.peakMemory, finalMemory: await session.memorySnapshot(),

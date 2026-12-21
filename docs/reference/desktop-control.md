@@ -1,6 +1,6 @@
 # Desktop control API
 
-> Last updated: 2026-12-09
+> Last updated: 2026-12-18
 
 The Electron app controls the Swift CLI/backend through its authenticated local
 API. The backend owns provider operations, configuration, model state, credentials,
@@ -129,7 +129,7 @@ The insights resources map to
 dashboard account session; Electron receives no credential or configurable request URL.
 Before the first dashboard sign-in, existing linked-provider earnings remain
 available as a migration fallback. Signing out disables that fallback for account views.
-Local session settlement backfill remains separate (`DesktopAccountCredential`, `accountReadToken`, `usageCredentialToken`).
+Local session settlement backfill remains separate (`DesktopAccountCredential`, `accountRead`, `usageAccountRead`).
 All money and token counters in the insights response cross the boundary as decimal strings. The renderer
 uses `BigInt` for totals, shares, averages, milestones, and CSV serialization;
 only normalized chart geometry and abbreviated labels use floating point.
@@ -215,7 +215,7 @@ that cleanup completes, then the operation becomes `cancelled`.
 | `download`, `remove` | `model` | Native model management; removal refuses models reported serving/resident |
 | `settings` | `revision`, `name`, `idle_minutes`, `auto_update`; optional `schedule`, `startup_preload` | Expected-revision check and mutation under the existing configuration lock |
 | `account-signin`, `account-signout` | — | Separate dashboard session; browser approval, owner-only storage, cache clearing; provider credentials remain independent |
-| `link`, `unlink` | — | Native provider account linking/logout; UI does not retain the token |
+| `link`, `unlink` | — | Native provider account linking/logout; UI does not retain the token. The snapshot's `linked` means a login the configured coordinator issued; `linked_elsewhere`, one another coordinator issued (or one saved before issuer records, with another coordinator configured), which isn't sent here. `link` then fails with ``This Mac's saved login is for another coordinator, so it isn't sent to this one. Unlink this Mac, then link it again.``, and Settings offers Unlink (`DesktopProviderLink`) |
 | `update` | — | Existing verified native updater and lifecycle exclusion |
 | `diagnose` | — | Existing `doctor` checks; result output is bounded |
 | `cancel` | `operation` | Cancels supported download, diagnostic, or linking operations; does not force-stop provider work |
@@ -324,6 +324,16 @@ sign-out can leave them valid until expiry. Legacy coordinators have no account
 revocation endpoint or server expiry, so legacy sign-out removes only local access.
 Neither command changes the provider's
 `AuthTokenStore` credential (`DesktopAccountCredential.swift`, `DesktopAccountCommands.swift`).
+Without a dashboard session for the configured coordinator, account reads fall back
+to the provider's `AuthTokenStore` token only while no dashboard sign-in or sign-out
+there has turned that off, and only when the token's recorded issuer has the
+configured coordinator's origin (scheme, host and port); a token saved without an
+issuer record counts as the build's own coordinator's (`DesktopBackend.accountRead`).
+The usage history and its settlement join keep using the provider token after a
+dashboard sign-out, with the same origin check (`usageAccountRead`). Each read resolves the
+credential and coordinator together, checks them again after any wait, and refuses
+the provider token for a URL its issuer doesn't own just before sending
+(`readUsageJSON`). Credentialed reads follow no redirect.
 
 `DesktopResourceCache.swift` (`cachedResource`) coalesces reads and caches account
 and public data for 30 seconds, releases for one hour. Failed reads back off

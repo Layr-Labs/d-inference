@@ -34,6 +34,7 @@ let package = Package(
         .executable(name: "darkbloom-fan-helper", targets: ["DarkbloomFanHelper"]),
         .executable(name: "darkbloom-enclave", targets: ["DarkbloomEnclaveCLI"]),
         .executable(name: "darkbloom-publish", targets: ["darkbloom-publish"]),
+        .executable(name: "darkbloom-apns-relay", targets: ["darkbloom-apns-relay"]),
     ],
     dependencies: [
         .package(path: "../libs/mlx-swift"),
@@ -56,6 +57,10 @@ let package = Package(
         // checkpoints (see PR #296). Sticking on 0.1.x makes Qwen 3.5
         // models fail to load with `.unsupportedTokenizer("TokenizersBackend")`.
         .package(url: "https://github.com/huggingface/swift-transformers", from: "1.3.0"),
+        // swift-huggingface 0.13.0 isolates the OAuth UI (which imports AppKit
+        // for NSApp/NSWindow) in the separate HuggingFaceOAuth product so Hub
+        // and Tokenizers link zero AppKit into darkbloom and darkbloom-enclave.
+        .package(url: "https://github.com/huggingface/swift-huggingface.git", from: "0.13.0"),
         // Direct pin of the Jinja engine that swift-transformers already vends
         // transitively (same source URL; Package.resolved stays at 2.3.5).
         // ProviderCoreFoundation's template-render self-check compiles model
@@ -103,7 +108,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ProviderAppAttestTests",
-            dependencies: ["ProviderAppAttest"],
+            dependencies: ["ProviderBuildEnvironment", "ProviderAppAttest"],
             path: "Tests/ProviderAppAttestTests"
         ),
         .target(
@@ -194,17 +199,17 @@ let package = Package(
             path: "Sources/ProviderCoreFoundation"
         ),
 
-        .target(
-            name: "ProviderMetallibControl",
-            path: "Sources/ProviderMetallibControl",
-            publicHeadersPath: "include"
-        ),
-
         // `sandbox_check` on this process, called through its variadic C
         // prototype (`ProcessSandbox`).
         .target(
             name: "ProviderSandboxCheck",
             path: "Sources/ProviderSandboxCheck",
+            publicHeadersPath: "include"
+        ),
+
+        .target(
+            name: "CSovereignHardware",
+            path: "Sources/CSovereignHardware",
             publicHeadersPath: "include"
         ),
 
@@ -218,13 +223,13 @@ let package = Package(
         .target(
             name: "ProviderCore",
             dependencies: [
+                "CSovereignHardware",
                 .product(name: "DarkbloomProcessHardening", package: "darkbloom-process-hardening"),
                 "DarkbloomSigningIdentity",
                 "ProviderAppAttest",
                 "ProviderBuildEnvironment",
                 "ProviderCoreFoundation",
                 "ProviderHardwareTelemetry",
-                "ProviderMetallibControl",
                 "ProviderSandboxCheck",
                 .product(name: "DarkbloomProcessHardening", package: "darkbloom-process-hardening"),
                 .product(name: "DarkbloomClusterProtocol", package: "darkbloom-cluster"),
@@ -270,6 +275,10 @@ let package = Package(
             ],
             path: "Sources/ProviderBenchmark"
         ),
+        .target(
+            name: "ProviderBenchmarkHarness",
+            path: "Sources/ProviderBenchmarkHarness"
+        ),
 
         // ----------------------------------------------------------------
         // darkbloom: command-line entry point. Subcommands: serve / start /
@@ -291,6 +300,7 @@ let package = Package(
                 "ProviderAppAttest",
                 "ProviderCore",
                 "ProviderBenchmark",
+                "ProviderBenchmarkHarness",
                 .product(name: "Hummingbird", package: "hummingbird"),
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
@@ -331,6 +341,7 @@ let package = Package(
             ],
             path: "Sources/darkbloom-publish"
         ),
+        .executableTarget(name: "darkbloom-apns-relay", path: "Sources/darkbloom-apns-relay"),
 
         // ----------------------------------------------------------------
         // Tests — protocol round-trip, hardware detection, crypto interop
@@ -373,8 +384,20 @@ let package = Package(
         // ships it.
         .executableTarget(
             name: "boot-settings-collector-fixture",
-            dependencies: ["ProviderCore"],
+            dependencies: [
+                "ProviderCore",
+                .product(name: "DarkbloomProcessHardening", package: "darkbloom-process-hardening"),
+            ],
             path: "Tests/BootSettingsCollectorFixture"
+        ),
+
+        // Test-only: runs the live Metal capture guard in its own process with a named build
+        // environment's rule and the Metal environment the test gives it
+        // (`MetalCaptureGuardLiveTests`). Not a product, so no release build ships it.
+        .executableTarget(
+            name: "metal-capture-guard-fixture",
+            dependencies: ["ProviderCore"],
+            path: "Tests/MetalCaptureGuardFixture"
         ),
 
         // Test-only stand-in for an installed owner and its native child, run
@@ -397,9 +420,13 @@ let package = Package(
             name: "ProviderCoreTests",
             dependencies: [
                 "ProviderAppAttest",
+                "ProviderHardwareTelemetry",
                 "ProviderCore",
+                .product(name: "MLXLLM", package: "mlx-swift-lm"),
+                .product(name: "MLXLMCommon", package: "mlx-swift-lm"),
                 "ProviderBenchmark",
                 "boot-settings-collector-fixture",
+                "metal-capture-guard-fixture",
                 "cluster-member-fixture-child",
                 "process-sandbox-check-fixture",
                 "image-decode-service-fixture",
@@ -430,6 +457,12 @@ let package = Package(
             name: "ProviderCoreFoundationTests",
             dependencies: ["ProviderBuildEnvironment", "ProviderCoreFoundation"],
             path: "Tests/ProviderCoreFoundationTests"
+        ),
+
+        .testTarget(
+            name: "ProviderBenchmarkHarnessTests",
+            dependencies: ["ProviderBenchmarkHarness"],
+            path: "Tests/ProviderBenchmarkHarnessTests"
         ),
 
         .testTarget(
@@ -469,6 +502,7 @@ let package = Package(
             name: "DarkbloomCLITests",
             dependencies: [
                 "darkbloom", "DarkbloomHardwareLoad",
+                .product(name: "ArgumentParser", package: "swift-argument-parser"),
                 .product(name: "DarkbloomProcessHardening", package: "darkbloom-process-hardening"),
                 .product(name: "HummingbirdTesting", package: "hummingbird"),
             ],

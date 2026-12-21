@@ -1,6 +1,6 @@
 # Provider switch forwarding activation matrix
 
-> Last updated: 2026-12-16
+> Last updated: 2026-12-20
 
 `darkbloom switch-matrix` prints the provider's switch forwarding activation
 matrix. The matrix is computed from the same pure functions `darkbloom start`
@@ -35,7 +35,9 @@ forwarding path:
 | `DARKBLOOM_QWEN4_PLE_RESIDENCY`, `DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD` | Operator values are forwarded; a `provider.toml` projection is not persisted. |
 
 Each key is probed with the standard values in
-`ProviderSwitchActivationMatrix.probeValues` through the production
+`ProviderSwitchActivationMatrix.probeValues`, and a shipping-profile key
+(`SDKFeatureDefaults.shippingSettings`) also with its profile value and
+rollback, through the production
 `LaunchAgent.passthroughEnvironment` with an explicit empty injected set, the
 canonical single-Mac `LaunchAgent.makeServicePlist` environment (the test
 suite asserts every probe's installed-service environment equals the production
@@ -89,6 +91,11 @@ persisted as an operator value); the single-Mac mixed-prefill entry checks
 injection separately in `makeServicePlist`. Forwarding alone does not prove the
 pinned SDK or provider reads a key; the [configuration reference](configuration.md)
 names each key's reader, default and rollback value.
+
+The matrix probes operator input only. A shipping profile is never written
+into a service plist: for its keys an operator's rollback is forwarded, and the
+profile's value only where the key's own rule already forwarded it (see the
+[Qwen4-35B-A3B shipping profile](configuration.md#qwen4-35b-a3b-shipping-profile)).
 
 ## Using the command
 

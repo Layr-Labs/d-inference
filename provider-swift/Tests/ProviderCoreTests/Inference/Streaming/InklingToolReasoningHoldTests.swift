@@ -11,7 +11,9 @@ import Testing
 /// An Inkling 2 `auto` tool request holds its visible thought until its first
 /// call or answer byte, bounded by the first-content deadline
 /// (`InklingToolReasoningHold`), so the call check can still refuse.
-@Suite("Inkling auto tool request: visible thought held until the first call or answer")
+// Pins the pre-guard rules (`DARKBLOOM_TOOL_CALL_SCHEMA_GUARD=0`, the rollback);
+// `ToolCallSchemaGuardTests` covers the default (TC).
+@Suite("Inkling auto tool request: visible thought held until the first call or answer", .toolCallSchemaGuardOff)
 struct InklingToolReasoningHoldTests {
     static let inkling = Inkling2ModelIdentity.modelType
     static let tools = #","tools":[{"type":"function","function":{"name":"get_weather","parameters":{"type":"object","properties":{"location":{"type":"string"}},"required":["location"]}}}]"#

@@ -10,7 +10,9 @@ import Testing
 
 /// Inkling 2 `auto` calls are checked like `strict` ones until the response
 /// starts (`InklingAutoCallCheck`).
-@Suite("Inkling auto calls: checked before the response starts")
+// Pins the pre-guard rules (`DARKBLOOM_TOOL_CALL_SCHEMA_GUARD=0`, the rollback);
+// `ToolCallSchemaGuardTests` covers the default (TC).
+@Suite("Inkling auto calls: checked before the response starts", .toolCallSchemaGuardOff)
 struct InklingAutoCallCheckTests {
     static let inkling = Inkling2ModelIdentity.modelType
     static let tools = #","tools":[{"type":"function","function":{"name":"get_weather","parameters":{"type":"object","properties":{"location":{"type":"string"}},"required":["location"]}}}]"#

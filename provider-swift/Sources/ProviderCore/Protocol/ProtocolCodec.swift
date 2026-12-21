@@ -207,6 +207,7 @@ public enum ProviderProtocolCodec {
         try appendIfPresent(register.apnsDeviceToken, key: "apns_device_token", to: &fields)
         try appendIfPresent(register.apnsEnvironment, key: "apns_environment", to: &fields)
         try appendIfPresent(register.appAttestProtocol, key: "app_attest_protocol", to: &fields)
+        try appendIfPresent(register.appAttestTranscript, key: "app_attest_transcript", to: &fields)
         try appendIfPresent(register.appAttestResumeProtocol, key: "app_attest_resume_protocol", to: &fields)
         try appendIfPresent(register.appAttestResumeNonce, key: "app_attest_resume_nonce", to: &fields)
         if let version = register.prefixCacheProtocol, version != 0 {
@@ -238,6 +239,7 @@ public enum ProviderProtocolCodec {
         try appendIfPresent(register.sealedCacheScope, key: "sealed_cache_scope", to: &fields)
         try appendIfPresent(register.blindProtocol, key: "blind_protocol", to: &fields)
         try appendIfPresent(register.attestationSigningProtocol, key: "attestation_signing_protocol", to: &fields)
+        try appendIfPresent(register.sepEphemeralKeyAgreement, key: "sep_ephemeral_key_agreement", to: &fields)
         try appendIfPresent(register.requestSigning, key: "request_signing", to: &fields)
         if let version = register.chunkFramingProtocol, version != 0 {
             try fields.append(("chunk_framing_protocol", encodeValue(version)))
@@ -247,6 +249,10 @@ public enum ProviderProtocolCodec {
         }
         try appendIfPresent(register.wireSessionID, key: "wire_session_id", to: &fields)
         try appendIfPresent(register.wireSessionPublicKey, key: "wire_session_public_key", to: &fields)
+        try appendIfPresent(register.requestResumeProtocol, key: RequestResume.registerProtocolKey, to: &fields)
+        if let held = register.resumableRequests, !held.isEmpty {
+            try fields.append((RequestResume.registerHeldKey, encodeValue(held)))
+        }
         if let busy = register.busy {
             try fields.append(("busy_reason", encodeValue(busy.reason)))
             try fields.append(("busy_since_ms", encodeValue(busy.sinceMs)))

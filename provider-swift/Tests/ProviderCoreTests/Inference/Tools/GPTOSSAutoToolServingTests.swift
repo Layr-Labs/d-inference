@@ -102,7 +102,9 @@ private struct AutoOutcome {
 /// The scheduler reads `DARKBLOOM_HARMONY_AUTO_TOOL_GRAMMAR` at launch; with
 /// it off these requests are served as before (`StreamedToolCallTests`'
 /// `killSwitchReturnsUndeclaredCallsAsGenerated`).
-@Suite("GPT-OSS auto tool calls through the scheduler and bridge", .enabled(if: GPTOSSAutoToolGrammar.enabled))
+// Pins the pre-guard rules (`DARKBLOOM_TOOL_CALL_SCHEMA_GUARD=0`, the rollback);
+// `ToolCallSchemaGuardTests` covers the default (TC).
+@Suite("GPT-OSS auto tool calls through the scheduler and bridge", .enabled(if: GPTOSSAutoToolGrammar.enabled), .toolCallSchemaGuardOff)
 struct GPTOSSAutoToolServingTests {
     private typealias F = GPTOSSForcedFixture
     private typealias T = HarmonyByteTestTokenizer

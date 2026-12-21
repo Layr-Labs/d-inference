@@ -164,6 +164,12 @@ struct GemmaByteNFABuilder {
                     literal("<|\"|>"), content, literal("<|\"|>"),
                 ])
             }
+        case .formatted(let format, _):
+            core = sequence([
+                literal("<|\"|>"), automaton(format.automaton), literal("<|\"|>"),
+            ])
+        case .boundedInteger(let minimum, let maximum, _):
+            core = automaton(ToolStringFormatAutomaton.integers(minimum: minimum, maximum: maximum))
         case .boolean(let values, _):
             core = alternate((values ?? [false, true]).map {
                 literal($0 ? "true" : "false")
@@ -274,6 +280,19 @@ struct GemmaByteNFABuilder {
         return sequence([
             literal("<|\"|>"), literal(value), literal("<|\"|>"),
         ])
+    }
+
+    /// `automaton`'s states and transitions as written; its accepting
+    /// states end the fragment. Its bytes never include `<`, so no marker.
+    private mutating func automaton(_ automaton: ToolStringFormatAutomaton) -> Fragment {
+        let base = nodes.count
+        for _ in 0 ..< automaton.stateCount { _ = node() }
+        let end = node()
+        for (state, transitions) in automaton.transitions.enumerated() {
+            for transition in transitions { edge(base + state, transition.range, base + Int(transition.target)) }
+            if automaton.accepting[state] { epsilon(base + state, end) }
+        }
+        return .init(start: base + Int(ToolStringFormatAutomaton.start), end: end)
     }
 
     private mutating func integer() -> Fragment {

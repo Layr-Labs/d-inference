@@ -15,7 +15,7 @@
 //     carved spans, and an embeddings closure returning the precomputed
 //     arrays; text requests on the same slot stay `multimodal == nil`;
 //     construction failure REFUSES loudly (`engine_v2_vision_refusal`
-//     ERROR + `.requestRejected` → 503, never a legacy fallback);
+//     ERROR + `.mediaPreparationRefused` → 503, never a legacy fallback);
 //     `MediaError` out of construction keeps its deterministic 4xx;
 //     non-bridged slots fail LOUD (no legacy path remains).
 //   * Error mapping: submit-time `CBv2MultimodalError` → the canonical
@@ -1185,15 +1185,15 @@ struct EngineV2VisionRoutingTests {
             bridge: bridge, plumbing: plumbing, visionGate: gate)
 
         // The stub container's processor would throw VisionStubProcessorError
-        // if any fallback ever consulted it — seeing `.requestRejected`
+        // if any fallback ever consulted it — seeing `.mediaPreparationRefused`
         // instead is the proof the request was REFUSED, never re-served.
         do {
             _ = try await collectContent(
                 try await router.streamChatCompletion(request: imageRequest()))
-            Issue.record("expected requestRejected throw")
+            Issue.record("expected mediaPreparationRefused throw")
         } catch let error as MultiModelBatchSchedulerEngineError {
-            guard case .requestRejected(let message) = error else {
-                Issue.record("expected .requestRejected, got \(error)")
+            guard case .mediaPreparationRefused(let message) = error else {
+                Issue.record("expected .mediaPreparationRefused, got \(error)")
                 return
             }
             #expect(message.contains("media=image"))
@@ -1275,6 +1275,46 @@ struct EngineV2VisionRoutingTests {
         let router = makeRoutingEngine(
             container: makeStubContainer(), bridge: makeBridge(engine: engine, kvBudget: budget),
             plumbing: plumbing, visionGate: gate)
+
+        do {
+            _ = try await router.streamChatCompletion(request: imageRequest())
+            Issue.record("expected mediaMemoryUnavailable throw")
+        } catch let error as MultiModelBatchSchedulerEngineError {
+            #expect(error == .mediaMemoryUnavailable)
+            #expect(ProviderLoop.mapInferenceErrorToStatus(error) == 503)
+        }
+        #expect(prepareCalls.count == 0)
+        #expect(engine.submitted.isEmpty)
+        #expect(await budget.outstandingReservedBytes() == 0)
+    }
+
+    /// The owner's media request on the local API is refused by the media
+    /// memory gate at once as well: the owner's memory wait (`OwnerMemoryWait`,
+    /// with no bound here) covers the engine's memory, not this gate. Today's
+    /// behaviour, named here so that it is a decision rather than an accident.
+    /// The time limit ends a request that waited instead: nothing here would
+    /// ever free the memory it waited for.
+    @Test("the owner's vision request the media memory gate can't hold is refused at once too",
+          .timeLimit(.minutes(1)))
+    func mediaGateRefusesTheOwnersRequestAtOnce() async throws {
+        let budget = GlobalKVCacheBudget(capFraction: 0.9, activationReserveBytes: 0) {
+            GlobalKVCacheBudget.MemorySnapshot(
+                total: UnifiedMemoryCap.minimumReserveBytes + 64 * 1024 * 1024,
+                active: 0, cache: 0, systemAvailable: .max)
+        }
+        let gate = VisionMemoryGate(kvBudget: budget, fp16KVBytesPerToken: 1 << 20, contextLength: 4096)
+        let engine = VisionScriptedEngine(script: .stream([]))
+        let prepareCalls = PrepareCallCounter()
+        let plumbing = EngineV2VisionPlumbing(
+            prepare: { _, _, _ in
+                prepareCalls.increment()
+                throw MediaIngest.MediaError.imageDecodeFailed
+            },
+            emitTelemetry: { _ in })
+        var router = makeRoutingEngine(
+            container: makeStubContainer(), bridge: makeBridge(engine: engine, kvBudget: budget),
+            plumbing: plumbing, visionGate: gate)
+        router.ownerMemoryWait = OwnerMemoryWait()
 
         do {
             _ = try await router.streamChatCompletion(request: imageRequest())
@@ -1471,10 +1511,10 @@ struct EngineV2VisionRoutingTests {
         do {
             _ = try await collectContent(
                 try await router.streamChatCompletion(request: imageRequest()))
-            Issue.record("expected requestRejected throw")
+            Issue.record("expected mediaPreparationRefused throw")
         } catch let error as MultiModelBatchSchedulerEngineError {
-            guard case .requestRejected = error else {
-                Issue.record("expected .requestRejected, got \(error)")
+            guard case .mediaPreparationRefused = error else {
+                Issue.record("expected .mediaPreparationRefused, got \(error)")
                 return
             }
             #expect(ProviderLoop.mapInferenceErrorToStatus(error) == 503)
@@ -1492,15 +1532,18 @@ struct EngineV2VisionRoutingTests {
         let mediaFaults: [VLMError] = [
             .imageProcessingFailure("x"), .noVideoTrackFound, .videoNotDecodable, .imageRequired,
             .singleImageAllowed, .singleVideoAllowed, .singleMediaTypeAllowed,
+            .mediaPlaceholderMismatch("x"),
         ]
         for fault in mediaFaults {
             #expect(EngineV2VisionPrefill.clientFault(for: fault) != nil, "\(fault)")
         }
         let constructionFailures: [any Error] = [
             VLMError.processing("x"), VLMError.maskRequired,
-            EngineV2VisionPrefillError.towerBudgetExceeded("x"),
+            EngineV2VisionPrefillError.towerBudgetExceeded(.device, "x"),
             EngineV2VisionPrefillError.towerFault(stage: "x"),
             EngineV2VisionPrefillError.invalidVisionGrid(mediaIndex: 0),
+            EngineV2VisionPrefillError.unexpectedTrailingPlaceholders(kind: .image, count: 1),
+            EngineV2VisionPrefillError.placeholderRunTooShort(kind: .image, mediaIndex: 0, expected: 4),
         ]
         for error in constructionFailures {
             #expect(EngineV2VisionPrefill.clientFault(for: error) == nil, "\(error)")
@@ -1561,10 +1604,10 @@ struct EngineV2VisionRoutingTests {
         do {
             _ = try await collectContent(
                 try await router.streamChatCompletion(request: request))
-            Issue.record("expected requestRejected throw")
+            Issue.record("expected mediaPreparationRefused throw")
         } catch let error as MultiModelBatchSchedulerEngineError {
-            guard case .requestRejected(let message) = error else {
-                Issue.record("expected .requestRejected, got \(error)")
+            guard case .mediaPreparationRefused(let message) = error else {
+                Issue.record("expected .mediaPreparationRefused, got \(error)")
                 return
             }
             #expect(message.contains("media=video"))

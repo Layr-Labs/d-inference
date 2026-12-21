@@ -27,6 +27,10 @@ extension ProviderLoop {
     /// `succeeded` -- the coordinator can use this as an idempotent
     /// "ensure warm" call.
     internal func handleLoadModelRequest(modelId: String, send: SendHandle) {
+        if FlashNextLoadRefusal.blocks(modelId, type: autopilotModelInfo(modelId)?.modelType) {
+            send.send(.loadModelStatus(modelId: modelId, status: .failed, error: FlashNextLoadRefusal.code))
+            return
+        }
         if isClusterMember { rejectClusterMemberLoad(modelId, send: send); return }
         if modelSlots[modelId] == nil, autopilotExcludes(modelId) {
             send.send(.loadModelStatus(modelId: modelId, status: .failed, error: "model_excluded"))
@@ -36,9 +40,24 @@ extension ProviderLoop {
             send.send(.loadModelStatus(modelId: modelId, status: .failed, error: "model_not_selected"))
             return
         }
+        // A process that applied a shipping profile at start loads no other model: refused before `started`,
+        // with the code the load guard's refusal reports.
+        if shippingProfileRefusal(loading: [modelId]) != nil {
+            send.send(.loadModelStatus(modelId: modelId, status: .failed, error: ShippingProfileLoadRefusal.code))
+            return
+        }
         if autopilotManagesResidency {
             send.send(.loadModelStatus(modelId: modelId, status: .failed,
                 error: "model_autopilot_requires_explicit_command"))
+            return
+        }
+        guard !ModelRuntimeRequirements.isLocalOnly(
+            modelID: modelId, localOnlyModelIDs: loopConfig.localOnlyModelIDs)
+        else {
+            preloadTasks.removeValue(forKey: modelId)?.cancel()
+            preloadTaskIds.removeValue(forKey: modelId)
+            preloadStatusSubscribers.removeValue(forKey: modelId)
+            send.send(.loadModelStatus(modelId: modelId, status: .failed, error: "model_local_only"))
             return
         }
         let eligibility = ModelRuntimeRequirements.evaluate(
@@ -125,7 +144,7 @@ extension ProviderLoop {
                 }
                 return
             } catch {
-                let message = error.localizedDescription
+                let message = ProviderLoop.statusErrorCode(for: error)
                 await me.logPreloadFailure(modelId: modelId, error: message)
                 await me.finishPreloadTask(modelId: modelId, taskId: taskId, status: .failed, error: message)
             }

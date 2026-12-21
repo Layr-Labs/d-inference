@@ -33,9 +33,12 @@ public enum LaunchAgentForwardingRegistry {
         case exactValues(Set<String>)
         /// Only a value that restores the earlier Qwen4 path is forwarded (`Qwen4KillSwitches`).
         case restoringQwen4
+        /// Only reviewed values for an explicit opt-in outside the restore-only list.
+        case qwen4ReviewedArm
         /// Only a normalized value accepted by `Qwen4NetworkPolicy` is forwarded.
         case qwen4NetworkPolicy
-        /// Forwarded unchanged unless `provider.toml` projected the key in this process.
+        /// Forwarded unchanged unless `provider.toml` projected the key in this
+        /// process; never by a build without Qwen4 SSD offload (a release build).
         case qwen4NgramResidency
         /// Forwarded as the canonical `SystemMemory.AvailabilityPolicy` value.
         case canonicalAvailability
@@ -64,6 +67,23 @@ public enum LaunchAgentForwardingRegistry {
     // Preserve even an explicit empty value: SDK parsing and serving profile
     // selection must see the same environment as a foreground launch.
     static let exactInferenceOverrides: [String] = [
+        "DARKBLOOM_QWEN4_KERNEL_PROFILE", "DARKBLOOM_QWEN4_KERNEL_DISABLE",
+        "DARKBLOOM_GEMMA4_MTP_COLUMNS_AS_ROWS",
+        "DARKBLOOM_GEMMA4_MTP_DRAFTER_FUSED",
+        "DARKBLOOM_GEMMA4_MULTIROW_QMV",
+        "DARKBLOOM_QWEN35_VISION_FAST_PATH",
+        "DARKBLOOM_QWEN4_GDN_DEFERRED_STATE",
+        "DARKBLOOM_QWEN4_GDN_MULTIROW_DEFERRED",
+        "DARKBLOOM_QWEN4_GDN_PREFILL_WINDOW",
+        "DARKBLOOM_QWEN4_GDN_PREWORK_SLIDING",
+        "DARKBLOOM_QWEN4_METAL_KERNEL_CACHE",
+        "DARKBLOOM_QWEN4_MOE_FLASHNEXT_FOLDS",
+        "DARKBLOOM_QWEN4_MOE_PREFILL_GROUPED",
+        "DARKBLOOM_QWEN4_MOE_PREFILL_ROW_ROUTER",
+        "DARKBLOOM_QWEN4_PFMOE_ROUTER",
+        "DARKBLOOM_QWEN4_QSA_SELECTOR_FORWARD",
+        "DARKBLOOM_QWEN4_QSA_SPARSE_SPLIT_VSTAGE",
+        "DARKBLOOM_QWEN4_ROUTER_PREFILL",
         // Even an empty master vetoes the individual diagnostics.
         "DARKBLOOM_GEMMA4_MTP_RECT_VERIFY",
         "DARKBLOOM_QWEN_MTP_BATCHED_ATTENTION",
@@ -89,6 +109,78 @@ public enum LaunchAgentForwardingRegistry {
         "DARKBLOOM_QWEN4_QSA_INDEXER_NAX_SKIP_MASKED",
     ]
 
+    // Match the SDK's exact comparisons. In particular, a present 0 can veto
+    // a competing variant whose reader requires an absent key.
+    static let sweepRules: [String: Rule] = {
+        let binary = Rule.exactValues(["0", "1"])
+        return [
+            "DARKBLOOM_QWEN4_SKIP_FINAL_SUFFIX_MIRROR": binary,
+            "DARKBLOOM_QWEN4_FAIR_TAIL_TRIO": binary,
+            "DARKBLOOM_QWEN4_FAIR_TAIL_PROGRESS": binary,
+            "DARKBLOOM_QWEN4_QSA_B3_K_FIRST": binary,
+            "DARKBLOOM_QWEN4_B3_SCORE3": binary,
+            "DARKBLOOM_QWEN4_B3_RANK3": binary,
+            "DARKBLOOM_QWEN4_B3_ADAPTIVE_TOPK": binary,
+            "DARKBLOOM_QWEN4_B3_EXPERT_REUSE": binary,
+            "DARKBLOOM_QWEN4_B3_EXPERT_DOWN": binary,
+            "DARKBLOOM_QWEN4_B3_GDN3": binary,
+            "DARKBLOOM_QWEN4_B3_LONG_TOPK": .exactValues(["0", "wide", "p4", "simd", "both"]),
+            "DARKBLOOM_QWEN4_B3_GATEUP_REUSE": binary,
+            "DARKBLOOM_QWEN4_HC_FOLD3_WIDTH": .exactValues(["0", "3", "6"]),
+            "DARKBLOOM_QWEN4_MTP_ACCEPT3": binary,
+            "DARKBLOOM_QWEN4_MTP_HEAD6": binary,
+            "DARKBLOOM_QWEN4_MTP_B3_PROJECT_ONE": binary,
+            "DARKBLOOM_QWEN4_MTP_B3_COLD_PREFOLD": binary,
+            "DARKBLOOM_QWEN4_MTP_B3_PARALLEL_IDS": binary,
+            "DARKBLOOM_QWEN4_MTP_FIXED_DEPTH": .exactValues(["0", "3"]),
+            "DARKBLOOM_QWEN4_MTP_DRAFT_PICK": binary,
+            // The SDK reads `1`, `true`, `yes` or `on` as carry-only drafts (no
+            // assistant prompt replay) and any other present value as full
+            // replay, so both forwarded values choose a policy whatever the SDK
+            // default is.
+            "DARKBLOOM_QWEN4_MTP_SKIP_PROMPT_REPLAY": binary,
+            // The SDK default does not wait for the prefolded first draft;
+            // `1` waits, for debugging or to restore the measured waiting head.
+            "DARKBLOOM_QWEN4_MTP_COPY_HEAD_WAIT": binary,
+            // On unless an off word: `1` keeps the SDK's aligned prompt tails
+            // and each off word rolls them back.
+            "DARKBLOOM_QWEN4_PREFILL_TAIL_ALIGN": .exactValues(["0", "1", "false", "no", "off"]),
+            // Milliseconds an idle engine holds a lone first step for prompts
+            // still being prepared; `0` turns the hold off.
+            "DARKBLOOM_CBV2_PREP_HOLD_MAX_MS": .boundedInteger(0...10_000),
+            // On unless an off word: `1` leaves a short-tail burst to prompt
+            // tail alignment, and each off word holds whenever peers prepare.
+            "DARKBLOOM_CBV2_PREP_HOLD_DEFER_TO_TAIL_ALIGN": .exactValues(["0", "1", "false", "no", "off"]),
+            "DARKBLOOM_QWEN4_PLANE_HEAD_PAIR8": binary,
+            // Committed ids a draft list carries past its leading rows: `64` is
+            // the SDK default; `2048` keeps long-prompt drafts on the list
+            // instead of scoring the whole head.
+            "DARKBLOOM_QWEN4_MTP_LIST_IDS": .exactValues(["64", "2048"]),
+            // MLX reads it once per process: `0` keeps float32 math exact (the
+            // Qwen4-35B-A3B shipping profile's value), `1` allows TF32 (the MLX
+            // default). A serving start keeps exactly these values.
+            "MLX_ENABLE_TF32": binary,
+            // Exact rescoring of the best 4-bit draft candidates: `0` is the
+            // SDK default for Qwen4-35B-A3B (off); `8` rescores eight.
+            "DARKBLOOM_QWEN4_MTP_RESCORE_K": .exactValues(["0", "8"]),
+            "MLXFAST_QWEN4_HC_PAIRS": binary,
+            // Read by the provider at process start: `0` applies no shipping
+            // profile (`SDKFeatureDefaults.shippingProfileKey`).
+            SDKFeatureDefaults.shippingProfileKey: binary,
+            "DARKBLOOM_CBV2_FAIR_SHARE_DECODE": .exactValues(["0", "1", "true", "false", "yes", "no", "on", "off"]),
+            "DARKBLOOM_CBV2_FAIR_SHARE_MIN_TOKENS": .boundedInteger(1...8),
+            "DARKBLOOM_CBV2_FAIR_SHARE_TARGET_ROUND_US": .boundedInteger(1000...1_000_000),
+            "DARKBLOOM_CBV2_FAIR_SHARE_DECODE_FIXED_US": .boundedInteger(0...1_000_000),
+            "DARKBLOOM_CBV2_FAIR_SHARE_DECODE_ROW_US": .boundedInteger(0...1_000_000),
+            "DARKBLOOM_CBV2_FAIR_SHARE_DRAFT_DEPTH": .boundedInteger(0...8),
+            "DARKBLOOM_CBV2_FAIR_SHARE_CONTEXT_NS": .boundedInteger(0...1000),
+            "DARKBLOOM_CBV2_FAIR_SHARE_PREFILL_TOKEN_US": .boundedInteger(1...100_000),
+            "DARKBLOOM_CBV2_FAIR_SHARE_SLICE_OVERHEAD_US": .boundedInteger(0...100_000),
+            "DARKBLOOM_CBV2_FAIR_SHARE_MAX_STALL_ROUNDS": .boundedInteger(1...1_000_000),
+            "DARKBLOOM_CBV2_FAIR_SHARE_SHORT_GRACE_US": .boundedInteger(0...100_000),
+        ]
+    }()
+
     /// Keys forwarded under a rule other than `.exactValue`.
     static let specialRules: [String: Rule] = {
         var rules: [String: Rule] = [
@@ -107,6 +199,7 @@ public enum LaunchAgentForwardingRegistry {
         for key in exactInferenceOverrides {
             rules[key] = .verbatim
         }
+        rules.merge(sweepRules) { _, sweep in sweep }
         return rules
     }()
 
@@ -117,9 +210,9 @@ public enum LaunchAgentForwardingRegistry {
     /// service's own environment.
     public static let watchdogKeys = [
         "DARKBLOOM_NO_UPDATE_CHECK",
-        "DARKBLOOM_STATE_FILE",
-        "DARKBLOOM_WATCHDOG_STATE",
-        "DARKBLOOM_KV_BACKEND_GUARD",
+        DeveloperSwitch.daemonStateFile.environmentKey,
+        DeveloperSwitch.watchdogState.environmentKey,
+        DeveloperSwitch.kvBackendGuard.environmentKey,
     ]
 
     /// Every provider-service switch this registry classifies, each exactly once.
@@ -131,7 +224,8 @@ public enum LaunchAgentForwardingRegistry {
             entries.append(Entry(key: key, destination: .providerService, rule: rule))
         }
         for key in providerServiceKeys {
-            append(key, specialRules[key] ?? .exactValue)
+            append(key, installedArmKeys.contains(key)
+                ? .qwen4ReviewedArm : (specialRules[key] ?? shippingProfileRules[key] ?? .exactValue))
         }
         for entry in Qwen4KillSwitches.all {
             append(entry.key, .restoringQwen4)
@@ -196,8 +290,10 @@ public enum LaunchAgentForwardingRegistry {
     /// `DARKBLOOM_CBV2_PREFILL_CHUNK` / `DARKBLOOM_CBV2_STEP_TOKENS`: `512` and
     /// `2048` roll Gemma 4 back to the SDK prompt geometry; `2048` and `4096`
     /// opt another family into the wide one.
-    /// `DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE`: `2048` restores the narrower
-    /// Qwen4-35B-A3B grid. A step budget alone cannot lower its stripe.
+    /// `DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE`: `2048` selects the narrower
+    /// Qwen4-35B-A3B grid, which the M5 Ultra shipping profile applies at
+    /// serving-process start and `4096` rolls back. A step budget alone cannot
+    /// change its stripe.
     /// `DARKBLOOM_PREFILL_DEADLINE_MODE`: the operator's `off` / `enforce`
     /// admission-mode control. All must persist in the provider job because
     /// launchd restarts (including watchdog recovery) reuse this plist.
@@ -432,7 +528,7 @@ public enum LaunchAgentForwardingRegistry {
     /// schema; `0`, `off`, `false` or `no` restores their refusals.
     /// `DARKBLOOM_INKLING_FORCED_TOOLS`: Inkling 2 frames forced tool calls in
     /// the sampler by default; an off word restores prompt-forced calls alone.
-    /// `DARKBLOOM_INKLING_AUTO_TOOL_GRAMMAR`: off by default; an on word holds
+    /// `DARKBLOOM_INKLING_AUTO_TOOL_GRAMMAR`: on by default; an off word stops holding
     /// Inkling 2 `auto` calls to a declared name and its schema in the sampler
     /// (`InklingAutoToolGrammar`).
     /// `DARKBLOOM_INKLING_REPEAT_CALL_GUARD`: on by default; an off word lets
@@ -442,9 +538,8 @@ public enum LaunchAgentForwardingRegistry {
     /// that turns thinking off with no tools in its prompt answers at once by
     /// default; an off word turns that off on this Mac, whatever the
     /// coordinator's `answer_prefill` hint says.
-    /// `DARKBLOOM_INKLING_THINKING_OFF_TOOLS_ANSWER_PREFILL`: the same for a
-    /// request with `auto` tools in its prompt, on by default; an off word
-    /// turns only that case off.
+    /// `DARKBLOOM_INKLING_THINKING_OFF_TOOLS_ANSWER_PREFILL`: auto tools start
+    /// at the native message boundary; `1` restores immediate text prefill.
     /// `DARKBLOOM_INKLING_THINKING_OFF_FORCED_CALL_PREFILL`: on by default since
     /// 0.10.20 (an off word turns it off); on, a thinking-off Inkling 2 request
     /// with a forced call calls at once (its prompt ends with an empty thought).
@@ -561,7 +656,14 @@ public enum LaunchAgentForwardingRegistry {
     /// `DARKBLOOM_DECODE_RATE_IDLE_MAX_AGE_SECONDS`: an idle slot stops publishing
     /// a decode rate older than this (1,800 s by default); `0`, `false`, `no` or
     /// `off` publishes the last rate however old, as 0.10.17 did.
-    static let providerInferenceKeys = [
+    static let installedArmKeys: Set<String> = [
+        Qwen4ExpProductionArms.headpackScoreKey, Qwen4ExpProductionArms.pooledOverlayKey,
+        Qwen4ExpProductionArms.sb20DecodeKey, Qwen4ExpProductionArms.qsaGQA8DepadKey,
+    ]
+
+    private static let listedInferenceKeys = [
+        Qwen4DetokBatch.environmentKey,
+        "DARKBLOOM_QWEN4_PFMOE",
         Qwen35TemplateFix.forcedThinkingEnvironmentKey,
         HarmonyFinalHeaderFilter.commentaryEnvironmentKey,
         QwenStrayThinkClose.environmentKey,
@@ -584,6 +686,32 @@ public enum LaunchAgentForwardingRegistry {
         EngineV2Factory.stepTokenBudgetKey,
         EngineV2Factory.qwen4A3BStripeKey,
         EngineV2Factory.qwen38PrefillChunkKey,
+        "DARKBLOOM_PREFIX_CACHE_SSD_BATCH_LRU",
+        "DARKBLOOM_CBV2_DEADLINE_RETIRED_INFLIGHT",
+        "DARKBLOOM_QWEN35_DECODE_INTERLEAVE",
+        "DARKBLOOM_PREFIX_CACHE_SSD_CHECKPOINT_MAX_STAGE_MB",
+        "DARKBLOOM_PREFIX_CACHE_SSD_MAX_STAGE_MB",
+        "DARKBLOOM_NATIVE_CHECKPOINT_DEFAULTS",
+        "DARKBLOOM_DOWNLOAD_SEGMENTS",
+        "DARKBLOOM_QWEN35_PAGED_BANK",
+        "DARKBLOOM_GLM_GPU_LIMIT_KV",
+        "DARKBLOOM_PROFILE_MTP_INELIGIBLE",
+        "DARKBLOOM_CBV2_CANONICAL_PREFILL",
+        "DARKBLOOM_CBV2_CANONICAL_PREFILL_GRID",
+        "DARKBLOOM_CBV2_TURN_CONTINUATION",
+        "DARKBLOOM_PREFIX_CACHE_SSD_COMPRESSION",
+        "DARKBLOOM_PREFIX_CACHE_SSD_UTILITY_RETENTION",
+        "DARKBLOOM_CBV2_ELASTIC_WINDOW",
+        "DARKBLOOM_GEMMA_TP_ASSISTANT",
+        "DARKBLOOM_GEMMA4_REQUEST_PROBE",
+        "DARKBLOOM_GEMMA4_PREFILL_LAST_QUERY",
+        "DARKBLOOM_CBV2_PAGED_LAST_QUERY",
+        "DARKBLOOM_GEMMA4_FUSED_QKV",
+        "DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD_MAX_ROWS",
+        "DARKBLOOM_VISION_FEATURE_CACHE",
+        "DARKBLOOM_SSD_FIRST_SIGHT",
+        "DARKBLOOM_CBV2_SELECTIVE_KV",
+        "DARKBLOOM_MTP_STATEFUL_PREFIX_GUARD",
         PrefillDeadlineMode.environmentKey,
         DeadlineAdmissionFixes.environmentKey,
         DeadlineRefusalProbe.environmentKey,
@@ -603,6 +731,7 @@ public enum LaunchAgentForwardingRegistry {
         EngineV2VisionPrefill.mediaPrepStreamEnvironmentKey,
         EngineV2VisionPrefill.gemmaMediaPrepStreamEnvironmentKey,
         SystemMemory.availabilityEnvironmentKey,
+        "DARKBLOOM_UNIFIED_MEMORY_BUDGET",
         MiMoV26WiredResidency.environmentFlag,
         GLM5NextWiredResidency.environmentFlag,
         Qwen4WiredResidency.environmentKey,
@@ -699,6 +828,9 @@ public enum LaunchAgentForwardingRegistry {
         // Seam-wide certified-token rollback, plus T3-KER's row-mapped NAX
         // group32 opt-in.
         "DARKBLOOM_CERTIFIED_TOKENS",
+        "DARKBLOOM_GEMMA4_CERTIFIED_HEAD",
+        "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_MULTI_ROW",
+        "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_TEMPERATURE",
         "DARKBLOOM_GEMMA4_NAX_GROUP32",
         "DARKBLOOM_GEMMA4_FUSED_NORMS",
         "DARKBLOOM_GEMMA4_FUSED_ATTENTION_PROLOGUE",
@@ -755,7 +887,35 @@ public enum LaunchAgentForwardingRegistry {
         // SDK-read (`Inkling2Model.mtpCommandBufferOperations`, once per process):
         // operations per Inkling 2 MTP-round command buffer (400); `0` keeps MLX's
         // defaults, as 0.10.19 did.
+        "DARKBLOOM_LOCAL_CATALOG",
+        "DARKBLOOM_INKLING_FOLD_SYSTEM",
+        "DARKBLOOM_INKLING_THINKING_OFF_SKIPS_THOUGHT",
+        "DARKBLOOM_GITHUB_RELEASE_MIRROR",
+        "DARKBLOOM_DESKTOP_EXTENDED_ACTIONS",
+        "DARKBLOOM_CANCELLED_ROW_ADMISSION_WAIT",
+        "DARKBLOOM_MTP_MUSE_GLIMMER_DEPTH",
+        "DARKBLOOM_R2_CHUNKS",
+        "DARKBLOOM_LM_STUDIO_DISCOVERY",
+        "DARKBLOOM_CLUSTER_SESSION_DIGESTS",
+        "DARKBLOOM_INKLING2_DECODE_CB_OPS",
+        "DARKBLOOM_INKLING2_GATE_FEW",
+        "DARKBLOOM_INKLING2_CERTIFIED_VERIFY",
+        "DARKBLOOM_INKLING2_ROW_SKIP",
+        "DARKBLOOM_INKLING2_SIBLING_VERIFY",
+        "DARKBLOOM_INKLING2_POST_VERIFY_OVERLAP",
+        "DARKBLOOM_INKLING2_DSPARK_POST_VERIFY_SPEC",
+        "DARKBLOOM_CBV2_MTP_CERTIFIED_VERIFY",
+        "DARKBLOOM_CBV2_MTP_POST_VERIFY_SPEC",
+        "DARKBLOOM_INKLING2_MTP_CB_MB",
+        "DARKBLOOM_PREWARM_ALL",
+        "DARKBLOOM_PREWARM_PROMPT_ROWS",
         "DARKBLOOM_INKLING2_MTP_CB_OPS",
+        "DARKBLOOM_INKLING2_BOUNDED_PREFILL",
+        // Inkling2Env.firstRaw gives these operator overrides precedence over
+        // bounded prefill. Preserve the strings so launchd sees the same veto.
+        "DARKBLOOM_INKLING2_PREFILL_EARLY_STRIDE",
+        "DARKBLOOM_INKLING2_PREFILL_EARLY_FIRST",
+        "DARKBLOOM_INKLING2_PREFILL_CB_OPS",
         // SDK-read (`CBv2PrefixCheckpointStride.current`, once per process): which
         // prefill chunk boundaries take a prefix checkpoint: `all` (the default),
         // `last` or a whole number n.
@@ -768,6 +928,7 @@ public enum LaunchAgentForwardingRegistry {
         // Qwen4 load): `1` reads n-gram rows from SSD, `0` keeps them resident,
         // for every Qwen4 model; unset keeps each type's default
         // (`Qwen4NgramResidency`). A value `provider.toml` projected is not forwarded.
+        // A release build forwards neither residency key (`providerEnvironment`).
         Qwen4NgramResidency.environmentKey,
         // SDK-read (`Qwen4ExpPLEResidency.resolvedMode(forModelType:)`): `memory`
         // or `ssd` for every Qwen4 model, winning over the switch above.
@@ -790,6 +951,7 @@ public enum LaunchAgentForwardingRegistry {
         // process): `1`, `true`, `yes` or `on` also submits steps that carry
         // prompt work early; unset or anything else keeps it to decode.
         "DARKBLOOM_CBV2_LAYER_SUBMIT_PREFILL",
+        "DARKBLOOM_CBV2_STRIDED_SEGMENT_WRITE",
         // SDK-read (`Inkling2DSparkDrafter.rowBlocksFromEnvironment`, once per
         // process): `1` runs each row's DSpark block over its own context in a
         // multi-row round; off unless set.
@@ -855,6 +1017,15 @@ public enum LaunchAgentForwardingRegistry {
         // Empty messages, an out-of-range temperature and an invalid
         // json_schema are refused with 400; `0` serves them (`RequestValidation`).
         RequestValidation.environmentKey,
+        ProviderUsageHistory.sqliteKey,
+        "DARKBLOOM_MODEL_SLOT_REVIEW",
+        "DARKBLOOM_PLANNED_RECONNECT",
+        QwenOpenCallClosurePolicy.environmentKey,
+        Gemma4SystemPartsRender.environmentKey,
+        "DARKBLOOM_CLUSTER_OWNER_APPROVAL",
+        "DARKBLOOM_REQUEST_RESUME",
+        GemmaOrphanCallGuard.environmentKey,
+        ToolConstraintSchemaCompiler.PropertyNames.environmentKey,
         // Declined reasoning is withheld on every covered family; `0` keeps
         // it to Flint, GLM-5.3 and Inkling 2 (`ProviderPromptContractPipeline`).
         ProviderPromptContractPipeline.declinedReasoningEnvironmentKey,
@@ -902,9 +1073,18 @@ public enum LaunchAgentForwardingRegistry {
         // `u`-mode subset; unset decides only literal patterns (`JSPatternRegex`,
         // TESTAUDIT D7-L1).
         JSPatternRegex.environmentKey,
-        // Opt-in (`1`): a Gemma 4 `auto` call is held to its declarations in the
-        // sampler once it opens (`GemmaAutoToolGrammar`); off by default.
+        // A Gemma 4 `auto` call is held to its declarations in the sampler once
+        // it opens (`GemmaAutoToolGrammar`); on by default, `0` turns it off.
         GemmaAutoToolGrammar.environmentKey,
+        // Every tool call is checked against the declaration as received before
+        // it leaves (`ToolCallSchemaGuard`); `0` restores calls as generated.
+        ToolCallSchemaGuard.environmentKey,
+        // The model types whose tool calls read `nullable` as Draft 7 does
+        // (`ToolCallSchemaGuard.readsDraft7Nullable`); unset: Gemma 4 and Qwen4.
+        ToolCallSchemaGuard.draft7NullableEnvironmentKey,
+        // SDK-read (`GemmaHeldStartAtLimit`): a held partial Gemma start tag at
+        // the token limit is text, not a cut call; `0` restores the cut call.
+        "DARKBLOOM_GEMMA_HELD_START_AT_LIMIT_TEXT",
         // Opt-in (`1`): forced and no-tool call grammars cache their masks and
         // keep chained decode (`ToolConstraintMasks`); off by default.
         ToolConstraintMasks.environmentKey,
@@ -977,6 +1157,58 @@ public enum LaunchAgentForwardingRegistry {
         Qwen4ImageReservation.environmentKey,
         MediaIngest.qwen4ImageMaxTokensKey,
         "DARKBLOOM_QWEN4_DECODE_TEXT_POSITIONS",
+        "DARKBLOOM_CBV2_DECODE_FIXED_COST",
+        "DARKBLOOM_CBV2_DECODE_PRIORITY",
+        "DARKBLOOM_CBV2_DECODE_ROW_COST",
+        "DARKBLOOM_CBV2_MULTI_DECODE_HOLD_CAP",
+        "DARKBLOOM_CBV2_PREFILL_DECODE_BUDGET",
+        "DARKBLOOM_CBV2_PREFILL_DECODE_MAX_ROWS",
+        "DARKBLOOM_CBV2_PREFILL_HOLD_WAITERS",
+        "DARKBLOOM_CBV2_PREFILL_TOKEN_COST",
+        "DARKBLOOM_QWEN4_ALIGN_THREE_PROMPTS",
+        "DARKBLOOM_QWEN4_DECODE_MOE_SB20",
+        "DARKBLOOM_QWEN4_GDN_HALF_OUT_JOIN",
+        "DARKBLOOM_QWEN4_GDN_HALF_OUT_V2",
+        "DARKBLOOM_QWEN4_GDN_PREFILL_FGATES",
+        "DARKBLOOM_QWEN4_GDN_PREFILL_SLIDE_V2",
+        "DARKBLOOM_QWEN4_HEAD_TILE_ROWS6",
+        "DARKBLOOM_QWEN4_JOIN_B3_PREFOLD",
+        "DARKBLOOM_QWEN4_LAYER_SUBMIT_BATCH",
+        "DARKBLOOM_QWEN4_MOE_COMBINE_VEC8",
+        "DARKBLOOM_QWEN4_MTP_B3_EARLY_MOE",
+        "DARKBLOOM_QWEN4_MTP_B3_PLANE_HEAD",
+        "DARKBLOOM_QWEN4_MTP_COHORT_ROW_BUDGET",
+        "DARKBLOOM_QWEN4_MTP_COHORT_SMALL_PLAN_CAP",
+        "DARKBLOOM_QWEN4_MTP_DEPTH_POLICY",
+        "DARKBLOOM_QWEN4_MTP_PREWARM_ENVELOPE",
+        "DARKBLOOM_QWEN4_MULTIROW_MOE_FRONT_BAND",
+        "DARKBLOOM_QWEN4_PFMOE_AHEAD",
+        "DARKBLOOM_QWEN4_PFMOE_PANELS",
+        "DARKBLOOM_QWEN4_PFMOE_REG_FAST_WIDE",
+        "DARKBLOOM_QWEN4_PLAIN_LONGCTX_STACK",
+        "DARKBLOOM_QWEN4_PLAIN_SINGLE_CB",
+        "DARKBLOOM_QWEN4_PREFILL_DENSE_GDN_IN_TILES",
+        "DARKBLOOM_QWEN4_PREFILL_DENSE_TALL",
+        "DARKBLOOM_QWEN4_PREFILL_DENSE_V2",
+        "DARKBLOOM_QWEN4_PREFILL_MAX_DEFERRALS",
+        "DARKBLOOM_QWEN4_PREFILL_SLICE_LAYERS",
+        "DARKBLOOM_QWEN4_PREFILL_SLICE_PENDING_ROWS",
+        "DARKBLOOM_QWEN4_QSA_BLOCK_BITMAP",
+        "DARKBLOOM_QWEN4_QSA_FUSED_GATED",
+        "DARKBLOOM_QWEN4_QSA_GATE_FUSED",
+        "DARKBLOOM_QWEN4_QSA_GQA8_DEPAD",
+        "DARKBLOOM_QWEN4_QSA_HEADPACK_SCORE",
+        "DARKBLOOM_QWEN4_QSA_PACKED_SCORE",
+        "DARKBLOOM_QWEN4_QSA_POOLED_APPEND_EVAL",
+        "DARKBLOOM_QWEN4_QSA_POOLED_BANK_KEEP",
+        "DARKBLOOM_QWEN4_QSA_POOLED_BANK_TIGHT",
+        "DARKBLOOM_QWEN4_QSA_POOLED_INPLACE",
+        "DARKBLOOM_QWEN4_QSA_POOLED_OVERLAY",
+        "DARKBLOOM_QWEN4_QSA_SELECT_REFRESH",
+        "DARKBLOOM_QWEN4_QSA_TOPK_PARTITIONS",
+        "DARKBLOOM_QWEN4_QSA_WIDE_BN",
+        "DARKBLOOM_QWEN4_QSA_WIDE_GROUPS",
+        "DARKBLOOM_QWEN4_SPARSE_BATCH_OPT",
         OwnerMemoryWait.environmentName,
         OwnerMemoryWait.firstTokenWaitEnvironmentName,
         OwnerMemoryWait.sharedGrantWaitEnvironmentName,
@@ -1064,8 +1296,14 @@ public enum LaunchAgentForwardingRegistry {
         "DARKBLOOM_GLM5NEXT_DECODE_CB_OPS",
         "DARKBLOOM_GLM5NEXT_MTP_CB_OPS",
         "DARKBLOOM_INKLING2_MTP_MAX_DRAFT",
+        "DARKBLOOM_QWEN4_GDN_PREFILL_SLIDE",
+        "DARKBLOOM_QWEN4_PREFILL_ROW_OWNED_ROUTE",
         "DARKBLOOM_MIMO_V26_DECODE_CB_OPS",
         "DARKBLOOM_MIMO_V26_MTP_CB_OPS",
+        "DARKBLOOM_MUSE_GLIMMER",
+        "DARKBLOOM_MTP_MUSE_GLIMMER_ROWS",
+        "DARKBLOOM_MUSE_GLIMMER_REFERENCE_TOOL_CALLS",
+        "DARKBLOOM_MUSE_GLIMMER_REFERENCE_PROMPT",
         "DARKBLOOM_MUSE_GLIMMER_DECODE_CB_OPS",
         "DARKBLOOM_MUSE_GLIMMER_MTP_CB_OPS",
         // Provider /metrics hardware load, power, thermal and fan gauges.
@@ -1073,6 +1311,25 @@ public enum LaunchAgentForwardingRegistry {
         // Provider stream error taxonomy/retry/cancel architecture.
         ProviderStreamErrorArchitecture.environmentKey,
     ] + exactInferenceOverrides + MiMoV26DecodeDefaults.environmentKeys + MiMoV26DecodeDefaults.verifyEnvironmentKeys
+        + sweepRules.keys.sorted()
+
+    /// Shipping-profile keys no other rule forwards, each at exactly its
+    /// rollback (`SDKFeatureDefaults.shippingSettings`), so an installed
+    /// service keeps an operator's rollback. A profile value is never operator
+    /// input and never written into a plist, so one that turns a path on does
+    /// not persist outside the profile. The profile's Qwen4 kill switches keep
+    /// their restore-only rule (`Qwen4KillSwitches.passthrough`).
+    static let shippingProfileRules: [String: Rule] = {
+        let listed = Set(listedInferenceKeys).union(specialRules.keys)
+        var rules: [String: Rule] = [:]
+        for setting in SDKFeatureDefaults.shippingSettings.values
+        where !listed.contains(setting.key) && Qwen4KillSwitches.byKey[setting.key] == nil {
+            rules[setting.key] = .exactValues([setting.rollback])
+        }
+        return rules
+    }()
+
+    static let providerInferenceKeys = listedInferenceKeys + shippingProfileRules.keys.sorted()
 
     static let providerServiceKeys = [
         "DARKBLOOM_DRAIN_TIMEOUT_SECONDS",
@@ -1087,9 +1344,9 @@ public enum LaunchAgentForwardingRegistry {
         "DARKBLOOM_CBV2_CHECKPOINT_QUANTIZATION",
         "DARKBLOOM_CBV2_MTP", "DARKBLOOM_MTP_MAX_RECTANGULAR_TOKENS",
         "DARKBLOOM_CONSTRAINT_SPANS", "DARKBLOOM_CBV2_MTP_GRAMMAR",
-        "DARKBLOOM_KV_BACKEND_GUARD",
+        DeveloperSwitch.kvBackendGuard.environmentKey,
         "DARKBLOOM_MLX_CACHE_LIMIT_GB", "DARKBLOOM_MLX_MEMORY_RESERVE_GB",
-        "DARKBLOOM_R2_CDN_URL",
+        DeveloperSwitch.modelCDN.environmentKey,
         ClusterLocalPairUpdate.environmentKey,
         ClusterMemoryRefusalReplan.environmentKey,
         ClusterJournalAutoRecover.environmentKey,
@@ -1112,14 +1369,26 @@ public enum LaunchAgentForwardingRegistry {
     static func providerEnvironment(
         from environment: [String: String],
         injected: Set<String> = SDKFeatureDefaults.injectedKeys,
-        qwen4ResidencyProjected: Bool = Qwen4NgramResidency.projectedHere
+        qwen4ResidencyProjected: Bool = Qwen4NgramResidency.projectedHere,
+        allowQwen4SSDOffload: Bool = !ServiceLaunchCheck.enforcedInThisBuild
     ) -> [String: String] {
         var out = GemmaOptimizationEnvironment.daemonDrainPassthrough(
             from: environment)
         let exactOverrideSet = Set(exactInferenceOverrides)
-        for key in providerServiceKeys where !SDKFeatureDefaults.isInjected(key, in: environment, injected: injected) {
-            if let value = environment[key], !value.isEmpty || exactOverrideSet.contains(key) {
-                out[key] = value
+        for key in providerServiceKeys
+        where !installedArmKeys.contains(key)
+            && !SDKFeatureDefaults.isInjected(key, in: environment, injected: injected)
+        {
+            guard let value = environment[key] else { continue }
+            switch sweepRules[key] ?? shippingProfileRules[key] {
+            case .exactValues(let values):
+                if values.contains(value) { out[key] = value }
+            case .boundedInteger(let range):
+                if let number = Int(value.trimmingCharacters(in: .whitespacesAndNewlines)), range.contains(number) {
+                    out[key] = String(number)
+                }
+            default:
+                if !value.isEmpty || exactOverrideSet.contains(key) { out[key] = value }
             }
         }
         let heartbeat = CapacityHeartbeatThrottle.environmentKey
@@ -1136,7 +1405,13 @@ public enum LaunchAgentForwardingRegistry {
         if let raw = out[stripeKey], !EngineV2Factory.reviewedPrefillStripes.contains(raw) {
             out[stripeKey] = nil
         }
-        if Qwen4NgramResidency.isInjected(in: environment, projectedHere: qwen4ResidencyProjected) {
+        // A build without Qwen4 SSD offload (release network serving pins memory,
+        // `Qwen4NgramResidency.enforceMemoryResidencyForNetworkServing`) never
+        // writes an operator's residency into the service plist.
+        if !allowQwen4SSDOffload {
+            out[Qwen4NgramResidency.residencyEnvironmentKey] = nil
+        }
+        if !allowQwen4SSDOffload || Qwen4NgramResidency.isInjected(in: environment, projectedHere: qwen4ResidencyProjected) {
             out[Qwen4NgramResidency.environmentKey] = nil
         }
         // The reviewed native Qwen4 kill switches, only at a restoring value:
@@ -1146,6 +1421,78 @@ public enum LaunchAgentForwardingRegistry {
             !SDKFeatureDefaults.isInjected(key, in: environment, injected: injected)
         }
         out.merge(qwen4Kills) { _, killSwitch in killSwitch }
+        // Preserve the restore-only release contract even for keys also known to the SDK.
+        let arms = Qwen4ExpProductionArms.forwarding(from: environment).filter { key, _ in
+            installedArmKeys.contains(key) && Qwen4KillSwitches.byKey[key] == nil
+                && !SDKFeatureDefaults.isInjected(key, in: environment, injected: injected)
+        }
+        out.merge(arms) { _, arm in arm }
+        // Forward this explicit cohort only as a unit, never infer scheduler or cache state.
+        let profile = out["DARKBLOOM_QWEN4_KERNEL_PROFILE"]
+        let depth = Qwen4ExpProductionArms.cohortDepthKey
+        let rows = Qwen4ExpProductionArms.cohortRowsKey
+        let mask = "DARKBLOOM_QWEN4_RESERVED_TOKEN_MASK"
+        func requested(_ key: String) -> Bool {
+            environment[key] == "1" && !SDKFeatureDefaults.isInjected(key, in: environment, injected: injected)
+        }
+        let layers = "DARKBLOOM_QWEN4_MIXED_PREFILL_LAYERS"
+        if out["DARKBLOOM_CBV2_FAIR_SHARE_DECODE"] == "1",
+           out["DARKBLOOM_CBV2_FAIR_SHARE_TARGET_ROUND_US"] != nil,
+           (out["DARKBLOOM_CBV2_FAIR_SHARE_MIN_TOKENS"] ?? "1") == "1",
+           (out["DARKBLOOM_CBV2_FAIR_SHARE_DRAFT_DEPTH"] ?? "1") == "1", requested(layers) {
+            out[layers] = "1"
+        }
+        let cachesOff = out["DARKBLOOM_PREFIX_CACHE"] == "0" && out["DARKBLOOM_PREFIX_CACHE_MEMORY"] == "0"
+        let longTopKKey = "DARKBLOOM_QWEN4_B3_LONG_TOPK"
+        let longTopK = out[longTopKKey].map { $0 != "0" } ?? false
+        let reuse = out["DARKBLOOM_QWEN4_B3_GATEUP_REUSE"] == "1"
+        let wide = "DARKBLOOM_QWEN4_SPARSE_SELECT_WIDE"
+        if (out["DARKBLOOM_QWEN4_QSA_B3_K_FIRST"] == "1" || (cachesOff && longTopK)), requested(wide) {
+            out[wide] = "1"
+        }
+        let sharedGate = "DARKBLOOM_QWEN4_EXACT_SHARED_GATE"
+        let dedupFront = "DARKBLOOM_QWEN4_SINGLE_DEDUP_FRONT"
+        let w23 = "DARKBLOOM_QWEN4_GDN_W23_VEC"
+        let verifyBatch = "DARKBLOOM_QWEN4_SPARSE_VERIFY_BATCH"
+        let promptRouter = out["DARKBLOOM_QWEN4_ROUTER_PREFILL"] == "1"
+            || out["DARKBLOOM_QWEN4_MOE_PREFILL_ROW_ROUTER"] == "1"
+        if reuse || promptRouter, cachesOff, requested(sharedGate) { out[sharedGate] = "1" }
+        let cohort = cachesOff && out[rows] == "5" && requested(depth)
+            && environment["DARKBLOOM_QWEN4_MTP_COHORT_ROW_BUDGET"] == nil
+        // Keep explicit matched controls (0) on the same verification recipe as trials (1).
+        let narrow = out["DARKBLOOM_QWEN4_B3_SCORE3"] != nil || out["DARKBLOOM_QWEN4_B3_RANK3"] != nil
+        let adaptive = out["DARKBLOOM_QWEN4_B3_ADAPTIVE_TOPK"] != nil && out[longTopKKey] == "p4"
+            && out["DARKBLOOM_QWEN4_SPARSE_BATCH_OPT"] == "all" && requested(mask)
+        let grouped = out["DARKBLOOM_QWEN4_B3_EXPERT_REUSE"] == "1" && out["DARKBLOOM_QWEN4_B3_EXPERT_DOWN"] != nil
+            && requested(sharedGate) && requested(dedupFront)
+        let gdn3 = out["DARKBLOOM_QWEN4_B3_GDN3"] != nil && requested(w23)
+        if cohort, (narrow || adaptive || grouped || gdn3), requested(verifyBatch) {
+            if grouped {
+                out[sharedGate] = "1"
+                out[dedupFront] = "1"
+            }
+            if gdn3 { out[w23] = "1" }
+            out[depth] = "1"
+            out[verifyBatch] = "1"
+            if requested(mask) { out[mask] = "1" }
+        }
+        let trio = [
+            "DARKBLOOM_QWEN4_MTP_ACCEPT3", "DARKBLOOM_QWEN4_MTP_HEAD6", "DARKBLOOM_QWEN4_MTP_B3_COLD_PREFOLD",
+            "DARKBLOOM_QWEN4_MTP_B3_PARALLEL_IDS",
+        ].contains { out[$0] == "1" }
+        let p3 = ["P3", "P3:blocks", "P3:adaptive", "P3:reuse", "P3:long"].contains(profile ?? "")
+        if cohort, (p3 || trio), requested(mask) {
+            out[depth] = "1"
+            out[mask] = "1"
+        }
+        if cohort, reuse || longTopK || out["DARKBLOOM_QWEN4_MTP_B3_PROJECT_ONE"] == "1"
+            || out["DARKBLOOM_QWEN4_HC_FOLD3_WIDTH"] == "6"
+        {
+            out[depth] = "1"
+            if longTopK, out[wide] == "1", requested(verifyBatch) {
+                out[verifyBatch] = "1"
+            }
+        }
         // Qwen4's network policy switches only tighten (`Qwen4NetworkPolicy`): each is forwarded only at a
         // value its own parser accepts, never a rejected one.
         out.merge(Qwen4NetworkPolicy.passthrough(from: environment)) { _, policy in policy }

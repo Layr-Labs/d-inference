@@ -7,21 +7,19 @@ import Foundation
 /// A signed build holds these groups (`keychain-access-groups`, which
 /// `scripts/prepare-app-attest-entitlements.py` writes at signing):
 ///
-/// - `shared`, the app identifier, which every Darkbloom-signed build holds
-///   however old it is. Builds before key epochs kept their keys here, so any
-///   of them could open the others'. Items without an explicit group (the App
-///   Attest key record, the local router's account key) stay here.
-/// - `currentKeys`, the group of this build's key epoch and environment, where
-///   the keys live. The provisioning profile grants `TEAMID.*`, and no build of
-///   an earlier epoch names a later epoch's group, so securityd refuses such a
-///   build every key in it.
+/// - `currentKeys`, listed first, is the group of this build's key epoch and
+///   environment. The App Attest shadow record and local router account key
+///   also use it. The profile grants `TEAMID.*`, and the groups signed into an
+///   earlier build give it no access to the current epoch's keys.
+/// - `shared`, the app identifier listed after `currentKeys`. Every signed
+///   build has it, including builds that kept their keys here before epochs.
 /// - From epoch 3 on, the previous epoch's group as well, only so that its
 ///   keys can be deleted (`retired(environment:)`).
 ///
 /// Only a debug build (tests, development) reads `environmentKey`.
 public enum KeychainAccessGroup {
     public static let shared = "SLDQ2GJ6TL.io.darkbloom.provider"
-    public static let environmentKey = "DARKBLOOM_KEYCHAIN_ACCESS_GROUP"
+    public static let environmentKey = DeveloperSwitch.keychainAccessGroup.environmentKey
 
     /// The key epoch. Raise it in the release that closes a way to run code in,
     /// or read the keychain or memory of, a Darkbloom-signed provider: no build
@@ -54,16 +52,13 @@ public enum KeychainAccessGroup {
                                environment: [String: String] = ProcessInfo.processInfo.environment,
                                readsEnvironment: Bool = readsEnvironmentInThisBuild) -> String {
         if let override { return override }
-        if readsEnvironment, let group = environment[environmentKey], !group.isEmpty { return group }
+        if let group = DeveloperSwitch.keychainAccessGroup.value(
+            environment: environment, posture: BuildPosture(debug: readsEnvironment)), !group.isEmpty { return group }
         return currentKeys
     }
 
     /// Whether this build reads `environmentKey`.
     public static var readsEnvironmentInThisBuild: Bool {
-        #if DEBUG
-        return true
-        #else
-        return false
-        #endif
+        DeveloperSwitch.keychainAccessGroup.isHonoured()
     }
 }

@@ -166,9 +166,11 @@ struct StartServing: Equatable, Sendable {
     var meFirst: Bool
     var meFirstIdleMinutes: UInt64
     var route: LocalSettings.Route?
-    /// Whether the local router's account key is saved; nil when not looked up (no local API, `--no-auth`, or the
-    /// --foreground service).
+    /// Whether the local router's account key is saved for this coordinator; nil when not looked up (no local API,
+    /// `--no-auth`, or the --foreground service).
     var accountKeySaved: Bool?
+    /// The saved key is another coordinator's, so the local API doesn't send it here.
+    var accountKeyForAnotherCoordinator = false
     /// The local API's port and address, with `mode` local or both.
     var port: UInt16
     var bind: String
@@ -210,9 +212,12 @@ struct StartServing: Equatable, Sendable {
         }
         let keySaved = accountKeySaved ?? false
         let cli = BuildEnvironment.current.cliName
+        let note = keySaved ? ")"
+            : accountKeyForAnotherCoordinator ? "; \(AccountKeyState.anotherCoordinatorWords))"
+            : "; `\(cli) route key` adds your other Macs)"
         return lines + [
             "  Local:   \(baseURL) — your requests: " + LocalFirstWords.requests(route: route, accountKeySaved: keySaved),
-            "           (`\(cli) local` shows the key" + (keySaved ? ")" : "; `\(cli) route key` adds your other Macs)"),
+            "           (`\(cli) local` shows the key" + note,
         ]
     }
 }
@@ -232,7 +237,8 @@ extension StartServing {
 
 /// What resolving a start may touch: tests stand in for the Keychain and the ports.
 struct ServingEnvironment {
-    /// Whether the local router's account key is saved; asked only when this start has a local API.
+    /// Whether the local router's account key is saved for this coordinator; asked only when this start has a local
+    /// API.
     var accountKeySaved: () -> Bool
     /// The port of this install's running local API, which a start keeps; asked only when no port is saved or named.
     var ownLivePort: () -> UInt16?
@@ -241,12 +247,16 @@ struct ServingEnvironment {
     var installedPort: () -> UInt16?
     /// No other program listens on the port; asked only about the ports a choice may take.
     var isFree: (UInt16) -> Bool
+    /// Whether the saved key is another coordinator's; asked only when `accountKeySaved` says none.
+    var accountKeyForAnotherCoordinator: () -> Bool = { false }
 
-    /// This Mac's Keychain, `local.json`, LaunchAgent and ports.
-    static var live: ServingEnvironment {
-        ServingEnvironment(accountKeySaved: { Start.accountKeySaved() },
-                           ownLivePort: LocalAPIPort.ownLivePort, installedPort: LocalAPIPort.installedJobPort,
-                           isFree: LocalAPIPort.isFreeOnThisMac)
+    /// This Mac's Keychain, for the coordinator `coordinatorURL` names, and its `local.json`, LaunchAgent and ports.
+    static func live(coordinatorURL: String?) -> ServingEnvironment {
+        let accountKey = AccountKeyState.once(coordinatorURL: coordinatorURL)
+        return ServingEnvironment(accountKeySaved: { accountKey().usable },
+                                  ownLivePort: LocalAPIPort.ownLivePort, installedPort: LocalAPIPort.installedJobPort,
+                                  isFree: LocalAPIPort.isFreeOnThisMac,
+                                  accountKeyForAnotherCoordinator: { accountKey() == .forAnotherCoordinator })
     }
 }
 
@@ -315,6 +325,7 @@ enum StartServingResolver {
         var port = options.port ?? saved.resolvedPort
         var portNote: String?
         var accountKeySaved: Bool?
+        var accountKeyForAnotherCoordinator = false
         if mode != .network, !options.foreground {
             let choice: LocalAPIPort.Choice
             do {
@@ -328,7 +339,11 @@ enum StartServingResolver {
             portNote = choice.note
             // Where your requests go needs whether an account key is saved (never the key); a local API without a
             // key (`--no-auth`) passes nothing on, so it doesn't ask the Keychain.
-            if !options.noAuth { accountKeySaved = env.accountKeySaved() }
+            if !options.noAuth {
+                let saved = env.accountKeySaved()
+                accountKeySaved = saved
+                accountKeyForAnotherCoordinator = !saved && env.accountKeyForAnotherCoordinator()
+            }
         }
         // What serves: the saved settings with this start's change.
         var settings = saved
@@ -336,8 +351,9 @@ enum StartServingResolver {
         return StartServing(
             mode: mode, source: source, meFirst: settings.meFirstEnabled(in: mode),
             meFirstIdleMinutes: settings.resolvedMeFirstIdleMinutes, route: settings.route,
-            accountKeySaved: accountKeySaved, port: port, bind: options.bind ?? saved.resolvedBind,
-            noAuth: options.noAuth, change: change, portNote: portNote)
+            accountKeySaved: accountKeySaved, accountKeyForAnotherCoordinator: accountKeyForAnotherCoordinator,
+            port: port, bind: options.bind ?? saved.resolvedBind, noAuth: options.noAuth, change: change,
+            portNote: portNote)
     }
 }
 

@@ -146,6 +146,8 @@ public final class MiMoResidentRuntime {
                 throw ProbeError("MiMo image candidate requires explicit qualification, a keyed data plane and the common two-rank pipeline schedule")
             }
         }
+        try MiMoResidentAdmission.refuseRequestContentSwitches(runtimeProfile: configuration.runtimeProfile,
+                                                               environment: environment)
         let memoryMeasurementMode = try MiMoResidentAdmission.memoryMeasurementMode(
             runtimeProfile: configuration.runtimeProfile, environment: environment,
             existingModeWaivesRefusals: QwenDenseStageLoadMeasurement.shared.waivesRefusals)

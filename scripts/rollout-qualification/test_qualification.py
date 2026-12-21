@@ -172,7 +172,8 @@ def main():
     tmp = tempfile.mkdtemp(prefix="darkbloom-rollout-qual-test-")
     try:
         if len(sys.argv) == 2:
-            combined = json.load(open(sys.argv[1]))
+            with open(sys.argv[1]) as fh:
+                combined = json.load(fh)
             work_dir = combined["work_dir"]
             validate(combined, work_dir, ROOT)
             print("qualification contract tests: PASS (existing receipt)")
@@ -193,7 +194,8 @@ def main():
         receipt_path = os.path.join(out, "rollout-qualification-receipt.json")
         if not os.path.isfile(receipt_path):
             fail("combined receipt missing")
-        combined = json.load(open(receipt_path))
+        with open(receipt_path) as fh:
+            combined = json.load(fh)
         validate(combined, work, ROOT)
         for relpath in combined["launchagent"]["sourceFiles"]:
             if relpath.endswith(".swift") and not os.path.isfile(os.path.join(ROOT, relpath)):

@@ -5,6 +5,68 @@ import Testing
 
 @Suite("SDK feature defaults")
 struct SDKFeatureDefaultsTests {
+    @Test func markedPromotionsSurviveUpgradeButAreRemovedOnDowngrade() {
+        let marker = SDKFeatureDefaults.injectedMarkerKey
+        for key in SDKFeatureDefaults.providerPromotions.keys {
+            let parent = SDKFeatureDefaults.plan(onByDefault: [key], environment: [:]).set
+            #expect(parent == [key: "1", marker: key])
+            #expect(LaunchAgent.passthroughEnvironment(from: parent, injected: []).isEmpty)
+            let downgrade = SDKFeatureDefaults.plan(onByDefault: [], environment: parent)
+            let clean = inherited(parent, downgrade)
+            #expect(clean.isEmpty)
+            #expect(SDKFeatureDefaults.plan(onByDefault: [key], environment: clean).set == parent)
+            let rollback = [key: "0", marker: key]
+            for defaults in [[], [key]] {
+                let plan = SDKFeatureDefaults.plan(onByDefault: defaults, environment: rollback)
+                #expect(inherited(rollback, plan) == [key: "0"])
+                #expect(LaunchAgent.passthroughEnvironment(from: rollback, injected: []) == [key: "0"])
+            }
+        }
+    }
+
+    @Test func promotedProviderSwitchesRespectRollbackAndParentMarkers() {
+        let keys = SDKFeatureDefaults.qualifiedProviderDefaults
+        let expected = [
+            "DARKBLOOM_COMPACT_FRAMING": false,
+
+            "DARKBLOOM_CORESIDENCY_MM": false,
+
+            "DARKBLOOM_GEMMA4_NATIVE_ENCODER": false,
+
+            "DARKBLOOM_GPTOSS_DECODE_STEPS_BETWEEN_CHUNKS": false,
+
+            "DARKBLOOM_HARDWARE_TELEMETRY": false,
+
+            "DARKBLOOM_PREFIX_CACHE_SSD_DUPLICATE_IDENTITY_CACHE": false,
+
+            "DARKBLOOM_PREFIX_CHECKPOINT_GENERATED": false,
+
+            "DARKBLOOM_QWEN4_DETOK_BATCH": false,
+
+            "DARKBLOOM_QWEN4_NEAR_END_CHECKPOINT": false,
+
+            "DARKBLOOM_GEMMA4_CERTIFIED_HEAD": false,
+            "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_MULTI_ROW": false,
+            "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_TEMPERATURE": false,
+
+            "DARKBLOOM_UNIFIED_MEMORY_BUDGET": false,
+        ]
+        let parent = SDKFeatureDefaults.plan(environment: [:])
+        for (key, enabled) in expected {
+            #expect(keys.contains(key) == enabled, "\(key)")
+            #expect(parent.set[key] == (enabled ? "1" : nil), "\(key)")
+        }
+        let plist = LaunchAgent.passthroughEnvironment(from: parent.set, injected: [])
+        for key in keys {
+            #expect(parent.set[key] == "1")
+            #expect(plist[key] == nil)
+            #expect(SDKFeatureDefaults.inherited(parent.set).contains(key))
+            let rollback = LaunchAgent.passthroughEnvironment(from: [key: "0"], injected: [])
+            #expect(rollback[key] == "0")
+            #expect(SDKFeatureDefaults.plan(environment: rollback).set[key] == nil)
+        }
+    }
+
     @Test func listedSwitchesTurnOnOnlyWhereTheOperatorSetNothing() {
         let keys = ["DARKBLOOM_A", "DARKBLOOM_B", "DARKBLOOM_C"]
         // The operator's non-empty value always wins: `0` is the kill switch,

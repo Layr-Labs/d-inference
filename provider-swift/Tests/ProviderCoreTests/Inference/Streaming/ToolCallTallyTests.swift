@@ -9,7 +9,9 @@ import Testing
 /// returned and how many of those break the request's declaration (returned
 /// as generated: an undeclared function or arguments the declared schema
 /// refuses). Nothing about a call but the counts leaves.
-@Suite("Tool call tally")
+// Pins the pre-guard rules (`DARKBLOOM_TOOL_CALL_SCHEMA_GUARD=0`, the rollback);
+// `ToolCallSchemaGuardTests` covers the default (TC).
+@Suite("Tool call tally", .toolCallSchemaGuardOff)
 struct ToolCallTallyTests {
     private static let tools = """
         [{"type":"function","function":{"name":"get_weather","parameters":{"type":"object",

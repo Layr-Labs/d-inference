@@ -27,8 +27,18 @@ extension EngineV2Factory {
     /// company-invariant fixed prefill chunk grid (`prefillPartitionIgnoresCompany`).
     /// This controls both the text grid and the minimum step budget.
     public static let defaultQwen4MoESoloPrefillStripeTokens = 4096
+    /// Muse Glimmer's prompt grid (`MuseGlimmerTextModel.defaultPrefillChunkAlignment`,
+    /// 1,024 tokens): the SDK cuts every prompt of the model at its multiples,
+    /// whatever the load (`CBv2ModelCapabilities.prefillChunkAlignment`), and
+    /// its complete checkpoints are captured on it. The stripe cuts no such
+    /// prompt; it sizes the paged pool's prompt write to one grid cell
+    /// (`pagedPrefillChunkTokens`, checked by `validatePrefillGrid`), below the
+    /// 2,048-token sliding window.
+    public static let museGlimmerSoloPrefillStripeTokens = MuseGlimmerTextModel.defaultPrefillChunkAlignment
 
     public static let maxPartialPrefillsKey = "DARKBLOOM_CBV2_MAX_PARTIAL_PREFILLS"
+    public static let alignThreePromptFinishesKey = "DARKBLOOM_QWEN4_ALIGN_THREE_PROMPTS"
+    public static let prefillMaxDeferralsKey = "DARKBLOOM_QWEN4_PREFILL_MAX_DEFERRALS"
     public static let defaultMaxConcurrentPartialPrefills: Int? = 1
 
     /// Absent means one partial prefill. Positive values override it; zero,
@@ -49,6 +59,7 @@ extension EngineV2Factory {
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
         maxConcurrentPartialPrefills(environment: environment) == 1
+            && !CBv2SchedulerConfig.prefillDecodePolicy(environment: environment).anyEnabled
     }
 
     /// Absent selects the model default. An explicit value must exceed the plain
@@ -67,10 +78,33 @@ extension EngineV2Factory {
         return value
     }
 
+    /// The longest prompt write a paged pool built from `scheduler` takes:
+    /// its window rings and prefill scratch are sized from it.
+    static func pagedPrefillChunkTokens(_ scheduler: CBv2SchedulerConfig) -> Int {
+        max(scheduler.prefillChunkSize, scheduler.soloPrefillStripeTokens ?? 0)
+    }
+
+    /// A model that cuts prompts on a grid (`CBv2ModelCapabilities.prefillChunkAlignment`)
+    /// writes one grid cell at a time, so the paged pool's prompt write must be
+    /// a positive multiple of the cell. A plain chunk or stripe that leaves it
+    /// otherwise (`DARKBLOOM_CBV2_SOLO_PREFILL_STRIPE=0`, a stripe or chunk off
+    /// the grid) refuses the load; the model never serves on other cuts. The
+    /// step budget needs no check: a step always carries one cell.
+    static func validatePrefillGrid(
+        capabilities: CBv2ModelCapabilities, scheduler: CBv2SchedulerConfig
+    ) throws {
+        guard let alignment = capabilities.prefillChunkAlignment else { return }
+        let poolChunk = pagedPrefillChunkTokens(scheduler)
+        guard alignment > 0, poolChunk >= alignment, poolChunk % alignment == 0 else {
+            throw EngineV2ProductionError.prefillGridUnfit(alignment: alignment, pagedPrefillChunk: poolChunk)
+        }
+    }
+
     static func defaultSoloPrefillStripeTokens(
         for model: (any LanguageModel)?
     ) -> Int {
         if isDenseQwen35(model) { return defaultDenseQwenSoloPrefillStripeTokens }
+        if model is MuseGlimmerTextModel { return museGlimmerSoloPrefillStripeTokens }
         if isQwen4MoE(model) { return defaultQwen4MoESoloPrefillStripeTokens }
         return defaultSoloPrefillStripeTokens
     }
@@ -267,6 +301,23 @@ extension EngineV2Factory {
     static let qwen4DecodeStepsDefaultModelTypes: Set<String> = ["qwen4_moe", "qwen4_moe_text"]
     private static let qwen4DecodeStepsOnWords: Set<String> = ["on", "true", "yes"]
 
+    /// Explicit opt-in only. The SDK also requires actual A3B capabilities and persistent MTP.
+    static let fairShareLayerKey = "DARKBLOOM_QWEN4_MIXED_PREFILL_LAYERS"
+
+    static func fairShareDecodePolicy(
+        modelType: String?, chipIdentity: (family: ChipFamily, tier: ChipTier)?,
+        environment: [String: String]
+    ) -> CBv2FairShareDecodePolicy? {
+        guard let type = modelType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            qwen4DecodeStepsDefaultModelTypes.contains(type),
+            let chip = chipIdentity, chip.family == .m5, chip.tier == .ultra || chip.tier == .max,
+            environment[fairShareLayerKey] == "1",
+            let policy = CBv2FairShareDecodePolicy.resolve(environment: environment),
+            policy.targetRoundUs != nil, policy.minDecodeTokens == 1, policy.assumedDraftDepth == 1
+        else { return nil }
+        return policy
+    }
+
     /// The `model_type` of a loaded native Qwen4 target's text configuration
     /// (`qwen4_moe_text` for Qwen4-35B-A3B, `qwen4_exp_text` for Flash-Next),
     /// the type the SDK's own Qwen4-35B-A3B defaults read; nil for any other
@@ -415,6 +466,15 @@ extension EngineV2Factory {
             maxBatchedTokensPerStep: geometry.maxBatchedTokensPerStep,
             prefillChunkSize: geometry.prefillChunkTokens,
             soloPrefillStripeTokens: geometry.soloPrefillStripeTokens)
+        // The SDK initializes these fields from the process. Use the same supplied
+        // environment as the deadline projection, including explicit off values.
+        let policy = CBv2SchedulerConfig.prefillDecodePolicy(environment: environment)
+        config.decodePriorityEnabled = policy.decodePriorityEnabled
+        config.prefillDecodeMaxRows = policy.prefillDecodeMaxRows
+        config.prefillDecodeBudget = policy.prefillDecodeBudget
+        config.decodeFixedCost = policy.decodeFixedCost ?? 41
+        config.decodeRowCost = policy.decodeRowCost ?? 16
+        config.prefillTokenCost = policy.prefillTokenCost ?? 1
         // Paged span-bearing chunks attend unblocked, so bidirectional media keeps the SDK chunk.
         config.bidirectionalMediaPrefillChunkCeiling = geometry.bidirectionalMediaPrefillChunkCeiling
         config.mixedStepPrefillTokenCap = MixedPrefillPolicy.resolve(
@@ -426,8 +486,13 @@ extension EngineV2Factory {
             config.decodeStepsBetweenPrefillChunks = gemma4DecodeStepsBetweenChunks(environment: environment)
         }
         if let qwen4Type = qwen4ModelType(model) {
+            config.fairShareDecodePolicy = fairShareDecodePolicy(
+                modelType: qwen4Type, chipIdentity: chipIdentity, environment: environment)
             config.decodeStepsBetweenPrefillChunks = qwen4DecodeStepsBetweenChunks(
                 modelType: qwen4Type, environment: environment)
+        } else if model is Qwen35Model, environment["DARKBLOOM_QWEN35_DECODE_INTERLEAVE"] != "0" {
+            // The SDK owns both the decode hold and its deadline projection.
+            config.decodeStepsBetweenPrefillChunks = 4
         }
         if isGPTOSS(model) {
             config.decodeStepsBetweenPrefillChunks = gptossDecodeStepsBetweenChunks(environment: environment)
@@ -440,7 +505,146 @@ extension EngineV2Factory {
             config.soloPrefillStripeTokens = nil
             config.mixedStepPrefillTokenCap = min(config.mixedStepPrefillTokenCap ?? limit, limit)
         }
+        if environment[alignThreePromptFinishesKey] == "1",
+            let chipIdentity, chipIdentity.family == .m5, chipIdentity.tier == .ultra,
+            let native = model as? any Qwen4ExpMTPTargeting,
+            Self.supportsThreePromptFinishes(native.qwen4ExpTextTarget.configuration),
+            let target = model as? any CBv2Qwen4BatchCapabilityConfiguring,
+            target.cbv2Qwen4BatchesByDefault, target.cbv2Qwen4BatchedAttentionEnabled,
+            config.maxConcurrentRequests >= 3, config.maxConcurrentPartialPrefills == 3,
+            config.maxBatchedTokensPerStep == 6208
+        {
+            config.alignThreePromptFinishes = true
+            config.allowSecondPromptDeferral = Self.allowsSecondPromptDeferral(environment)
+        }
+        if environment[fairTailTrioKey] == "1",
+            let native = model as? any Qwen4ExpMTPTargeting,
+            let target = model as? any CBv2Qwen4BatchCapabilityConfiguring,
+            target.cbv2Qwen4BatchesByDefault, target.cbv2Qwen4BatchedAttentionEnabled,
+            target.cbv2Qwen4MaximumBatchRows >= 3
+        {
+            configureFairTails(
+                native.qwen4ExpTextTarget.configuration, chip: chipIdentity,
+                config: &config, environment: environment)
+        }
+        if environment["DARKBLOOM_CBV2_CANONICAL_PREFILL"] != "0", qwen4ModelType(model) == nil {
+            var gridEnvironment = environment
+            if model != nil, gridEnvironment[canonicalPrefillGridKey] == nil {
+                gridEnvironment[canonicalPrefillGridKey] = String(min(config.prefillChunkSize, 512))
+            }
+            if let grid = canonicalPrefillGridTokens(scheduler: config, environment: gridEnvironment) {
+                config.canonicalPrefillGridTokens = grid
+                config.canonicalBoundaryRule = canonicalBoundaryRule(environment: environment)
+            }
+        }
         return config
+    }
+
+    /// Opt-in. Every text prompt chunk ends at a multiple of this many tokens
+    /// (`CBv2SchedulerConfig.canonicalPrefillGridTokens`), so a prompt that
+    /// extends an earlier one is cut into the same chunks. Unset keeps today's
+    /// chunking.
+    public static let canonicalPrefillGridKey = "DARKBLOOM_CBV2_CANONICAL_PREFILL_GRID"
+    /// Optional with the grid: the message-boundary rule as
+    /// `OPEN;CLOSE[|CLOSE…]`, each a comma-separated token id list. Unset, the
+    /// slot reads the rule from its chat template (`TemplateBoundaryRule`).
+    public static let canonicalBoundariesKey = "DARKBLOOM_CBV2_CANONICAL_BOUNDARIES"
+    public static let turnContinuationKey = "DARKBLOOM_CBV2_TURN_CONTINUATION"
+    /// The paged attention query block; a grid cell is a whole number of them.
+    static let canonicalPrefillGridQuantumTokens = 128
+
+    /// A prompt row waits for a step that holds its whole cell, so the grid
+    /// must fit beside decode rows: at most the plain chunk, half the step
+    /// budget, and a positive mixed-step cap. Any other value keeps today's
+    /// chunking.
+    static func canonicalPrefillGridTokens(
+        scheduler: CBv2SchedulerConfig, environment: [String: String]
+    ) -> Int? {
+        guard let raw = environment[canonicalPrefillGridKey],
+            let grid = Int(raw.trimmingCharacters(in: .whitespaces)), grid > 0,
+            grid.isMultiple(of: canonicalPrefillGridQuantumTokens),
+            grid <= scheduler.prefillChunkSize,
+            grid <= scheduler.maxBatchedTokensPerStep / 2
+        else { return nil }
+        if let cap = scheduler.mixedStepPrefillTokenCap, cap > 0, grid > cap { return nil }
+        return grid
+    }
+
+    /// A malformed value gives no rule, never a partial one.
+    static func canonicalBoundaryRule(environment: [String: String]) -> CBv2CanonicalBoundaryRule? {
+        guard let raw = environment[canonicalBoundariesKey] else { return nil }
+        func tokenIDs(_ text: Substring) -> [Int]? {
+            let ids = text.split(separator: ",", omittingEmptySubsequences: false).map {
+                Int($0.trimmingCharacters(in: .whitespaces))
+            }
+            guard ids.allSatisfy({ ($0 ?? -1) >= 0 }) else { return nil }
+            return ids.compactMap { $0 }
+        }
+        let parts = raw.split(separator: ";", omittingEmptySubsequences: false)
+        guard parts.count == 2, let open = tokenIDs(parts[0]) else { return nil }
+        let closes = parts[1].split(separator: "|", omittingEmptySubsequences: false).map(tokenIDs)
+        guard closes.allSatisfy({ $0 != nil }) else { return nil }
+        return CBv2CanonicalBoundaryRule(open: open, close: closes.compactMap { $0 })
+    }
+
+    static func allowsSecondPromptDeferral(_ environment: [String: String]) -> Bool {
+        environment[alignThreePromptFinishesKey] == "1" && environment[prefillMaxDeferralsKey] == "2"
+    }
+
+    static func supportsThreePromptFinishes(_ text: Qwen4ExpTextConfiguration) -> Bool {
+        qwen4DecodeStepsDefaultModelTypes.contains(text.modelType)
+            && text.hiddenSize == 2048 && text.hiddenLayers == 40
+            && text.numExperts == 256 && text.numExpertsPerTok == 8
+            && text.moeIntermediateSize == 512 && text.sharedExpertIntermediateSize == 512
+    }
+
+    static let fairTailTrioKey = "DARKBLOOM_QWEN4_FAIR_TAIL_TRIO"
+    static let fairTailProgressKey = "DARKBLOOM_QWEN4_FAIR_TAIL_PROGRESS"
+
+    /// For both launch modes the SDK checks the live grid, persistent MTP and
+    /// one mixed-prefill layer before scheduling any joined tails.
+    static func configureFairTails(
+        _ text: Qwen4ExpTextConfiguration, chip: (family: ChipFamily, tier: ChipTier)?,
+        config: inout CBv2SchedulerConfig, environment: [String: String]
+    ) {
+        let joint = fairTailTrioAllowed(text, chip: chip, config: config, environment: environment)
+        config.joinFairShareTails = joint
+        config.fairTailProgress = joint && environment[fairTailProgressKey] == "1"
+    }
+
+    static func fairTailTrioAllowed(
+        _ text: Qwen4ExpTextConfiguration, chip: (family: ChipFamily, tier: ChipTier)?,
+        config: CBv2SchedulerConfig, environment: [String: String]
+    ) -> Bool {
+        guard environment[fairTailTrioKey] == "1",
+            let chip, chip.family == .m5, chip.tier == .ultra,
+            environment[CBv2FairShareDecodePolicy.switchKey] == "1",
+            environment[fairShareLayerKey] == "1",
+            let policy = fairShareDecodePolicy(
+                modelType: text.modelType, chipIdentity: chip, environment: environment),
+            config.fairShareDecodePolicy == policy,
+            !config.alignThreePromptFinishes, !config.decodePriorityEnabled,
+            config.prefillDecodeBudget == nil, config.prefillDecodeMaxRows == nil,
+            config.multiDecodeHoldCap == nil, config.prefillHoldWaitersCap == nil,
+            config.maxPrefillRowsPerStep == nil, !config.finishingPromptsClaimUnderFixedGrid,
+            config.prefillSliceLayers == 0, (environment["DARKBLOOM_QWEN4_PREFILL_SLICE_LAYERS"] ?? "0") == "0",
+            !config.enablePrefixCache, environment["DARKBLOOM_PREFIX_CACHE"] == "0",
+            environment["DARKBLOOM_PREFIX_CACHE_MEMORY"] == "0",
+            environment["DARKBLOOM_QWEN4_COLD_GRID_JOIN"] == nil,
+            environment[maxPartialPrefillsKey] == "3", config.maxConcurrentPartialPrefills == 3,
+            config.maxConcurrentRequests >= 3,
+            environment[stepTokenBudgetKey] == "6208", config.maxBatchedTokensPerStep == 6208,
+            max(config.prefillChunkSize, config.soloPrefillStripeTokens ?? 0) == 2048,
+            (environment["DARKBLOOM_QWEN4_COMPANY_INVARIANT_PREFILL"] ?? "1") == "1",
+            (environment["DARKBLOOM_QWEN4_MULTIROW"] ?? "1") == "1",
+            (environment[qwen4BatchedQSAEnvKey] ?? "1") == "1"
+        else { return false }
+        return supportsThreePromptFinishes(text)
+            && text.mtpNumHiddenLayers == 1 && text.hcCount == 4
+            && text.attentionHeads == 16 && text.kvHeads == 2 && text.headDim == 256
+            && text.vocabularySize == 248_320 && !text.tieWordEmbeddings
+            && text.indexerNHeads == 4 && text.indexerKVHeads == 1
+            && text.indexerHeadDim == 128 && text.indexerBudget == 2048 && text.indexerCompressRatio == 4
     }
 
     /// The single source of GLM step geometry; the paged backend's query bound,
@@ -478,6 +682,9 @@ extension EngineV2Factory {
         scheduler.maxBatchedTokensPerStep = min(context, glm5NextMaximumStepTokens, narrowed)
         scheduler.soloPrefillStripeTokens = nil
         scheduler.soloPrefillStripeMediaCeiling = nil
+        // The grid was checked against the chunk and step replaced above.
+        scheduler.canonicalPrefillGridTokens = nil
+        scheduler.canonicalBoundaryRule = nil
         return scheduler
     }
 

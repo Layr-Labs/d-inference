@@ -22,21 +22,34 @@ public struct LocalTokenizerLoader: TokenizerLoader, Sendable {
     private let environment: [String: String]
     private let gemma4OracleHooks: Gemma4NativeOracleHooks?
 
-    public init(environment: [String: String] = ProcessInfo.processInfo.environment) {
+    private let verifiedArtifacts: VerifiedModelArtifacts?
+    private let requireVerifiedArtifacts: Bool
+
+    public init(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        verifiedArtifacts: VerifiedModelArtifacts? = nil,
+        requireVerifiedArtifacts: Bool = false
+    ) {
         self.environment = environment
+        self.verifiedArtifacts = verifiedArtifacts
+        self.requireVerifiedArtifacts = requireVerifiedArtifacts
         self.gemma4OracleHooks = nil
     }
 
     init(environment: [String: String], gemma4OracleHooks: Gemma4NativeOracleHooks) {
         self.environment = environment
         self.gemma4OracleHooks = gemma4OracleHooks
+        self.verifiedArtifacts = nil
+        self.requireVerifiedArtifacts = false
     }
 
     public func load(from directory: URL) async throws -> any MLXLMCommon.Tokenizer {
+        if let verifiedArtifacts {
+            return try loadVerified(verifiedArtifacts, diffusionDirectory: directory)
+        }
+        guard !requireVerifiedArtifacts else { throw VerifiedModelArtifacts.Failure.unverifiedDiskLoadForbidden }
         let modelType = ModelScanner.parseConfigJSON(
             at: directory.appendingPathComponent("config.json")).modelType
-        // A Qwen4 MoE snapshot without its compat tokenizer and template
-        // fails here, before a remote-code class name reaches the tokenizer.
         try Qwen4CompatTokenizer.requireFiles(in: directory, modelType: modelType)
         let templateURL = directory.appendingPathComponent("chat_template.jinja")
         let template = FileManager.default.fileExists(atPath: templateURL.path)
@@ -103,8 +116,11 @@ public struct LocalTokenizerLoader: TokenizerLoader, Sendable {
         let configurations: PromptTokenCache.Configurations? =
             qwen4Segments == nil && PromptTokenCachePolicy.isEnabled(environment: environment)
             ? .init(tokenizerConfig: tokenizerConfig, tokenizerData: data) : nil
-        let incrementalDecodeConfiguration: IncrementalByteLevelDecodeConfiguration? =
-            IncrementalDetokenizerPolicy.enabled(environment: environment)
+        // The SDK batch fallback also needs the verified mapping when incremental
+        // decoding is explicitly disabled. Verification stays lazy in the bridge.
+        let needsByteVocabulary = IncrementalDetokenizerPolicy.enabled(environment: environment)
+            || Qwen4DetokBatch.enabled(modelType: modelType, environment: environment)
+        let incrementalDecodeConfiguration: IncrementalByteLevelDecodeConfiguration? = needsByteVocabulary
             ? IncrementalByteLevelDecodeConfiguration(
                 tokenizerConfig: tokenizerConfig, tokenizerData: data)
             : nil
@@ -114,6 +130,54 @@ public struct LocalTokenizerLoader: TokenizerLoader, Sendable {
             qwen4Segments: qwen4Segments, gemma4BosToken: gemma4BosToken,
             gemma4OracleHooks: gemma4OracleHooks,
             incrementalDecodeConfiguration: incrementalDecodeConfiguration)
+    }
+
+    /// The tokenizer built only from captured bytes: no file is read after the capture.
+    public func load(from verified: VerifiedModelArtifacts) async throws -> any MLXLMCommon.Tokenizer {
+        try loadVerified(verified, diffusionDirectory: nil)
+    }
+
+    private func loadVerified(
+        _ verified: VerifiedModelArtifacts, diffusionDirectory: URL?
+    ) throws -> any MLXLMCommon.Tokenizer {
+        try verified.verifyDigests()
+        let configFiles = try ["config.json", "generation_config.json"].compactMap { name in
+            try verified.bytes(for: name).map { (name: name, data: $0) }
+        }
+        let modelType = try verified.parseConfigJSON().modelType
+        try Qwen4CompatTokenizer.requireFiles(in: verified, modelType: modelType)
+        let jinjaTemplate = try verified.bytes(for: "chat_template.jinja").flatMap {
+            try TemplateRenderCheck.parseChatTemplateJinja(data: $0, artifactName: "chat_template.jinja")
+        }
+        let jsonTemplate = try verified.bytes(for: "chat_template.json").flatMap {
+            try TemplateRenderCheck.parseChatTemplateJSON(data: $0, artifactName: "chat_template.json")
+        }
+        if modelType == "diffusion_gemma" {
+            guard let diffusionDirectory else { throw VerifiedModelArtifacts.Failure.unverifiedDiskLoadForbidden }
+            try verified.verifyMatchesDirectory(diffusionDirectory)
+            let inputs = try DiffusionGemmaTokenizerConfiguration.load(from: diffusionDirectory)
+            try verified.verifyMatchesDirectory(diffusionDirectory)
+            guard let inputs else { throw Tokenizers.TokenizerError.missingConfig }
+            return try bridgeDiffusion(
+                config: .init(inputs.configurationDictionary()),
+                data: .init(inputs.dataDictionary()),
+                template: jinjaTemplate ?? jsonTemplate?.primaryTemplateString,
+                modelType: modelType, configFiles: configFiles)
+        }
+        func fields(_ name: String) throws -> [NSString: Any] {
+            guard let parsed = try JSONSerialization.jsonObject(with: verified.requiredBytes(for: name))
+                    as? [NSString: Any] else { throw VerifiedModelArtifacts.Failure.unreadableArtifact(name) }
+            return parsed
+        }
+        var tokenizerConfigFields = try fields("tokenizer_config.json")
+        if let jsonTemplate {
+            tokenizerConfigFields["chat_template"] = jsonTemplate.rawJSONObject
+        }
+        return try bridge(
+            config: Config(tokenizerConfigFields),
+            data: Config(try fields("tokenizer.json")),
+            template: jinjaTemplate,
+            modelType: modelType, configFiles: configFiles)
     }
 
     /// swift-transformers reads an absent `clean_up_tokenization_spaces` as true; Python
@@ -342,8 +406,9 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
     private let linearChatTemplate: String?
     private let environment: [String: String]
     private let modelType: String?
-    /// Nemotron's filters, which every render uses.
-    private let nemotronFilters: [String: any Sendable]?
+    /// The family's own filters (Nemotron's, Muse Glimmer's), which every
+    /// render uses (`ReferenceTemplateFilters`).
+    private let referenceFilters: [String: any Sendable]?
     /// The renamed `string` filter of a family a request may render with
     /// Transformers' filters (`HFTemplateFilters`); the request's own wins.
     private let transformersBinding: [String: any Sendable]?
@@ -416,7 +481,7 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
         heldBackBytes = Self.byteTokens(heldBackBy: upstream)
         self.chatTemplate = normalizedTemplate
         self.modelType = modelType
-        nemotronFilters = NemotronTemplateFilters.additionalContext(modelType: modelType)
+        referenceFilters = ReferenceTemplateFilters.additionalContext(modelType: modelType)
         transformersBinding = HFTemplateFilters.bindingContext(modelType: modelType, environment: environment)
         if let promptCacheConfigurations, let template = self.chatTemplate,
             let pretrained = upstream as? PreTrainedTokenizer
@@ -424,7 +489,7 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
             promptTokenCache = PromptTokenCache(
                 upstream: pretrained, configurations: promptCacheConfigurations,
                 chatTemplate: template,
-                selfCheckContext: nemotronFilters ?? transformersBinding,
+                selfCheckContext: referenceFilters ?? transformersBinding,
                 environment: environment)
         } else {
             promptTokenCache = nil
@@ -445,7 +510,7 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
                     // When PromptTokenCache is unavailable/disabled, run an exact
                     // load-time self-check comparing token IDs before admitting
                     // the rewritten template for unscoped renders.
-                    let checkContext = nemotronFilters ?? transformersBinding
+                    let checkContext = referenceFilters ?? transformersBinding
                     linearChatTemplate = Self.loopRewriteSelfCheckPasses(
                         upstream: upstream, original: template, rewritten: rewrite.template,
                         additionalContext: checkContext) ? rewrite.template : nil
@@ -832,7 +897,7 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
 
     private func effectiveContext(_ additionalContext: [String: any Sendable]?) -> [String: any Sendable]? {
         var effectiveContext = additionalContext ?? [:]
-        if let filters = nemotronFilters {
+        if let filters = referenceFilters {
             effectiveContext.merge(filters) { _, referenceFilter in referenceFilter }
         }
         if let binding = transformersBinding {

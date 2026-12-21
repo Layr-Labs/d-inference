@@ -40,17 +40,19 @@ enum SealedChallengeShape {
     }
 
     static func isCodeIdentityNonce(_ text: Data) -> Bool {
+        isCodeIdentityPushNonce(text) || isCodeIdentityResumeNonce(text)
+    }
+
+    static func isCodeIdentityPushNonce(_ text: Data) -> Bool {
+        isBase64Of32(text)
+    }
+
+    static func isCodeIdentityResumeNonce(_ text: Data) -> Bool {
+        guard text.count == 88 else { return false }
         let bytes = [UInt8](text)
-        switch bytes.count {
-        case 44:
-            return isBase64Of32(text)
-        case 88:
-            return bytes[44] == UInt8(ascii: ".")
-                && isBase64Of32(Data(bytes[0..<44]))
-                && isURLSafeBase64Of32(bytes[45..<88])
-        default:
-            return false
-        }
+        return bytes[44] == UInt8(ascii: ".")
+            && isBase64Of32(Data(bytes[0..<44]))
+            && isURLSafeBase64Of32(bytes[45..<88])
     }
 
     /// 44 characters: the canonical standard base64 of 32 bytes (`WorkerRequestValidation.canonical32`).

@@ -7,13 +7,10 @@
 // each token. For a byte-level BPE tokenizer whose tokens are vocabulary byte
 // pieces, the decoded stream is the concatenation of those pieces, so the pure
 // incremental core emits each complete UTF-8 scalar once with O(1) work per
-// token. This factory defaults on (`DARKBLOOM_INCREMENTAL_DETOKENIZER=0`
-// restores the parent path) and enables the incremental detokenizer only
-// for an eligible tokenizer (ByteLevel decoder, BPE vocabulary with the
-// complete 256-byte alphabet, decode cleanup off, no held-back byte tokens,
-// and verified token-ID mapping). Any other tokenizer, switch value, or the
-// SDK's native-completion-tracking engines get the exact parent
-// `CBv2TextDetokenizerFactory` instance.
+// token. Incremental decoding defaults on for eligible tokenizers.
+// With DARKBLOOM_INCREMENTAL_DETOKENIZER=0 the SDK fallback runs per token
+// unless the production Qwen4 batch opt-in also verifies the vocabulary.
+// Native completion tracking always uses the original SDK factory.
 //
 // The wrapper reproduces the parent's trailing-U+FFFD holdback and
 // `StopHoldback` composition so push-by-push chunks, stop-string matching, and
@@ -34,8 +31,8 @@ enum IncrementalDetokenizerPolicy {
     }
 }
 
-/// A tokenizer bridge that can expose its decoded vocabulary shape when the
-/// detokenizer switch is on.
+/// A tokenizer bridge that can expose its decoded vocabulary shape when an
+/// eligible detokenization path requests it.
 protocol ByteLevelDetokenizationProviding {
     func byteLevelDetokenizationVocabulary() -> ByteLevelDetokenizationVocabulary?
 }
@@ -170,18 +167,26 @@ enum IncrementalDetokenization {
     /// Returns the incremental factory only when the switch is on, the engine
     /// does not require the SDK's exact `CBv2TextDetokenizerFactory` type for
     /// native completion tracking, and the tokenizer is eligible. Otherwise
-    /// returns the exact parent factory without touching tokenizer state.
+    /// uses the SDK fallback. Native tracking never requests batching.
     static func makeDetokenizerFactory(
         tokenizer: any MLXLMCommon.Tokenizer,
         nativeCompletionTracking: Bool = false,
-        environment: [String: String] = ProcessInfo.processInfo.environment
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        fallbackBatchPush: @autoclosure () -> Bool = false
     ) -> any CBv2DetokenizerFactory {
-        guard !nativeCompletionTracking,
-            IncrementalDetokenizerPolicy.enabled(environment: environment),
+        guard !nativeCompletionTracking else {
+            return CBv2TextDetokenizerFactory(tokenizer: tokenizer)
+        }
+        let incremental = IncrementalDetokenizerPolicy.enabled(environment: environment)
+        guard incremental || fallbackBatchPush(),
             let provider = tokenizer as? ByteLevelDetokenizationProviding,
             let vocabulary = provider.byteLevelDetokenizationVocabulary()
         else {
             return CBv2TextDetokenizerFactory(tokenizer: tokenizer)
+        }
+        guard incremental else {
+            // Only an explicit opt-in with a verified byte vocabulary reaches this path.
+            return CBv2TextDetokenizerFactory(tokenizer: tokenizer, batchPush: true)
         }
         return IncrementalByteLevelDetokenizerFactory(vocabulary: vocabulary)
     }

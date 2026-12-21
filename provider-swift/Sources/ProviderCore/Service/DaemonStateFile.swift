@@ -36,8 +36,14 @@ public struct DaemonState: Codable, Sendable, Equatable {
     /// Optional so state files written by older daemons continue to decode.
     public var attestationPublicKey: String?
     public var trust: Trust?
-    /// Coordinator whose live trust status is recorded; a CLI configured for a
-    /// different coordinator must not read it as its own status.
+    /// The coordinator's most recent `runtime_status{verified:false}` --
+    /// otherwise only logged. Cleared when connection authorization is
+    /// cleared, or ages out on read (see `StatusCommand.runtimeIntegrityStatusLine`).
+    /// Optional so state files written before this field existed keep
+    /// decoding.
+    public var runtimeIntegrity: RuntimeIntegrity?
+    /// Coordinator whose live trust status is recorded; a different CLI config
+    /// must not use it to offer removal of another enrollment.
     public var coordinatorUrl: String?
     public var currentModel: String?
     public var warmModels: [String]
@@ -197,6 +203,22 @@ public struct DaemonState: Codable, Sendable, Equatable {
             self.reason = reason
             self.receivedAt = receivedAt
             self.authorization = authorization
+        }
+    }
+
+    /// The coordinator's runtime-hash verdict for this connection, recorded
+    /// so `status`/`doctor` can show "excluded from routing" and the fix
+    /// without waiting on the logs.
+    public struct RuntimeIntegrity: Codable, Sendable, Equatable {
+        public var status: String
+        public var mismatchCount: Int
+        public var mismatches: [RuntimeMismatch]
+        public var receivedAt: Double
+        public init(status: String, mismatchCount: Int, mismatches: [RuntimeMismatch], receivedAt: Double) {
+            self.status = status
+            self.mismatchCount = mismatchCount
+            self.mismatches = mismatches
+            self.receivedAt = receivedAt
         }
     }
 
@@ -467,6 +489,7 @@ public struct DaemonState: Codable, Sendable, Equatable {
         startedAt: Double,
         attestationPublicKey: String? = nil,
         trust: Trust? = nil,
+        runtimeIntegrity: RuntimeIntegrity? = nil,
         coordinatorURL: String? = nil,
         currentModel: String? = nil,
         warmModels: [String] = [],
@@ -520,6 +543,7 @@ public struct DaemonState: Codable, Sendable, Equatable {
         self.startedAt = startedAt
         self.attestationPublicKey = attestationPublicKey
         self.trust = trust
+        self.runtimeIntegrity = runtimeIntegrity
         self.coordinatorUrl = coordinatorURL
         self.currentModel = currentModel
         self.warmModels = warmModels
@@ -560,8 +584,19 @@ public struct DaemonState: Codable, Sendable, Equatable {
     /// cycles (the daemon rewrites every ~half-heartbeat), so this comfortably
     /// distinguishes "running" from "wedged". A stale-but-present file still
     /// carries useful last-known trust.
-    public func isStale(now: Double, maxAge: Double = 90) -> Bool {
-        ageSeconds(now: now) > maxAge
+    public static let maxFutureClockSkewSeconds: Double = 30
+
+    public func isStale(
+        now: Double, maxAge: Double = 90, maxFutureSkew: Double = DaemonState.maxFutureClockSkewSeconds
+    ) -> Bool {
+        !writtenAt.isFinite || !now.isFinite || writtenAt - now > maxFutureSkew || now - writtenAt > maxAge
+    }
+
+    public func hasValidHeartbeatTimestamps(
+        now: Double, maxFutureSkew: Double = DaemonState.maxFutureClockSkewSeconds
+    ) -> Bool {
+        now.isFinite && writtenAt.isFinite && startedAt.isFinite
+            && writtenAt - now <= maxFutureSkew && startedAt - now <= maxFutureSkew
     }
 
     public func uptimeSeconds(now: Double) -> Double { max(0, now - startedAt) }

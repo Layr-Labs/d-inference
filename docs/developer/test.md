@@ -1,10 +1,26 @@
 # Test Provider And Native Contracts
 
-> Last updated: 2026-12-19
+> Last updated: 2026-12-21
 
 Run isolated Swift, native-resource, public-fixture and landing tests here.
 Backend integration and cross-implementation qualification are platform-owned.
 Never point tests at production or overwrite a running provider's state.
+
+Run `swift test --package-path provider-swift --filter ProviderAppKitHostAPNsTests`
+for in-process APNs registration. It checks that a hosted loop waits for the
+token and watches for a late one without a relay. It also checks that no CLI
+source launches the relay or asks for notification authorization, and that the
+AppKit host starts after the startup hardening. Nothing in it starts AppKit or
+registers with APNs.
+Run `swift test --package-path provider-swift --filter APNsRelayTests`
+for the dormant relay's local socket boundary. The suite uses fixed payloads and checks the
+socket permissions, peer PID, frame rejection and teardown. The relay sources
+and suite can also compile together as a standalone Swift 6 test package.
+`python3 scripts/test-provider-signing-validation.py` checks the binary policy
+using real arm64 framework links on macOS, including a Swift AppKit host that
+may link AppKit only as the CLI. Registered APNs delivery requires the signed
+release CLI in a GUI session.
+
 
 `ClusterAPIParityTests` runs real loopback standalone and distributed HTTP
 handlers over fabricated engines for seven model-family fixtures. It compares
@@ -141,6 +157,16 @@ No model weights or live provider state are needed.
 
 ## Startup Hardening
 
+From the repository root, run the isolated subprocess tests:
+
+```bash
+swift test --package-path libs/darkbloom-process-hardening
+```
+
+The test probe re-executes itself with a scrubbed environment, checks Mach
+exception ports and core limits across exec, and verifies normal exit statuses
+for the handled fatal signals. These tests use no live provider state.
+
 `provider-swift/Tests/DarkbloomCLITests/StartupHardeningTests.swift` checks the
 built `darkbloom` (daemon, Only me and worker-owner entry points),
 `darkbloom-enclave` and `darkbloom-fan-helper`: each binary's own startup record
@@ -149,7 +175,17 @@ built `darkbloom` (daemon, Only me and worker-owner entry points),
 startup, and from source that the hardening is the first statement of all five
 shipped entry points (with the cluster worker and planner).
 `StartupHardeningGateTests` and `DoctorChecksTests` cover the diagnostics-only
-gate and the `startup hardening` doctor line; `ServingHardeningTests` and
+gate and the `startup hardening` and `Core Image diagnostics` doctor lines;
+`ServingProcessEnvironmentTests` covers Core Image's effective value (environment
+only, stored preference only, both, neither; preferences read through an
+injected reader, never the real domain), which Core Image and ImageIO settings
+are held at `0` and which are refused when stored, the per-image refusal, the
+serving allowlist, the launch scrub, the settings that write request content
+(removed where the serving gate is enforced, never in a cluster worker's
+environment), the computed `env_scrubbed`, the
+registration fallback, a decode that saves no copy of its input, and a render
+through the SDK's
+`CIContext` with the override in place that writes no image files; `ServingHardeningTests` and
 `StatusCommandTests` cover the release serving gate and the request tripwire
 from fixed readings, and the status line that names them (the `darkbloom` CLI
 tests link `DarkbloomProcessHardening` for those readings), and
@@ -805,7 +841,11 @@ HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 DARKBLOOM_NO_UPDATE_CHECK=1 MLX_ENABLE_T
 These inputs do not enable the separately opted-in native/audio qualification
 suites and do not establish full-model quality. An unset fixture path can fail
 ordinary regression tests before model construction; do not turn those failures
-into skips or substitute a live provider's cache.
+into skips or substitute a live provider's cache. The MiMo prompt-fixture suites
+are the one exception: a local run without either prompt variable skips them
+with the preparation command, while CI (`CI` or `GITHUB_ACTIONS` set) and a run
+that sets only one variable still fail
+([MiMo prompt fixtures](mimo-prompt-fixtures.md)).
 
 The MiMo FP32 preflight-refusal fixtures convert both ordinary and router
 weights, so they update `dtype` and `moe_router_dtype` together. This keeps the
@@ -1422,6 +1462,40 @@ windows. Neither result qualifies a later rebuilt artifact, physical OS/security
 transition, reboot, self-update or fleet rollout. Compilation and opt-in skips
 are not successful physical runs.
 
+## Flash-Next n-gram residency parity
+
+`FlashNextResidencyParityLiveTests` is the opt-in real-weight check that
+Flash-Next generates the same tokens with its n-gram (PLE) table in memory as
+with it on SSD. Release network serving uses the memory mode
+([Flash-Next admission](../architecture/inference.md#native-flash-next-ownership-and-admission)).
+One process applies the serving defaults (`SDKFeatureDefaults.apply`), then:
+
+1. Loads the snapshot through `ProviderLoop.ensureModelLoaded` with MTP `auto`
+   and `DARKBLOOM_QWEN4_PLE_RESIDENCY=memory`.
+2. Generates three fixed prompts, 64 greedy tokens each, on the served engine.
+3. Unloads the model and waits until every owner and PLE resource is released.
+4. Repeats the load and generation with `DARKBLOOM_QWEN4_PLE_RESIDENCY=ssd`.
+
+It requires identical token IDs. It also checks that:
+
+- each load reports its residency as quoted
+- speculation ran
+- the resident table served its rows
+- the load peak fits the scanner's quote
+
+It logs MLX and process memory for each phase. A debug test build honours the
+residency variable; a release build strips it. Reserve the exclusive GPU lane
+and run it alone in a fresh process from `provider-swift/`:
+
+```bash
+DARKBLOOM_FLASH_NEXT_PARITY_MODEL=/absolute/path/to/snapshot \
+DARKBLOOM_EXCLUSIVE_NATIVE_GPU_TEST=1 DARKBLOOM_PREFIX_CACHE=0 \
+swift test --no-parallel --filter FlashNextResidencyParityLiveTests
+```
+
+A pass is parity evidence for that snapshot on that Mac only. It does not
+measure throughput or qualify a smaller memory tier.
+
 ## SDK 27 Release Qualification
 
 Release SDK qualification uses SDK 27.2 / Swift 6.4.2 (Xcode 27.2, the
@@ -1777,6 +1851,18 @@ renders as the instruction alone. Where contract 2 changes the render in more
 than one place, the test holds the provider to the vectors alone.
 darkbloom-platform must copy the file byte for byte to hold its prompt sidecar
 to the same two contracts.
+`fixtures/prompt-contract/v1/gemma4_system_parts_vectors.json` (10 cases) is
+this repository's: Transformers' chat-template render (jinja2 with Transformers'
+environment and `tojson`) of the served `gemma-4-26b-qat-4bit` template and
+tokenizer, whose SHA-256s it records. Each case has two token arrays:
+`vllm_token_ids` (string content as one text part, as vLLM hands it) and
+`string_token_ids` (list content joined, the sidecar's render).
+`ProductionPromptParityTests.gemmaSystemPartsVectors` runs in the same parity
+step and holds an unplanned Gemma 4 request to the first and a planned one to
+the second ([Gemma 4 system message parts](../architecture/inference.md#gemma-4-system-message-parts)).
+A case marked `provider_matches_transformers: false` (the Tau2 body, whose
+`$ref` tools already render differently) is checked only as the parts render's
+one-token change to the provider's own render.
 
 `fixtures/prompt-contract/v1/native_reasoning_vectors.json` (28 cases) is this
 repository's: the template context the provider gives each reasoning control,
@@ -1895,6 +1981,12 @@ frame (member nonce, epoch, generation, renewal payloads and a refused payload).
 check the provider against them; the platform's own tests must agree. Refresh them only together with the
 coordinator change, after review.
 
+`owner_cluster_approval_vector.json` in the same folder is byte for byte the vector of the same name in the
+platform repository's coordinator API tests: the `POST /v1/cluster/owner-approvals` body
+the provider sends, the coordinator's 201 answer and the approval's canonical policy bytes.
+`ClusterApprovalRequestTests` checks that the provider sends exactly that body and verifies the answer's
+`policy_sha256`. Replace it only with the platform's file.
+
 The `cluster-member-fixture-child` executable target (`provider-swift/Tests/ClusterMemberFixtureChild/`)
 is a CPU-only stand-in for an installed owner and its native child, run by the
 native-pair member control tests over the real owner pipe and key prelude.
@@ -1915,6 +2007,18 @@ after decoding one image of every `InProcessImageTypes` type, and expects
 `com.apple.coremedia.videodecoder` after HEIC or AVIF where the Mac encodes
 them (`docs/threat-model.yaml`, T-063). It reads only its own pid domain.
 
+The `metal-capture-guard-fixture` executable target
+(`provider-swift/Tests/MetalCaptureGuardFixture/`) runs the live Metal capture
+guard (`MetalCaptureGuard.verifyNativeMetalDevice`) in its own process with the
+loaded-image rule of the build environment its argument names, and prints the
+result as JSON. `MetalCaptureGuardLiveTests` starts it without the parent's
+`MTL_*` and `METAL_*` settings. With the pen-test rule, a plain process must
+pass with `MetalTools` loaded, and `MTL_CAPTURE_ENABLED=1` and
+`MTL_DEBUG_LAYER=1` must refuse. With the prod, dev and staging rule, a plain
+process must refuse because `MetalTools` is loaded. The suite needs a native
+Apple-silicon GPU and is skipped in a virtual machine, so CI skips it. Run it
+on a real Mac with exclusive GPU access.
+
 The `boot-settings-collector-fixture` executable target
 (`provider-swift/Tests/BootSettingsCollectorFixture/`) runs the serve loop's
 startup collector (`collectSecurityPosture`) with the boot-settings command
@@ -1929,7 +2033,10 @@ the gate a release build applies to the same reading (`release_hold`,
 report fields: disabled gives an `authenticated_root` hold, enabled and unread
 report `authenticated_root: true`, and root-unread leaves the field out in a
 debug build and holds for `authenticated_root_unread` in a release build. Its
-own process takes the collector's side effects. `BootSecurityServeLoopTests`
+own process takes the collector's side effects: it turns Core Image's and
+ImageIO's diagnostics off and scrubs its environment at launch as `darkbloom
+start` does, and started with `CI_PRINT_TREE=1` and a variable serving does not
+use, it reports `env_scrubbed: true` once the collector's live check has run. `BootSecurityServeLoopTests`
 runs these results through the real serve loop against the mock
 coordinator (`ProviderLoop.setBootSettingsReadingForTesting`, a seam that exists
 only in debug builds and skips the process-wide hardening steps, so the shared
@@ -2029,7 +2136,11 @@ package's own request lifecycle tests (`WorkerTests` and `WorkerLaneTests`, the
 worker coordinator over its real pipes with a fake runtime, in a debug build
 with `DARKBLOOM_WORKER_TEST_JOBS` jobs, 4 by default and in CI), among them
 a running request that a rank's memory refused ending alone while the worker
-serves the next. They need no test products, so the shard starts them in the
+serves the next, and `WorkerMetallibBindingTests` (the worker's read-once
+metallib binding with a recorded install in place of MLX's, and its comparison
+of the bound bytes and the built-in paged-attention source with the launcher's
+`--metallib-sha256` and `--resource-library-sha256`, no GPU). They need
+no test products, so the shard starts them in the
 background (`scripts/ci-background-step.py`) while it waits for the cluster
 build, builds them in `DARKBLOOM_WORKER_TEST_SCRATCH` outside the checkout,
 and waits for their result before its runtime tests start; the runtime tests
@@ -2943,7 +3054,7 @@ CPU-only JSON-answer suites from `provider-swift/` together with the Flint suite
 whose automaton they share:
 
 ```bash
-../scripts/run-nested-suite.sh 'QwenJSONAnswer(Constraint|Policy|Output|Serving)Tests|QwenJSONSchemaRewriteTests|JSONAnswerFamily(Serving)?Tests|GLMJSONAnswer(Serving)?Tests|FlintResponseFormat|FlintNativeProtocol|FlintAnswerStop' --no-parallel
+../scripts/run-nested-suite.sh 'QwenJSONAnswer(Constraint|Policy|Output|Serving)Tests|QwenJSONSchemaRewriteTests|JSONAnswer(Family|FamilyServing|StopSequence)Tests|GLMJSONAnswer(Serving)?Tests|FlintResponseFormat|FlintNativeProtocol|FlintAnswerStop' --no-parallel
 ```
 
 `QwenJSONAnswerConstraintTests` drives the production constraint over a
@@ -2955,8 +3066,9 @@ pinned tokenizer checks. `QwenJSONAnswerPolicyTests` checks eligibility and
 every prompt-only fallback through `ToolConstraintFactory.make`, and
 `QwenJSONAnswerOutputTests` the completed-output validation.
 `QwenJSONAnswerServingTests` samples a scripted engine through the real bridge
-and scheduler: streamed content, a typed 422 on truncation, requested reasoning
-split before validation, and unchanged tool and other-family paths.
+and scheduler: streamed content, a typed 422 on truncation, a client `stop`
+that leaves the answer unconstrained and unchecked, requested reasoning split
+before validation, and unchanged tool and other-family paths.
 `QwenJSONSchemaRewriteTests` covers the widened Qwen schemas: Pydantic
 schemas enforced as written, value assertions dropped with the structure kept
 and no check after generation, closed objects and other shapes held to a JSON
@@ -2971,6 +3083,10 @@ through `ToolConstraintFactory.make`), unlisted builds of a shared `model_type`
 mismatched contract, and the Nemotron vocabulary's admitted ids and terminators.
 `JSONAnswerFamilyServingTests` streams a Bonsai and a Lightning answer through
 the scheduler's forwarding body with the routing flags production passes.
+`JSONAnswerStopSequenceTests` holds a request with a non-empty client `stop`
+to prompt-only steering on every family whose answer streams, on the text and
+media paths and through `ToolConstraintFactory.make`; empty stop strings
+decline nothing and GLM-5.3-Flash keeps its grammar.
 `GLMJSONAnswerTests` covers GLM-5.3-Flash on a GLM-shaped synthetic tokenizer:
 admission unless `DARKBLOOM_GLM_JSON_ANSWERS` is off, and only on an engine that runs
 token constraints (both through `ToolConstraintFactory.make`), every decline,
@@ -4379,6 +4495,21 @@ read and the router's build-keyed setup. `swift test --filter
 DistributedAutomaticBatchPlannerTests` and `--filter ClusterObservabilityTests`
 from `provider-swift` cover replacement calibration and the recorded builds.
 
+### Benchmark harness tests
+
+The opt-in provider benchmark harness lives in the lightweight
+`ProviderBenchmarkHarness` target with no Metal or model dependency. From
+`provider-swift`, `swift test --build-system native --jobs 4 --disable-automatic-resolution --filter BenchmarkHarnessTests`
+runs its CPU-only tests with synthetic `/bin/sh` command arms: plan validation,
+canonical plan hashing, ABBA ordering, isolated child environments, timeout and
+non-zero-exit aborts, token-parity and speed gates, artifact and executable SHA-256
+pins, receipt digest round trips and tamper rejection. The `BenchmarkHarnessTests`
+suite is grouped under `ProviderBenchmarkHarnessTests`. The CLI registration and
+argparse checks are `BenchmarkHarnessCommandTests` in `DarkbloomCLITests` (build
+with `--filter BenchmarkHarnessCommandTests`). Hardware runs of a plan are not
+part of these tests and require an assigned GPU lane; see
+[provider CLI reference](../provider/cli-reference.md#darkbloom-benchmark-harness).
+
 ### Gemma o4 conformance
 
 `GemmaQuotedArgumentConformanceTests` exercises the adopted SDK through provider-facing types without loading a model. CI reuses the compiled test products and runs this suite in separate processes with `DARKBLOOM_GEMMA_SCHEMA_COERCION=0` and `=1`; the ordinary suite checks the SDK's own default (off); the provider's default is `SDKFeatureDefaults`'s, covered by its own tests (test processes never run `apply()`). In an authorized CPU test lane, from `provider-swift`, use `DARKBLOOM_GEMMA_SCHEMA_COERCION=1 ../scripts/run-nested-suite.sh GemmaQuotedArgumentConformanceTests --no-parallel` after building the exact pinned composition. GPU qualification remains separate.
@@ -4397,3 +4528,7 @@ prefixes, handshake transcript, exact `0xDB 0x02 0x01` frame bytes, strict
 sequence/replay/tamper/epoch checks, raw `ResponseFrameSealer` frame parity,
 grant verification and refusal, negotiation reset and the `ChunkBatcher` /
 `ChunkSender` batching path.
+
+## Offline provider checks
+
+Run `python3 scripts/test-provider-test-shards.py` for suite assignment and `python3 scripts/test-provider-ci-workflow.py` for workflow wiring. The first provider shard starts pinned prompt downloads before test products arrive. Parity waits for the matching download. The worker lifecycle check consumes the cluster build’s worker bundle. Run `python3 scripts/test-chunk-model.py` for synthetic chunk reconstruction and `python3 scripts/test-provider-release-qualify.py` for mocked candidate verification.

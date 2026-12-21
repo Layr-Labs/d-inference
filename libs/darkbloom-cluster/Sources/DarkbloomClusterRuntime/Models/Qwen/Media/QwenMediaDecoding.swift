@@ -52,7 +52,7 @@ enum QwenMediaDecoding {
                     case .video:
                         let owned = try MemoryBackedVideoAsset(videoData: data)
                         let metadata = try await MediaProcessing.metadata(for: owned)
-                        let framePixels = try Self.videoPixels(metadata)
+                        let framePixels = try Self.videoPixels(metadata, data: data)
                         guard framePixels == item.decodedPixels else {
                             throw ProbeError("Qwen video raster differs from its authenticated bound")
                         }
@@ -102,6 +102,7 @@ enum QwenMediaDecoding {
         return count.partialValue
     }
     static func image(_ data: Data, expectedPixels: Int) throws -> (image: CIImage, pixels: Int) {
+        try requireImageDiagnosticsOff()
         // Where the in-process type policy is on, this member checks for itself
         // whatever its leader admitted.
         guard InProcessImageTypes.refusal(for: data) == nil else {
@@ -140,19 +141,21 @@ enum QwenMediaDecoding {
             by: CGAffineTransform(translationX: -origin.x, y: -origin.y))
         return (normalized, max(declared, actual))
     }
-    private static func videoPixels(_ metadata: VideoMetadata) throws -> Int {
+    private static func videoPixels(_ metadata: VideoMetadata, data: Data) throws -> Int {
         try Task.checkCancellation()
         guard metadata.duration.seconds.isFinite, metadata.duration.seconds > 0,
             metadata.duration.seconds <= maximumDuration, !metadata.tracks.isEmpty else {
             throw ProbeError("Qwen video duration or tracks exceed their bounds")
         }
-        var maximum = 0
-        for track in metadata.tracks {
+        let trackSizes = try metadata.tracks.map { track in
             guard !track.decodedFrameDimensions.isEmpty else {
                 throw ProbeError("Qwen video coded dimensions are unreadable")
             }
-            if let natural = track.naturalSize { maximum = max(maximum, try pixels(natural)) }
-            for size in track.decodedFrameDimensions { maximum = max(maximum, try pixels(size)) }
+            return track.decodedFrameDimensions + [track.naturalSize].compactMap { $0 }
+        }
+        guard let maximum = ISOBMFFDisplayMatrices.maxTransformedPixels(in: data, trackSizes: trackSizes),
+            maximum <= maximumPixels else {
+            throw ProbeError("Qwen video display bounds are unreadable or exceed their pixel limit")
         }
         return maximum
     }

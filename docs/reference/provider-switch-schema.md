@@ -14,18 +14,18 @@ no setting.
 
 | Group | Count |
 |---|---|
-| Total entries | 265 |
-| Environment switches | 260 |
+| Total entries | 268 |
+| Environment switches | 263 |
 | `provider.toml` toggles | 5 |
 | Changes capacity | 19 |
 | On by default | 176 |
-| Off or per-model by default | 88 |
+| Off or per-model by default | 91 |
 | Automatic | 1 |
 
 | Family | Environment | `provider.toml` |
 |---|---|---|
 | qwen4 | 206 | 0 |
-| gemma4 | 42 | 2 |
+| gemma4 | 45 | 2 |
 | mtp | 0 | 1 |
 | provider | 0 | 2 |
 | shared | 12 | 0 |
@@ -49,6 +49,9 @@ capacity); `gemma4_serving_profile` classifies reviewed serving profiles;
 | `DARKBLOOM_EXACT_GEGLU` | environment | shared | environment_word | on | `0` (exact) | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA4_CBV2_BATCH_DECODE_SCOPE` | environment | gemma4 | environment_word | off | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA4_CB_OPS` | environment | gemma4 | environment_word | off | `0`, `100` | no | gemma4_serving_profile |
+| `DARKBLOOM_GEMMA4_CERTIFIED_HEAD` | environment | gemma4 | environment_word | off | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
+| `DARKBLOOM_GEMMA4_CERTIFIED_HEAD_MULTI_ROW` | environment | gemma4 | environment_word | off | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
+| `DARKBLOOM_GEMMA4_CERTIFIED_HEAD_TEMPERATURE` | environment | gemma4 | environment_word | off | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD` | environment | gemma4 | environment_word | on | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD_SORTED` | environment | gemma4 | environment_word | on | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA4_DECODE_STEPS_BETWEEN_CHUNKS` | environment | gemma4 | environment_word | off | `0`, `2` | no | gemma4_serving_profile |

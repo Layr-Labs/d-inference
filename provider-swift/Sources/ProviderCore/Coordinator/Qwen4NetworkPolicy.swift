@@ -2,14 +2,14 @@
 
 import Foundation
 import Logging
+import ProviderCoreFoundation
 
 /// Qwen4-35B-A3B on the Darkbloom network: which Macs offer it and how many
 /// network requests each serves at once. NETWORK serving only: a request that
 /// reaches this Mac's own local API is never limited by anything here.
 ///
-/// Keyed on the provider-authored model type (`qwen4_moe`, `qwen4_moe_text`),
-/// never on a model id or name: Qwen 3.6 (`qwen3_5_moe`) and Flash-Next
-/// (`qwen4_exp`) are untouched.
+/// The tier and ceiling use the provider-authored model types `qwen4_moe`
+/// and `qwen4_moe_text`. Release network serving withholds Flash-Next.
 ///
 /// - Tier gate: the model is advertised to the coordinator only from an M5 Max
 ///   or M5 Ultra with 96 GB or more (`hw.memsize / 2^30`, an integer). An
@@ -26,7 +26,7 @@ import Logging
 /// switch here loosens either: `DARKBLOOM_QWEN4_CHIP_TIERS` only narrows the
 /// tiers and `DARKBLOOM_QWEN4_TIER_CONCURRENCY` only lowers the ceiling.
 /// Both are read once per process; the LaunchAgent forwards them.
-enum Qwen4NetworkPolicy {
+public enum Qwen4NetworkPolicy {
     static let modelTypes: Set<String> = ["qwen4_moe", "qwen4_moe_text"]
     static let minimumMemoryGb: UInt64 = 96
     static let logger = Logging.Logger(label: "darkbloom.Qwen4NetworkPolicy")
@@ -83,11 +83,69 @@ enum Qwen4NetworkPolicy {
 
     static var qualifiesHere: Bool { qualifiesOverride ?? qualifiesInProcess }
 
-    /// `models` less every Qwen4 build when this Mac does not qualify. Every
-    /// outbound model list goes through here.
-    static func advertisable(_ models: [ModelInfo], qualifies: Bool = qualifiesHere) -> [ModelInfo] {
-        guard !qualifies else { return models }
-        return models.filter { !governs(modelType: $0.modelType) }
+    /// Flash-Next by its registry model ID or by its native type
+    /// (`qwen4_exp`, `qwen4_exp_text`), in any case and spacing.
+    public static func isFlashNext(modelID: String?, modelType: String?) -> Bool {
+        if Qwen4ModelIdentity.build(for: modelID) == .flashNext { return true }
+        switch modelType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "qwen4_exp", "qwen4_exp_text": return true
+        default: return false
+        }
+    }
+
+    /// `models` less every Qwen4 build this policy governs when this Mac does
+    /// not qualify, and less each Flash-Next row network serving withholds
+    /// (`flashNextWithheldReason`). Every outbound model list goes through here.
+    static func advertisable(
+        _ models: [ModelInfo], qualifies: Bool = qualifiesHere,
+        pinsMemoryResidency: Bool = ServiceLaunchCheck.enforcedInThisBuild, memoryGb: Double = Double(processMemoryGb)
+    ) -> [ModelInfo] {
+        models.filter {
+            (qualifies || !governs(modelType: $0.modelType))
+                && flashNextWithheldReason($0, pinsMemoryResidency: pinsMemoryResidency, memoryGb: memoryGb) == nil
+        }
+    }
+
+    // MARK: - Flash-Next with its n-gram table in memory
+
+    static let offersResidentFlashNext = false
+
+    /// Why network serving does not offer `model`, or nil to offer it.
+    ///
+    /// A release build serves the network with every native Qwen4 n-gram
+    /// table in memory and never reads one from SSD
+    /// (`Qwen4NgramResidency.enforceMemoryResidencyForNetworkServing`), so the
+    /// scanner quotes Flash-Next with its whole table resident: no
+    /// `ssd_offloaded_weight_bytes` and the ordinary padded estimate
+    /// (`Qwen4ExpMmapFootprint`, `Qwen4ExpLoadFootprint`). If enabled after
+    /// qualification, the quote must fit this Mac's load budget, the memory cap less
+    /// the activation floor and minimum KV headroom
+    /// (`AutopilotBuildEligibility.fitsLoadBudget`, which the coordinator's
+    /// servability check mirrors). A row still quoted with SSD-offloaded bytes
+    /// would understate the memory it loads into, so it is not offered either.
+    /// Without the pin (`pinsMemoryResidency` false: a debug build, where SSD
+    /// offload is allowed) and for every other model, nil.
+    static func flashNextWithheldReason(_ model: ModelInfo, pinsMemoryResidency: Bool, memoryGb: Double,
+                                        offersResident: Bool = offersResidentFlashNext) -> String? {
+        guard pinsMemoryResidency, isFlashNext(modelID: model.id, modelType: model.modelType) else { return nil }
+        guard offersResident else { return "\(model.id) is unavailable for network serving in this release" }
+        if let offloaded = model.ssdOffloadedWeightBytes, offloaded > 0 {
+            return "\(model.id) was quoted with \(offloaded) bytes of its n-gram table on SSD, "
+                + "but network serving keeps the table in memory"
+        }
+        let modelIDs = [model.id]
+        guard !AutopilotBuildEligibility.fitsLoadBudget(sizeGb: model.estimatedMemoryGb, memoryGb: memoryGb, modelIDs: modelIDs)
+        else { return nil }
+        let budget = AutopilotBuildEligibility.loadBudgetGiB(memoryGb: memoryGb, modelIDs: modelIDs)
+        return "\(model.id) needs \(String(format: "%.1f", model.estimatedMemoryGb)) GB with its n-gram table in memory "
+            + "(network serving never offloads it to SSD), more than this Mac's \(String(format: "%.1f", budget)) GB load budget"
+    }
+
+    /// `flashNextWithheldReason` for this process: pinned in a release build,
+    /// against this Mac's physical memory.
+    public static func flashNextWithheldReason(_ model: ModelInfo) -> String? {
+        flashNextWithheldReason(
+            model, pinsMemoryResidency: ServiceLaunchCheck.enforcedInThisBuild, memoryGb: Double(processMemoryGb))
     }
 
     // MARK: - Ceiling

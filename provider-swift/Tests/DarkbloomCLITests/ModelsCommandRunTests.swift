@@ -134,17 +134,17 @@ struct ModelsCommandRunTests {
             try await runMarked(
                 ["models", "catalog", "--config", sandbox.config.path, "--type", "text"], marker: "EMPTY")
             let query = CoordinatorStub.requests.first?.url?.query
-            #expect(query == "type=text&include_aliases=1")
+            #expect(query == "type=text&include_aliases=1&include_local_only=1")
         }
         let output = decodedText(result.standardOutputContent)
         let catalog = try #require(section(output, "CATALOG"))
         #expect(catalog.prefix(2) == ["Supported models", ""])
         #expect(catalog.contains("  ✓ Alpha  [acme/Alpha-4bit]  ~1.5 GB (≥ 16 GB RAM)"))
         #expect(catalog.contains("    Remote  [acme/Remote-8bit]  ~4.0 GB"))
-        #expect(catalog.contains("Local only (not in current catalog)"))
+        #expect(catalog.contains("Other local models (not in displayed catalog)"))
         #expect(catalog.contains { $0.hasPrefix("  acme/Orphan-4bit  ") && $0.hasSuffix(" GB") })
         #expect(!catalog.contains { $0.hasPrefix("  acme/Alpha-4bit  ") })
-        #expect(catalog.contains("  These models are no longer served by the network."))
+        #expect(catalog.contains("  These IDs are absent from the displayed catalog. Filters can hide other supported models."))
         #expect(catalog.contains("  Remove with: darkbloom models remove <id>"))
 
         let empty = try #require(section(output, "EMPTY"))
@@ -166,7 +166,7 @@ struct ModelsCommandRunTests {
                  "--coordinator", "https://override.invalid"],
                 marker: "JSON")
             #expect(CoordinatorStub.requests.map { $0.url?.host } == ["override.invalid"])
-            #expect(CoordinatorStub.requests.first?.url?.query == nil)
+            #expect(CoordinatorStub.requests.first?.url?.query == "include_local_only=1")
 
             CoordinatorStub.install(["/v1/models/catalog": .json(500, "catalog offline")])
             let error = try await runFailingCLICommand(
@@ -243,6 +243,28 @@ struct ModelsCommandRunTests {
         #expect(section(output, "DECLINED") == ["Will remove: \(kept)", "Type 'yes' to confirm:", "Skipped."])
         #expect(section(output, "CONFIRMED")
             == ["Will remove: \(kept)", "Type 'yes' to confirm:", "Removed acme/Kept-4bit."])
+    }
+
+    @Test("download refuses a model this Mac's RAM or runtime capabilities cannot serve")
+    func downloadRefusalReason() {
+        func hardware(_ chip: String, _ family: ChipFamily, _ tier: ChipTier, _ memory: UInt64) -> HardwareInfo {
+            HardwareInfo(machineModel: "test", chipName: chip, chipFamily: family, chipTier: tier,
+                         memoryGb: memory, memoryAvailableGb: memory,
+                         cpuCores: CpuCores(total: 16, performance: 12, efficiency: 4),
+                         gpuCores: 20, memoryBandwidthGbs: 153)
+        }
+        let qwen = CatalogModel(
+            id: "qwen4-35b-a3b", s3Name: "qwen4-35b-a3b", displayName: "Qwen4",
+            sizeGb: 35.2, minRamGb: 96, requiredProviderCapabilities: [.appleM5])
+        #expect(Models.Download.refusalReason(
+            entry: qwen, hardware: hardware("Apple M5 Pro", .m5, .pro, 64),
+            runtimeCapabilities: [.appleM5]) == "model 'qwen4-35b-a3b' needs at least 96 GB RAM; this Mac has 64 GB")
+        #expect(Models.Download.refusalReason(
+            entry: qwen, hardware: hardware("Apple M5 Max", .m5, .max, 128),
+            runtimeCapabilities: [.appleM5]) == nil)
+        #expect(Models.Download.refusalReason(
+            entry: qwen, hardware: hardware("Apple M4 Max", .m4, .max, 128),
+            runtimeCapabilities: [.mlxNAX]) == "model 'qwen4-35b-a3b' is not eligible on this machine (missing: apple_m5)")
     }
 
     @Test("models defaults to the catalog and parses download and remove options")

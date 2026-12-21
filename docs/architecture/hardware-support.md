@@ -1,6 +1,6 @@
 # Hardware support and the provider memory model
 
-> Last updated: 2026-12-19
+> Last updated: 2026-12-21
 
 What hardware the provider runs on and how it decides, in bytes, whether a
 model may load and how much KV cache each resident model may use. Read this to
@@ -512,12 +512,16 @@ canLoad(...) = requiredToLoadGb ≤ freeForLoadGb
 
 `weightsGb` is the scanner's loading estimate, not bare steady residency.
 Ordinary models retain `sizeBytes / 2^30 × memoryOverheadFactor`. Eligible native
-Qwen4 with SSD PLE offload uses all non-offloaded weight bytes plus
+Qwen4 with SSD PLE offload, where [permitted](../reference/configuration.md#native-qwen4-n-gram-residency),
+uses all non-offloaded weight bytes plus
 `Qwen4ExpLoadFootprint.estimate`'s bound: the larger of one complete shard or
 the largest target gate/up copy plus complete vision/assistant copies and
 page-rounding allowance, then 1 GiB for loader metadata/small objects. Complete
 index/header coverage, bounded headers and native non-FP16 layouts are required;
-unknown layouts retain ordinary padding. Every load still adds
+unknown layouts retain ordinary padding. Release network serving permits no
+SSD offload: Flash-Next keeps its table resident at ordinary padding, and the
+network withholds it pending qualification even where the quote fits
+(`Qwen4NetworkPolicy.flashNextWithheldReason`). Every load still adds
 `activationReserve + minimumLoadKVBytes` and passes the same real-OS clamp and
 atomic pending-load permit.
 Native declarations are revalidated after hashing/hooks and before allocation;
@@ -557,7 +561,7 @@ flowchart TD
     T -- refused --> R1
     Q -- refused --> R1
     Q -- accepted --> G[load weights; reduce typed claim as phases finish; build slot]
-    G --> H{KVHeadroomProbe.hasServeableKVHeadroom ≥ minimumLoadKVBytes?}
+    G --> H{"live KV headroom from the GlobalKVCacheBudget sample ≥ minimumLoadKVBytes?"}
     H -- no --> R2[unload, refuse: modelLoadFailed]
     H -- yes --> I[EngineV2Reslice grants; install slot; finishPendingLoad]
 ```
@@ -797,6 +801,14 @@ request that queued and then wasn't admitted (the 120 s admission lease, or a
 paged pool full through its requeues) gets the same 503: a streamed request's
 head waits until the engine admits it
 (`provider-swift/Sources/ProviderCore/Inference/Engine/Bridge/EngineV2Bridge+HeadHold.swift`).
+
+Media preparation is not the grant. Its retryable 503s, `media_memory_unavailable`
+(no memory for the media reservation, a transient decoder fault) and
+`media_preparation_refused` (the vision tower's budget on this GPU, an MLX
+allocation, a span disagreement), carry no capacity enrichment: no
+`rejection_reason`, `available_token_budget` or `feasible_after_ms`, since they
+say nothing about the slot's text/KV room
+(`provider-swift/Sources/ProviderCore/Inference/Memory/CapacityRejectionEnrichment.swift`).
 
 Loads and serving-set reserve raises must preserve each resident bridge's total
 `minimumServiceableGrantBytes`
@@ -1208,7 +1220,7 @@ grant or reported capacity field changes, so
 |---|---|---|
 | `darkbloom start` exits: "At least … GB is needed to serve any model" | `hardware.memoryGb` below the RAM floor in [Constants](#constants) | `StartCommand+Preflight.swift` |
 | Start refused: Metal unavailable | `GPUEnforcement.requireMetal()` threw | `GPUEnforcement.swift` |
-| Load refused: "… need N GB to serve — unloaded" | Post-load `hasServeableKVHeadroom` false (live KV headroom below `minimumLoadKVBytes`) | `ProviderLoop+ModelLoading.swift`, `KVHeadroomProbe.swift` |
+| Load refused: "… need N GB to serve — unloaded" | Post-load live KV headroom (`postLoadKVHeadroomBytes`) below `minimumLoadKVBytes` | `ProviderLoop+ModelLoading.swift`, `KVHeadroomProbe.swift` |
 | Load refused with `no_kv_headroom` | Slot KV sizing overflowed or no serviceable grant during construction | `EngineV2Config.swift` (`EngineV2RefusalReason.noKVHeadroom`), `EngineV2SlotFactory.swift` |
 | Load refused: "loading '…' would leave a model without its fixed request workspace, admission watermark and 1.0 GB minimum KV allowance (fleet KV budget … B across … slots) — refused" | The slots' `minimumServiceableGrantBytes` floors sum to more than the fleet KV budget | `ProviderLoop+EngineV2.swift` (`resliceAndBuildEngineV2Bundle`), `EngineV2Reslice.swift` (`resliceGrants`) |
 | Catalog says the tier fits, provider refuses | Static cap arithmetic passes but `freeForLoadGb` (real free minus `loadReserveBytes` and in-flight reservations) is below `requiredToLoadGb` | `ModelLoadAdmission.swift`, `ProviderLoop+ModelLoading.swift` |
@@ -1840,3 +1852,40 @@ in `Libraries/MLXLMCommon/MappedSafetensorsIndex.swift` and the MLX wrapper in
 `MappedWeightLoading.swift`. GPU byte-identity and page-reuse qualification
 remain separate; unit tests cover the header scanner and kernel tests cover the
 mapped/stock parity path.
+
+
+### Co-residency hardware simulator and canary proof
+
+`CoResidencySimulator` (`provider-swift/Sources/ProviderCore/Inference/Memory/CoResidencySimulator.swift`)
+is a pure, Foundation-only deterministic trace simulator that replays modeled
+Mac memory profiles against the real `CoResidencyMemoryPlanner` and the parent
+LRU path. It emits modeled receipts for five scenarios across 96 GiB, 128 GiB,
+256 GiB and 512 GiB profiles with two KV backing arms: capacity-backed (grant
+pages are physical, so a shrink releases pages) and demand-backed (only
+in-flight/retained pages are physical, so a shrink releases nothing). Those two
+arms bracket the unproven physical effect of `updateKVBytesCapacity`; the
+receipts are **modeled only**, never hardware evidence and never a reason to
+enable either switch.
+
+Run the simulator standalone (it compiles only the planner + simulator, no full
+SwiftPM build):
+
+```
+scripts/co-residency-simulator/run.sh selftest
+scripts/co-residency-simulator/run.sh receipts --out docs/reports/data/co-residency-simulation-w2-20
+scripts/co-residency-simulator/run.sh summary
+```
+
+Modeled receipts and the **UNRUN** hardware canary receipt template are in
+`docs/reports/data/co-residency-simulation-w2-20/`; the template lists every
+required hardware measurement (including
+`updateKVBytesCapacityPhysicalReleaseBytes`, exact token-array parity across
+arms, swap/load/refusal/latency counters, peak MLX/RSS bytes and the rollback
+drill) and `CoResidencySimulator.validateCanaryTemplate` refuses a `COMPLETE`
+receipt with any empty field. The 256 GiB T3-HW canary remains UNRUN; do not
+enable `DARKBLOOM_CORESIDENCY_MM` or `DARKBLOOM_MMAP_WEIGHTS` from modeled
+numbers.
+
+## Muse Glimmer eligibility
+
+Local Muse Glimmer 30B requires Apple Silicon with at least 48 GiB unified memory and a nominal inference budget of at least 44 GiB after the system reserve. These thresholds do not replace the per-load memory check. The network capability requires an M5 Ultra with at least 96 GiB and a matching Metal device.

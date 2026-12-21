@@ -12,7 +12,8 @@ import Foundation
 /// bounded storage overrides below. Outside those overrides,
 /// a value that turns something on, a diagnostic (token-logging round logs,
 /// profilers), an experimental opt-in and a test-only key are
-/// never written into the plist.
+/// never written into the plist. Nor is a shipping profile's value
+/// (`SDKFeatureDefaults.shippingSettings`): it is not operator input.
 ///
 /// A reviewed serving profile is a measured runtime. A switch that changes
 /// how many rows batch or speculate, or how wide a prompt step is

@@ -2,7 +2,7 @@ name: Provider CI Products
 description: Hand one lane's debug test products from its build job to its test jobs at the fixed build path
 inputs:
   lane:
-    description: provider or cluster
+    description: provider, cluster, or worker (the worker package's test bundle, which the cluster build job builds)
     required: true
   direction:
     description: "upload (the build job, after provider-ci-build) or download (a test job, before its tests)"
@@ -17,7 +17,7 @@ runs:
         DIRECTION: ${{ inputs.direction }}
       run: |
         case "$LANE/$DIRECTION" in
-          provider/upload|provider/download|cluster/upload|cluster/download) ;;
+          provider/upload|provider/download|cluster/upload|cluster/download|worker/upload|worker/download) ;;
           *) echo "Unknown test products lane or direction: $LANE/$DIRECTION" >&2; exit 2 ;;
         esac
     - name: Pack the test products

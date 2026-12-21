@@ -26,9 +26,9 @@ extension ClusterPairSummary {
 
     /// What this Mac knows by itself, without asking the other Mac: the pairing, the leader's saved choice (model,
     /// split, how it serves, started or stopped), this Mac's cluster service and its own view of its part.
-    static func local() -> ClusterPairSummary {
+    static func local(allowSecretReads: Bool = true) -> ClusterPairSummary {
         if let reader = testReader { return reader(false) }
-        return localFacts()
+        return localFacts(allowSecretReads: allowSecretReads)
     }
 
     /// `darkbloom cluster status`: the local facts and the status `darkbloom cluster` shows, which on the Mac that
@@ -85,9 +85,14 @@ extension ClusterPairSummary {
         return Set([status.child.pid, status.servicePID].compactMap { $0 })
     }
 
-    private static func localFacts() -> ClusterPairSummary {
+    private static func localFacts(allowSecretReads: Bool = true) -> ClusterPairSummary {
         let agents = ClusterServiceAgent.status()
         let running = ClusterService.running()
+        if !allowSecretReads {
+            return membership(ClusterService.holdsNoPairing() ? .none : .unreadable(nil),
+                              serviceRunning: running, loginAgentInstalled: !agents.isEmpty,
+                              startsAtLogin: agents.contains { $0.loaded })
+        }
         let pairing: ClusterSetupLinkExchange.Pairing?, read: PairingRead
         var keychainLocked = false
         do {
@@ -204,7 +209,7 @@ extension ClusterPairSummary {
                 return (.serving, nil)
             case .starting: return (.loading, nil)
             // Only the leading Mac's part (rank 0) writes the pair's lines.
-            case .stopped(let why): return (.notServing, ClusterOnboardingNotServing.words(reason: why, mac: "one of the Macs", viewerRank: 0))
+            case .stopped(let cause): return (.notServing, ClusterOnboardingNotServing.words(cause, mac: "one of the Macs", viewerRank: 0))
             }
         }
         // A part offered for a model the coordinator's catalog does not list: the coordinator never pairs it.

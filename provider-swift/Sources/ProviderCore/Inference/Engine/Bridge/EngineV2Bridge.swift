@@ -187,6 +187,7 @@ public actor EngineV2Bridge {
     nonisolated let promptWorkIdentity: PromptWorkIdentity?
     let unqualifiedMaxConcurrentRequests: Int
     nonisolated let serviceBudget: WholeMacServiceBudget?
+    nonisolated let visionFeatureCache: VisionFeatureCache
     let serviceOwnerPrefix = UUID().uuidString
     /// Operational control for atomic first-token deadline admission.
     /// Parsed once per bridge so runtime behavior cannot change mid-request.
@@ -308,11 +309,17 @@ public actor EngineV2Bridge {
     }
     var mtpActivationStatus = MTPActivationStatus.disabled(
         .configDisabled, configured: false)
+    /// Debug-only per-request MTP counts (`MTPRequestReceipt`); records
+    /// nothing unless `DARKBLOOM_DEBUG_MTP_RECEIPTS=1`.
+    var mtpRequestReceipts = MTPRequestReceiptRing.fromEnvironment()
     /// Injectable telemetry sink (tests); nil ⇒ `TelemetryClient.shared`.
     let emitTelemetry: (@Sendable (TelemetryEvent) -> Void)?
     /// Immutable request-envelope limit for this loaded candidate. Listing and
     /// admission share it; prefix hits never permit a larger prompt/output sum.
     nonisolated let advertisedContextTokens: Int?
+    /// Non-nil when this slot prefills the next turn's known prefix after a
+    /// reply (`EngineV2Factory.turnContinuationKey`).
+    nonisolated let turnContinuationCells: TurnContinuationCells?
 
     // MARK: - Per-request bookkeeping
 
@@ -329,6 +336,7 @@ public actor EngineV2Bridge {
         var prefillReceipt: EnginePrefillReceipt? = nil
         /// A Darkbloom request's coordinator id (`MeFirstDarkbloomRequest`); nil for every other request.
         var darkbloomRequestId: String? = nil
+        var isLocalRequest = false
         /// Its engine admission priority (`EngineAdmissionPriority`): 0 but for a loop exit's continuation.
         var priority: Int = 0
     }
@@ -351,6 +359,14 @@ public actor EngineV2Bridge {
     /// suspended this actor. The marker survives an early engine-cancel miss
     /// and is consumed only after pre-submit cleanup or queue acknowledgement.
     var pendingCancellationIDs: Set<String> = []
+    /// Rows a cancel reached that still hold their serving slot: the engine
+    /// drops a cancelled row at its next step, and its pump releases the slot
+    /// and its KV after that (`EngineV2Bridge+Events`). A capacity refusal
+    /// meanwhile waits for one (`waitForCancelledRowRelease`). Each leaves at
+    /// its release (`releaseServiceAllowance`).
+    var cancelledRowsAwaitingRelease: Set<String> = []
+    /// `CancelledRowAdmissionWait.current`, per bridge so a test can turn it off.
+    var waitsForCancelledRows = CancelledRowAdmissionWait.current
     /// Profiler identity for submissions that are pending engine admission
     /// (between `pendingSubmissionIDs.insert` and the row landing in
     /// `active`). A coordinator cancel arrives under the coordinator id and
@@ -620,6 +636,7 @@ public actor EngineV2Bridge {
         shortColdPrefillFilter: Bool? = nil,
         evidenceProbeOnACPower: (@Sendable () -> Bool)? = nil,
         terminalBeforeCheckpointPublication: Bool? = nil,
+        turnContinuationCells: TurnContinuationCells? = nil,
         glm5NextNativeOwner: GLM5NextNativeOperationOwner? = nil,
         logitsWidth: Int? = nil,
         tokenTableRowCount: Int? = nil,
@@ -637,6 +654,7 @@ public actor EngineV2Bridge {
         self.tracksNativeShutdown = (engine as? EngineV2)?.nativeShutdownExecutionContractID != nil
         self.acceptsTokenConstraints = (engine as? EngineV2)?.acceptsTokenConstraints == true
         self.glm5NextNativeOwner = glm5NextNativeOwner
+        self.turnContinuationCells = turnContinuationCells
         self.modelId = modelId
         self.calibrationPosturePermitsWork = calibrationPosturePermitsWork
         self.servingPosture = servingPosture
@@ -692,6 +710,7 @@ public actor EngineV2Bridge {
         self.unqualifiedMaxConcurrentRequests = min(maxConcurrentRequests,
             max(1, unqualifiedMaxConcurrentRequests ?? min(maxConcurrentRequests, 8)))
         self.serviceBudget = kvBudget?.serviceBudget
+        self.visionFeatureCache = VisionFeatureCache(budget: kvBudget?.visionFeatureCacheBudget)
         self.prefillDeadlineMode = prefillDeadlineMode
         self.prefillDeadlineProjectionEnabled = prefillDeadlineProjectionEnabled
         self.partialPrefillCap = partialPrefillCap

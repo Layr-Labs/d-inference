@@ -67,10 +67,12 @@ enum QwenJSONSchemaRewrite {
     static func answerFormat(
         _ format: OpenAIResponseFormat, profile: JSONAnswerProfile, widens: Bool,
         validatesWidened: Bool? = nil,
-        inProcessValidatesWidened: Bool = validatesWidenedInProcess
+        inProcessValidatesWidened: Bool = validatesWidenedInProcess,
+        propertyNames: ToolConstraintSchemaCompiler.PropertyNames = .response
     ) -> (format: JSONAnswerFormat, widening: Widening?)? {
         func compiled(_ candidate: OpenAIResponseFormat) -> JSONAnswerFormat? {
-            try? JSONAnswerFormat(candidate, forbidding: profile.contentMarkers, family: profile.family)
+            try? JSONAnswerFormat(candidate, forbidding: profile.contentMarkers, family: profile.family,
+                                  propertyNames: propertyNames)
         }
         if let exact = compiled(format) { return (exact, nil) }
         guard widens, widenedFamilies.contains(profile.family), format.type == .jsonSchema,
@@ -79,7 +81,8 @@ enum QwenJSONSchemaRewrite {
         let checkWidened = validatesWidened
             ?? (inProcessValidatesWidened && profile.family == JSONAnswerProfile.qwen35.family)
         for (relaxing, widening) in [(false, Widening.rewritten), (true, .relaxed)] {
-            guard let rewritten = ResponseSchemaRewrite.subset(schema, relaxingAssertions: relaxing) else { continue }
+            guard let rewritten = ResponseSchemaRewrite.subset(schema, relaxingAssertions: relaxing,
+                                                                propertyNames: propertyNames) else { continue }
             payload.schema = rewritten
             if let answer = compiled(.jsonSchema(payload)) {
                 return (

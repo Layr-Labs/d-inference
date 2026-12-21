@@ -62,7 +62,10 @@ final class SSDWriteBudget: Sendable {
         case unavailable
     }
 
-    private static let fileName = ".write-budget"
+    static let defaultFileName = ".write-budget"
+    /// Speculative first-sight bytes, a sub-allowance that still also counts
+    /// in the default ledger (`SSDWriteRateLimiter.consumeSpeculative`).
+    static let speculativeFileName = ".write-budget-speculative"
     private static let bucketCount = 25
     private static let recordBytes = (2 + bucketCount) * 8 + 32
     /// Short staleness window for serving advisory (`consume: false`) checks
@@ -153,13 +156,16 @@ final class SSDWriteBudget: Sendable {
     private let ledgerDevice: dev_t
     private let ledgerInode: ino_t
     private let ledger: SharedLedger
+    private let fileName: String
 
     private enum Failure: Error {
         case unsafePath, unavailable, corrupt
     }
 
-    init(root: URL) throws {
+    init(root: URL, fileName: String = SSDWriteBudget.defaultFileName) throws {
         self.root = root
+        guard fileName == Self.defaultFileName || fileName == Self.speculativeFileName else { throw Failure.unavailable }
+        self.fileName = fileName
         let directory = try Self.openRoot(root)
         defer { close(directory) }
         var rootInfo = stat()
@@ -167,17 +173,17 @@ final class SSDWriteBudget: Sendable {
         rootDevice = rootInfo.st_dev
         rootInode = rootInfo.st_ino
         var fd = openat(
-            directory, Self.fileName,
+            directory, fileName,
             O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK | O_EXLOCK,
             S_IRUSR | S_IWUSR)
         let created = fd >= 0
         if fd < 0, errno == EEXIST {
             fd = openat(
-                directory, Self.fileName, O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+                directory, fileName, O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
         }
         guard fd >= 0 else { throw Failure.unavailable }
         defer { close(fd) }
-        try Self.verify(fd, directory: directory)
+        try Self.verify(fd, directory: directory, fileName: fileName)
         var ledgerInfo = stat()
         guard fstat(fd, &ledgerInfo) == 0 else { throw Failure.unavailable }
         ledgerDevice = ledgerInfo.st_dev
@@ -261,7 +267,7 @@ final class SSDWriteBudget: Sendable {
                     ContinuousClock.now < cachedAt + Self.advisoryCacheTTL
                 {
                     var live = stat()
-                    guard fstatat(directory, Self.fileName, &live, AT_SYMLINK_NOFOLLOW) == 0,
+                    guard fstatat(directory, fileName, &live, AT_SYMLINK_NOFOLLOW) == 0,
                         (live.st_mode & S_IFMT) == S_IFREG, live.st_nlink == 1,
                         live.st_dev == ledgerDevice, live.st_ino == ledgerInode
                     else {
@@ -280,7 +286,7 @@ final class SSDWriteBudget: Sendable {
                 // A separate open description per disk access preserves proper
                 // cross-process `flock` exclusion.
                 var fd = openat(
-                    directory, Self.fileName, O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+                    directory, fileName, O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
                 guard fd >= 0 else {
                     ledger.invalidateCache()
                     return .unavailable
@@ -298,7 +304,7 @@ final class SSDWriteBudget: Sendable {
                 var flockHeld = true
                 defer { if flockHeld { flock(fd, LOCK_UN) } }
 
-                try Self.verify(fd, directory: directory)
+                try Self.verify(fd, directory: directory, fileName: fileName)
                 var record = try Self.read(fd)
                 let evaluation = Self.evaluateAllowance(
                     record: record, bytes: bytes,
@@ -317,9 +323,9 @@ final class SSDWriteBudget: Sendable {
                 if consume, bytes > 0 {
                     record = evaluation.advancedRecord
                     record[record.count - 1] += UInt64(bytes)
-                    try Self.verify(fd, directory: directory)
+                    try Self.verify(fd, directory: directory, fileName: fileName)
                     try Self.write(record, to: fd, sync: false)
-                    try Self.verify(fd, directory: directory)
+                    try Self.verify(fd, directory: directory, fileName: fileName)
                     var writtenStat = stat()
                     guard fstat(fd, &writtenStat) == 0 else { throw Failure.unavailable }
                     let nowInstant = ContinuousClock.now
@@ -464,7 +470,7 @@ final class SSDWriteBudget: Sendable {
         }
     }
 
-    private static func verify(_ fd: Int32, directory: Int32) throws {
+    private static func verify(_ fd: Int32, directory: Int32, fileName: String) throws {
         var opened = stat()
         var live = stat()
         guard fstat(fd, &opened) == 0,

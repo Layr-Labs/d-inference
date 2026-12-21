@@ -53,6 +53,25 @@ enum SpecDecStore {
         root.appendingPathComponent(key(forR2Prefix: r2Prefix), isDirectory: true)
     }
 
+    /// The published artifact under `root` whose manifest names `aggregateSHA256`
+    /// (a cluster worker verifies every file before it reads one); nil when none
+    /// is published here. Staging directories and symlinks are skipped.
+    static func publishedDirectory(aggregateSHA256: String, root: URL = defaultRoot()) -> URL? {
+        guard let entries = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isSymbolicLinkKey],
+            options: [.skipsHiddenFiles]) else { return nil }
+        for entry in entries.sorted(by: { $0.path < $1.path }) {
+            guard (try? entry.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true,
+                  let bytes = regularFileSize(entry.appendingPathComponent(manifestFileName)),
+                  bytes > 0, bytes <= UInt64(SpecDecLimits.maximumManifestBytes),
+                  let data = try? Data(contentsOf: entry.appendingPathComponent(manifestFileName)),
+                  data.count <= SpecDecLimits.maximumManifestBytes,
+                  let manifest = try? ModelCatalogClient.manifestDecoder.decode(ModelManifest.self, from: data),
+                  manifest.aggregateSHA256.lowercased() == aggregateSHA256 else { continue }
+            return entry
+        }
+        return nil
+    }
+
     static func stagingDirectory(root: URL, r2Prefix: String) -> URL {
         root.appendingPathComponent(
             ".staging-\(key(forR2Prefix: r2Prefix))-\(UUID().uuidString)",
@@ -263,16 +282,35 @@ enum SpecDecStore {
             guard !overflow, sum <= SpecDecLimits.maximumArtifactBytes else { return nil }
             total = sum
         }
-        guard hasConfig, !weightDigests.isEmpty, let configDigest else { return nil }
+        guard hasConfig, !weightDigests.isEmpty, let configDigest,
+            let identity = localIdentityDigest(configSHA256: configDigest, weightSHA256: weightDigests)
+        else { return nil }
         return SpecDecArtifact(
             directory: directory,
             source: .local,
-            revision: "local-\(configDigest.prefix(16))",
+            revision: "local-\(identity.prefix(16))",
             artifactBytes: total,
             residentBytes: SpecDecLimits.residentEstimate(artifactBytes: total),
             manifestSHA256: nil,
             localWeightSHA256: weightDigests,
             localConfigSHA256: configDigest)
+    }
+
+    /// One digest over a local assistant's config and every weight file by
+    /// name, so a changed weight file changes the assistant's label and its
+    /// serving-profile identity (`ServingMTPConfiguration.artifactDigest`).
+    /// Serving profiles record it as `artifact_sha256`, so the encoding below
+    /// must stay byte-stable.
+    static func localIdentityDigest(configSHA256: String, weightSHA256: [String: String]) -> String? {
+        struct Identity: Encodable {
+            let config_sha256: String
+            let weights_sha256: [String: String]
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        guard let data = try? encoder.encode(Identity(config_sha256: configSHA256, weights_sha256: weightSHA256))
+        else { return nil }
+        return sha256Hex(data)
     }
 
     /// Inspect an inline Qwen MTP payload without copying or re-hashing the

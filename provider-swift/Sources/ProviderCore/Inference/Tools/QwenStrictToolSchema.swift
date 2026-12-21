@@ -28,6 +28,11 @@ struct QwenStrictToolSchema: Sendable {
         /// One of these texts, each followed by the value's closing framing
         /// (`QwenStrictToolSchema.valueClose`).
         case choice([[UInt8]])
+        /// A string of a spelled `format` (`ToolStringFormat`), or an
+        /// integer's digits within its bounds, then the value's closing
+        /// framing; past `ToolStringFormatAutomaton.closingLength` bytes only
+        /// a shortest way to its end.
+        case format(ToolStringFormatAutomaton)
         /// One JSON value of the parameter's schema; the parser converts the
         /// text to that JSON type.
         case json(FlintJSONGrammar)
@@ -280,7 +285,7 @@ struct QwenStrictToolSchema: Sendable {
             root.removeValue(forKey: "additionalProperties")
         }
         if root["type"] == nil { root["type"] = .string("object") }
-        return try ToolConstraintSchemaCompiler.compileResponseSchema(.object(root))
+        return try ToolConstraintSchemaCompiler.compileResponseSchema(.object(root), propertyNames: .identifiers)
     }
 
     /// What the grammar admits for one parameter. The caller's schema and the
@@ -314,6 +319,16 @@ struct QwenStrictToolSchema: Sendable {
                 throw ToolConstraintSchemaError.unsupported("no enum value survives the call framing")
             }
             return .choice(spellings.sorted { $0.lexicographicallyPrecedes($1) })
+        case (.formatted(let format, _), .text):
+            // No spelling holds `<` or a line break (`ToolStringFormatTests`), so
+            // none spells a marker or ends early. As for `.text`, the parser keeps
+            // the text unless it spells a literal the rendered schema admits.
+            return .format(format.automaton)
+        case (.boundedInteger(let minimum, let maximum, let nullable), .integer),
+             (.boundedInteger(let minimum, let maximum, let nullable), .number):
+            // Its digits as written; JSON's `null` beside them where admitted.
+            return .format(ToolStringFormatAutomaton.integers(minimum: minimum, maximum: maximum,
+                                                              orNull: nullable && null))
         case (.integer(let values, let nullable), .integer), (.integer(let values, let nullable), .number):
             json = .integer(values: values, nullable: nullable && null)
         case (.number(nil, let nullable), .number):
@@ -452,6 +467,12 @@ struct QwenStrictToolSchema: Sendable {
     /// Schema nodes per request, after inlining: references expand copies, so
     /// a deep diamond of them is refused instead of grown.
     static let maximumInlinedNodes = 20_000
+    /// Deepest schema level of the inlined result, the root at 0. Each nested
+    /// schema and each reference followed is one level, so references that
+    /// compose deep targets are refused while they expand, before any
+    /// later walk recurses over the result. A schema without references
+    /// cannot reach it through ingress (`JSONNestingLimit`).
+    static let maximumInlinedDepth = JSONNestingLimit.maximumDepth
 
     /// A slash remains a separator even when a combining mark follows it.
     /// Split before unescaping, including an empty final property name.
@@ -510,6 +531,9 @@ struct QwenStrictToolSchema: Sendable {
             }
         }
         func target(_ pointer: String) throws -> StrictJSON {
+            guard pointer.utf8.count <= ToolSchemaNormalization.maxReferenceBytes else {
+                throw ToolConstraintSchemaError.unsupported("local reference too long")
+            }
             let parts: [Substring]
             if simpleResourceOnly {
                 guard let tokens = inklingPointerParts(pointer), tokens.count <= 32 else {
@@ -556,10 +580,12 @@ struct QwenStrictToolSchema: Sendable {
             }
             return node
         }
-        func schema(_ node: StrictJSON, _ open: [String]) throws -> StrictJSON {
+        // `depth` counts every nested schema and every reference followed,
+        // checked before the node expands.
+        func schema(_ node: StrictJSON, _ open: [String], depth: Int) throws -> StrictJSON {
             remaining -= 1
             try checkResource(node)
-            guard remaining > 0, open.count <= 32 else {
+            guard remaining > 0, open.count <= 32, depth <= maximumInlinedDepth else {
                 throw ToolConstraintSchemaError.unsupported("$ref expansion exceeds its bounds")
             }
             guard case .object(let object) = node else { return node }
@@ -569,28 +595,29 @@ struct QwenStrictToolSchema: Sendable {
                           || annotationKeywords.contains($0) }) else {
                     throw ToolConstraintSchemaError.unsupported("recursive, non-local or constrained $ref")
                 }
-                return try schema(target(pointer), open + [pointer])
+                return try schema(target(pointer), open + [pointer], depth: depth + 1)
             }
+            func child(_ value: StrictJSON) throws -> StrictJSON { try schema(value, open, depth: depth + 1) }
             var result: [String: StrictJSON] = [:]
             for (key, value) in object {
                 if key == "$defs" || key == "definitions" { continue }
                 if schemaKeywords.contains(key) {
                     if case .array(let items) = value, key == "items" {
-                        result[key] = .array(try items.map { try schema($0, open) })
+                        result[key] = .array(try items.map(child))
                     } else {
-                        result[key] = try schema(value, open)
+                        result[key] = try child(value)
                     }
                 } else if schemaMapKeywords.contains(key), case .object(let map) = value {
-                    result[key] = .object(try map.mapValues { try schema($0, open) })
+                    result[key] = .object(try map.mapValues(child))
                 } else if schemaListKeywords.contains(key), case .array(let items) = value {
-                    result[key] = .array(try items.map { try schema($0, open) })
+                    result[key] = .array(try items.map(child))
                 } else {
                     result[key] = value
                 }
             }
             return .object(result)
         }
-        return try schema(root, [])
+        return try schema(root, [], depth: 0)
     }
 
     // MARK: - Rewriting into the subset
@@ -610,8 +637,11 @@ struct QwenStrictToolSchema: Sendable {
         guard object[ToolSchemaNormalization.originalBooleanSchemaKey] == nil else {
             throw ToolConstraintSchemaError.unsupported("an allow-all schema")
         }
+        // A format the grammar spells is held (`ToolConstraintSchemaCompiler.spellsFormats`).
+        let spelled = ToolConstraintSchemaCompiler.spellsFormats
+            && object["format"].map { if case .string(let name) = $0 { ToolStringFormat(rawValue: name) != nil } else { false } } == true
         for key in annotationKeywords where !["description", "title", "default", "examples", "deprecated",
-                                              "readOnly", "writeOnly"].contains(key) {
+                                              "readOnly", "writeOnly"].contains(key) && !(spelled && key == "format") {
             object.removeValue(forKey: key)
         }
         let unions = ["anyOf", "oneOf", "allOf"].filter { object[$0] != nil }

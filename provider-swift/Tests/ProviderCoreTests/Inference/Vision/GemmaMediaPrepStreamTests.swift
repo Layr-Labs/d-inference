@@ -20,7 +20,7 @@ import Testing
 // A real, round-trip-verified 1x1 PNG (red pixel), as in MediaIngestTests. The
 // recording processor below replaces the processed media, so the image only
 // has to decode.
-private let gemmaMediaPrepStreamPNGDataURI =
+let gemmaMediaPrepStreamPNGDataURI =
     "data:image/png;base64,"
     + "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAAAXNSR0IArs4c6QAAAERl"
     + "WElmTU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAAB"
@@ -29,7 +29,7 @@ private let gemmaMediaPrepStreamPNGDataURI =
 
 /// A two-layer Gemma 4 wrapper with a one-layer tower: 8-pixel patches,
 /// 2 x 2 pooling and four soft tokens per image.
-private func gemmaMediaPrepStreamWrapper() throws -> MLXVLM.Gemma4 {
+func gemmaMediaPrepStreamWrapper() throws -> MLXVLM.Gemma4 {
     let data = Data(
         """
         {

@@ -21,7 +21,7 @@ struct SelectedModelRecoveryPolicyTests {
         await checkSelectedModelRecovery(loop, at: start)
         var waiting = try await superRecoveryEntry(loop)
         #expect(waiting.blocker?.hasPrefix("needs 83.6 GB; 34.8 GB usable; waiting for glm-5.3-flash "
-            + "(171.3 GB: 1 request in flight") == true, "\(waiting.blocker ?? "")")
+            + "(171.3 GB: serving requests") == true, "\(waiting.blocker ?? "")")
         #expect(waiting.checks == 1)
         #expect(waiting.nextCheckAt == start.advanced(by: .seconds(30)))
         let state = try #require(await loop.currentDaemonState().selectedModelRecovery?.first)

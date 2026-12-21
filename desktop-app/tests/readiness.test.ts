@@ -275,3 +275,27 @@ describe('macOS below the minimum for new providers', () => {
       ).toEqual([]);
   });
 });
+
+it('excludes local-only models from the stopped Start serving action', async () => {
+  const base = await state();
+  const stopped: Snapshot = {
+    ...base,
+    state: 'stopped',
+    models: base.models.map((model, index) =>
+      index === 0
+        ? {
+            ...model,
+            id: 'muse-glimmer-30b',
+            display_name: 'Muse Glimmer 30B',
+            downloaded: true,
+            serving: true,
+            eligible: true,
+            network: false,
+          }
+        : { ...model, serving: false },
+    ),
+  };
+  const result = assess(stopped);
+  expect(ids(result)).toContain('choose');
+  expect(ids(result)).not.toContain('start');
+});

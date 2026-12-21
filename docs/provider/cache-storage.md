@@ -1,6 +1,6 @@
 # Set provider cache writes and storage
 
-> Last updated: 2026-12-17
+> Last updated: 2026-12-20
 
 Set a persistent write limit and optionally store encrypted inference caches on
 a separate disk. These commands affect cache payloads; use
@@ -22,6 +22,11 @@ a separate disk. These commands affect cache payloads; use
   permission or write-granting ACL entries (including inherited grants). Read-only
   and deny ACL entries are allowed. On an external volume, ensure **Ignore ownership on this volume**
   is off in Finder's Get Info panel.
+- The default is 4,000 decimal GB per rolling day
+  (`SSDPrefixCachePolicy.defaultMaxWriteBytesPerDay`). A saved allowance takes
+  precedence over `DARKBLOOM_PREFIX_CACHE_SSD_MAX_WRITE_GB_PER_DAY`. This
+  inference-cache limit does not cover Darkbloom Sandbox writes. If a busy
+  provider approaches your disk’s endurance budget, choose a lower allowance.
 
 ## Steps
 
@@ -56,6 +61,9 @@ a separate disk. These commands affect cache payloads; use
    ```sh
    darkbloom cache set --daily-write-gb 100
    ```
+
+   For a 2 GB allowance, use `darkbloom cache set --daily-write-gb 2` instead.
+   Restart with `darkbloom restart` as in step 3 to apply the change.
 
 2. To select a separate disk, create a private directory on the mounted volume,
    then save it. You can combine both settings in one command:

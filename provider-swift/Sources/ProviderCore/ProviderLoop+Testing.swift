@@ -23,6 +23,11 @@ extension ProviderLoop {
     func isModelAdvertised(_ id: String) -> Bool { advertisedModels[id] != nil }
 
     #if DEBUG
+    /// Test seam: the output a resumable request keeps (request resume v1).
+    func setRequestResumeMaxBufferedBytesForTesting(_ bytes: Int) { requestResumeMaxBufferedBytes = bytes }
+    #endif
+
+    #if DEBUG
     /// Test seam: advertise a model the supported-set filter would drop, to
     /// exercise `ensureModelLoaded`'s own refusals behind that filter.
     func advertiseBypassingSupportedSetForTesting(_ model: ModelInfo) {
@@ -42,30 +47,6 @@ extension ProviderLoop {
     func modelHashForTesting(_ id: String) -> String? { modelHashes[id] }
 
     func liveModelHashForTesting(_ id: String) -> String? { liveModelHashes[id] }
-
-    func captureWeightHashForTesting(
-        modelId: String,
-        modelPath: URL,
-        requireFreshCryptographicHash: Bool = false
-    ) async throws -> WeightHashSnapshot {
-        try await captureWeightHash(
-            modelId: modelId,
-            modelPath: modelPath,
-            requireFreshCryptographicHash: requireFreshCryptographicHash)
-    }
-
-    func finalizeReusableSSDLoadForTesting(
-        modelId: String,
-        preLoad: WeightHashSnapshot,
-        postLoad: WeightHashSnapshot,
-        newcomer: EngineV2NewcomerBox
-    ) async throws -> String? {
-        try await finalizeReusableSSDLoad(
-            modelId: modelId,
-            preLoad: preLoad,
-            postLoad: postLoad,
-            newcomer: newcomer)
-    }
 
     /// Test seam: exposes the prefetch pre-check decision.
     func prefetchPreCheckForTesting(_ id: String) -> PrefetchPreCheck { prefetchPreCheck(modelId: id) }
@@ -203,6 +184,16 @@ extension ProviderLoop {
         serveUsesHostServices = enabled
     }
 
+    /// Test seam: isolate the APNs bridge and relay-availability flag per loop.
+    func setAPNsBridgeForTesting(_ bridge: APNsBridge, relayAvailable: Bool) {
+        apnsBridge = bridge
+        serveHasAPNsRelay = relayAvailable
+    }
+
+    func hasLateAPNsTokenWatcherForTesting() -> Bool {
+        apnsLateTokenTask != nil
+    }
+
     /// Test seam: a shorter wait for a stopping member's release receipt.
     func setMemberSessionReleaseTimeoutForTesting(_ seconds: TimeInterval) {
         memberSessionReleaseTimeout = seconds
@@ -234,10 +225,16 @@ extension ProviderLoop {
         verifiedWeightHashesFile = url
     }
 
-    /// Test seam: observe or replace the full weight read behind load-time
-    /// hash captures.
-    func setLoadWeightHasherForTesting(_ hasher: @escaping @Sendable (URL, String) -> String?) {
-        loadWeightHasher = hasher
+    /// Test seam: observe or replace the full weight read of a serving load.
+    func setLoadWeightReaderForTesting(
+        _ reader: @escaping @Sendable (URL, String) -> VerifiedWeightFiles?
+    ) {
+        loadWeightReader = reader
+    }
+
+    /// Whether `modelId`'s verified weight files are registered.
+    func hasVerifiedWeightFilesForTesting(_ modelId: String) -> Bool {
+        verifiedWeightFiles[modelId] != nil
     }
 
     /// Test seam: the `DARKBLOOM_TTFT_COLD_LOAD_RELEASE` choice, read at init.
@@ -529,6 +526,10 @@ extension ProviderLoop {
 
     func setProductionServesForTesting(_ check: (@Sendable () -> String?)?) {
         productionServesForTesting = check
+    }
+
+    func setAppliedShippingProfileForTesting(_ profile: SDKFeatureDefaults.AppliedShippingProfile?) {
+        appliedShippingProfileForTesting = profile
     }
 
     #if DEBUG

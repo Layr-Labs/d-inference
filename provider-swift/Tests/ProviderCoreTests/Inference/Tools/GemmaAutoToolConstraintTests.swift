@@ -42,7 +42,9 @@ private struct GemmaCallTokensTokenizer: MLXLMCommon.Tokenizer {
 
 /// Gemma 4 `auto` tool calls held to their declarations once a call opens
 /// (`GemmaAutoToolGrammar`, `GemmaAutoToolConstraint`); thoughts and answers free.
-@Suite("Gemma auto tool grammar: free until a call opens, then the declared call", .serialized)
+// Pins the pre-guard rules (`DARKBLOOM_TOOL_CALL_SCHEMA_GUARD=0`, the rollback);
+// `ToolCallSchemaGuardTests` covers the default (TC).
+@Suite("Gemma auto tool grammar: free until a call opens, then the declared call", .serialized, .toolCallSchemaGuardOff)
 struct GemmaAutoToolConstraintTests {
     static let tokenizer = TokenizerHandle(GemmaCallTokensTokenizer(), toolConstraintContractVerified: true)
     static let opener = 129, closer = 130, quote = 131, eos = 128
@@ -71,15 +73,15 @@ struct GemmaAutoToolConstraintTests {
 
     static func ascii(_ text: String) -> [Int] { text.utf8.map(Int.init) }
 
-    @Test func theSwitchIsOffUnlessSetOnAndReachesTheLaunchdJob() {
+    @Test func theSwitchIsOnUnlessSetOffAndReachesTheLaunchdJob() {
         #expect(GemmaAutoToolGrammar.environmentKey == "DARKBLOOM_GEMMA_AUTO_TOOL_GRAMMAR")
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(GemmaAutoToolGrammar.environmentKey))
-        for (raw, on) in [(nil, false), ("", false), ("0", false), ("off", false), ("no", false), (" False ", false),
+        for (raw, on) in [(nil, true), ("", true), ("0", false), ("off", false), ("no", false), (" False ", false),
                           ("1", true), (" On ", true), ("true", true), ("YES", true)] as [(String?, Bool)] {
             #expect(GemmaAutoToolGrammar.isEnabled(raw) == on, "\(raw ?? "unset")")
         }
         if ProcessInfo.processInfo.environment[GemmaAutoToolGrammar.environmentKey] == nil {
-            #expect(!GemmaAutoToolGrammar.enabled)
+            #expect(GemmaAutoToolGrammar.enabled)
         }
         for modelType in ["gemma4", "gemma4_text"] {
             #expect(GemmaAutoToolGrammar.covers(modelType: modelType, enabled: true), "\(modelType)")
@@ -90,7 +92,13 @@ struct GemmaAutoToolConstraintTests {
         }
     }
 
+    /// The pre-guard rules (`DARKBLOOM_TOOL_CALL_SCHEMA_GUARD=0`): under the
+    /// guard every `auto` call leaves whole (`ToolCallSchemaGuardTests`).
     @Test func coveredAutoRequestsStreamToolCallDeltasWhileDeclinedRequestsWithhold() throws {
+        try ToolCallSchemaGuard.$enabled.withValue(false) { try coveredAutoRequestsStreamWithoutTheGuard() }
+    }
+
+    private func coveredAutoRequestsStreamWithoutTheGuard() throws {
         var (coveredReq, coveredPrepared) = try Self.request()
         coveredReq.streamToolCallDeltas = true
         coveredPrepared.clientStreams = true

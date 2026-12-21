@@ -54,10 +54,11 @@ final class NativePairMemberSession: @unchecked Sendable {
     private var peerBinding: Data?, peerConfirmation: Data?
     private var nextRound: UInt64 = 0
     private var endpoint: ClusterRemoteWorkerEndpoint?
+    private var workerCodeDirectorySHA256: String?
     private var timer: DispatchSourceTimer?
     private var outcome: String = "preparing"
-    /// Why the session ends, as the first `cancel` named it; nil while it runs or when its owner ended cleanly.
-    private var endReason: String?
+    /// How the session ends, as the first `cancel` named it; nil while it runs or when its owner ended cleanly.
+    private var sessionEnd: NativePairSessionEnd?
     /// Set once `runOwned` returned: the receipt was sent, or the session
     /// ended without one.
     private var ownedRunFinished = false
@@ -70,24 +71,54 @@ final class NativePairMemberSession: @unchecked Sendable {
     private var timelineLogged = false
     private let onFinished: @Sendable (NativePairMemberSession, Bool) -> Void
     var status: String { condition.lock(); defer { condition.unlock() }; return outcome }
+    struct DataPlaneObservation: Sendable, Equatable {
+        let encrypted: Bool
+        let peerVerified: Bool
+        let transcriptSHA256: String?
+        let helperCodeDirectorySHA256: String?
+    }
+
+    /// Computes the heartbeat observation from the session's live state,
+    /// worker readiness, and verified worker CodeDirectory digest. Both
+    /// `transcriptSHA256` and `helperCodeDirectorySHA256` are emitted only once
+    /// the worker is ready with an encrypted, peer-verified data plane.
+    static func observeDataPlane(
+        live: Bool,
+        readiness: ClusterWorkerReady?,
+        workerCodeDirectorySHA256: String?
+    ) -> DataPlaneObservation? {
+        guard live else { return nil }
+        let plane = readiness?.dataPlane
+        let encrypted = plane?.protection == ClusterWorkerDataPlane.encrypted
+        let peerVerified = plane?.encryptedAndVerified == true
+        let readyAndVerified = readiness != nil && peerVerified
+        return DataPlaneObservation(
+            encrypted: encrypted,
+            peerVerified: peerVerified,
+            transcriptSHA256: readyAndVerified ? plane?.transcriptSHA256 : nil,
+            helperCodeDirectorySHA256: readyAndVerified ? workerCodeDirectorySHA256 : nil
+        )
+    }
+
     /// S16: nil unless this session's owner is launched and not stopped;
     /// then what its worker published in its readiness (both false before it
     /// is ready, or when its data plane is not keyed).
     /// The first observation of the worker's readiness also closes this
     /// session's timeline and logs it (`logTimeline`); nothing else changes.
-    var dataPlaneObservation: (encrypted: Bool, peerVerified: Bool)? {
-        condition.lock(); let live = launched && !stopped, endpoint = endpoint; condition.unlock()
+    var dataPlaneObservation: DataPlaneObservation? {
+        condition.lock(); let live = launched && !stopped, endpoint = endpoint, helperCD = workerCodeDirectorySHA256; condition.unlock()
         guard live, let endpoint else { return nil }
         let readiness = endpoint.readiness
-        let plane = readiness?.dataPlane
-        let value = (encrypted: plane?.protection == ClusterWorkerDataPlane.encrypted, peerVerified: plane?.encryptedAndVerified == true)
+        guard let value = Self.observeDataPlane(live: true, readiness: readiness, workerCodeDirectorySHA256: helperCD) else {
+            return nil
+        }
         if readiness != nil {
             let now = DispatchTime.now().uptimeNanoseconds
             let first = condition.withLock { () -> Bool in
                 guard ownerTimeline.firstReady == nil else { return false }
                 ownerTimeline.firstReady = now; return true
             }
-            if first { logTimeline(dataPlane: value) }
+            if first { logTimeline(dataPlane: (encrypted: value.encrypted, peerVerified: value.peerVerified)) }
         }
         return value
     }
@@ -154,7 +185,7 @@ final class NativePairMemberSession: @unchecked Sendable {
         }
         condition.unlock()
         nativeMemberLog.warning("committed session \(start.common.epoch): grant lease expired")
-        cancel(notify: true, reason: "the coordinator's grant expired")
+        cancel(notify: true, end: .init(.grantExpired))
     }
 
     /// Waits until the owned run returned (its release receipt sent, or the
@@ -190,12 +221,12 @@ final class NativePairMemberSession: @unchecked Sendable {
     /// for the disconnect grace (and never past its grant); anything else
     /// ends now.
     func detached(now: UInt64 = DispatchTime.now().uptimeNanoseconds) -> Bool {
-        guard survivesDisconnect else { cancel(notify: false, reason: "its connection to the coordinator closed"); return false }
+        guard survivesDisconnect else { cancel(notify: false, end: .init(.connectionClosed)); return false }
         condition.lock(); detachedAt = now; condition.unlock()
         DispatchQueue.global().asyncAfter(deadline: .init(uptimeNanoseconds: now + Self.disconnectGraceNanoseconds)) { [weak self] in
             guard let self else { return }
             self.condition.lock(); let away = self.detachedAt == now; self.condition.unlock()
-            if away { self.cancel(notify: false, reason: "its connection to the coordinator stayed closed past the grace") }
+            if away { self.cancel(notify: false, end: .init(.connectionStayedClosed)) }
         }
         return true
     }
@@ -251,19 +282,19 @@ final class NativePairMemberSession: @unchecked Sendable {
         }
         condition.broadcast()
     }
-    /// `reason`: why the session ends, in words the serving host passes on (the follower's fence of the leader's
-    /// session says it). The first reason stands.
-    func cancel(notify: Bool, reason: String = "it was cancelled") {
+    /// `end`: how the session ends, which the serving host passes on (the leader's pair line and the follower's fence
+    /// of the leader's session say it). Every caller names it. The first one stands.
+    func cancel(notify: Bool, end: NativePairSessionEnd) {
         condition.lock()
         if stopped || outcome == "released" || outcome == "releasing" { condition.unlock(); return }
         stopped = true; if outcome != "released" { outcome = committed ? "quarantined" : "cancelled" }
-        if endReason == nil { endReason = reason }
+        if sessionEnd == nil { sessionEnd = end }
         if notify { cancellationPublication.enter() }
-        let endpoint = endpoint, host = serving ? servingHost : nil, why = endReason ?? reason; condition.broadcast(); condition.unlock()
+        let endpoint = endpoint, host = serving ? servingHost : nil, why = sessionEnd ?? end; condition.broadcast(); condition.unlock()
         // Close the served slot's admission now; the owner's cleanup below
         // ends a request still running, and `runOwned` waits for the slot's
         // retirement before any receipt.
-        if let host { let epoch = start.common.epoch; Task.detached { await host.stopServingCommittedStart(epoch: epoch, reason: why) } }
+        if let host { let epoch = start.common.epoch; Task.detached { await host.stopServingCommittedStart(epoch: epoch, end: why) } }
         endpoint?.requestNativeCleanup() // Independent of SE signing and WebSocket writes.
         if notify { DispatchQueue.global().async {
             defer { self.cancellationPublication.leave() }
@@ -288,9 +319,11 @@ final class NativePairMemberSession: @unchecked Sendable {
             // start this Mac's owner would refuse.
             guard installation.ownerServesCommittedStart else { throw NativePairMemberError.unconfigured }
             let pins = try installation.prepare(start: start, deadline: prepareDeadline)
+            let workerCDHash = pins.worker.singleCodeDirectorySHA256
             condition.lock()
             do { try requireLive(); guard DispatchTime.now().uptimeNanoseconds < prepareDeadline else { throw NativePairMemberError.deadline } }
             catch { condition.unlock(); throw error }
+            workerCodeDirectorySHA256 = workerCDHash
             outcome = "prepared"; ownerTimeline.prepared = DispatchTime.now().uptimeNanoseconds; condition.unlock()
             try send("native_pair_prepared", start.canonicalBytes)
             condition.lock()
@@ -299,7 +332,7 @@ final class NativePairMemberSession: @unchecked Sendable {
             }
             let mayLaunch = !stopped && committed && currentConnection.isLive && DispatchTime.now().uptimeNanoseconds < prepareDeadline; condition.unlock()
             guard mayLaunch else { throw NativePairMemberError.deadline }
-            try installation.requireUnchanged(pins, deadline: prepareDeadline)
+            try installation.requireUnchanged(pins.all, deadline: prepareDeadline)
             // The owner is opened with one rank-lease grant, never past the
             // coordinator's current one; its endpoint renews it until this
             // session stops it, which the coordinator's lease decides.
@@ -333,7 +366,7 @@ final class NativePairMemberSession: @unchecked Sendable {
             // credential its own Secure Enclave key certifies, pinned to the
             // peer member's roster key (never issued by another Mac).
             let trust = try installation.roster.map { try $0.dataPlaneTrust(start: start, signer: connection.memberSigner) }
-            let owner = pins[0]
+            let owner = pins.owner
             let created = try bootstrap.map { try installation.launch(start: start, until: firstGrant, bootstrap: $0,
                     dataPlaneTrust: trust, owner: owner) }
                 ?? installation.launch(start: start, until: firstGrant, relay: relay!, owner: owner)
@@ -361,7 +394,7 @@ final class NativePairMemberSession: @unchecked Sendable {
             condition.lock(); outcome = "released"; condition.unlock()
         } catch {
             nativeMemberLog.warning("committed session \(start.common.epoch) rank \(installation.rank) ended (launched \(condition.withLock { launched })): \(error)")
-            cancel(notify: true, reason: "it ended early: \(error)")
+            cancel(notify: true, end: .init(.endedEarly, error: error))
             stopServing()
             condition.lock(); if outcome != "released" { outcome = committed ? "quarantined" : "cancelled" }; condition.unlock()
         }
@@ -398,7 +431,7 @@ final class NativePairMemberSession: @unchecked Sendable {
         Task.detached { [weak self] in
             do { try await host.serveCommittedStart(value) } catch {
                 nativeMemberLog.warning("committed session \(value.start.common.epoch): serving host failed: \(String(reflecting: error))")
-                self?.cancel(notify: true, reason: "this Mac could not serve it: \(error)")
+                self?.cancel(notify: true, end: .init(.couldNotServe, error: error))
             }
         }
     }
@@ -406,10 +439,10 @@ final class NativePairMemberSession: @unchecked Sendable {
     /// Waits, bounded by the cleanup deadline, until the host retired what it
     /// served for this start. Called before every receipt and every finish.
     private func stopServing() {
-        let (host, why) = condition.withLock { (serving ? servingHost : nil, endReason ?? "its owner ended cleanly") }
+        let (host, why) = condition.withLock { (serving ? servingHost : nil, sessionEnd ?? .init(.ownerEndedCleanly)) }
         guard let host else { return }
         let done = DispatchSemaphore(value: 0), epoch = start.common.epoch
-        Task.detached { await host.stopServingCommittedStart(epoch: epoch, reason: why); done.signal() }
+        Task.detached { await host.stopServingCommittedStart(epoch: epoch, end: why); done.signal() }
         _ = done.wait(timeout: .init(uptimeNanoseconds: cleanupDeadline))
         condition.withLock { serving = false }
     }
@@ -418,7 +451,7 @@ final class NativePairMemberSession: @unchecked Sendable {
         condition.lock(); let completedPrelude = nextRound == 3; condition.unlock()
         if !completedPrelude {
             nativeMemberLog.warning("committed session \(start.common.epoch): owner invalidated before the prelude completed")
-            cancel(notify: true, reason: "its owner was invalidated before the prelude completed")
+            cancel(notify: true, end: .init(.ownerInvalidated))
         }
     }
     private func exchange(_ round: UInt64, _ bytes: Data) throws -> Data {

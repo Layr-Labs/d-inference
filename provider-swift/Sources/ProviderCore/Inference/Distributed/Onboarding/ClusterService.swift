@@ -138,8 +138,9 @@ public final class ClusterService: @unchecked Sendable {
     /// that finds the mark of one its previous run never ended puts the pair's start back (`ClusterLocalPairUpdate`);
     /// tests stand in.
     var resumesInterruptedUpdateReplan = ClusterLocalPairUpdate.enabled()
-    /// Whether the update check waits while this Mac's coordinated update restarts into a release, and every re-plan
-    /// after an update marks the record (`ClusterUpdateReplanGuard`); tests stand in.
+    /// Whether the update check, and every other step that stops the pair only to start it again, waits while this
+    /// Mac's coordinated update restarts into a release (`ClusterRestartingStop.hold`), and every re-plan after an
+    /// update marks the record (`ClusterUpdateReplanGuard`); tests stand in.
     var updateReplanGuard = ClusterUpdateReplanGuard.enabled()
     /// Whether the memory re-plan puts the splits each Mac's free pages hold first and the leader's part refused for
     /// memory backs off up to `ClusterControlPartChoice.memoryBackoffCapSeconds` (`ClusterMemoryRefusalReplan`); tests
@@ -180,6 +181,10 @@ public final class ClusterService: @unchecked Sendable {
     private var approvalInFlight = false
     var nextApprovalCheck = Date.distantPast
     private var approvalWatch = ClusterApprovalCheck.Watch()
+    // The owner approval need (`ClusterApprovalRequest.need`) the coordinator answered in this run of the service, or
+    // this Mac could not send (`ClusterApprovalRequest.Outcome.retries`): not asked again until the need changes (a
+    // renewal), the next run of this service or an update.
+    private var ownerRequestSettled: ClusterApprovalRequest.Need?
     // This Mac's coordinator-paired parts that ended in a row right after starting (`ClusterApprovalCheck.memberQuickEnds`),
     // and whether the running part is one.
     private var memberQuickEnds = 0
@@ -445,8 +450,9 @@ public final class ClusterService: @unchecked Sendable {
             say(Self.stopLeftover(left, seconds: recoveryGraceSeconds) ? "the previous run's \(left.solo ? "solo server" : "part") stopped"
                 : "the previous run's \(left.solo ? "solo server" : "part") is still releasing after \(Int(recoveryGraceSeconds)) s")
         }
-        // Before anything reads the saved start: the previous run may have been ended in the middle of a re-plan.
-        if let line = resumeInterruptedUpdateReplan() { say(line) }
+        // Before anything reads the saved start: the previous run may have been ended in the middle of a step that
+        // stopped the pair only to start it again.
+        if let line = resumeInterruptedRestart() { say(line) }
         let ticker = DispatchSemaphore(value: 0)
         var stopped = false
         Thread.detachNewThread { stop.wait(); ticker.signal() }
@@ -672,8 +678,6 @@ public final class ClusterService: @unchecked Sendable {
         var planModels: () -> Result<[ClusterOnboardingModelChoice], ClusterOnboardingFailure>
         var adopt: (Int) -> Result<[String], ClusterOnboardingFailure>
         var serve: () -> Result<[String], ClusterOnboardingFailure>
-        /// Puts the pair's saved start back (`ClusterService.restoreStart`).
-        var restoreStart: () -> Void
     }
 
     /// A memory wait belongs to the part refused for memory (`backoffForMemory`): a part of another setup (the memory
@@ -762,6 +766,14 @@ public final class ClusterService: @unchecked Sendable {
             return
         }
         defer { held.release() }
+        // This Mac's update restarts this service next, which would end the re-plan after its stop: the service after
+        // the restart re-plans at its own refusals. Nothing was done, so the slot is given back as after an owner's stop.
+        let stops = restartingStops
+        if let hold = stops.hold() {
+            say(ClusterUpdateReplanGuard.holdLine(hold, waiting: "planning \(model) again"))
+            lock.withLock { nextMemoryReplan = .distantPast }
+            return
+        }
         let freePages = memoryRefusalReplan
         say("a Mac's memory no longer holds its share of \(model) (refused at load twice): planning again on the memory now"
             + (freePages ? ", splits each Mac's free memory holds first" : ""))
@@ -769,8 +781,7 @@ public final class ClusterService: @unchecked Sendable {
         let live = controlLive
         let steps = memoryReplan ?? .init(reachMembers: { live.localReachMembers({ _ in }) },
                                           planModels: { live.localPlanModels(freePagesFirst: freePages) },
-                                          adopt: { live.localAdopt($0, freePagesFirst: freePages) }, serve: { live.localServe() },
-                                          restoreStart: { self.restoreStart() })
+                                          adopt: { live.localAdopt($0, freePagesFirst: freePages) }, serve: { live.localServe() })
         func failed(_ lines: [String]) { say("could not plan \(model) again: " + lines.joined(separator: " ")) }
         if case .failure(let failure) = steps.reachMembers() { return failed(failure.lines) }
         let choices: [ClusterOnboardingModelChoice]
@@ -781,16 +792,18 @@ public final class ClusterService: @unchecked Sendable {
         guard let index = ClusterOnboardingUpdate.servableIndex(of: model, in: choices) else {
             return failed(["\(model) does not fit these Macs' memory now: \(choices.first { ($0.modelID ?? $0.title) == model }?.blocker ?? "not offered")"])
         }
-        // On a serving pair `localAdopt` stops both parts first, and that stop clears the saved start. From there every
-        // failure, the stop's own included, puts it back (`restoreStart`), so the pair serves as before and the next
-        // refusals bring the next re-plan. Always before `held` is let go: every stop of the pair takes this lock, so an
-        // owner's stop can't land just before the restore and be undone.
-        func restored(_ lines: [String]) {
-            steps.restoreStart()
-            failed(lines + ["The pair stays started."])
+        // On a serving pair `localAdopt` stops both parts first, and that stop clears the saved start: the adoption and
+        // the start after it are one restarting stop. Whichever fails, the stop's own included, the start is saved
+        // again when it ends, so the pair serves as before and the next refusals bring the next re-plan. Always before
+        // `held` is let go: every stop of the pair takes this lock, so an owner's stop can't land just before the start
+        // is put back and be undone.
+        guard let ended = stops.run(.memoryReplan, { steps.adopt(index).flatMap { _ in steps.serve() } }) else {
+            // Nothing began: this Mac's update began to restart this service since the re-plan began, or the setup
+            // record could not be read just now.
+            lock.withLock { nextMemoryReplan = .distantPast }
+            return
         }
-        if case .failure(let failure) = steps.adopt(index) { return restored(failure.lines) }
-        if case .failure(let failure) = steps.serve() { return restored(failure.lines) }
+        if case .failure(let failure) = ended { return failed(failure.lines + ["The pair stays started."]) }
         let after = try? context.savedConfiguration().reference.get()?.sha256
         // The adopted setups carry no cluster approval, as after an update's re-plan: the next check is this run's first
         // again, so it asks the coordinator and the same model approval attaches, without a restart of the service.
@@ -1495,19 +1508,16 @@ public final class ClusterService: @unchecked Sendable {
             // This Mac's coordinated update drained or installed, and its restart into the release comes: the workers on
             // disk may be the new ones while this service still runs the old one. The service after the restart sets
             // the pair up again; a re-plan now would be ended by that restart (`ClusterUpdateReplanGuard`).
-            let progressFile = ClusterServiceAgent.updateProgressPath(serviceDirectory: self.store.paths.directory)
-            let progress = self.updateReplanGuard ? ClusterPairUpdate.readProgress(from: progressFile) : nil
-            let holds = ClusterUpdateReplanGuard.holdsReplan(progress, running: ProviderCore.version,
-                                                             now: Date().timeIntervalSince1970)
+            let hold = self.restartingStops.hold()
             // Said once per wait (`updateHoldLine`), so the log shows that the check waited and for which release.
-            let heldLine = holds ? progress.map(ClusterUpdateReplanGuard.holdLine) : nil
+            let heldLine = hold.map(ClusterUpdateReplanGuard.holdLine)
             let saysHeld: Bool = self.lock.withLock {
                 defer { self.updateHoldLine = heldLine }
-                if holds { self.nextUpdateCheck = Date().addingTimeInterval(ClusterOnboardingUpdate.recheckWhileWaitingSeconds) }
+                if hold != nil { self.nextUpdateCheck = Date().addingTimeInterval(ClusterOnboardingUpdate.recheckWhileWaitingSeconds) }
                 return heldLine != nil && heldLine != self.updateHoldLine
             }
             if saysHeld, let heldLine { say(heldLine) }
-            if holds { return }
+            if hold != nil { return }
             guard let saved = context.savedConfiguration().configuration, saved.peers.indices.contains(saved.localRank) else { return }
             let pinned = Dictionary(saved.peers.map { ($0.id, $0.runtimeBinarySHA256) }, uniquingKeysWith: { a, _ in a })
             let local = saved.peers[saved.localRank]
@@ -1547,12 +1557,17 @@ public final class ClusterService: @unchecked Sendable {
             // requests both find another faster (`ClusterServedModes.hold`). `localPlanModels` asks the other Mac for
             // its report again: the one `localReachMembers` took still counts its old part's memory.
             let keeping = saved.publicModelID == model ? [model: saved.selectedGenerationMode] : [:]
-            let marked = self.markUpdateReplan(localOnly: leadership.scope.isLocalOnly)
-            let replanned = Self.replanAfterUpdate(model: model, standIn?.steps ?? .init(
+            guard let replanned = self.replanAfterUpdate(model: model, standIn?.steps ?? .init(
                 reachMembers: { live.localReachMembers({ _ in }) }, stop: { live.localStop() },
                 awaitReleased: { live.awaitReleased() }, planModels: { live.localPlanModels(keeping: keeping) },
-                adopt: { live.localAdopt($0) }, serve: { live.localServe() }, restoreStart: { self.restoreStart() }))
-            if marked { self.clearUpdateReplanMark() }
+                adopt: { live.localAdopt($0) }, serve: { live.localServe() })) else {
+                // Nothing began: this Mac's update began to restart this service since the check began (the next check
+                // says so and waits), or the setup record could not be read just now (the next check tries again).
+                self.lock.withLock {
+                    self.nextUpdateCheck = Date().addingTimeInterval(ClusterOnboardingUpdate.recheckWhileWaitingSeconds)
+                }
+                return
+            }
             let choice: ClusterOnboardingModelChoice
             switch replanned {
             case .success(let value): choice = value
@@ -1568,13 +1583,17 @@ public final class ClusterService: @unchecked Sendable {
                 + choice.lines.joined(separator: " ") + ")")
             // The re-adopted setups carry no cluster approval: the next check finds the same model approval again, or the
             // build-pinned entry of the updated app.
-            self.lock.withLock { self.approvalChecked = false; self.nextApprovalCheck = .distantPast }
+            self.lock.withLock {
+                self.approvalChecked = false; self.nextApprovalCheck = .distantPast; self.ownerRequestSettled = nil
+            }
         }
     }
 
     /// On the control leader: asks the coordinator for its cluster approvals once per run of this service, and every
     /// `ClusterOnboardingUpdate.checkEverySeconds` while the pair is registered or serves locally with its approval set
-    /// aside (`ClusterApprovalCheck.asks`). Only when a setup must change (`ClusterApprovalCheck.step`: an approval to
+    /// aside (`ClusterApprovalCheck.asks`), or while the setup needs an owner approval (`ClusterApprovalRequest.need`:
+    /// none held, or an owner approval near its end) that the coordinator has not answered in this run. Such a check
+    /// first asks the coordinator to register (or renew) it, says the outcome in one line, and then reads the list. Only when a setup must change (`ClusterApprovalCheck.step`: an approval to
     /// save, or one to serve without because the coordinator gave no answer for the grace, no longer lists it, or the
     /// parts keep failing with it) it stops both parts, changes both Macs' setups and serves again; a change that would
     /// stop a serving pair waits while the other Mac doesn't answer its status. A coordinator that serves nothing new
@@ -1589,12 +1608,13 @@ public final class ClusterService: @unchecked Sendable {
             return true
         }
         guard begin else { return }
-        let paths = context.paths, configuration = settings.wizard.providerConfiguration, scratch = store.paths.directory
-        let pairingStore = self.pairingStore
+        let paths = context.paths, configuration = settings.wizard.providerConfiguration
         Thread.detachNewThread { [weak self] in
             guard let self else { return }
             defer { self.lock.withLock { self.approvalInFlight = false } }
             let first = self.lock.withLock { !self.approvalChecked }
+            // Read once, so the decision taken again under the command lock asks as the first one did.
+            let settled = self.lock.withLock { self.ownerRequestSettled }
             func checked() {
                 self.lock.withLock {
                     self.approvalChecked = true
@@ -1621,7 +1641,7 @@ public final class ClusterService: @unchecked Sendable {
                 /// The other Mac answered its status: every change of the approval sends to it.
                 let peerAnswered: Bool
             }
-            func decide(_ answer: () -> ClusterApprovalFetch.Outcome?) -> Decided? {
+            func decide(_ answer: (ClusterConfigurationStore.Saved, ClusterApprovalRequest.Need) -> ClusterApprovalFetch.Outcome?) -> Decided? {
                 let record = try? self.store.readRecord()
                 let scope = record?.leadership?.scope ?? .publicServing
                 var setAside = record?.approvalSetAside
@@ -1635,11 +1655,13 @@ public final class ClusterService: @unchecked Sendable {
                 let peer = try? JSONDecoder().decode(ClusterServiceStatus.self, from: live.command(.init(op: .status), seconds: 10))
                 let peerApprovalID = ClusterApprovalCheck.peerApprovalID(peer)
                 let macsDiffer = ClusterApprovalCheck.macsDiffer(saved, peerApprovalID: peerApprovalID)
-                let asks = ClusterApprovalCheck.asks(first: first, serving: record?.leadership?.serving == true, scope: scope,
-                                                     offered: offered, setAside: setAside != nil, macsDiffer: macsDiffer)
+                let need: ClusterApprovalRequest.Need = scope.isLocalOnly ? .nothing : ClusterApprovalRequest.need(saved, now: now)
+                let ownerNeed: ClusterApprovalRequest.Need = need == settled ? .nothing : need
+                let asks = ownerNeed != .nothing || ClusterApprovalCheck.asks(first: first, serving: record?.leadership?.serving == true,
+                    scope: scope, offered: offered, setAside: setAside != nil, macsDiffer: macsDiffer)
                 guard asks || macsDiffer else { return nil }
                 // A local-only cluster settles a difference between the Macs without asking the coordinator.
-                guard let fetched = asks ? answer() : .unavailable("not asked") else { return nil }
+                guard let fetched = asks ? answer(saved, ownerNeed) : .unavailable("not asked") else { return nil }
                 if let ended = setAside, !ClusterApprovalLifetime.current(ended.approval, now: now) {
                     try? self.store.updateRecord { $0.approvalSetAside = nil }
                     setAside = nil
@@ -1653,8 +1675,21 @@ public final class ClusterService: @unchecked Sendable {
                                worker: saved.capability.runtimeBinarySHA256, peerAnswered: peer != nil)
             }
             var fetched: ClusterApprovalFetch.Outcome?
-            func answer() -> ClusterApprovalFetch.Outcome? {
+            // The owner need this check's request got an answer for (`retries` false). It is settled when the check
+            // ends, unless a busy command lock kept the check from saving what the answer registered.
+            var answeredNeed: ClusterApprovalRequest.Need?, saveDeferred = false
+            defer {
+                if let answeredNeed, !saveDeferred { self.lock.withLock { self.ownerRequestSettled = answeredNeed } }
+            }
+            func answer(_ saved: ClusterConfigurationStore.Saved, _ ownerNeed: ClusterApprovalRequest.Need) -> ClusterApprovalFetch.Outcome? {
                 if fetched == nil {
+                    // The owner approval request (DevNet) comes first, so the list read next holds what it registered.
+                    if ownerNeed != .nothing,
+                       let asked = ClusterApprovalRequest.ensureBlocking(saved, providerConfiguration: configuration,
+                                                                         now: Date().timeIntervalSince1970) {
+                        say(asked.line)
+                        if !asked.retries { answeredNeed = ownerNeed }
+                    }
                     fetched = ClusterApprovalFetch.fetchBlocking(providerConfiguration: configuration) ?? .unavailable("no coordinator is configured")
                 }
                 return fetched
@@ -1667,6 +1702,7 @@ public final class ClusterService: @unchecked Sendable {
             guard let held = ClusterControlCommandLock.acquire(seconds: 5,
                 file: self.store.paths.directory.appendingPathComponent("control.lock")) else {
                 say("another cluster command is running: the cluster approval is checked again in a minute")
+                saveDeferred = true
                 return skipped()
             }
             defer { held.release() }
@@ -1680,19 +1716,18 @@ public final class ClusterService: @unchecked Sendable {
             // A change can't succeed while the other Mac doesn't answer: one that stops a serving pair waits for it, or this
             // Mac's part would stop for nothing at every check.
             guard decided.peerAnswered || !serving else { return skipped() }
+            // Nor while this Mac's update restarts this service next: that restart would end the change after its stop.
+            // The service after the restart asks the coordinator at its first check.
+            if serving, let hold = self.restartingStops.hold() {
+                say(ClusterUpdateReplanGuard.holdLine(hold, waiting: "the change of the cluster approval"))
+                return skipped()
+            }
+            // A change that did not begin (this Mac's update began to restart this service since, or the setup record
+            // could not be read) is a check that could not act: `skipped`, so a service run's first check stays its first.
+            guard let result = self.changeApproval(step, serving: serving, .init(stop: { live.localStop() },
+                drained: { live.drained(seconds: 300) }, serve: { live.localServe() },
+                sendToPeer: { request in _ = try live.command(request, seconds: 180) }), say: say) else { return skipped() }
             checked()
-            let send: (ClusterServiceCommand) throws -> Void = { request in _ = try live.command(request, seconds: 180) }
-            let result = ClusterApprovalSync.apply(step, grace: ClusterService.soloGraceSeconds, paths: paths,
-                providerConfiguration: configuration, pairingStore: pairingStore, scratch: scratch, now: Date().timeIntervalSince1970,
-                stop: {
-                    Self.stopForApprovalChange(serving: serving, stop: { live.localStop() }, drained: { live.drained(seconds: 300) },
-                                               restoreStart: { self.restoreStart() })
-                },
-                serve: {
-                    if let line = Self.restartAfterApprovalChange(serving: serving, serve: { live.localServe() },
-                                                                  restoreStart: { self.restoreStart() }) { say(line) }
-                },
-                sendToPeer: send)
             try? self.store.updateRecord { stored in
                 if let note = result.note { stored.approvalNote = note; stored.approvalRefused = result.refused }
                 // The approval set aside is kept while the pair serves locally and dropped once one is saved again.
@@ -1949,7 +1984,8 @@ public final class ClusterService: @unchecked Sendable {
     /// cluster service runs no part (and never takes the serving lock back by itself), and the part still running stops
     /// within `seconds`, freeing the lock. The pairing stays: `darkbloom cluster` starts the pair again. It holds the
     /// control command lock, as every stop of the pair does (waiting up to 600 s for a cluster command that runs), so
-    /// the service's steps that stop the pair only to start it again never put this start back (`restoreStart`).
+    /// the service's steps that stop the pair only to start it again never put this start back
+    /// (`ClusterRestartingStop.run`).
     /// `waiting` is called once, before that wait, so the person is told at once.
     public static func releaseForSingleMac(seconds: Double, waiting: () -> Void = {}) -> SingleMacRelease {
         guard let paths = try? ClusterUserPaths() else { return .partNotStopped }
@@ -1970,12 +2006,15 @@ public final class ClusterService: @unchecked Sendable {
         }
         guard let held = taken else { return .commandStillRunning }
         defer { held.release() }
+        // The start cleared and the marks dropped in one write under the record's lock; a record that has neither, in
+        // this build's own bytes, takes no write. A read outside the lock fails while another writer replaces the
+        // record, and a start left saved, or a mark left for the service's next run (`ClusterRestartingStop.resume`),
+        // starts the pair again.
         do {
-            if (try? store.readRecord())?.leadership?.serving == true {
-                try store.updateRecord { $0.leadership?.serving = false }
+            if FileManager.default.fileExists(atPath: store.paths.record.path) {
+                try store.updateRecord { $0.leadership?.serving = false; $0.dropRestartingStopMarks() }
             }
         } catch { return .partNotStopped }
-        forgetInterruptedUpdateReplan(store: store)
         return stopLocalPart(in: setup.directory, seconds: seconds) ? .released : .partNotStopped
     }
 

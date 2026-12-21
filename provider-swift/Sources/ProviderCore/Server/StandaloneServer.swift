@@ -66,6 +66,10 @@ public struct StandaloneServerConfig: Sendable {
     /// True when local API-key authentication is active (false under `--no-auth`).
     public var requiresAuth: Bool { LocalAuthPolicy.requiresAuth(token: authToken) }
     public let runtimeCapabilities: Set<ProviderRuntimeCapability>
+    /// Host hardware snapshot used for separate local-only hardware checks
+    /// (`MuseGlimmerLocalHardwareRequirement`) without claiming network
+    /// attestation capabilities (`muse_glimmer_v1`).
+    public let hardware: HardwareInfo?
     /// Box-wide concurrent-decode cap per v2 engine
     /// (`[backend] engine_v2_max_concurrent`), bounded by the resolved profile. Defaults to
     /// ``BackendSettings/defaultEngineV2MaxConcurrent`` rather than a literal:
@@ -106,6 +110,7 @@ public struct StandaloneServerConfig: Sendable {
         maxCachedModels: Int = 3,
         authToken: String? = nil,
         runtimeCapabilities: Set<ProviderRuntimeCapability> = [],
+        hardware: HardwareInfo? = nil,
         engineV2MaxConcurrent: UInt64? = nil,
         engineV2MaxConcurrentByModel: [String: UInt64] = [:],
         engineV2KVBackend: String = "auto",
@@ -129,6 +134,7 @@ public struct StandaloneServerConfig: Sendable {
         self.maxCachedModels = max(1, maxCachedModels)
         self.authToken = authToken
         self.runtimeCapabilities = runtimeCapabilities
+        self.hardware = hardware
         self.engineV2MaxConcurrent = engineV2MaxConcurrent ?? BackendSettings.defaultEngineV2MaxConcurrent
         self.engineV2MaxConcurrentIsExplicit = engineV2MaxConcurrent != nil
         self.engineV2MaxConcurrentByModel = engineV2MaxConcurrentByModel
@@ -278,6 +284,11 @@ public actor StandaloneServer {
         let afterEvictionActivityProbe: (@Sendable (String) async -> Void)?
         /// Stands in for `ClusterGPUHold.productionServesHere`, the load's production guard.
         let productionServes: (@Sendable () -> String?)?
+        /// Overrides the live GPU limit a GLM residency set's KV budget is held to; with
+        /// `physicalMemoryBytes` pinned and this nil, no limit applies.
+        let gpuLimit: GLM5NextGPULimitKVBudget.GPULimit?
+        /// Observes each newcomer's GLM rows reference (nil for other families).
+        let onGLMRowsReference: (@Sendable (String, Int?) -> Void)?
         let makeEngine: @Sendable (String, Int) throws -> any CBv2Engine
 
         init(
@@ -293,6 +304,8 @@ public actor StandaloneServer {
             clearMemoryCache: (@Sendable () -> Void)? = nil,
             afterEvictionActivityProbe: (@Sendable (String) async -> Void)? = nil,
             productionServes: (@Sendable () -> String?)? = nil,
+            gpuLimit: GLM5NextGPULimitKVBudget.GPULimit? = nil,
+            onGLMRowsReference: (@Sendable (String, Int?) -> Void)? = nil,
             makeEngine: @escaping @Sendable (String, Int) throws -> any CBv2Engine
         ) {
             self.physicalMemoryBytes = physicalMemoryBytes
@@ -307,6 +320,8 @@ public actor StandaloneServer {
             self.clearMemoryCache = clearMemoryCache
             self.afterEvictionActivityProbe = afterEvictionActivityProbe
             self.productionServes = productionServes
+            self.gpuLimit = gpuLimit
+            self.onGLMRowsReference = onGLMRowsReference
             self.makeEngine = makeEngine
         }
     }
@@ -439,7 +454,7 @@ public actor StandaloneServer {
         // (`darkbloom start --local`) applies the same filter with an
         // operator-facing error and refuses to start when nothing remains.
         let served = Self.filterSupported(
-            models, runtimeCapabilities: config.runtimeCapabilities, mtpMode: config.mtpMode)
+            models, runtimeCapabilities: config.runtimeCapabilities, hardware: config.hardware, mtpMode: config.mtpMode)
         self.models = served
         // The standalone serving set is static (only configured models
         // load), so the per-model activation reserve resolves once here —
@@ -462,15 +477,16 @@ public actor StandaloneServer {
     private static func filterSupported(
         _ models: [ModelInfo],
         runtimeCapabilities: Set<ProviderRuntimeCapability>,
+        hardware: HardwareInfo?,
         mtpMode: MTPMode
     ) -> [ModelInfo] {
         let eligible = models.filter {
-            ModelRuntimeRequirements.isEligible(
-                modelID: $0.id, available: runtimeCapabilities)
+            ModelRuntimeRequirements.isLocalEligible(
+                modelID: $0.id, modelType: $0.modelType, hardware: hardware, available: runtimeCapabilities)
         }
         let ineligible = models.filter {
-            !ModelRuntimeRequirements.isEligible(
-                modelID: $0.id, available: runtimeCapabilities)
+            !ModelRuntimeRequirements.isLocalEligible(
+                modelID: $0.id, modelType: $0.modelType, hardware: hardware, available: runtimeCapabilities)
         }
         if !ineligible.isEmpty {
             let ids = ineligible.map(\.id).sorted().joined(separator: ", ")
@@ -524,7 +540,7 @@ public actor StandaloneServer {
     @discardableResult
     public func setModels(_ newModels: [ModelInfo]) async -> Bool {
         let filtered = Self.filterSupported(
-            newModels, runtimeCapabilities: config.runtimeCapabilities, mtpMode: config.mtpMode)
+            newModels, runtimeCapabilities: config.runtimeCapabilities, hardware: config.hardware, mtpMode: config.mtpMode)
         guard nativeMiMoReclaimAllowed else {
             pendingModelsUpdate = filtered
             return true
@@ -1132,12 +1148,13 @@ public actor StandaloneServer {
     /// operator reserve (standalone mode has none — the cap-implied reserve
     /// is what holds memory back, exactly as in `availableMemoryGb`).
     /// `activationReserveBytes` overrides the live serving-set reserve for a
-    /// PROSPECTIVE set (a `setModels` preflight); nil reads live.
-    /// `excludingTransientReservations` drops MTP staging: the DURABLE
-    /// budget a regrow judges an idle unload against.
+    /// PROSPECTIVE set (a `setModels` preflight); nil reads live. A set with
+    /// GLM-5.3-Flash (`extraModelType` names the newcomer's family) is also
+    /// held to the GPU limit (`GLM5NextGPULimitKVBudget`).
     func fleetKVBudgetBytes(
-        extraWeightBytes: Int, activationReserveBytes: UInt64? = nil,
-        excludingModelIDs: Set<String> = [], excludingTransientReservations: Bool = false
+        extraWeightBytes: Int, extraModelType: String? = nil, activationReserveBytes: UInt64? = nil,
+        excludingModelIDs: Set<String> = [], excludingTransientReservations: Bool = false,
+        heldToGPULimit: Bool = true
     ) -> UInt64 {
         var totalWeights = MTPStagingReservations.adding(
             UInt64(max(0, extraWeightBytes)), excludingTransientReservations ? 0 : mtpStagingBytes)
@@ -1148,13 +1165,21 @@ public actor StandaloneServer {
         }
         let physical = v2TestHooks?.physicalMemoryBytes
             ?? ProcessInfo.processInfo.physicalMemory
-        return UnifiedMemoryCap.kvBudgetBytes(
+        let retainedGLM = v2TestHooks?.retainedResidentBytes ?? GLM5NextLoadFaultState.retainedResidentBytes
+        let resident = GLM5NextLoadFaultState.saturatingSum([totalWeights, retainedGLM])
+        let reserve = activationReserveBytes ?? resolvedActivationReserveBytes
+        let budget = UnifiedMemoryCap.kvBudgetBytes(
             physicalBytes: physical,
-            residentWeightBytes: v2TestHooks?.retainedResidentBytes
-                .map { GLM5NextLoadFaultState.saturatingSum([totalWeights, $0]) }
-                ?? GLM5NextLoadFaultState.addingRetainedResidentBytes(to: totalWeights),
-            activationReserveBytes: activationReserveBytes ?? resolvedActivationReserveBytes,
+            residentWeightBytes: resident,
+            activationReserveBytes: reserve,
             configReserveBytes: 0)
+        return GLM5NextGPULimitKVBudget.budgetBytes(
+            budget, modelTypes: slots.filter { !excludingModelIDs.contains($0.key) }.map(\.value.modelType)
+                + [extraModelType],
+            retainedGLMBytes: retainedGLM, residentWeightBytes: resident,
+            activationReserveBytes: reserve,
+            limit: v2TestHooks?.gpuLimit ?? (v2TestHooks?.physicalMemoryBytes == nil ? .live() : .unread),
+            enabled: heldToGPULimit && GLM5NextGPULimitKVBudget.enabled())
     }
 
     /// True iff every resident slot's re-sliced grant under `reserveBytes`
@@ -1182,6 +1207,13 @@ public actor StandaloneServer {
     var resolvedActivationReserveBytes: UInt64 {
         UnifiedMemoryCap.resolvedActivationReserveBytes(
             modelIDs: models.map(\.id) + Array(slots.keys) + Array(modelsLoading))
+    }
+
+    /// Measured live KV headroom for the post-load guards in
+    /// `ensureModelLoaded`, read through `kvBudget` like its load admission.
+    var postLoadKVHeadroomBytes: UInt64 {
+        KVHeadroomProbe.measuredLiveKVHeadroomBytes(
+            budget: kvBudget, activationReserveBytes: resolvedActivationReserveBytes)
     }
 
     /// One existing slot's re-slice bookkeeping (mirrors the ProviderLoop's
@@ -1336,7 +1368,7 @@ public actor StandaloneServer {
             fp16KVBytesPerToken: sizing.fp16KVBytesPerToken,
             maxContextLength: sizing.maxContextLength)
         let minimumGrants = Self.minimumGrantBytes(existing)
-        var fleetBudget = fleetKVBudgetBytes(extraWeightBytes: sizing.weightsBytes)
+        var fleetBudget = fleetKVBudgetBytes(extraWeightBytes: sizing.weightsBytes, extraModelType: modelType)
         var targets = EngineV2KVSizing.resliceGrants(
             existing: existing.map(\.slot),
             newcomer: newcomer,
@@ -1357,7 +1389,7 @@ public actor StandaloneServer {
                 await kvBudget.reducePendingLoad(pendingLoad, remainingWeightBytes: 0)
             }
             if nativeMiMoReclaimAllowed { MLX.Memory.clearCache() }
-            fleetBudget = fleetKVBudgetBytes(extraWeightBytes: sizing.weightsBytes)
+            fleetBudget = fleetKVBudgetBytes(extraWeightBytes: sizing.weightsBytes, extraModelType: modelType)
             targets = EngineV2KVSizing.resliceGrants(
                 existing: existing.map(\.slot),
                 newcomer: newcomer,
@@ -1388,6 +1420,16 @@ public actor StandaloneServer {
                     + "(fleet KV budget \(fleetBudget) B across \(existing.count + 1) slots) — refused")
         }
 
+        // The newcomer's grant for the same set without the GPU-limit hold: the reference for its GLM rows
+        // (`EngineV2Factory.prepareProductionBackend`).
+        let rowsReference = GLM5NextPromptPolicy.applies(modelType: modelType)
+            ? EngineV2KVSizing.resliceGrants(
+                existing: existing.map(\.slot), newcomer: newcomer,
+                fleetKVBudgetBytes: fleetKVBudgetBytes(
+                    extraWeightBytes: sizing.weightsBytes, extraModelType: modelType, heldToGPULimit: false),
+                minimumGrantBytes: minimumGrants)[modelId]
+            : nil
+
         // Phase 1 — SHRINKS first, so Σ(ceilings) never exceeds the fleet
         // budget at any instant.
         for entry in existing {
@@ -1408,6 +1450,7 @@ public actor StandaloneServer {
             try requireNativeMiMoNewWorkAllowed()
             v2TestHooks?.onModelArtifactSHA256?(modelArtifactSHA256)
             v2TestHooks?.onCacheEligibleWeightHash?(cacheEligibleWeightHash)
+            v2TestHooks?.onGLMRowsReference?(modelId, rowsReference)
             bundle = try await EngineV2SlotFactory.makeProductionBundle(
                 modelId: modelId,
                 modelType: modelType,
@@ -1417,6 +1460,7 @@ public actor StandaloneServer {
                 tokenizer: tokenizer,
                 sizing: sizing,
                 kvBytesCapacity: targets[modelId] ?? 0,
+                glm5NextRowsReferenceBytes: rowsReference,
                 maxConcurrentRequests: engineV2MaxConcurrent(forModel: modelId),
                 automaticallySelectConcurrency: !config.engineV2MaxConcurrentIsExplicit
                     && config.engineV2MaxConcurrentByModel[modelId] == nil,
@@ -1922,8 +1966,11 @@ public actor StandaloneServer {
         try requireNativeMiMoNewWorkAllowed()
         await waitForMTPUpgrade(modelId)
         try requireNativeMiMoNewWorkAllowed()
-        try ModelRuntimeRequirements.requireEligible(
-            modelID: modelId, available: config.runtimeCapabilities)
+        try ModelRuntimeRequirements.requireLocalEligible(
+            modelID: modelId,
+            modelType: models.first { $0.id == modelId }?.modelType,
+            hardware: config.hardware,
+            available: config.runtimeCapabilities)
         try Task.checkCancellation()
         if slots[modelId] != nil, !evictingModels.contains(modelId) {
             touchSlot(modelId)
@@ -2174,11 +2221,11 @@ public actor StandaloneServer {
             let modelArtifactSHA256: String?
             let cacheEligibleWeightHash: String?
             if artifactIdentityRequired {
-                switch ProviderLoop.reusableSSDWeightHashDecision(
+                switch ProviderLoop.loadWeightHashDecision(
                     preLoadHash: preLoadArtifactHash,
                     postLoadHash: postLoadArtifactHash
                 ) {
-                case .eligible(let bracketed):
+                case .matched(let bracketed):
                     modelArtifactSHA256 = bracketed
                     cacheEligibleWeightHash = reusableSSDRequested ? bracketed : nil
                 case .unavailable:
@@ -2235,15 +2282,10 @@ public actor StandaloneServer {
             // a model with no serveable KV headroom under the cap rather than
             // publish a "loaded but every request rejected" model. Serialized by
             // isLoadingAny, so the MLX measurement reflects this load.
-            if !KVHeadroomProbe.hasServeableKVHeadroom(
-                activationReserveBytes: resolvedActivationReserveBytes)
-            {
+            let postLoadHeadroomBytes = postLoadKVHeadroomBytes
+            if !UnifiedMemoryCap.loadIsServeable(measuredLiveKVHeadroomBytes: postLoadHeadroomBytes) {
                 let headroomGb = String(
-                    format: "%.1f",
-                    Double(
-                        KVHeadroomProbe.measuredLiveKVHeadroomBytes(
-                            activationReserveBytes: resolvedActivationReserveBytes))
-                        / (1024.0 * 1024.0 * 1024.0))
+                    format: "%.1f", Double(postLoadHeadroomBytes) / (1024.0 * 1024.0 * 1024.0))
                 let minGb = String(
                     format: "%.1f", Double(UnifiedMemoryCap.minimumLoadKVBytes) / (1024.0 * 1024.0 * 1024.0))
                 // Pre-shrink failure: no grants were mutated, so ordering is
@@ -2315,10 +2357,11 @@ public actor StandaloneServer {
             // physical plan. Require both a useful pool and residual
             // whole-machine headroom after the build.
             if nativeMiMoReclaimAllowed { MLX.Memory.clearCache() }
+            var postBridgeHeadroom = postLoadKVHeadroomBytes
             var postBridgeServeable = KVHeadroomProbe.postBuildServeable(
                 kvBackendKind: bridge.kvBackendKind,
                 pagedPoolBytes: await bridge.kvBackendPoolBytes(),
-                activationReserveBytes: resolvedActivationReserveBytes)
+                measuredHeadroomBytes: postBridgeHeadroom)
             #if DEBUG
                 if glmPlan != nil, let probe = glm5NextPostBuildProbeForTesting {
                     postBridgeServeable = try await probe(bridge) && postBridgeServeable
@@ -2348,18 +2391,15 @@ public actor StandaloneServer {
                     sizing = slotBuild.sizing
                 bridge = bundle.bridge
                 if nativeMiMoReclaimAllowed { MLX.Memory.clearCache() }
+                postBridgeHeadroom = postLoadKVHeadroomBytes
                 postBridgeServeable = KVHeadroomProbe.postBuildServeable(
                     kvBackendKind: bridge.kvBackendKind,
                     pagedPoolBytes: await bridge.kvBackendPoolBytes(),
-                    activationReserveBytes: resolvedActivationReserveBytes)
+                    measuredHeadroomBytes: postBridgeHeadroom)
             }
             if !postBridgeServeable {
                 let headroomGb = String(
-                    format: "%.1f",
-                    Double(
-                        KVHeadroomProbe.measuredLiveKVHeadroomBytes(
-                            activationReserveBytes: resolvedActivationReserveBytes))
-                        / (1024.0 * 1024.0 * 1024.0))
+                    format: "%.1f", Double(postBridgeHeadroom) / (1024.0 * 1024.0 * 1024.0))
                 // Retire the bridge, release the newcomer's weights, THEN
                 // regrow survivors — in that order (Codex review): regrowing
                 // while the aborted newcomer's weights are still resident

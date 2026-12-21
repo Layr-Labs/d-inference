@@ -55,8 +55,11 @@ extension ProviderLoop {
 
     private func performModelSwitch(request: ProviderModelSwitchRequest) async -> ProviderModelSwitchStatus {
         do {
+            // Before any hash or drain: a selection the load guard would refuse fails here, the old one serving on.
+            if let refusal = shippingProfileRefusal(loading: request.models) { throw ModelSelectionFailure(refusal) }
             let selection = try await ProviderModelSwitchValidation.scanCancellable(
                 request.models, capabilities: loopConfig.runtimeCapabilities,
+                localOnlyModelIDs: loopConfig.localOnlyModelIDs,
                 resolveSnapshot: modelSwitchSnapshotResolver, hashSnapshot: modelSwitchWeightHasher)
             let models = selection.models
             try Task.checkCancellation()

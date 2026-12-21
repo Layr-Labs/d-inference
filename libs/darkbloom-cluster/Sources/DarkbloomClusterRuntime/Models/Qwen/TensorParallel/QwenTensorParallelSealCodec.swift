@@ -30,7 +30,21 @@ public final class QwenTensorParallelSealCodec: @unchecked Sendable {
     /// a trigger here: two clocks would not agree on the frame.
     public let rekeyFrames: UInt64
     public let rekeyBytes: UInt64
-    private var lastCounter = UInt64.max, generation: UInt64 = 0, framesInGeneration: UInt64 = 0, bytesInGeneration: UInt64 = 0
+    private struct CounterGeometry: Equatable {
+        enum Mode { case whole, streamed }
+
+        let mode: Mode
+        let totalBytes: Int
+        let pieceCount: Int
+    }
+
+    private enum Direction { case send, receive }
+
+    private var lastCounter: UInt64?
+    private var geometry: CounterGeometry?
+    private var usedSendPieces: Set<Int> = []
+    private var usedReceivePieces: Set<Int> = []
+    private var generation: UInt64 = 0, framesInGeneration: UInt64 = 0, bytesInGeneration: UInt64 = 0
     private var generationKeys: (generation: UInt64, send: SymmetricKey, receive: SymmetricKey)?
     public var keyGeneration: UInt64 { lock.lock(); defer { lock.unlock() }; return generation }
     private let lock = NSLock()
@@ -48,18 +62,43 @@ public final class QwenTensorParallelSealCodec: @unchecked Sendable {
         self.rekeyFrames = max(1, rekeyFrames); self.rekeyBytes = max(1, rekeyBytes)
     }
 
-    /// The keys of `counter`'s generation. A new counter (a frame not seen
-    /// before) counts toward the generation's limits first; counters only grow.
-    private func keys(counter: UInt64, bytes: Int) -> (send: SymmetricKey, receive: SymmetricKey)? {
+    /// Reserve pieces before cryptography. Even a failed seal or open consumes
+    /// its reservation, and a counter has one geometry shared by both ranks.
+    private func reserve(
+        _ direction: Direction, counter: UInt64, geometry: CounterGeometry, pieces: Range<Int>
+    ) -> SymmetricKey? {
         lock.lock(); defer { lock.unlock() }
-        if counter != lastCounter {
-            guard lastCounter == .max || counter > lastCounter else { return nil }
-            if lastCounter != .max, framesInGeneration >= rekeyFrames || bytesInGeneration + UInt64(bytes) > rekeyBytes {
-                generation += 1; framesInGeneration = 0; bytesInGeneration = 0
+        guard !refusedFlag else { return nil }
+        if let previous = lastCounter, counter < previous { return nil }
+        if counter == lastCounter {
+            guard self.geometry == geometry else { return nil }
+        } else {
+            let bytes = UInt64(geometry.totalBytes)
+            let (projectedBytes, overflow) = bytesInGeneration.addingReportingOverflow(bytes)
+            if lastCounter != nil, framesInGeneration >= rekeyFrames || overflow || projectedBytes > rekeyBytes {
+                generation += 1
+                framesInGeneration = 0
+                bytesInGeneration = bytes
+            } else {
+                bytesInGeneration = projectedBytes
             }
-            lastCounter = counter; framesInGeneration += 1; bytesInGeneration += UInt64(bytes)
+            framesInGeneration += 1
+            lastCounter = counter
+            self.geometry = geometry
+            usedSendPieces.removeAll(keepingCapacity: true)
+            usedReceivePieces.removeAll(keepingCapacity: true)
         }
-        if let cached = generationKeys, cached.generation == generation { return (cached.send, cached.receive) }
+        switch direction {
+        case .send:
+            guard usedSendPieces.isDisjoint(with: pieces) else { return nil }
+            usedSendPieces.formUnion(pieces)
+        case .receive:
+            guard usedReceivePieces.isDisjoint(with: pieces) else { return nil }
+            usedReceivePieces.formUnion(pieces)
+        }
+        if let cached = generationKeys, cached.generation == generation {
+            return direction == .send ? cached.send : cached.receive
+        }
         func derive(_ base: SymmetricKey) -> SymmetricKey {
             guard generation > 0 else { return base }
             var info = Data("darkbloom/tensor-parallel-seal/generation/v1\0".utf8)
@@ -68,7 +107,7 @@ public final class QwenTensorParallelSealCodec: @unchecked Sendable {
         }
         let value = (generation, derive(baseSendKey), derive(baseReceiveKey))
         generationKeys = value
-        return (value.1, value.2)
+        return direction == .send ? value.1 : value.2
     }
 
     /// Two codecs with the same keys seen from each side (tests).
@@ -88,7 +127,9 @@ public final class QwenTensorParallelSealCodec: @unchecked Sendable {
     public static let frameOverhead = maximumChunks * tagBytes
     static let chunkTarget = 256 << 10
 
-    static func chunks(_ bytes: Int) -> Int { max(1, min(maximumChunks, (bytes + chunkTarget - 1) / chunkTarget)) }
+    static func chunks(_ bytes: Int) -> Int {
+        bytes <= 0 ? 1 : min(maximumChunks, (bytes - 1) / chunkTarget + 1)
+    }
     static func piece(_ index: Int, of count: Int, bytes: Int) -> Range<Int> {
         let per = (bytes + count - 1) / count
         return min(bytes, index * per) ..< min(bytes, (index + 1) * per)
@@ -121,8 +162,9 @@ public final class QwenTensorParallelSealCodec: @unchecked Sendable {
     /// `count` streamed pieces (both ranks cut it the same way).
     static func isStreamedPiece(_ piece: Int, of count: Int, total: Int, length: Int) -> Bool {
         let size = streamedPieceBytes
-        return total >= 0 && count == max(1, (total + size - 1) / size) && count <= 0xFFFF
-            && piece >= 0 && piece < count && length == min(size, total - piece * size)
+        guard total >= 0, piece >= 0, piece < count, count <= 0xFFFF else { return false }
+        let expectedCount = total == 0 ? 1 : (total - 1) / size + 1
+        return count == expectedCount && length == min(size, total - piece * size)
     }
 
     /// `aad` and the piece size: no streamed piece opens as a whole-frame
@@ -135,24 +177,30 @@ public final class QwenTensorParallelSealCodec: @unchecked Sendable {
     }
 
     /// Runs `body` for every piece, in parallel when there is more than one.
-    private func eachPiece(_ count: Int, _ body: (Int) -> Bool) -> Bool {
+    private func eachPiece(_ count: Int, _ body: @Sendable (Int) -> Bool) -> Bool {
         if count == 1 { return body(0) }
         let guardLock = NSLock()
-        var failed = false
+        // Every write holds the lock and concurrentPerform joins before the read.
+        nonisolated(unsafe) var failed = false
         DispatchQueue.concurrentPerform(iterations: count) { index in
-            if !body(index) { guardLock.lock(); failed = true; guardLock.unlock() }
+            if !body(index) { guardLock.withLock { failed = true } }
         }
         return !failed
     }
 
     func seal(_ plaintext: UnsafeRawPointer, _ bytes: Int, _ frame: UnsafeMutableRawPointer, _ counter: UInt64) -> Int32 {
-        guard !refused, let sendKey = keys(counter: counter, bytes: bytes)?.send else { return 1 }
+        guard (0...Int.max - Self.frameOverhead).contains(bytes) else { return 1 }
         let count = Self.chunks(bytes)
-        let out = frame.assumingMemoryBound(to: UInt8.self)
+        let geometry = CounterGeometry(mode: .whole, totalBytes: bytes, pieceCount: count)
+        guard let sendKey = reserve(.send, counter: counter, geometry: geometry, pieces: 0..<count) else { return 1 }
+        // The loop joins before these buffers leave scope. Each piece writes
+        // disjoint ciphertext and tag ranges.
+        nonisolated(unsafe) let source = plaintext
+        nonisolated(unsafe) let out = frame.assumingMemoryBound(to: UInt8.self)
         let ok = eachPiece(count) { index in
             let range = Self.piece(index, of: count, bytes: bytes)
             do {
-                let box = try AES.GCM.seal(UnsafeRawBufferPointer(start: plaintext + range.lowerBound, count: range.count),
+                let box = try AES.GCM.seal(UnsafeRawBufferPointer(start: source + range.lowerBound, count: range.count),
                     using: sendKey, nonce: try nonce(sender: rank, counter: counter, piece: index),
                     authenticating: aad(counter: counter, bytes: bytes, sender: rank, piece: index, of: count))
                 guard box.ciphertext.count == range.count, box.tag.count == Self.tagBytes else { return false }
@@ -172,10 +220,14 @@ public final class QwenTensorParallelSealCodec: @unchecked Sendable {
     }
 
     func open(_ frame: UnsafeRawPointer, _ bytes: Int, _ plaintext: UnsafeMutableRawPointer, _ counter: UInt64, _ peer: Int) -> Int32 {
-        guard !refused, peer == 1 - rank, let receiveKey = keys(counter: counter, bytes: bytes)?.receive else { return 1 }
+        guard peer == 1 - rank, (0...Int.max - Self.frameOverhead).contains(bytes) else { return 1 }
         let count = Self.chunks(bytes)
-        let source = frame.assumingMemoryBound(to: UInt8.self)
-        let target = plaintext.assumingMemoryBound(to: UInt8.self)
+        let geometry = CounterGeometry(mode: .whole, totalBytes: bytes, pieceCount: count)
+        guard let receiveKey = reserve(.receive, counter: counter, geometry: geometry, pieces: 0..<count) else { return 1 }
+        // The loop joins before these buffers leave scope and each output
+        // range belongs to one piece.
+        nonisolated(unsafe) let source = frame.assumingMemoryBound(to: UInt8.self)
+        nonisolated(unsafe) let target = plaintext.assumingMemoryBound(to: UInt8.self)
         var padding = true
         for offset in (bytes + count * Self.tagBytes) ..< (bytes + Self.frameOverhead) where source[offset] != 0 { padding = false; break }
         let ok = padding && eachPiece(count) { index in
@@ -236,8 +288,9 @@ public final class QwenTensorParallelSealCodec: @unchecked Sendable {
     /// bytes, then the tag. Any thread, any order within a counter.
     func sealPiece(_ plaintext: UnsafeRawPointer, _ length: Int, _ sealed: UnsafeMutableRawPointer, _ counter: UInt64,
                    _ piece: Int, _ count: Int, _ total: Int) -> Int32 {
-        guard !refused, Self.isStreamedPiece(piece, of: count, total: total, length: length),
-              let sendKey = keys(counter: counter, bytes: total)?.send else { return 1 }
+        guard Self.isStreamedPiece(piece, of: count, total: total, length: length) else { return 1 }
+        let geometry = CounterGeometry(mode: .streamed, totalBytes: total, pieceCount: count)
+        guard let sendKey = reserve(.send, counter: counter, geometry: geometry, pieces: piece..<piece + 1) else { return 1 }
         do {
             let box = try withStreamedHeader(counter: counter, bytes: total, sender: rank, piece: piece, of: count) {
                 try AES.GCM.seal(UnsafeRawBufferPointer(start: plaintext, count: length), using: sendKey,
@@ -260,8 +313,9 @@ public final class QwenTensorParallelSealCodec: @unchecked Sendable {
     /// `length` plaintext bytes, or a refusal that holds for the session.
     func openPiece(_ sealed: UnsafeRawPointer, _ length: Int, _ plaintext: UnsafeMutableRawPointer, _ counter: UInt64,
                    _ piece: Int, _ count: Int, _ total: Int, _ peer: Int) -> Int32 {
-        guard !refused, peer == 1 - rank, Self.isStreamedPiece(piece, of: count, total: total, length: length),
-              let receiveKey = keys(counter: counter, bytes: total)?.receive else { return 1 }
+        guard peer == 1 - rank, Self.isStreamedPiece(piece, of: count, total: total, length: length) else { return 1 }
+        let geometry = CounterGeometry(mode: .streamed, totalBytes: total, pieceCount: count)
+        guard let receiveKey = reserve(.receive, counter: counter, geometry: geometry, pieces: piece..<piece + 1) else { return 1 }
         let source = sealed.assumingMemoryBound(to: UInt8.self)
         let opened: Data
         do {

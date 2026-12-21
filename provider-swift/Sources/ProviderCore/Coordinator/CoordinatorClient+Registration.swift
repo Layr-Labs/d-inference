@@ -10,6 +10,23 @@ import os
 extension CoordinatorClient {
     // MARK: - Registration
 
+    /// The refreshed capabilities, else the configured ones, else a fallback
+    /// that claims no serving environment it never checked (`envScrubbed`
+    /// false: that needs `SecurityPosture`).
+    static func registrationPrivacyCapabilities(
+        refreshed: PrivacyCapabilities?, configured: PrivacyCapabilities?,
+        sipEnabled: () -> Bool = SecurityChecks.isSIPEnabled
+    ) -> PrivacyCapabilities {
+        refreshed ?? configured ?? PrivacyCapabilities(
+            textBackendInprocess: true,
+            textProxyDisabled: true,
+            sipEnabled: sipEnabled(),
+            antiDebugEnabled: true,
+            coreDumpsDisabled: true,
+            envScrubbed: false
+        )
+    }
+
     /// Builds the exact registration message `sendRegistration` puts on the
     /// wire. The chunk-framing offer uses the opt-in resolved once at client
     /// init, never a fresh environment read.
@@ -27,14 +44,8 @@ extension CoordinatorClient {
             donationOutcomes: [PrefixCacheDonationOutcomeCount]
         )
     ) -> ProviderMessage {
-        let privacyCapabilities = refreshedPrivacyCapabilities ?? config.privacyCapabilities ?? PrivacyCapabilities(
-            textBackendInprocess: true,
-            textProxyDisabled: true,
-            sipEnabled: SecurityChecks.isSIPEnabled(),
-            antiDebugEnabled: true,
-            coreDumpsDisabled: true,
-            envScrubbed: true
-        )
+        let privacyCapabilities = Self.registrationPrivacyCapabilities(
+            refreshed: refreshedPrivacyCapabilities, configured: config.privacyCapabilities)
         // Read the live advertised list (startup ∪ prefetched builds) rather
         // than the immutable `config.models`, so a re-registration after a
         // verified prefetch carries the updated set; a Qwen4 build this Mac
@@ -68,7 +79,9 @@ extension CoordinatorClient {
             wireSessionPublicKey: wireHandshake?.sessionPublicKeyBase64,
             wireV2OptIn: wireV2OptIn,
             pressureProtocol: state.pressureProtocol,
-            pressure: state.pressure
+            pressure: state.pressure,
+            // The requests a matching dispatch may take (`RequestResume`).
+            resumableRequests: state.resumableRequests
         )
     }
 
@@ -216,7 +229,8 @@ extension CoordinatorClient {
             busy: busy,
             coordinatorConnectionCheck: coordinatorConnectionReport.value?.rawValue,
             pressureProtocol: pressureProtocol,
-            pressure: pressure
+            pressure: pressure,
+            sepEphemeralKeyAgreement: config.executionRole == .clusterMember ? nil : config.sepEphemeralKeyAgreement()
         )
 
         do {

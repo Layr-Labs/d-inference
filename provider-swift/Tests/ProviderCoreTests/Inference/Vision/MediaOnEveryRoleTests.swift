@@ -223,7 +223,9 @@ struct MediaOnEveryRoleTests {
         #expect(EngineV2VisionPrefill.isTemplatePlacementRefusal(
             TemplateRaise(description: "TemplateException: System message cannot contain videos.")))
         #expect(EngineV2VisionPrefill.isTemplatePlacementRefusal(
-            VLMError.processing(EngineV2VisionPrefill.qwenPlaceholderCountMismatch)))
+            VLMError.mediaPlaceholderMismatch("Number of placeholder tokens does not match number of frames")))
+        #expect(!EngineV2VisionPrefill.isTemplatePlacementRefusal(
+            VLMError.processing("Number of placeholder tokens does not match number of frames")))
         #expect(!EngineV2VisionPrefill.isTemplatePlacementRefusal(
             TemplateRaise(description: "TemplateException: System message must be at the beginning.")))
         #expect(!EngineV2VisionPrefill.isTemplatePlacementRefusal(

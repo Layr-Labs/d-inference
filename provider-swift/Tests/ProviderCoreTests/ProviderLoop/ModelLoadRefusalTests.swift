@@ -387,7 +387,7 @@ struct ModelLoadRefusalTests {
             Issue.record("expected the load to be refused at the slot cap")
         } catch let InferenceError.invalidModelDirectory(message) {
             #expect(message == "All 2 model slot(s) are active; cannot load '\(id)'. Not evictable: "
-                + "test/slot-busy-a (0.0 GB: 1 request in flight), test/slot-busy-b (0.0 GB: 1 request in flight)")
+                + "test/slot-busy-a (0.0 GB: serving requests), test/slot-busy-b (0.0 GB: serving requests)")
             #expect(ProviderLoop.loadErrorStatusCode(
                 for: InferenceError.invalidModelDirectory(message)) == 503)
         }
@@ -435,6 +435,71 @@ struct ModelLoadRefusalTests {
         #expect(await loop.modelLoadingLastLoadError()?.message == words)
         #expect(await loop.outstandingKVReservationBytesForTesting() == 0)
         #expect(await loop.modelLoadingIsLoadingAny() == false)
+    }
+
+    /// A process that applied a shipping profile at start (an Autopilot placement, a coordinator-routed request or
+    /// a local request for another model) loads no other model: the profile's settings are process-wide. The model
+    /// it was decided for still loads.
+    @Test("a profiled process refuses another model before any eviction, hash or load, and loads its own")
+    func shippingProfileRefusesAnotherModelBeforeEvictionOrHash() async throws {
+        let sandbox = try ModelLoadingSandbox()
+        defer { sandbox.remove() }
+        let profiled = "test/profiled-model", other = "test/second-model"
+        let profile = SDKFeatureDefaults.AppliedShippingProfile(
+            name: "Qwen4-35B-A3B, Apple M5 Ultra", model: profiled,
+            settings: ["MLX_ENABLE_TF32": "0", "DARKBLOOM_CBV2_STEP_TOKENS": "6208"])
+        let directory = try sandbox.makeSnapshot("second-model")
+        let recorder = ModelLoadHookRecorder()
+        let loop = try await ModelLoadingFixtures.makeLoop(
+            sandbox: sandbox, models: [ModelLoadingFixtures.model(profiled), ModelLoadingFixtures.model(other)],
+            maxModelSlots: 1, beforeModelLoad: { modelId in await recorder.recordAndShutDown(modelId) })
+        await recorder.attach(loop)
+        let stub = makeInertStubBridge(modelId: profiled)
+        await loop.modelLoadingInstallSlot(profiled, bridge: stub.bridge)
+        await ModelLoadingFixtures.setAvailableMemory(loop, gb: 1_000_000)
+        await loop.setProductionServesForTesting { nil }
+        await loop.setAppliedShippingProfileForTesting(profile)
+        let expected = SDKFeatureDefaults.shippingProfileRefusal(loading: [other], applied: profile)
+        do {
+            try await loop.ensureModelLoaded(modelId: other, revisionDirectory: directory)
+            Issue.record("a second model loaded in a profiled process")
+        } catch let refusal as ShippingProfileLoadRefusal {
+            #expect(refusal.reason == expected)
+            #expect(refusal.reason.contains("(DARKBLOOM_CBV2_STEP_TOKENS, MLX_ENABLE_TF32)"))
+            #expect(!refusal.reason.contains("6208"), "a refusal names keys, never their values")
+            // A status reports the code alone; a coordinator-routed request gets the transient load 503.
+            #expect(refusal.localizedDescription == "model_load_refused_profile")
+            #expect(ProviderLoop.statusErrorCode(for: refusal) == "model_load_refused_profile")
+            #expect("\(refusal)" == expected)
+            #expect(ProviderLoop.loadErrorStatusCode(for: refusal) == 503)
+            #expect(ProviderLoop.loadInferenceFailure(for: refusal)
+                == InferenceFailure(code: .capacity, statusCode: 503, errorReason: .modelLoad))
+        } catch {
+            Issue.record("not the shipping profile's refusal: \(error)")
+        }
+        #expect(await loop.modelLoadingResidentIDs() == [profiled], "the profiled model was evicted first")
+        #expect(stub.engine.shutdownCalls == 0)
+        #expect(await recorder.seen.isEmpty, "the load hashed the weights and reached the load first")
+        #expect(await loop.modelLoadingLastLoadError()?.message == expected)
+        #expect(await loop.outstandingKVReservationBytesForTesting() == 0)
+        #expect(await loop.modelLoadingIsLoadingAny() == false)
+
+        // The model the profile was decided for passes the guard and reaches its load.
+        let ownSandbox = try ModelLoadingSandbox()
+        defer { ownSandbox.remove() }
+        let ownDirectory = try ownSandbox.makeSnapshot("profiled-model")
+        let ownRecorder = ModelLoadHookRecorder()
+        let own = try await ModelLoadingFixtures.makeLoop(
+            sandbox: ownSandbox, models: [ModelLoadingFixtures.model(profiled)],
+            beforeModelLoad: { modelId in await ownRecorder.recordAndShutDown(modelId) })
+        await ownRecorder.attach(own)
+        await ModelLoadingFixtures.setAvailableMemory(own, gb: 1_000_000)
+        await own.setProductionServesForTesting { nil }
+        await own.setAppliedShippingProfileForTesting(profile)
+        await #expect(throws: CancellationError.self) {
+            try await own.ensureModelLoaded(modelId: profiled, revisionDirectory: ownDirectory)
+        }
+        #expect(await ownRecorder.seen == [profiled])
     }
 
     // MARK: - Memory admission and failure cleanup

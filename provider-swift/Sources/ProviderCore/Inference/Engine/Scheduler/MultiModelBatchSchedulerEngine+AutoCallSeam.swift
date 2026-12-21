@@ -30,6 +30,7 @@ extension MultiModelBatchSchedulerEngine {
         controls: ChatTemplateControls,
         allowInternalSchemaMetadata: Bool,
         glm5PairPostValidation: Bool,
+        museReferencePrompt: Bool = MuseGlimmerReferencePrompt.current,
         attempt: InklingAutoCallRetry.Attempt? = InklingAutoCallRetry.current,
         switches: Set<String>? = nil
     ) throws -> ToolChoicePromptPolicy.Prepared {
@@ -38,8 +39,11 @@ extension MultiModelBatchSchedulerEngine {
             request,
             modelType: modelType,
             allowInternalSchemaMetadata: allowInternalSchemaMetadata,
-            glm5PairPostValidation: glm5PairPostValidation)
+            glm5PairPostValidation: glm5PairPostValidation,
+            museReferencePrompt: museReferencePrompt)
         policy = policy.withDeclaredTools(controls.declaredTools, modelType: modelType)
+        policy.guardModelID = request.model
+        policy.guardModelType = modelType
         // The coordinator path serves every request as a stream; the body
         // says whether the client streams (`StrictToolCallPolicy`).
         policy.configureClientStream(controls.clientStreams ?? (request.stream == true),

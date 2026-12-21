@@ -24,11 +24,11 @@ SWIFT_CACHE_VERSION = "v3"
 # The MLX gitlinks: the provider's most expensive dependencies to compile.
 MLX_GITLINKS = ("libs/mlx", "libs/mlx-swift", "libs/mlx-swift-lm")
 # Every tier binds the purpose, so it also names a build flag that changes
-# every object: the provider lane builds without DWARF (-debug-info-format
-# none), and none of its tiers restores a build made with DWARF.
+# every object: both lanes build without DWARF (-debug-info-format none), and
+# none of their tiers restores a build made with DWARF.
 LANE_PURPOSES = {
     "provider": "provider-no-dwarf-debug-tests",
-    "cluster": "cluster-runtime-debug-tests",
+    "cluster": "cluster-runtime-no-dwarf-debug-tests",
 }
 MLX_SOURCE = "libs/mlx-swift/Source/Cmlx/mlx"
 SWIFT_WRAPPER = Path(__file__).resolve().with_name("provider-release-swift.sh")

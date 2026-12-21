@@ -118,7 +118,10 @@ extension ProviderLoop {
     /// slot included (its leader's provider holds the pair's bridge).
     internal func refreshRunningRequests(now: TimeInterval = ProcessInfo.processInfo.systemUptime) async {
         let samples = hasEngineV2Slots ? await engineV2Runtime.runningRequestSamples() : []
-        runningRequests = runningRequestTracker.update(samples, now: now)
+        let localSamples = samples.filter { sample in
+            localServerTask != nil && requestToModel[sample.id] == nil && !sample.isRemoteConsumer
+        }
+        runningRequests = runningRequestTracker.update(localSamples, now: now)
     }
 
     /// Optional post-admit background sampling. Cluster members always wait.
@@ -428,7 +431,6 @@ extension ProviderLoop {
         autopilotFreeNoEvictGb = nativeColdAdmissionBlocked ? 0 : freeForLoadNoEvictGb
         publishModelAutopilotSnapshot()
         state.setModelAutopilotCapacity(capacity, snapshot: state.modelAutopilot)
-        desktopActivityObservedAt = Date().timeIntervalSince1970
         state.inferenceActive = totalActive > 0
         publishLoadedPrefixCacheSnapshot()
 

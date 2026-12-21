@@ -10,7 +10,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 TESTS = Path(__file__).resolve().parent / "ProviderCoreTests"
 FIXTURES = TESTS / "Fixtures/Protocol"
-# Digests captured from the original shared fixtures before platform removal.
+# Digests of the shared fixtures, captured from the originals before platform
+# removal; the profiler fixture's follows its coordinator copy, byte for byte.
 SHA256 = {
     "calibrated_capacity_wire_fixture": "c73d1be2972540dbe48e8cc5b3871a15f44dcbafb4f8c51f6ee27e88b01c2e41",
     "coordinator_features_wire": "aaefb0b56ac4c16415cbcfea86c61625fa9c0d0c97e6db76ff8eeceba9bb7021",
@@ -20,7 +21,7 @@ SHA256 = {
     "paged_footprint_wire": "3b3a1777e129972a504eb2267f865a410d64839bc014828eea00fd4b04742483",
     "performance_capacity_wire_fixture": "e55e3ec2791480985d3cf099e94d0439f594e426d41d22444daa9ceb4de4aa77",
     "process_memory_wire": "7eb6c13f7028535900e6b4ad7dae71268d9cc4dd65374508b5444ce4c58ff84e",
-    "profiler_wire_fixture": "244bae582cafbf15d284a33c81449184ca70dc8e13806f5665402043e355c893",
+    "profiler_wire_fixture": "82d3a3371a0ab3eb9d1bbbfc85ebaa9c751017a0f7e01b7afab83bb37748afc5",
     "wire_v2_vectors": "b5182c760ce85f57a2eed332272197739659e75431835d4026e38864e99d2819",
 }
 LOADERS = {

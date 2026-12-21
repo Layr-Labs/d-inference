@@ -19,7 +19,7 @@ import MLXLMCommon
 /// `maximumWork`, a definition name over 256 bytes, or what the compiler
 /// refuses wherever it reads it, refused here at every node so that no copy
 /// is read at length: a key over 20 bytes, a `type` name over 7, more than
-/// 128 `required` names or one over 64), so the caller keeps its fallback. It
+/// 128 `required` names or one over the caller's byte bound), so the caller keeps its fallback. It
 /// rewrites `properties` and `items` whatever the node's type, so those
 /// checks and references hold there too.
 ///
@@ -42,6 +42,11 @@ enum ResponseSchemaRewrite {
     static let maximumWork = 16_384
     /// Bounds the references and compositions one position unwraps in a row.
     static let maximumUnwraps = 8
+    /// Set only while `ToolCallSchemaGuard` widens a declaration for the
+    /// Draft 7 call grammar: a rewritten null union also carries
+    /// `ToolConstraintSchemaCompiler.nullUnionMarker`. Every other caller
+    /// gets the rewrite unchanged.
+    @TaskLocal static var marksNullUnions = false
     /// Assertions on values the subset cannot spell. Dropping one only widens
     /// what a node admits, so a relaxed rewrite keeps the structure and leaves
     /// these values to the model.
@@ -65,13 +70,14 @@ enum ResponseSchemaRewrite {
         "json-schema.org/draft/2019-09/schema", "json-schema.org/draft/2020-12/schema",
     ]
 
-    static func subset(_ schema: MLXLMCommon.JSONValue, relaxingAssertions: Bool = false) -> MLXLMCommon.JSONValue? {
+    static func subset(_ schema: MLXLMCommon.JSONValue, relaxingAssertions: Bool = false,
+                       propertyNames: ToolConstraintSchemaCompiler.PropertyNames = .identifiers) -> MLXLMCommon.JSONValue? {
         guard case .object(var root) = schema else { return nil }
         if let metaSchema = root.removeValue(forKey: "$schema") {
             guard case .string(let uri) = metaSchema, readsAsTheSubset(uri) else { return nil }
         }
         root.removeValue(forKey: "$id")
-        var walk = Walk(relaxing: relaxingAssertions)
+        var walk = Walk(relaxing: relaxingAssertions, propertyNames: propertyNames)
         for container in ["$defs", "definitions"] {
             guard let value = root.removeValue(forKey: container) else { continue }
             guard case .object(let entries) = value else { return nil }
@@ -95,6 +101,7 @@ enum ResponseSchemaRewrite {
 
     private struct Walk {
         let relaxing: Bool
+        let propertyNames: ToolConstraintSchemaCompiler.PropertyNames
         var definitions: [String: MLXLMCommon.JSONValue] = [:]
         var budget = maximumWork
         /// The references being inlined on the current path.
@@ -163,14 +170,20 @@ enum ResponseSchemaRewrite {
                 if !values.contains(.null) { object["enum"] = .array(values + [.null]) }
             }
             object["nullable"] = .bool(true)
+            // The declaration itself admits null here: a Draft 7 reading
+            // (`ToolConstraintSchemaCompiler.draft7Nullable`) keeps it. Only
+            // the tool-call guard's compile asks for the marker.
+            if ResponseSchemaRewrite.marksNullUnions {
+                object[ToolConstraintSchemaCompiler.nullUnionMarker] = .bool(true)
+            }
             return .object(object)
         }
 
         /// The compiler reads `type` and `required` on every copy of a node,
         /// so each is bounded to what the compiler takes where it reads it: a
         /// type name (lowercased; `boolean` and `integer`, 7 bytes, are the
-        /// longest), and at most 128 required property names of at most 64
-        /// bytes. Arrays are paid per member.
+        /// longest), and at most 128 required names within the property-name
+        /// byte limit. Arrays are paid per member.
         private mutating func readsBounded(_ object: [String: MLXLMCommon.JSONValue]) -> Bool {
             func names(_ value: MLXLMCommon.JSONValue, longest: Int) -> Bool {
                 guard case .string(let name) = value else { return false }
@@ -186,7 +199,7 @@ enum ResponseSchemaRewrite {
             }
             if case .array(let required)? = object["required"] {
                 guard required.count <= ToolConstraintSchemaCompiler.maxProperties, spend(required.count),
-                      required.allSatisfy({ names($0, longest: 64) }) else { return false }
+                      required.allSatisfy({ names($0, longest: propertyNames.maxBytes) }) else { return false }
             }
             return true
         }
@@ -198,7 +211,22 @@ enum ResponseSchemaRewrite {
     }
 
     private static func relax(_ object: inout [String: MLXLMCommon.JSONValue]) {
-        for keyword in valueAssertions { object.removeValue(forKey: keyword) }
+        // A format the call grammar spells stays (`ToolConstraintSchemaCompiler.spellsFormats`).
+        // So do an integer's bounds.
+        var kept: Set<String> = []
+        if ToolConstraintSchemaCompiler.spellsFormats {
+            if case .string(let name)? = object["format"], ToolStringFormat(rawValue: name) != nil { kept.insert("format") }
+            let integer: Bool
+            switch object["type"] {
+            case .string("integer")?: integer = true
+            case .array(let types)?: integer = types.contains(.string("integer")) && !types.contains(.string("number"))
+            default: integer = false
+            }
+            if integer {
+                kept.formUnion(["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"])
+            }
+        }
+        for keyword in valueAssertions where !kept.contains(keyword) { object.removeValue(forKey: keyword) }
         for bound in ["minItems", "maxItems"] where exceedsArrayBounds(object[bound]) {
             object.removeValue(forKey: bound)
         }

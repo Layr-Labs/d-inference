@@ -308,12 +308,23 @@ enum QwenStrictToolGrammar {
         do {
             // The grammar spells each value as the parser reads it
             // (`ToolStreamPreparation.makeHandler`).
-            schema = try QwenStrictToolSchema(declared: prepared.declaredTools ?? rendered,
-                                              rendered: prepared.argumentTools ?? rendered,
-                                              forbidding: family.forbiddenMarkers, family: family.profile.family,
-                                              lenient: family.allTools,
-                                              nullableChoiceParserNulls: admitsParsedNullChoice
-                                                  ? ToolArgumentNulls.isOn(forModel: request.model) : nil)
+            // `ToolCallSchemaGuard`: `nullable` read as Draft 7 does where the
+            // guard reads it so, so the grammar never writes a null the check
+            // refuses; a declared null union keeps its null branch.
+            // Under the guard a string's `format` is spelled (`ToolStringFormat`).
+            let draft7 = ToolCallSchemaGuard.isEnabled && ToolCallSchemaGuard.readsDraft7Nullable(modelType: modelType)
+            schema = try ToolConstraintSchemaCompiler.$draft7Nullable.withValue(draft7) {
+                try ToolConstraintSchemaCompiler.$spellsFormats.withValue(ToolCallSchemaGuard.isEnabled) {
+                    try ResponseSchemaRewrite.$marksNullUnions.withValue(draft7) {
+                        try QwenStrictToolSchema(declared: prepared.declaredTools ?? rendered,
+                                                 rendered: prepared.argumentTools ?? rendered,
+                                                 forbidding: family.forbiddenMarkers, family: family.profile.family,
+                                                 lenient: family.allTools,
+                                                 nullableChoiceParserNulls: admitsParsedNullChoice
+                                                     ? ToolArgumentNulls.isOn(forModel: request.model) : nil)
+                    }
+                }
+            }
         } catch {
             return declined("a schema outside the constrained subset")
         }

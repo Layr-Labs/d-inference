@@ -56,7 +56,12 @@ run_swift -parse-as-library -emit-module -emit-object -module-name DarkbloomClus
   -o "$B/DarkbloomClusterSecurity.o"
 
 run_swift -O -parse-as-library -I "$B" -module-name LaunchAgentHarness \
+  "$ROOT/libs/mlx-swift-lm/Libraries/MLXLMCommon/Qwen4ExpProductionArms.swift" \
+  "$SRC/ProviderCore/Config/Qwen4KillSwitches.swift" \
+  "$SRC/ProviderCore/Inference/Qwen4DetokBatch.swift" \
   "$SRC/ProviderBuildEnvironment/BuildEnvironment.swift" \
+  "$SRC/ProviderBuildEnvironment/BuildPosture.swift" \
+  "$SRC/ProviderBuildEnvironment/DeveloperSwitch.swift" \
   "$SRC/ProviderBuildEnvironment/Identity.generated.swift" \
   "$SRC/ProviderCore/Service/LaunchctlControl.swift" \
   "$SRC/ProviderCore/Service/EngineRollbackForwarding.swift" \
@@ -94,8 +99,10 @@ env -i "${ISO_ENV[@]}" "$B/UpdateRollbackHarness" "$WORK_DIR/update" \
 python3 - "$ROOT" "$WORK_DIR" "$OUT_DIR" <<'PY'
 import datetime, json, os, shutil, subprocess, sys
 root, work, out_dir = sys.argv[1], sys.argv[2], sys.argv[3]
-la = json.load(open(os.path.join(work, "results", "launchagent.json")))
-ur = json.load(open(os.path.join(work, "results", "update-rollback.json")))
+with open(os.path.join(work, "results", "launchagent.json"), encoding="utf-8") as fh:
+    la = json.load(fh)
+with open(os.path.join(work, "results", "update-rollback.json"), encoding="utf-8") as fh:
+    ur = json.load(fh)
 try:
     head = subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], text=True).strip()
 except Exception:

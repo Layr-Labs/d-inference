@@ -1,6 +1,6 @@
 # Model registry format
 
-> Last updated: 2026-12-16
+> Last updated: 2026-12-21
 
 Exact shapes for everything the model registry stores or accepts: the
 `manifest.json` a publisher uploads to R2, the registration and admin requests,
@@ -274,6 +274,17 @@ weights before refusing to advertise them.
 
 ## Hugging Face download artifact
 
+`VerifiedModelArtifacts` captures regular-file bytes for `config.json`,
+`tokenizer.json`, `tokenizer_config.json`, `chat_template.jinja`,
+`chat_template.json`, `preprocessor_config.json` and `generation_config.json`
+(`VerifiedModelArtifacts.artifactNames`), including files reached through
+snapshot symlinks.
+The per-file limit is 64 MiB and `config.json` is required. The capture records
+SHA-256 per file and hashes the filename-sorted manifest, encoded as one
+filename, tab, lowercase hex digest and newline per record. The serving
+tokenizer uses the captured bytes. Enforced loads compare the snapshot files
+with the capture again before publishing the model slot.
+
 `registerModelRequest.hugging_face_artifact` is an optional object stored on
 `model_versions.hugging_face_artifact` (nullable JSONB) and emitted on each
 public catalog model by `catalogModelFromRegistryRecord`. Its fields are
@@ -512,3 +523,7 @@ means R2-only for a new version and preserves the stored source on retry.
 - [api-contracts.md](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/docs/reference/api-contracts.md) — consumer-facing `GET /v1/models`.
 - [`protocol-messages.md`](protocol-messages.md) — `desired_models`, `models_update`, `prefetch_model_status` field tables.
 - [`configuration.md`](configuration.md) — `MODEL_REGISTRY_CDN_BASE_URL`, `MODEL_REGISTRY_PUBLISHING_KEY`, `DARKBLOOM_R2_CDN_URL`.
+
+## Chunked transport
+
+A file can include an ordered `r2_chunks` list of up to 4096 objects. Each has a positive `size_bytes` below 500,000,000 and a lowercase `sha256`. Sizes must add up to the original file size. A retry rechecks complete prefix chunks; publication still requires the assembled file digest. `DARKBLOOM_R2_CHUNKS=0` selects whole-file transport and omits `r2_chunked_downloads`.

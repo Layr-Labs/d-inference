@@ -1,4 +1,3 @@
-import AppKit
 import CryptoKit
 import Darwin
 import Foundation
@@ -32,19 +31,13 @@ enum AppAttestQualificationCommand {
         arguments.first == argument && ProcessInfo.processInfo.environment[appKitEnvironmentKey] == "1"
     }
 
-    @MainActor private static var retainedDelegate: QualificationAppDelegate?
-
-    @MainActor static func runHosted(_ arguments: [String]) -> Never {
+    static func runHosted(_ arguments: [String]) -> Never {
         do {
             let inputs = try Inputs(arguments)
             guard Thread.isMainThread else { throw Failure.mainThreadRequired }
-            let app = NSApplication.shared
-            let delegate = QualificationAppDelegate(inputs: inputs)
-            retainedDelegate = delegate
-            app.delegate = delegate
-            app.setActivationPolicy(.accessory)
-            app.run()
-            fail(Failure.incompleteQualification)
+            let diagnostics = AppAttestWorkerRuntimeDiagnostics.capture()
+            Task { await execute(inputs, parentDiagnostics: diagnostics) }
+            dispatchMain()
         } catch {
             fail(error)
         }
@@ -70,25 +63,6 @@ enum AppAttestQualificationCommand {
                 expectedVersion: ProviderCore.version).executableSHA256
             scope = "native-qualification:\(url):\(directory.path)"
             scenario = arguments[3]
-        }
-    }
-
-    @MainActor private final class QualificationAppDelegate: NSObject, NSApplicationDelegate {
-        let inputs: Inputs
-        private var qualification: Task<Never, Never>?
-
-        init(inputs: Inputs) {
-            self.inputs = inputs
-            super.init()
-        }
-
-        func applicationDidFinishLaunching(_: Notification) {
-            // Unlike ProviderAppDelegate this host never registers APNs or
-            // starts a provider lifecycle. Capture before any async suspension.
-            let diagnostics = AppAttestWorkerRuntimeDiagnostics.capture()
-            AppAttestQualificationCommand.record("appkit_did_finish_launching", fields: ["parent_pid": getpid(), "main_thread": Thread.isMainThread])
-            let inputs = inputs
-            qualification = Task { await AppAttestQualificationCommand.execute(inputs, parentDiagnostics: diagnostics) }
         }
     }
 
@@ -136,7 +110,7 @@ enum AppAttestQualificationCommand {
             chip: hardware.chipName, binaryHash: binaryHash, machineModel: hardware.machineModel,
             memoryGB: String(hardware.memoryGb), cpuTotal: String(hardware.cpuCores.total),
             cpuPerformance: String(hardware.cpuCores.performance), cpuEfficiency: String(hardware.cpuCores.efficiency),
-            gpuCores: String(hardware.gpuCores))
+            gpuCores: String(hardware.gpuCores), servingMode: AppAttestServingMode.diagnostic)
         let worker = try AppAttestWorkerClient(scope: scope, endpointPublicKey: endpoint.publicKeyBase64) { request in
             let clear = try endpoint.decryptPayload(EncryptedPayload(
                 ephemeralPublicKey: request.encryptedChallenge.ephemeralPublicKey,
@@ -245,7 +219,7 @@ enum AppAttestQualificationCommand {
                         record("worker_reaped", fields: ["worker_pid": stopped.processID, "parent_pid": parent.pid,
                             "elapsed_seconds": Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18])
                         var reply = AppAttestShadowPayload(action: "assertion", session: request.session)
-                        reply.protocolVersion = 3
+                        reply.protocolVersion = request.protocolVersion
                         reply.result = "operation_timeout"
                         reply.keyID = request.keyID
                         await delivery.send(reply)

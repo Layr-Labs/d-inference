@@ -9,6 +9,7 @@ extension LaunchAgent {
         public var binaryPath: String
         public var mode: LocalSettings.Mode
         public var models: [String]
+        public var allModels: Bool
         public var configPath: String?
         public var coordinatorURL: String?
         public var port: UInt16?
@@ -24,12 +25,31 @@ extension LaunchAgent {
             binaryPath = arguments[0]
             mode = arguments.contains("--local") ? .local : arguments.contains("--local-endpoint") ? .both : .network
             models = values("--model")
+            allModels = arguments.contains("--all")
             configPath = values("--config").last
             coordinatorURL = values("--coordinator-url").last
             port = values("--port").last.flatMap { UInt16($0) }
             bind = values("--bind").last
             noAuth = arguments.contains("--no-auth")
         }
+    }
+
+    /// An empty result means discovery. A managed network job may pin that
+    /// choice explicitly, even when the installed argv still names models.
+    public static func effectiveModels(named: [String], saved: [String], all: Bool, pinned: Bool) -> [String] {
+        if pinned { return saved }
+        if !named.isEmpty { return named }
+        return all ? [] : saved
+    }
+
+    /// Whether a network `start --foreground` serves the config's `[backend] enabled_models` instead of its `--model`s:
+    /// only the process launchd actually runs ignores its stale baked argv, once the config at `configPath` names that
+    /// key (`darkbloom switch` saves it there). A manually launched foreground command keeps explicit `--model`
+    /// priority. `launchManaged` is asked only when the key is present.
+    public static func usesPinnedModelSelection(configPath: URL, launchManaged: @autoclosure () -> Bool) -> Bool {
+        guard let content = try? String(contentsOf: configPath, encoding: .utf8),
+              tomlKeyPresent(content, section: "backend", key: "enabled_models") else { return false }
+        return launchManaged()
     }
 
     /// Whether a job's argv is a single-Mac `start`: neither a cluster member's (`--cluster-member`) nor a cluster

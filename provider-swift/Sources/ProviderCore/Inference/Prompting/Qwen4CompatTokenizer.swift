@@ -1,6 +1,7 @@
 // Copyright © 2026 Eigen Labs.
 import Foundation
 import Hub
+import ProviderCoreFoundation
 
 /// Qwen4-35B-A3B (`qwen4_moe`) publishes its tokenizer and chat encoder as
 /// remote Python code (`tiktoken.model`, `tokenization_qwen4.py`,
@@ -61,6 +62,12 @@ enum Qwen4CompatTokenizer {
     /// a required file.
     static func requireFiles(in directory: URL, modelType: String?) throws {
         let missing = missingFiles(in: directory, modelType: modelType)
+        guard missing.isEmpty else { throw Failure.missingCompatFiles(missing) }
+    }
+
+    static func requireFiles(in artifacts: VerifiedModelArtifacts, modelType: String?) throws {
+        guard applies(modelType: modelType) else { return }
+        let missing = try requiredFiles.filter { try artifacts.bytes(for: $0)?.isEmpty != false }
         guard missing.isEmpty else { throw Failure.missingCompatFiles(missing) }
     }
 

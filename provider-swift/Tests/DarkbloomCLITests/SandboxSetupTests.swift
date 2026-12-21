@@ -47,98 +47,124 @@ struct SandboxSetupTests {
         }
     }
 
-    // MARK: - Installer download
+    // MARK: - Release download
 
-    @Test("the installer comes only from an https service")
-    func scriptURL() {
-        #expect(SandboxInstaller.scriptURL(server: "https://api-sandbox.darkbloom.dev")?.absoluteString
-            == "https://api-sandbox.darkbloom.dev/install.sh")
-        #expect(SandboxInstaller.scriptURL(server: "https://api-sandbox.darkbloom.dev/")?.absoluteString
-            == "https://api-sandbox.darkbloom.dev/install.sh")
-        #expect(SandboxInstaller.scriptURL(server: "HTTPS://example.com/sandbox//")?.absoluteString
-            == "HTTPS://example.com/sandbox/install.sh")
+    @Test("the release comes only from an https service")
+    func serviceURL() throws {
+        #expect(SandboxBootstrap.serviceURL(server: "https://api-sandbox.darkbloom.dev")?.absoluteString
+            == "https://api-sandbox.darkbloom.dev")
+        #expect(SandboxBootstrap.serviceURL(server: "https://api-sandbox.darkbloom.dev/")?.absoluteString
+            == "https://api-sandbox.darkbloom.dev")
+        #expect(SandboxBootstrap.serviceURL(server: "HTTPS://example.com/sandbox//")?.absoluteString
+            == "HTTPS://example.com/sandbox")
         for refused in ["http://api-sandbox.darkbloom.dev", "https://", "file:///tmp/install.sh",
                         "https://user:pw@example.com", "https://example.com/#x", "https://example.com/?a=b", ""] {
-            #expect(SandboxInstaller.scriptURL(server: refused) == nil, "\(refused)")
+            #expect(SandboxBootstrap.serviceURL(server: refused) == nil, "\(refused)")
         }
+        let base = try #require(SandboxBootstrap.serviceURL(server: "https://example.com/sandbox/"))
+        #expect(SandboxBootstrap.archiveURL(base, version: try #require(SandboxReleaseVersion("1.4.0"))).absoluteString
+            == "https://example.com/sandbox/v1/addon/releases/1.4.0/DarkbloomSandbox.zip")
     }
 
-    @Test("only a 200 https response carrying a shell script is accepted")
+    @Test("only a response over https is accepted, after redirects only to https")
     func validation() throws {
-        let url = try #require(URL(string: "https://sandbox.example/install.sh"))
-        func response(_ status: Int, _ final: String = "https://sandbox.example/install.sh") -> HTTPURLResponse {
+        let url = try #require(URL(string: "https://sandbox.example/v1/addon/install"))
+        func response(_ status: Int, _ final: String = "https://sandbox.example/v1/addon/install") -> HTTPURLResponse {
             HTTPURLResponse(url: URL(string: final)!, statusCode: status, httpVersion: nil, headerFields: nil)!
         }
-        let script = Data("#!/bin/sh\necho hi\n".utf8)
-        #expect(try SandboxInstaller.validate(script, response: response(200), from: url) == script)
-        let cases: [(Data, URLResponse, String)] = [
-            (script, response(404), "HTTP 404"),
-            (script, response(302), "it redirected to a location that is not https"),
-            (script, response(200, "http://sandbox.example/install.sh"), "the response did not come over https"),
-            (Data("<html>".utf8), response(200), "the response is not a shell script"),
-            (Data("#!/usr/bin/env python3\n".utf8), response(200), "the response is not a shell script"),
-            (Data(count: SandboxInstaller.maximumScriptBytes + 1), response(200), "the response is too large"),
-            (script, URLResponse(url: url, mimeType: nil, expectedContentLength: 0, textEncodingName: nil),
-             "no HTTP response"),
+        #expect(try SandboxBootstrap.validate(response(200), from: url) == 200)
+        #expect(try SandboxBootstrap.validate(response(404), from: url) == 404)
+        let cases: [(URLResponse, String)] = [
+            (response(302), "it redirected to a location that is not https"),
+            (response(200, "http://sandbox.example/v1/addon/install"), "the response did not come over https"),
+            (URLResponse(url: url, mimeType: nil, expectedContentLength: 0, textEncodingName: nil), "no HTTP response"),
         ]
-        for (data, response, reason) in cases {
-            #expect(throws: SandboxInstaller.Failure.download(url, reason)) {
-                try SandboxInstaller.validate(data, response: response, from: url)
+        for (response, reason) in cases {
+            #expect(throws: SandboxBootstrap.Failure.download(url, reason)) {
+                try SandboxBootstrap.validate(response, from: url)
             }
         }
-        #expect(SandboxInstaller.Failure.download(url, "HTTP 404").description
-            == "Could not download the Darkbloom Sandbox installer from https://sandbox.example/install.sh: HTTP 404.")
+        #expect(SandboxBootstrap.Failure.download(url, "HTTP 500").description
+            == "Could not download https://sandbox.example/v1/addon/install: HTTP 500.")
     }
 
-    @Test("a body over 1 MiB is refused from its announced size, before it is read")
+    @Test("a manifest over 48 KiB is refused, before it is read whole")
     func downloadLimit() async throws {
         let result = try await #require(processExitsWith: .success, observing: [\.standardOutputContent]) {
             _ = try CLICommandSandbox.enter(autoRestart: false)
-            let url = try #require(URL(string: "https://sandbox.invalid/install.sh"))
-            var large = Data("#!/bin/sh\n".utf8)
-            large.append(Data(repeating: 0x23, count: SandboxInstaller.maximumScriptBytes))
-            CoordinatorStub.install(["/install.sh": .init(status: 200, body: large)])
+            let url = try #require(URL(string: "https://sandbox.invalid/v1/addon/install"))
+            CoordinatorStub.install(["/v1/addon/install": .init(
+                status: 200, body: Data(repeating: 0x20, count: SandboxRelease.maxEnvelopeBytes + 1))])
             do {
-                _ = try await SandboxInstaller.download(url)
+                _ = try await SandboxBootstrap.fetchDocument(url)
                 print("large: accepted")
             } catch {
                 print("large: \(error)")
             }
-            CoordinatorStub.install(["/install.sh": .init(status: 200, body: Data("#!/bin/sh\necho ok\n".utf8))])
-            print("small: \(try await SandboxInstaller.download(url).count) bytes")
+            CoordinatorStub.install(["/v1/addon/install": .init(status: 200, body: Data("{}".utf8))])
+            print("small: \(try await SandboxBootstrap.fetchDocument(url))")
+            CoordinatorStub.install([:])
+            print("none: \(try await SandboxBootstrap.fetchDocument(url))")
         }
         let output = decodedText(result.standardOutputContent)
-        #expect(output.contains("large: Could not download the Darkbloom Sandbox installer from "
-            + "https://sandbox.invalid/install.sh: the response is too large.\n"))
-        #expect(output.hasSuffix("small: 18 bytes\n"))
+        #expect(output.contains("large: Could not download https://sandbox.invalid/v1/addon/install: "
+            + "the response is too large.\n"))
+        #expect(output.hasSuffix("small: document(2 bytes)\nnone: status(404)\n"))
     }
 
-    @Test("an installer that knows --json-progress gets every option; an older one only the slots")
-    func installerArguments() {
+    @Test("the app's installer gets the verified manifest and the service, then the owner's options")
+    func installerArguments() throws {
         let options = SandboxSetupOptions(noBrowser: true, waitReady: true, linuxSlots: 1, macOSSlots: 0)
-        #expect(SandboxInstaller.arguments(options, jsonProgress: true)
+        #expect(SandboxInstaller.arguments(options)
             == ["--json-progress", "--yes", "--no-browser", "--wait-ready", "--linux-slots", "1", "--macos-slots", "0"])
-        #expect(SandboxInstaller.arguments(options, jsonProgress: false) == ["--linux-slots", "1", "--macos-slots", "0"])
-        #expect(SandboxInstaller.arguments(SandboxSetupOptions(), jsonProgress: true) == ["--json-progress", "--yes"])
-        #expect(SandboxInstaller.supportsJSONProgress(Data(FakeSandboxInstaller.script().utf8)))
-        #expect(!SandboxInstaller.supportsJSONProgress(Data(FakeSandboxInstaller.script(jsonProgress: false).utf8)))
+        #expect(SandboxInstaller.arguments(SandboxSetupOptions()) == ["--json-progress", "--yes"])
         // The plan gets the owner's slot counts and no --yes.
         #expect(SandboxInstaller.planArguments(options) == ["--plan", "--json-progress", "--linux-slots", "1",
                                                             "--macos-slots", "0"])
         #expect(SandboxInstaller.planArguments(SandboxSetupOptions(noBrowser: true)) == ["--plan", "--json-progress"])
-        #expect(SandboxInstaller.supportsPlan(Data(FakeSandboxInstaller.script(plan: []).utf8)))
-        #expect(!SandboxInstaller.supportsPlan(Data(FakeSandboxInstaller.script().utf8)))
+        let release = try SandboxRelease.verify(Data(FakeSandboxRelease.ContractFixture.envelope.utf8),
+                                                keys: FakeSandboxRelease.keys)
+        let directory = URL(fileURLWithPath: "/private/tmp/darkbloom-sandbox-setup-x", isDirectory: true)
+        let prepared = SandboxBootstrap.Prepared(
+            release: release, server: "https://sandbox.example", directory: directory,
+            manifest: directory.appendingPathComponent("manifest.json"),
+            app: directory.appendingPathComponent("download/DarkbloomSandbox.app", isDirectory: true))
+        #expect(SandboxInstaller.bootstrapArguments(prepared)
+            == ["install", "--manifest", "/private/tmp/darkbloom-sandbox-setup-x/manifest.json",
+                "--server", "https://sandbox.example"])
+        #expect(prepared.installer.path
+            == "/private/tmp/darkbloom-sandbox-setup-x/download/DarkbloomSandbox.app/Contents/MacOS/darkbloom-sandbox")
     }
 
-    @Test("the staged script is owner-only")
-    func staging() throws {
-        let file = try SandboxInstaller.stage(Data("#!/bin/sh\n".utf8))
-        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
-        let directory = try FileManager.default.attributesOfItem(atPath: file.deletingLastPathComponent().path)
-        let script = try FileManager.default.attributesOfItem(atPath: file.path)
-        #expect((directory[.posixPermissions] as? Int) == 0o700)
-        #expect((script[.posixPermissions] as? Int) == 0o600)
-        #expect(try Data(contentsOf: file) == Data("#!/bin/sh\n".utf8))
+    @Test("the release unpacks into an owner-only directory beside its exact manifest, removed afterwards")
+    func staging() async throws {
+        let result = try await #require(processExitsWith: .success, observing: [\.standardOutputContent]) {
+            let sandbox = try CLICommandSandbox.enter(autoRestart: false)
+            defer { sandbox.remove() }
+            let routes = try FakeSandboxRelease.routes(command: "#!/bin/sh\nexit 0\n")
+            CoordinatorStub.install(routes)
+            let base = try #require(SandboxBootstrap.serviceURL(server: "https://sandbox.invalid"))
+            let prepared = try await FakeSandboxRelease.bootstrap().prepare(server: base, installed: nil)
+            let manager = FileManager.default
+            let directory = try manager.attributesOfItem(atPath: prepared.directory.path)
+            let manifest = try manager.attributesOfItem(atPath: prepared.manifest.path)
+            print("directory \(String(directory[.posixPermissions] as? Int ?? 0, radix: 8))")
+            print("manifest \(String(manifest[.posixPermissions] as? Int ?? 0, radix: 8))")
+            print("exact \(try Data(contentsOf: prepared.manifest) == routes["/v1/addon/install"]?.body)")
+            print("installer \(manager.isExecutableFile(atPath: prepared.installer.path))")
+            print("version \(prepared.release.version), server \(prepared.server)")
+            prepared.remove()
+            print("removed \(!manager.fileExists(atPath: prepared.directory.path))")
+        }
+        #expect(decodedText(result.standardOutputContent).hasSuffix("""
+            directory 700
+            manifest 600
+            exact true
+            installer true
+            version 1.4.0, server https://sandbox.invalid
+            removed true
+
+            """))
     }
 
     // MARK: - Progress events
@@ -522,21 +548,22 @@ struct SandboxSetupTests {
 
     // MARK: - End to end
 
-    /// The whole setup against a stubbed service and a fake installer: the
-    /// installer is downloaded, staged, run with the owner's options, rendered
-    /// and summarized; a second run only reports the state.
+    /// The whole setup against a stubbed service and a fake release: the
+    /// release is downloaded and verified, its installer run with the owner's
+    /// options, rendered and summarized; a second run only reports the state.
     @Test("setup checks, shows the add-on's plan, installs with progress, summarizes, and a rerun only reports")
     func endToEnd() async throws {
         let result = try await #require(processExitsWith: .success, observing: [\.standardOutputContent]) {
             let sandbox = try CLICommandSandbox.enter(autoRestart: false)
             defer { sandbox.remove() }
-            CoordinatorStub.install(["/install.sh": .init(status: 200, body: Data(FakeSandboxInstaller.script(
-                plan: [FakeSandboxInstaller.plan(linuxAutomatic: false)]).utf8))])
+            try FakeSandboxRelease.serve(FakeSandboxInstaller.script(
+                plan: [FakeSandboxInstaller.plan(linuxAutomatic: false)]))
             let first = SandboxSetupOptions(server: "https://sandbox.invalid", noBrowser: true, linuxSlots: 1)
             print("== FIRST")
             try await SandboxSetupFlow(options: first, confirmed: true, addon: .live(), interactiveInput: false,
                                        terminal: false, color: false,
-                                       probe: { _ in .mac(cores: 16, memoryGiB: 128) }, waitlist: .approved).run()
+                                       probe: { _ in .mac(cores: 16, memoryGiB: 128) }, waitlist: .approved, bootstrap: FakeSandboxRelease.bootstrap(),
+                                       describeMac: FakeSandboxRelease.describeMac).run()
             print("== PLAN")
             print(try String(contentsOf: sandbox.sandboxAddonRoot.appendingPathComponent("plan-arguments"),
                              encoding: .utf8), terminator: "")
@@ -547,7 +574,8 @@ struct SandboxSetupTests {
             print("== SECOND")
             try await SandboxSetupFlow(options: SandboxSetupOptions(server: "https://sandbox.invalid"),
                                        confirmed: false, addon: .live(), interactiveInput: false,
-                                       terminal: false, color: false, waitlist: .approved).run()
+                                       terminal: false, color: false, waitlist: .approved, bootstrap: FakeSandboxRelease.bootstrap(),
+                                       describeMac: FakeSandboxRelease.describeMac).run()
             print("== END")
         }
         let output = decodedText(result.standardOutputContent)
@@ -576,7 +604,7 @@ struct SandboxSetupTests {
             What changes
 
             """))
-        #expect(first.contains("\n\n" + Self.render(FakeSandboxInstaller.events) + """
+        #expect(first.contains("\n\n" + Self.render(FakeSandboxInstaller.renderedEvents()) + """
 
             Darkbloom Sandbox is set up on this Mac: downloading images (Linux 42%)
               Downloading its linux image: 42%
@@ -590,7 +618,8 @@ struct SandboxSetupTests {
         #expect(plan == "--plan\n--json-progress\n--linux-slots\n1\n")
         let install = try #require(outputSection(output, from: "== INSTALL", to: "requests"))
         #expect(install == "--json-progress\n--yes\n--no-browser\n--linux-slots\n1\n")
-        #expect(output.contains("requests [\"https://sandbox.invalid/install.sh\"]\n== SECOND"))
+        #expect(output.contains("requests [\"https://sandbox.invalid/v1/addon/install\", "
+            + "\"https://sandbox.invalid/v1/addon/releases/1.4.0/DarkbloomSandbox.zip\"]\n== SECOND"))
         // The rerun reports and asks the plan again (1 Linux, no macOS, against 1 + 1 installed);
         // without a prompt it does not remove a slot.
         let second = try #require(outputSection(output, from: "== SECOND", to: "== END"))
@@ -637,7 +666,7 @@ struct SandboxSetupTests {
     /// each run got.
     private static func rerun(status: String, plan: String?, answer: String? = nil, confirmed: Bool = false,
                               linuxSlots: Int? = nil, macOSSlots: Int? = nil,
-                              installerEvents: [String] = FakeSandboxInstaller.events,
+                              installerEvents: [String] = FakeSandboxInstaller.appEvents,
                               installerExit: Int32 = 0) async throws -> String {
         let expected: ExitTest.Condition = installerExit == 0 ? .success : .exitCode(installerExit)
         let result = try await #require(processExitsWith: expected, observing: [\.standardOutputContent]) {
@@ -648,9 +677,9 @@ struct SandboxSetupTests {
                                               macOSSlots: macOSSlots)
             let sandbox = try CLICommandSandbox.enter(autoRestart: false)
             try FakeSandboxAddon.install(.current(status: status), at: sandbox.sandboxAddonRoot)
-            CoordinatorStub.install(["/install.sh": .init(status: 200, body: Data(FakeSandboxInstaller.script(
-                events: installerEvents, plan: plan.map { [$0] }, addonStatus: SandboxFixtures.ready(linux: 1, macOS: 1),
-                exitStatus: installerExit).utf8))])
+            try FakeSandboxRelease.serve(FakeSandboxInstaller.script(
+                events: installerEvents, plan: plan.map { [$0] } ?? [], addonStatus: SandboxFixtures.ready(linux: 1, macOS: 1),
+                exitStatus: installerExit))
             if let answer { try replaceStandardInput(with: answer) }
             print("== EXPECTED")
             SandboxStatusView.lines(SandboxFixtures.status(status)).forEach { print($0) }
@@ -666,7 +695,8 @@ struct SandboxSetupTests {
                     sandbox.remove()
                 }
                 try await SandboxSetupFlow(options: options, confirmed: confirmed, addon: .live(),
-                                           interactiveInput: answer != nil, terminal: false, color: false, waitlist: .approved).run()
+                                           interactiveInput: answer != nil, terminal: false, color: false, waitlist: .approved, bootstrap: FakeSandboxRelease.bootstrap(),
+                                           describeMac: FakeSandboxRelease.describeMac).run()
             }
         }
         return withoutCheckAge(decodedText(result.standardOutputContent))
@@ -800,7 +830,7 @@ struct SandboxSetupTests {
             + "--macos-slots\n0\n== END\n"))
     }
 
-    @Test("rerun with an installer without plan mode, or one that fails it: today's report")
+    @Test("rerun with a plan run that reports no plan, or a line that is not one: today's report")
     func rerunWithoutPlan() async throws {
         for plan in [nil, "not a plan"] as [String?] {
             let output = try await Self.rerun(status: SandboxFixtures.ready(linux: 3, macOS: 0), plan: plan)
@@ -809,7 +839,7 @@ struct SandboxSetupTests {
         }
     }
 
-    @Test("rerun when the installer cannot be downloaded: today's report and why it could not check")
+    @Test("rerun when the release cannot be downloaded: today's report and why it could not check")
     func rerunOffline() async throws {
         let result = try await #require(processExitsWith: .success, observing: [\.standardOutputContent]) {
             let sandbox = try CLICommandSandbox.enter(autoRestart: false)
@@ -818,19 +848,20 @@ struct SandboxSetupTests {
                                          at: sandbox.sandboxAddonRoot)
             try await SandboxSetupFlow(options: SandboxSetupOptions(server: "https://sandbox.invalid"),
                                        confirmed: false, addon: .live(), interactiveInput: false,
-                                       terminal: false, color: false, waitlist: .approved).run()
+                                       terminal: false, color: false, waitlist: .approved, bootstrap: FakeSandboxRelease.bootstrap(),
+                                       describeMac: FakeSandboxRelease.describeMac).run()
         }
         #expect(decodedText(result.standardOutputContent).hasSuffix(Self.changeHint
-            + "Could not check whether this Mac now fits other slot counts: Could not download the Darkbloom Sandbox "
-            + "installer from https://sandbox.invalid/install.sh: HTTP 404.\n"))
+            + "Could not check whether this Mac now fits other slot counts: Could not download "
+            + "https://sandbox.invalid/v1/addon/release: HTTP 404.\n"))
     }
 
     @Test("when the plan fits no job, setup prints why and how much disk to free, and installs nothing")
     func noJobFits() async throws {
         let result = try await #require(processExitsWith: .failure, observing: [\.standardOutputContent]) {
             let sandbox = try CLICommandSandbox.enter(autoRestart: false)
-            CoordinatorStub.install(["/install.sh": .init(status: 200, body: Data(FakeSandboxInstaller.script(
-                plan: [FakeSandboxInstaller.plan(message: "No slot fits", linux: 0, freeGiB: 120)]).utf8))])
+            try FakeSandboxRelease.serve(FakeSandboxInstaller.script(
+                plan: [FakeSandboxInstaller.plan(message: "No slot fits", linux: 0, freeGiB: 120)]))
             await exitWithCommandStatus {
                 defer {
                     let root = sandbox.sandboxAddonRoot
@@ -840,7 +871,8 @@ struct SandboxSetupTests {
                 try await SandboxSetupFlow(options: SandboxSetupOptions(server: "https://sandbox.invalid"),
                                            confirmed: true, addon: .live(), interactiveInput: false,
                                            terminal: false, color: false,
-                                           probe: { _ in .mac(cores: 16, memoryGiB: 128) }, waitlist: .approved).run()
+                                           probe: { _ in .mac(cores: 16, memoryGiB: 128) }, waitlist: .approved, bootstrap: FakeSandboxRelease.bootstrap(),
+                                           describeMac: FakeSandboxRelease.describeMac).run()
             }
         }
         let output = decodedText(result.standardOutputContent)
@@ -857,30 +889,29 @@ struct SandboxSetupTests {
             """))
     }
 
-    @Test("an installer without a plan falls back to the CLI's estimate, by the add-on's 1.1.1 disk rules")
+    @Test("a plan run that reports no plan falls back to the CLI's estimate, by the add-on's 1.1.1 disk rules")
     func estimateWithoutPlan() async throws {
         let result = try await #require(processExitsWith: .success, observing: [\.standardOutputContent]) {
             let sandbox = try CLICommandSandbox.enter(autoRestart: false)
             defer { sandbox.remove() }
-            // A plan mode that prints no plan event, one that fails, and an installer from before plan mode.
-            for script in [FakeSandboxInstaller.script(plan: []), FakeSandboxInstaller.script(plan: [], planExitStatus: 2),
-                           FakeSandboxInstaller.script()] {
+            // A plan run that prints no plan event, and one that fails.
+            for script in [FakeSandboxInstaller.script(plan: []), FakeSandboxInstaller.script(plan: [], planExitStatus: 2)] {
                 try? FileManager.default.removeItem(at: sandbox.sandboxAddonRoot)
-                CoordinatorStub.install(["/install.sh": .init(status: 200, body: Data(script.utf8))])
+                try FakeSandboxRelease.serve(script)
                 print("== RUN")
                 try await SandboxSetupFlow(
                     options: SandboxSetupOptions(server: "https://sandbox.invalid"), confirmed: true, addon: .live(),
                     interactiveInput: false, terminal: false, color: false,
-                    probe: { _ in .mac(cores: 16, memoryGiB: 128, freeGiB: 157, volumeGiB: 1_858) }, waitlist: .approved).run()
+                    probe: { _ in .mac(cores: 16, memoryGiB: 128, freeGiB: 157, volumeGiB: 1_858) }, waitlist: .approved, bootstrap: FakeSandboxRelease.bootstrap(),
+                    describeMac: FakeSandboxRelease.describeMac).run()
             }
         }
         let runs = decodedText(result.standardOutputContent).components(separatedBy: "== RUN\n").dropFirst()
-        #expect(runs.count == 3)
+        #expect(runs.count == 2)
         for run in runs {
             #expect(run.contains("""
                   [PASS] Sleep: off on the power adapter
-                  [INFO] Sizing: this installer reports no plan (add-on 1.1.1 and later do); the CLI estimated the \
-                lines below
+                  [INFO] Sizing: the add-on's installer reported no plan; the CLI estimated the lines below
                   [PASS] CPU: 16 cores; you keep 4
                   [PASS] Memory: 128 GB; you keep 32 GB, inference keeps 32 GB
                   [PASS] Disk: 157 GiB free; 100 GiB stays free for you; Linux images 4 GiB + 30 GiB per Linux job; \
@@ -896,50 +927,23 @@ struct SandboxSetupTests {
         }
     }
 
-    @Test("an installer without progress events runs as it is, with only the options it knows")
-    func olderInstaller() async throws {
-        let result = try await #require(processExitsWith: .success, observing: [\.standardOutputContent]) {
-            let sandbox = try CLICommandSandbox.enter(autoRestart: false)
-            defer { sandbox.remove() }
-            CoordinatorStub.install(["/install.sh": .init(status: 200, body: Data(
-                FakeSandboxInstaller.script(events: [], addonStatus: SandboxFixtures.ready, jsonProgress: false).utf8))])
-            try await SandboxSetupFlow(
-                options: SandboxSetupOptions(server: "https://sandbox.invalid", waitReady: true, macOSSlots: 1),
-                confirmed: true, addon: .live(), interactiveInput: false, terminal: false, color: false,
-                probe: { _ in .mac(cores: 16, memoryGiB: 128) }, waitlist: .approved).run()
-            print("== ARGUMENTS")
-            print(try String(contentsOf: sandbox.sandboxAddonRoot.appendingPathComponent("installer-arguments"),
-                             encoding: .utf8), terminator: "")
-        }
-        let output = decodedText(result.standardOutputContent)
-        #expect(output.contains("""
-            This version of the installer does not report its steps to the CLI; its own output follows.
-            It does not support --no-browser or --wait-ready.
-
-            ==> Darkbloom Sandbox 1.0.0 downloaded and checked
-
-            Darkbloom Sandbox is set up on this Mac: ready
-            """))
-        #expect(output.hasSuffix("== ARGUMENTS\n--macos-slots\n1\n"))
-    }
-
     @Test("a failing installer keeps its exit status and says what it means")
     func failingInstaller() async throws {
         let message = "Darkbloom Sandbox 1.0.1 needs macOS 28 or later"
         let result = try await #require(processExitsWith: .exitCode(2), observing: [\.standardOutputContent]) {
             _ = try CLICommandSandbox.enter(autoRestart: false)
             let stage = FakeSandboxInstaller.stage
-            CoordinatorStub.install(["/install.sh": .init(status: 200, body: Data(FakeSandboxInstaller.script(
-                events: Array(FakeSandboxInstaller.events[0..<3])
-                    + [stage("verifying_release", "failed", "Darkbloom Sandbox 1.0.1 needs macOS 28 or later",
-                             #""exit_code":2,"step":2,"steps":8"#)],
+            try FakeSandboxRelease.serve(FakeSandboxInstaller.script(
+                events: [stage("verifying_release", "failed", "Darkbloom Sandbox 1.0.1 needs macOS 28 or later",
+                               #""exit_code":2,"step":2,"steps":8"#)],
                 standardError: "error: Darkbloom Sandbox 1.0.1 needs macOS 28 or later",
-                exitStatus: 2).utf8))])
+                exitStatus: 2))
             await exitWithCommandStatus {
                 try await SandboxSetupFlow(options: SandboxSetupOptions(server: "https://sandbox.invalid"),
                                            confirmed: true, addon: .live(), interactiveInput: false,
                                            terminal: false, color: false,
-                                           probe: { _ in .mac(cores: 16, memoryGiB: 128) }, waitlist: .approved).run()
+                                           probe: { _ in .mac(cores: 16, memoryGiB: 128) }, waitlist: .approved, bootstrap: FakeSandboxRelease.bootstrap(),
+                                           describeMac: FakeSandboxRelease.describeMac).run()
             }
         }
         let output = decodedText(result.standardOutputContent)
@@ -947,6 +951,7 @@ struct SandboxSetupTests {
               ✓ Checking this Mac
                 Apple M4 Max, 16 cores, 128 GB memory, macOS 27.0.1; logged in as ada
               ✗ Verifying release
+                \(FakeSandboxRelease.verified(server: "https://sandbox.invalid"))
                 \(message)
 
             This Mac cannot host Darkbloom Sandbox as it is; see why above.
@@ -962,17 +967,18 @@ struct SandboxSetupTests {
             // Add-on 1.1.2 says `background: true`; add-on 1.1.1 leaves the member out.
             for background in [true, nil] as [Bool?] {
                 try? FileManager.default.removeItem(at: sandbox.sandboxAddonRoot)
-                CoordinatorStub.install(["/install.sh": .init(status: 200, body: Data(FakeSandboxInstaller.script(
-                    events: Array(FakeSandboxInstaller.events[0..<8])
+                try FakeSandboxRelease.serve(FakeSandboxInstaller.script(
+                    events: Array(FakeSandboxInstaller.appEvents[0..<4])
                         + [FakeSandboxInstaller.approval(background: background),
                            FakeSandboxInstaller.waitlist(background: background)],
-                    exitStatus: 130).utf8))])
+                    exitStatus: 130))
                 print("== RUN")
                 do {
                     try await SandboxSetupFlow(options: SandboxSetupOptions(server: "https://sandbox.invalid"),
                                                confirmed: true, addon: .live(), interactiveInput: false,
                                                terminal: false, color: false,
-                                               probe: { _ in .mac(cores: 16, memoryGiB: 128) }, waitlist: .approved).run()
+                                               probe: { _ in .mac(cores: 16, memoryGiB: 128) }, waitlist: .approved, bootstrap: FakeSandboxRelease.bootstrap(),
+                                               describeMac: FakeSandboxRelease.describeMac).run()
                 } catch let code as ExitCode {
                     print("exit \(code.rawValue)")
                 }
@@ -1031,7 +1037,8 @@ struct SandboxSetupTests {
                                                facts.macOSMajor = 26
                                                facts.macOSVersion = "26.4"
                                                return facts
-                                           }, waitlist: .approved).run()
+                                           }, waitlist: .approved, bootstrap: FakeSandboxRelease.bootstrap(),
+                                           describeMac: FakeSandboxRelease.describeMac).run()
             }
         }
         let output = decodedText(result.standardOutputContent)
@@ -1049,7 +1056,7 @@ struct SandboxSetupTests {
     func tooSmall() async throws {
         let result = try await #require(processExitsWith: .failure, observing: [\.standardOutputContent]) {
             let sandbox = try CLICommandSandbox.enter(autoRestart: false)
-            CoordinatorStub.install(["/install.sh": .init(status: 200, body: Data(FakeSandboxInstaller.script().utf8))])
+            try FakeSandboxRelease.serve(FakeSandboxInstaller.script())
             await exitWithCommandStatus {
                 defer {
                     let installed = sandbox.sandboxAddonRoot.appendingPathComponent("installer-arguments")
@@ -1058,12 +1065,13 @@ struct SandboxSetupTests {
                 try await SandboxSetupFlow(options: SandboxSetupOptions(server: "https://sandbox.invalid"),
                                            confirmed: true, addon: .live(), interactiveInput: false,
                                            terminal: false, color: false,
-                                           probe: { _ in .mac(cores: 8, memoryGiB: 16) }, waitlist: .approved).run()
+                                           probe: { _ in .mac(cores: 8, memoryGiB: 16) }, waitlist: .approved, bootstrap: FakeSandboxRelease.bootstrap(),
+                                           describeMac: FakeSandboxRelease.describeMac).run()
             }
         }
         let output = decodedText(result.standardOutputContent)
         #expect(output.hasSuffix("\nNot eligible: each job needs 16 GB of memory besides the 8 GB kept for you "
-            + "and the 4 GB kept for inference; this Mac has 4 GB left.\nrequests 1, installed false\n"))
+            + "and the 4 GB kept for inference; this Mac has 4 GB left.\nrequests 2, installed false\n"))
         #expect(!output.contains("What changes"))
     }
 
@@ -1071,13 +1079,14 @@ struct SandboxSetupTests {
     func confirmation() async throws {
         let declined = try await #require(processExitsWith: .success, observing: [\.standardOutputContent]) {
             let sandbox = try CLICommandSandbox.enter(autoRestart: false)
-            CoordinatorStub.install(["/install.sh": .init(status: 200, body: Data(FakeSandboxInstaller.script(
-                plan: [FakeSandboxInstaller.plan()]).utf8))])
+            try FakeSandboxRelease.serve(FakeSandboxInstaller.script(
+                plan: [FakeSandboxInstaller.plan()]))
             try replaceStandardInput(with: "n\n")
             try await SandboxSetupFlow(options: SandboxSetupOptions(server: "https://sandbox.invalid"),
                                        confirmed: false, addon: .live(), interactiveInput: true,
                                        terminal: false, color: false,
-                                       probe: { _ in .mac(cores: 16, memoryGiB: 128) }, waitlist: .approved).run()
+                                       probe: { _ in .mac(cores: 16, memoryGiB: 128) }, waitlist: .approved, bootstrap: FakeSandboxRelease.bootstrap(),
+                                       describeMac: FakeSandboxRelease.describeMac).run()
             let installed = sandbox.sandboxAddonRoot.appendingPathComponent("installer-arguments")
             print("installed \(FileManager.default.fileExists(atPath: installed.path))")
         }
@@ -1085,12 +1094,13 @@ struct SandboxSetupTests {
             "Set up Darkbloom Sandbox on this Mac? [y/N]: Nothing changed.\ninstalled false\n"))
         let unattended = try await #require(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             _ = try CLICommandSandbox.enter(autoRestart: false)
-            CoordinatorStub.install(["/install.sh": .init(status: 200, body: Data(FakeSandboxInstaller.script().utf8))])
+            try FakeSandboxRelease.serve(FakeSandboxInstaller.script())
             await exitWithCommandStatus {
                 try await SandboxSetupFlow(options: SandboxSetupOptions(server: "https://sandbox.invalid"),
                                            confirmed: false, addon: .live(), interactiveInput: false,
                                            terminal: false, color: false,
-                                           probe: { _ in .mac(cores: 16, memoryGiB: 128) }, waitlist: .approved).run()
+                                           probe: { _ in .mac(cores: 16, memoryGiB: 128) }, waitlist: .approved, bootstrap: FakeSandboxRelease.bootstrap(),
+                                           describeMac: FakeSandboxRelease.describeMac).run()
             }
         }
         #expect(decodedText(unattended.standardErrorContent).contains(
@@ -1105,11 +1115,12 @@ struct SandboxSetupTests {
                 try await SandboxSetupFlow(options: SandboxSetupOptions(server: "https://sandbox.invalid"),
                                            confirmed: true, addon: .live(), interactiveInput: false,
                                            terminal: false, color: false,
-                                           probe: { _ in .mac(cores: 16, memoryGiB: 128) }, waitlist: .approved).run()
+                                           probe: { _ in .mac(cores: 16, memoryGiB: 128) }, waitlist: .approved, bootstrap: FakeSandboxRelease.bootstrap(),
+                                           describeMac: FakeSandboxRelease.describeMac).run()
             }
         }
         #expect(decodedText(result.standardErrorContent).contains(
-            "Could not download the Darkbloom Sandbox installer from https://sandbox.invalid/install.sh: HTTP 404. "
+            "Could not download https://sandbox.invalid/v1/addon/release: HTTP 404. "
                 + "Check this Mac's connection, then run `darkbloom sandbox setup` again."))
     }
 }

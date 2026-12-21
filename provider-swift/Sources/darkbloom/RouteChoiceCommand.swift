@@ -57,7 +57,8 @@ struct RouteMyMacsFirst: AsyncParsableCommand {
 /// and says where your requests go. A route that passes requests on needs a saved account key: the flow gets only
 /// whether one is saved, and no line names a key. No line names a speed.
 struct RouteChoiceFlow {
-    /// Whether the local router's account key is saved; asked only for a route that passes requests on.
+    /// Whether the local router's account key is saved for this coordinator; asked only for a route that passes
+    /// requests on.
     let accountKeySaved: () -> Bool
     /// Saves `[local] route`; true when the file changed.
     let save: (LocalSettings.Route) throws -> Bool
@@ -67,12 +68,17 @@ struct RouteChoiceFlow {
     /// This Mac's part in a two-Mac cluster: the pair's local API uses the leading Mac's route.
     var pair: RouteSaved.PairPart?
     let say: (String) -> Void
+    /// Whether the saved key is another coordinator's, which the local API doesn't send here; asked only when
+    /// `accountKeySaved` says none.
+    var accountKeyForAnotherCoordinator: () -> Bool = { false }
 
     func choose(_ route: LocalSettings.Route) -> Int32 {
         let cli = BuildEnvironment.current.cliName
         if route != .thisMac, !accountKeySaved() {
             say("✗ Not saved: `\(cli) route \(route.rawValue)` passes your requests on with your account API key, and "
-                + "this Mac has none saved.")
+                + (accountKeyForAnotherCoordinator()
+                    ? "the one saved on this Mac is for another coordinator, so it isn't sent to this one."
+                    : "this Mac has none saved."))
             // On the Mac that follows, the pair's route and key are the leading Mac's: said first, so a key meant for
             // the pair isn't saved here, where it counts only when this Mac serves alone.
             if case .follows(let leader) = pair {
@@ -125,10 +131,12 @@ struct RouteChoiceFlow {
 
     /// This Mac's Keychain, provider.toml (`configPath`, else the default), local API and pairing.
     static func live(configPath: String?) -> RouteChoiceFlow {
-        RouteChoiceFlow(
-            accountKeySaved: { Start.accountKeySaved() },
+        let accountKey = AccountKeyState.once(coordinatorURL: (try? savedConfig(configPath: configPath))?.coordinator.url)
+        return RouteChoiceFlow(
+            accountKeySaved: { accountKey().usable },
             save: { route in try setLocalSettings(configPath: configPath) { $0.route = route }.changed },
-            liveEndpoint: LocalEndpoint.readLiveInfo(), pair: .of(ClusterPairSummary.local()), say: { print($0) })
+            liveEndpoint: LocalEndpoint.readLiveInfo(), pair: .of(ClusterPairSummary.local()), say: { print($0) },
+            accountKeyForAnotherCoordinator: { accountKey() == .forAnotherCoordinator })
     }
 }
 

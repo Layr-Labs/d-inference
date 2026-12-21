@@ -61,8 +61,11 @@ export function AutopilotModels({
     (row) =>
       matchesQuery(row.model, query) &&
       (filter === 'pool'
-        ? row.model.downloaded || row.state === 'downloading'
-        : inFilter(row.state, filter)),
+        ? row.model.downloaded || row.state === 'downloading' || !!row.download
+        : filter === 'available'
+          ? inFilter(row.state, filter) ||
+            (row.model.eligible && row.model.network === false && !row.model.downloaded)
+          : inFilter(row.state, filter)),
   );
   const start = enableAction(state);
   const busy = backend.busy || Object.keys(actions.working).length > 0;
@@ -159,6 +162,7 @@ export function AutopilotModels({
               working={actions.working[row.model.id]}
               pinBlocked={pinBlocked(row.model)}
               onDownload={() => void actions.join(row.model)}
+              onDownloadLocal={() => void actions.downloadOnly(row.model)}
               onJoin={() => void actions.add(row.model)}
               onPin={() => void actions.pin(row.model)}
               onUnpin={() => void actions.unpin(row.model)}

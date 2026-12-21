@@ -338,6 +338,15 @@ public enum LaunchAgent: Sendable {
     static let inferencePassthroughEnvKeys = LaunchAgentForwardingRegistry.providerInferenceKeys
     static let passthroughEnvKeys = LaunchAgentForwardingRegistry.providerServiceKeys
 
+    static let naxRowMapKey = "DARKBLOOM_GEMMA4_NAX_ROW_MAP"
+
+    /// Every key `passthroughEnvironment` decides on, whatever its value. A
+    /// serving process keeps one of these only at a value it would forward
+    /// (`ServingProcessEnvironment`).
+    static var passthroughGovernedKeys: Set<String> {
+        Set(LaunchAgentForwardingRegistry.providerServiceEntries.map(\.key))
+    }
+
     /// Build the daemon `EnvironmentVariables` map from a source environment,
     /// keeping allowlisted, non-empty keys unless a rule below preserves an
     /// explicit empty value. Pure (environment injected)
@@ -355,15 +364,19 @@ public enum LaunchAgent: Sendable {
     /// operator's: they are left out, so the installed service applies the
     /// running release's own defaults (`injected`). Nor is a Qwen4 n-gram
     /// residency `provider.toml` projected (`Qwen4NgramResidency.isInjected`):
-    /// the service projects its own configuration.
+    /// the service projects its own configuration. A build that does not allow
+    /// Qwen4 SSD offload (`allowQwen4SSDOffload`; a release build, which pins
+    /// memory residency for network serving) forwards neither residency key.
     static func passthroughEnvironment(
         from environment: [String: String],
         injected: Set<String> = SDKFeatureDefaults.injectedKeys,
-        qwen4ResidencyProjected: Bool = Qwen4NgramResidency.projectedHere
+        qwen4ResidencyProjected: Bool = Qwen4NgramResidency.projectedHere,
+        allowQwen4SSDOffload: Bool = !ServiceLaunchCheck.enforcedInThisBuild
     ) -> [String: String] {
         LaunchAgentForwardingRegistry.providerEnvironment(
             from: environment, injected: injected,
-            qwen4ResidencyProjected: qwen4ResidencyProjected)
+            qwen4ResidencyProjected: qwen4ResidencyProjected,
+            allowQwen4SSDOffload: allowQwen4SSDOffload)
     }
 
     private static func writePlist(
@@ -492,7 +505,8 @@ public enum LaunchAgent: Sendable {
         // opt-out the operator set (e.g. DARKBLOOM_PREFIX_CACHE=0 to disable the
         // on-by-default encrypted SSD KV cache) would be silently ignored by the
         // daemon. Persist the allowlisted passthrough vars into the plist so the
-        // operator actually has a per-machine off switch.
+        // operator actually has a per-machine off switch. The plist carries
+        // operator settings only: a shipping profile is never written here.
         var environmentVariables = EngineRollbackForwarding.merge(
             into: passthroughEnvironment(from: environment), from: environment)
         // Keep both mixed-cap keys out of general passthrough. Only the single-Mac

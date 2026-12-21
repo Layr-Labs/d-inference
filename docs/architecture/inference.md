@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-19
+> Last updated: 2026-12-21
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -280,7 +280,7 @@ leading Mac says the follower's clean exit as "its owner ended cleanly" there
 (`cleanEndWords`), so the incident rules don't read it as a crash. A follower
 whose load gate refused its share then makes the leading Mac's pair line read
 `Pair: stopped (memory_gate_refused: rank 1 needs 73.57 GiB, has 68.20 GiB)`
-(`ClusterOnboardingPairReport.stoppedWords`, `memoryRefusal`), and both Macs'
+(`ClusterPairStopCause.memoryRefused`, `ClusterPairStopCause.MemoryRefusal`), and both Macs'
 status reads "The other Mac doesn't have enough free memory for its share (needs
 73.6 GiB, has 68.2 GiB)" (or "This Mac", on the Mac that follows;
 `ClusterOnboardingNotServing.words(reason:mac:viewerRank:)`, the rank of the Mac
@@ -757,8 +757,9 @@ A DevNet build is installed as `Darkbloom Dev.app`, and its CLI is
 its CLI is `darkbloom-pentest`. Only a dev or staging build opens an SSH route
 to the other Mac of a pair, and only in a process started with
 `DARKBLOOM_CLUSTER_DEVELOPER_SSH=1` (the developer harness); a production or
-pen-test build never does (`DistributedInstalledDeveloperSSH`,
-`BuildEnvironment.keepsProductionServingRules`). A saved setup accepts a space in its installed paths
+pen-test build never does. `DistributedInstalledDeveloperSSH.enabled` and
+`ignored(by:)` both use the build policy of `DeveloperSwitch.clusterDeveloperSSH`.
+A saved setup accepts a space in its installed paths
 (`ClusterConfigurationSyntax.installedPath`). The orphan sweep, the teardown
 check and `cancel-all` know an owner by the CLI name of each build environment
 (`ClusterOrphanReaper.ownerExecutableNames`). The cluster service stop knows
@@ -1636,8 +1637,11 @@ checkpoints survive restarts within the store's TTL, and the coordinator's
 repeat hint gates their writes as for every other model. A durable checkpoint
 outlives the process, so its identity rests on this load: every shard was
 staged against its pinned SHA-256, and the prompt contract hashes the prompt
-files the load read. A load whose post-load artifact hash differs from the
-published one is refused. With the bank the slot advertises a resident
+files the load read. Every load reads the artifact digest in full before its
+weights and then reads only bytes that match that read
+([loaded weight digests](security/attestation.md#loaded-weight-digests)); one
+whose read is unavailable, possible only for a model with no accepted digest,
+publishes no digest. With the bank the slot advertises a resident
 capability (`prefix_cache_memory_models`), and such a load advertises nothing.
 Either way the coordinator can send the slot a cache scope, in the frame or in
 the sealed body's `_darkbloom_cache`
@@ -2823,7 +2827,11 @@ longer grows with the square of the history length. The IDs equal the unchanged
 those conditions, or failing a load-time comparison, keep that path, and
 sampled background comparisons against the served template disable reuse on a
 mismatch, or when the served template rejects a prompt the cache rendered. Reuse
-never crosses a cache scope; `DARKBLOOM_TTFT_PROMPT_CACHE=0` restores the
+never crosses a cache scope. A coordinator request's scope is its authenticated
+one; every local API request without one, for any model, takes its local
+application's scope (`MultiModelBatchSchedulerEngine.nativeLocalCacheScope`,
+one per start of the local API), which also salts its KV and SSD reuse.
+`DARKBLOOM_TTFT_PROMPT_CACHE=0` restores the
 unchanged path
 ([configuration](../reference/configuration.md#prompt-preparation-and-admission)).
 A piece unused for `DARKBLOOM_TTFT_PROMPT_CACHE_TTL_SECONDS` (30 minutes by
@@ -3302,7 +3310,7 @@ Families without the wide chunk (`usesWidePrefillChunk`) and their geometry:
 | GPT-OSS (`GPTOSSModel`), other dense Qwen3.5/3.8 (`Qwen35Model`) | Keep 512 / 2,048. Both reached the first token sooner under 2,048 / 4,096, but at eight 32k-token prompts it lifted their KV-subtracted activation peaks further above their floors: GPT-OSS from 3.50 to 3.62 GiB against 3.5, Qwen3.5-9B from 5.73 to 6.03 against 5.5. Floors are measured constants that move only with platform admission. Setting both keys to `2048` and `4096` opts them in. |
 | Nemotron 3.5 Lightning, Ternary Bonsai 2 (`MLXVLM.PrismHadamardQwen35`) | Their qualified demanded short checkpoints split only an armed solo stripe (`demandedCheckpointRange`), and the 2,048-token stripe would not exceed a 2,048-token plain chunk. |
 | MoE Qwen (`Qwen35MoEModel`) | Its measured activation peak rises about 2 GiB under 2,048 / 4,096, past the default floor at eight 32k-token prompts, and it has no busy-engine TTFT measurement. |
-| Qwen4-35B-A3B (`qwen4_moe`, `qwen4_moe_text`) | Keeps the 512 plain chunk while defaulting `soloPrefillStripeTokens` to `4096` (`defaultQwen4MoESoloPrefillStripeTokens`) and raising `maxBatchedTokensPerStep` to at least `max(chunk, stripe)`. Because `prefillPartitionIgnoresCompany` promotes the stripe into the company-invariant fixed prefill grid and disarms solo striping, raising the step budget ensures both the 4,096 default and `DARKBLOOM_CBV2_SOLO_PREFILL_STRIPE` overrides (such as `8192`) take full chunks instead of clamping at `2048`. |
+| Qwen4-35B-A3B (`qwen4_moe`, `qwen4_moe_text`) | Keeps the 512 plain chunk while defaulting `soloPrefillStripeTokens` to `4096` (`defaultQwen4MoESoloPrefillStripeTokens`) and raising `maxBatchedTokensPerStep` to at least `max(chunk, stripe)`. Because `prefillPartitionIgnoresCompany` promotes the stripe into the company-invariant fixed prefill grid and disarms solo striping, raising the step budget ensures both the 4,096 default and `DARKBLOOM_CBV2_SOLO_PREFILL_STRIPE` overrides (such as `8192`) take full chunks instead of clamping at `2048`. The 2,048 grid comes only from the M5 Ultra [shipping profile](../reference/configuration.md#qwen4-35b-a3b-shipping-profile), applied at serving-process start. |
 | Qwen3-VL, Flash-Next (`qwen4_exp`), MiMo and other families | No busy-engine measurement of the wide geometry. MiMo's grouped-prefill, step-owned attention and bounded MTP envelopes grow with the step budget (`EngineV2.init`). |
 
 An explicit `DARKBLOOM_CBV2_PREFILL_CHUNK` applies to every family, and the
@@ -3908,10 +3916,15 @@ Explicit offline serial
 verification remains available as a diagnostic oracle; drafter-required modes
 retain priority (`provider-swift/Sources/ProviderCore/Inference/MTP/EngineV2MTPAssistant.swift`,
 `providerMTPVerificationPolicy`).
-When neither a global nor a per-model acceptance value is configured, serving
-uses exact acceptance for every model (0.10.18; `MTPAcceptancePolicy.resolve`).
-Typical acceptance is used only where `mtp_acceptance` or
-`mtp_acceptance_by_model` names it. Before 0.10.18 the built-in rule was typical
+Coordinator serving accepts exactly for every model and reads no drafter
+path: it drafts with the catalog assistant, verified against its catalog
+manifest, or the target's embedded head (`MTPServingPolicy`). The challenge
+reports only the target's weight hash, and exact acceptance keeps the
+target's distribution whatever the drafter proposes. On the local server,
+with neither a global nor a per-model acceptance value, every model accepts
+exactly too (0.10.18; `MTPAcceptancePolicy.resolve`), and typical acceptance
+is used only where `mtp_acceptance` or `mtp_acceptance_by_model` names it.
+Before 0.10.18 the built-in rule was typical
 except for a list of builds, each added after a sampled-loop finding: the
 catalog Qwen 3.5/3.6 builds (`Qwen3.5-9B` looped under typical acceptance in
 the 0.10.12 gate), the catalog `gemma-4-26b-qat-4bit` (OpenRouter's 10-31 GPQA
@@ -4121,9 +4134,10 @@ This does not claim physical full-context capacity or alter pre-load listing
 metadata.
 
 The default `mtp_mode = "auto"` requests MTP for these exact 9B identities.
-An optional `mtp_drafter_path` override takes precedence; otherwise the existing
-validated catalog `spec_dec` path prepares the assistant asynchronously and
-attaches it at an eligible idle boundary. No request waits for a download.
+On the local server an optional `mtp_drafter_path` override takes precedence
+(coordinator serving ignores it); otherwise the existing validated catalog
+`spec_dec` path prepares the assistant asynchronously and attaches it at an
+eligible idle boundary. No request waits for a download.
 The raw publisher sidecar has a zero-layer declaration and remains invalid
 for native binding: a separately qualified assistant and immutable catalog
 reference are required. `off` and the process kill switch disable MTP.
@@ -4398,6 +4412,80 @@ template controls while allowing parser selection before service creation
 markers. It emits unclosed-frame payload incrementally and retains only a
 possible closing-marker suffix; it does not buffer an entire unfinished tool
 call (`provider-swift/Sources/ProviderCore/Inference/Streaming/NativeChannelSplitter.swift`).
+
+A thought opens only where one can start. It opens from the prompt (a
+`<think>` prefix) or with a `<think>` that comes before any other output. Framing
+whitespace (space, tab, LF, CR; `ToolChoiceEnforcementPolicy.isFramingWhitespace`)
+does not count as output, and neither does a stray `</think>` the splitter
+absorbs. If answer text or a call frame comes first and no thought has opened, a
+`<think>` is the answer's own text, byte for byte, and so is every later think
+marker (`thinkMarkersAreText`). After a thought that did open, nothing changes:
+a later `<think>` still reopens reasoning. The `<think></think>` prefix of a
+closed prompt does not count as a thought. Before this rule, a Qwen4-35B-A3B
+answer that wrote the tag (for example ``Wrap it in `<think>` tags``) sent the
+tag and everything after it to `reasoning_content`, and its logprob entries
+were lost. The readers of the same output follow the same rule:
+
+| Reader | What it decides | How it follows the rule |
+|---|---|---|
+| `NativeChannelSplitter` | `content` and `reasoning_content` | `thoughtOpened`, `answerStarted`, `thinkMarkersAreText` |
+| `WithheldReasoningLogprobsFilter` | Which logprob entries a withheld or returned (`ReturnedThoughtLogprobs`) thought drops | An entry of framing whitespace before anything else is released and decides nothing. Any other first text that does not spell `<think>` is visible, and so is every later entry |
+| `ReasoningSpanCounter` | Token-id `reasoning_tokens` (`ReasoningTokensFromIDs`) | `EngineV2Bridge.pump` decodes each early token to test it for framing whitespace. An atomic `<think>` after an answer token sets `markersAreText` |
+| `GenerationLoopGuard` | Whether a loop ends the thought (`GenerationLoopExitThinking`) | `GenerationLoopExitThinkingPolicy.qwenThink` sets `opensOnlyBeforeAnswer`. A loop after the answer's tag ends the row as `length` |
+| Local `reasoning_tokens` (`LocalChatUploadResponder.reasoningTokens`) | The re-tokenized reasoning text | Follows the splitter's text |
+| SDK `StreamingThinkReasoningParser` (raw-text route) | `content` and `reasoning_content` without a native channel | After a thought with no text (a closed prompt seed), a `<think>` that follows content other than framing whitespace is content, and so is the rest |
+| SDK `StopHoldback` (client stop strings) | Where a stop may match | `ReasoningStopScope.leadingThink` (`opensOnlyBeforeText`) where the route's reader follows the rule (`ReasoningStopScope.thoughtOpensOnlyBeforeAnswer`). A stop after the answer's tag matches |
+
+The scheduler picks the output's route before it submits the row, so the stop
+scope follows the route (`MultiModelBatchSchedulerEngine`, `nativeReasoningPrefix`
+on the text path, `mediaNativePrefix` on the media path). The think span opens
+only before answer text when the native channel splitter splits the output (any
+native prefix, MiMo's empty one included), or when the raw-text route's parser
+starts after a closed `<think></think>` seed. It keeps `ReasoningStopScope.think`
+in these cases:
+- the prompt opened the thought, so every reader reopens one at a `<think>`;
+- the raw-text route has no seed, so its parser opens a thought at any `<think>`;
+- the scheduler's loop exit continuation, whose output follows a thought that
+  opened.
+
+Nemotron Super's owner (`ReasoningStopScope.nemotronSuper`) takes the span too,
+unless its prompt opened the thought. Super's channel never opens a thought
+from the output (`NemotronSuperReasoningChannel`): with thinking off every byte
+is content, and so is every byte after the first `</think>` with thinking on. So
+with thinking off, and in a loop exit's continuation (its prompt ends with the
+exit's `</think>`), a stop after a `<think>` in the answer matches. Two cases
+remain, because the span cannot say "never": with thinking off, a `<think>`
+before any answer text still opens the span for the matcher alone. With
+thinking on, the span has opened already, so it keeps `think`, and a
+`<think>` after the thought closed reopens it for the matcher alone. In both
+cases a stop after that `<think>` does not match until a `</think>` follows.
+
+The call-frame span (`ReasoningStopScope.thinkToolCall`) is unchanged: a call
+frame opens anywhere in the answer, for the splitter and the tool parser alike.
+
+Known differences:
+- The logprob filter does not reopen after a thought closes, while the
+  splitter does: the entries of a second thought reach the client. It also
+  releases every entry after a stray leading `</think>`, where the splitter
+  absorbs the close and may still open a thought. Both predate this rule.
+- With `DARKBLOOM_QWEN_ABSORB_STRAY_THINK_CLOSE` off, the splitter keeps a
+  stray close as text, but the token-id count and the loop guard do not treat
+  it as answer text. A `<think>` right after such a close is text in
+  `content`, but it still counts toward the token-id `reasoning_tokens`, and
+  the loop guard follows it as an open thought.
+- The loop guard's rule also covers Qwen 3.5 and 3.6 requests on the raw-text
+  route without a prompt seed. There, the SDK's think parser still opens a
+  thought at any `<think>`. Such a loop ends as `length` instead of taking the
+  exit.
+- The SDK's think parser cannot tell the prompt's seed from output: it treats
+  any thought with no text, the model's own `<think></think>` included, as no
+  thought. The stop matcher counts the model's own empty thought as opened.
+  The stop matcher also skips a stray `</think>` before the answer, while the
+  SDK's think parser and a splitter that does not absorb it keep it as text.
+  So a `<think>` right after it opens a thought for the stop matcher alone. In
+  both cases a stop after that `<think>` does not match until a `</think>`
+  follows, as before.
+
 The provider's stream splitters and filters find, hold and cut their markers by
 Unicode scalar (`ProviderScalarMarkers`):
 - `NativeChannelSplitter`: `<think>`, `</think>`, `<tool_call>`, `<function=`,
@@ -4799,8 +4887,9 @@ text path of the families with a pinned answer contract the answer is therefore
 sampled under a grammar, as on [exact Flint](#native-flint).
 `ToolConstraintFactory.make` asks `JSONAnswerPolicy` before any tool-choice
 constraint: a text request with a JSON `response_format`, no `tools`, no
-`tool_choice` and the `qwen3` reasoning parser gets a `JSONAnswerConstraint`
-when its model is admitted (`JSONAnswerPolicy.profile`). Since 0.10.21 a request
+`tool_choice`, no client `stop` (except on GLM-5.3-Flash, below) and the
+`qwen3` reasoning parser gets a `JSONAnswerConstraint` when its model is
+admitted (`JSONAnswerPolicy.profile`). Since 0.10.21 a request
 with images or video gets the same constraint on the media path
 (`MediaJSONAnswers`), with the answer's own channel and end checks as on the
 text path; GLM-5.3-Flash's media path keeps its own withheld, checked answers.
@@ -4837,8 +4926,9 @@ target-only and the grammar costs no speculation. Limits: (i) a catalog change
 can flip this with no provider release: registering a 9B sidecar makes each
 live JSON row cost the speculating row's gain, so that sidecar's qualification
 must include this measurement on its own drafter, or set
-DARKBLOOM_BONSAI9B_JSON_ANSWERS=0 first; (ii) a Mac with a local
-mtp_drafter_path (a canary) can still draft today. "This measurement" is the
+DARKBLOOM_BONSAI9B_JSON_ANSWERS=0 first; (ii) a local
+mtp_drafter_path (a canary) still drafts on the local server; coordinator
+serving ignores it. "This measurement" is the
 Bonsai 9B decode tok/s with and without a live JSON row (the 0.10.21 release
 record). `0` restores its prompt-only answers.
 
@@ -4923,9 +5013,14 @@ schema is a 422 `MLXOpenAIServiceError.invalidResponseFormatOutput`
 (`tool_noncompliance`) after the content has streamed (GLM's answer is withheld,
 so its 422 carries none). A budget that ends first
 ends the answer as a normal `length` finish with its content as generated
-([cut answers](#answers-cut-at-the-token-limit)). Engine `stop` strings still
-apply as for the other Qwen requests; a stop that cuts the value short fails the
-same check.
+([cut answers](#answers-cut-at-the-token-limit)). A request with a non-empty
+client `stop` is not constrained (`JSONAnswerPolicy.stopsDeclineConstraint`):
+the stop could end the value before it completes, and the check
+would then refuse the answer after its content had streamed. It keeps
+prompt-only steering, as a [Gemma answer](#constrained-gemma-4-json-answers)
+with a stop does; an empty string matches nothing and declines nothing.
+GLM-5.3-Flash keeps its grammar with a stop: its withheld answer is refused
+before any of it leaves, with or without the grammar.
 
 Constraining keeps an answer inside the schema, not on topic: a model that wants
 a key the schema forbids may keep writing the string it is in (one Lightning
@@ -5089,6 +5184,21 @@ template rendering decodes and walks, so after decoding each one is checked
 against the same limit and refused as `invalid_tool_arguments`. The local API
 applies the same limits ([direct mode](../provider/direct-mode.md)).
 
+JSON the model generates is held to the same 64 levels, since it is read on
+the request's forwarding task with the same stack. The SDK's tool parsers count
+a call's levels before `JSONSerialization` or `JSONDecoder` reads it
+(`GeneratedJSON` in mlx-swift-lm), `JSONValue` refuses to decode arrays and
+objects nested more than 64 levels deep, counted from its document's root
+(`JSONValue.maximumDecodingDepth`), and Gemma 4's strict argument reader opens
+at most 63 levels inside a call's arguments. A deeper call is handled as any
+call that does not parse, for that request alone. The provider's own readings
+of generated JSON check `JSONNestingLimit` first: GPT-OSS answer recovery
+(`GPTOSSToolCallRecovery`) reads no call from a deeper answer, the JSON
+answer checks (`JSONAnswerFormat`, `GLM5NextResponseFormat`) fail it, and an
+Inkling 2 call frame, whose nesting the frame bounds as it streams, is also
+refused when its body holds a NUL, as `invalidJSON`
+(`provider-swift/Tests/ProviderCoreTests/Inference/Tools/GeneratedJSONNestingTests.swift`).
+
 `ChatTemplateLoopRewrites` leaves unscoped and cold renders on the served
 template by default. Matching a loop fragment alone cannot prove that a break
 preserves later output. `DARKBLOOM_TTFT_UNSCOPED_TEMPLATE_LOOPS=1` opts in;
@@ -5111,15 +5221,26 @@ non-matching requests skip the parse. When normalization rewrites a body, it
 rewrites at most 100,000 schema nodes per request
 (`ToolSchemaNormalization.maxNormalizedNodes`). Each positional `{}` or boolean
 becomes a two-key map, so a few MiB of them rewrote into tens of MiB of JSON
-and hundreds of MiB of objects before the request was decoded. Past the budget
-the body is decoded as sent, as one above `maxNormalizationBytes` (4 MiB)
-already is. Gemma 4's prompt step applies the same repair again
-(`Gemma4ToolSchemaEnforcement`, through `injectDefaultTypes`) under its own
-100,000-node budget, shared by the request's tools, so it leaves a schema past
-the budget as sent too; its render invariants still apply
+and hundreds of MiB of objects before the request was decoded. Each member of
+a `type` list counts as a node, since each distinct one may become a union
+branch. Past the budget the body is decoded as sent, as one above
+`maxNormalizationBytes` (4 MiB) already is. Every later call that walks the
+request's tool schemas draws all of its tools and passes from one
+`ToolSchemaNormalization.NodeBudget` of the same 100,000 nodes, tool by tool,
+with a depth limit of 64 schema levels (`maxSchemaDepth`, which no body
+ingress admits can reach): Gemma 4's prompt step
+(`Gemma4ToolSchemaEnforcement`: the repair again, its render invariants and
+the walk beside the declarations, three passes) and GPT-OSS's render
+(`GPTOSSToolSchemaRender`: the repair with and without its render types, two
+passes). Neither the number of tools nor `$ref`s that many properties share
+multiply the work. A tool the budget no longer covers renders as given, so a
+schema too large for the inbound repair on its own is not rewritten later
+either. Local
+references longer than 1,024 bytes (`maxReferenceBytes`) are not followed
 (`provider-swift/Sources/ProviderCore/Protocol/JSONNestingLimit.swift`,
 `provider-swift/Sources/ProviderCore/Inference/Tools/ToolSchemaNormalization.swift`,
 `provider-swift/Sources/ProviderCore/Inference/Tools/Gemma4ToolSchemaEnforcement.swift`,
+`provider-swift/Sources/ProviderCore/Inference/Tools/GPTOSSToolSchemaRender.swift`,
 `provider-swift/Sources/ProviderCore/ProviderLoop+InboundDecode.swift`).
 
 On the local API, tool schemas with `$ref` are resolved before that repair
@@ -5172,6 +5293,23 @@ Resolution happens before submit so a bad parser name never orphans a request.
 | anything else, including `qwen3_vl_moe` | `nil` → `.json` | `JSONToolCallParser` (`<tool_call>…</tool_call>`) |
 
 `.kimiK2` and `.minimaxM2` exist but are selectable only explicitly.
+
+A Qwen 3.5, Qwen 4 (`qwen4_exp*`, `qwen4_moe*`) or Gemma 4 build serves only a
+requested parser that reads its own calls, under every `tool_choice` that
+reads calls: `.qwen35` or `.xmlFunction` for the Qwen types, `.gemma` for
+Gemma 4. Any other requested parser is refused before submit
+(`ToolChoiceEnforcementPolicy.validateRequestedParser`, called from
+`ToolStreamPreparation.makeHandler`); `auto`, no parser and other model types
+are unchanged.
+
+The argument reader of every parser (`ToolArgumentNormalization`) tests a
+schema `pattern` against a value's text only when the schema admits a JSON
+literal beside a string. Those tests are budgeted per value
+(`ToolPatternWork`, mlx-swift-lm): 8 units, one per test and one per progress
+report of `NSRegularExpression` (every 10,000 backtracking steps, and each start
+an unanchored pattern tries), patterns of at most 1,024 code points and texts of
+at most 1 KiB. A test the budget cannot finish, a
+backreference and a cancelled task are undecided, so the value keeps its text.
 
 Every parsed call's arguments are read by the declared parameter types
 (`ToolCallProcessor`, `ToolArgumentNormalization.normalize`): textual values,
@@ -5486,7 +5624,10 @@ This schema check (`ToolConstraintValidation.validateJSONSchema`; also forced
 calls served widened or uncompiled, GLM-5.3-Flash answers and `json_schema`
 answers outside the compiled subset) first inlines the schema's local `$ref`s
 (`QwenStrictToolSchema.inlineReferences`). A schema the inliner refuses (a
-cycle, a non-local pointer, a constrained reference) is checked as written.
+cycle, a non-local pointer, a constrained reference, more than 20,000 nodes,
+or a result deeper than 64 schema levels, where every nested schema and every
+reference followed is a level and the limit is checked while it expands) is
+checked as written.
 Each assertion is then pass, fail or undecided, and only a decisive fail
 refuses. A literal `pattern` is compared directly. With
 `DARKBLOOM_TOOL_PATTERN_REGEX` on (opt-in, as formats are: deciding a pattern
@@ -5500,7 +5641,11 @@ their negations (ASCII digits and word characters, JavaScript's white space),
 `\b \B`, `^ $`, alternation, groups and counted repeats. Lookaround,
 backreferences, named groups, `\p{...}`, every pattern `u` mode refuses as a
 syntax error, and a pattern or check past its bounds (1,024 code points, 2,048
-instructions, 4 million steps) stay undecided. Like V8 and JavaScriptCore, it
+instructions, 32,768 nodes compiled, 4 million steps per check and 16 million
+across one verdict's checks, each check paying its pattern's compilation, a
+cancelled task) stay undecided. A repeated body
+that adds no instruction (`()`, `a{0}`) is compiled once, and concurrent checks
+of one pattern share one compilation. Like V8 and JavaScriptCore, it
 also tries a start between the two halves of an astral code point, where only
 zero-width steps can match. It agreed with JavaScriptCore on every one of 2.7
 million generated pattern and value pairs, and with V8 (node 24, cfworker's
@@ -5871,7 +6016,9 @@ breaking a contract, and OpenRouter does not count a call cut by the caller's
     call: the response finishes `tool_calls` with the complete calls, and the
     partial tag's text is dropped, never shown
     (`NativeToolStreamRouter.droppingPartialStartTag`; the text before it
-    stays). The same switch restores that text.
+    stays). The same switch restores that text. In an answer that holds no
+    call, such a prefix (`<`, `<tool_c`) is the answer's own last text and
+    leaves with it ([held tag prefixes](#tag-prefixes-held-at-the-end-of-output)).
 
   For the second case the end-of-generation flush is the signal. On the
   `qwen35`, `nemotron` and `json` formats it completes a call only when the
@@ -5925,6 +6072,39 @@ forced choice that ends with no call) and `unchecked_answer` (a structured
 answer whose skipped check would have refused it). Super's output records none.
 `DARKBLOOM_LENGTH_FINISH_AT_LIMIT=0` (or `off`, `false`, `no`) restores the
 refusal; it is read once per process and reaches the launchd job.
+
+### Tag prefixes held at the end of output
+
+A stream parser holds back the end of the text it has read while that end can
+still become one of its markers: the native channel splitter
+(`NativeChannelSplitter`: `<think>`, `</think>`, `<tool_call>`, `<function=`),
+the SDK call parser behind `BatchedToolStreamHandler` (the format's start
+tags), `GLM5ToolCallStream`, `Inkling2OutputChannels`,
+`HarmonyFinalHeaderFilter` and the service's reasoning parsers. When
+generation ends, at a stop or at the token limit, a held prefix that never
+became a marker (`<`, `</`, `<tool_c`, `</thi`) is generated text: it leaves
+on the channel it would have gone to, the thought or the answer, on a Chat
+stream and in a collected response alike. Only a whole marker is a marker.
+
+- The SDK's end-of-generation parse counts a held start-tag prefix as a call
+  frame that did not parse. It opened none, so the router does not count that
+  failure (`NativeToolStreamRouter.notePartialStartTag`): a MiMo V2.6 or exact
+  Flint answer that ends in one is not refused as invalid native tool output
+  at a stop, nor stripped of it at the limit, and it is no parser fallback
+  (`tool_constraint_fallback`). Flint's flush runs in `finishText`, which keeps
+  its residual for `finishCompleteCalls`.
+- On the complete-call path the residual leaves for every choice that is not
+  forced: `auto`, and `none` on MiMo V2.6, whose native parser runs for it.
+  A `none` request with a response format (exact Flint with declared tools)
+  keeps its residual unpublished, as before.
+- These keep their rules: a whole start tag at the end opens the frame the
+  limit cut, which is dropped, and the response finishes `length`; a partial
+  start tag the limit cut after a call is dropped (the cut rule above); a
+  forced choice answers with calls only, so its held text never leaves, and a
+  streamed forced answer that ends in text at a stop is refused; nothing after
+  a repeat-call guard's stop is released (`NativeToolStreamRouter.stoppedAtRepeat`);
+  and an Inkling 2 header-only answer releases a lone `<` but never a longer
+  marker prefix (`<|…`).
 
 ### Strict calls after the response started
 
@@ -6055,7 +6235,7 @@ states one (a single concrete member beside `null`, a union whose typed
 members share one type, `enum` / `const` values, structure or assertions of
 one family); a positional boolean becomes `{}`
 (`provider-swift/Sources/ProviderCore/Inference/Tools/GPTOSSToolSchemaRender.swift`,
-`ToolSchemaNormalization.repairedParameters`). A tool whose declaration the
+`ToolSchemaNormalization.injectDefaultTypes`). A tool whose declaration the
 repair would not change keeps its prepared tool, so a body whose tools arrive
 already repaired renders byte-identically. The prompt-token floor renders the
 same tools. The auto tool grammar already compiles each call's arguments from
@@ -6659,8 +6839,11 @@ requests 1 %), so `auto` requests, which return calls as generated, are left as 
   anything else) are `MediaError.unsupportedMedia`, failure code
   `unsupported_media` (415 at the coordinator; the local API answers 400 with
   its fixed message); a damaged ISO BMFF file, or an empty payload, stays
-  `malformedDataURI`, `invalid_media` (400). Nemotron Super's binding still
-  admits only the two canonical labels before it calls `decodeVideo`.
+  `malformedDataURI`, `invalid_media` (400). A reference movie, whose tracks
+  keep their samples in other files or at URLs, is `unsupportedMedia` too
+  (`VideoMetadata.isSelfContained`): the memory-backed asset forbids every
+  external reference, so no provider could read it. Nemotron Super's binding
+  still admits only the two canonical labels before it calls `decodeVideo`.
 - **Qwen video.** `Qwen3VLProcessor` follows Transformers' `Qwen3VLVideoProcessor`
   (`libs/mlx-swift-lm/Libraries/MLXVLM/Models/Qwen3VL.swift`,
   `Qwen4ExpVideoPreparation`): frames sampled at 2 FPS (at least 4, the reference's
@@ -7050,6 +7233,21 @@ qualification requirements and numerical boundaries are in the
 
 ### Native Flash-Next ownership and admission
 
+Release startup pins every native Qwen4 n-gram (PLE) table in RAM before model
+discovery and foreground serving
+(`Qwen4NgramResidency.enforceMemoryResidencyForNetworkServing`), so the scanner
+quotes Flash-Next with its whole table resident: no `ssd_offloaded_weight_bytes`
+and the ordinary padded estimate. Release network serving withholds Flash-Next
+by model ID or native `qwen4_exp` / `qwen4_exp_text` type on every Mac,
+at startup and on every outbound model list
+(`provider-swift/Sources/ProviderCore/Coordinator/Qwen4NetworkPolicy.swift`,
+`flashNextWithheldReason`, `advertisable`). A start that withholds it prints
+why (`provider-swift/Sources/darkbloom/Start/StartCommand+Modes.swift`,
+`offeredOnNetwork`). A row still quoted with SSD-offloaded bytes is never
+offered there. A debug build keeps SSD offload and offers every row. The fit
+is arithmetic, not a memory-resident qualification; the quote and the Macs it
+fits are in the [hardware reference](../provider/hardware-requirements.md#qwen4-learned-table-offload).
+
 Native Qwen4 bounds assistant catch-up to2048tokens by default and initializes
 an unprimed head from the trusted carry consistently across cold and restored
 target histories. Already-primed caches are preserved. Eligible singleton sparse requests read only selected paged KV rows,
@@ -7182,11 +7380,23 @@ installed owner, driven over the owner-authenticated link control channel, with
 activations and KV hand-offs crossing the cable only on the encrypted,
 authenticated data plane (JACCL over RDMA). Before it reads its data-plane or
 prefix-SSD key, a request or a weight, the worker applies start-up hardening and
-exits 1 if it cannot (`WorkerMain`, `libs/darkbloom-process-hardening/`); its
+exits 1 if it cannot (`WorkerMain`, `libs/darkbloom-process-hardening/`). It
+then holds Core Image's and ImageIO's diagnostics at `0` in its own environment
+(`CI_PRINT_TREE`, `IIO_SAVEINPUTDATA` and the others that write, print, capture
+or change a render), over any stored preference, removes every other `CI_*` and
+`IIO_*` variable, and exits 1 if that does not read back or a setting that
+cannot be held off is stored (`CoreImageDiagnostics`): rank 0 decodes and
+renders a pair request's Qwen and GLM images through ImageIO and Core Image,
+and checks again before each one. Its
 native build links a fixed 8 MiB main-thread stack, independent of the limit it
-is started with (`build-native-worker.sh`, `scripts/check-fixed-stack.sh`). A
-release-signed worker then applies the release serving gate the serving CLI
-shares (`WorkerServingGate`, `ProcessServingGate`): before it reads its
+is started with (`build-native-worker.sh`, `scripts/check-fixed-stack.sh`). Before
+entering a serving command, `WorkerProcessHardening.applyForServing` scrubs
+dangerous environment variables (`DYLD_*`, `METAL_*`, `MTL_*`, `Malloc*`,
+`LD_PRELOAD`, `SSLKEYLOGFILE`, `XBS_IS_CHROOTED`), disables and verifies
+`RLIMIT_CORE=0`, installs an `SA_ONSTACK` `_exit(128 + signal)` fatal-crash
+handler so fatal signals do not write `.ips` reports, and calls `PT_DENY_ATTACH`
+when enforced. A release worker then applies the release serving gate the serving
+CLI shares (`WorkerServingGate`, `ProcessServingGate`): before it reads its
 data-plane credential, any other key or a request (a rank, and the GLM
 calibration and quotation commands), it exits 1 if it was started with an exception
 handler that could be sent its task port or rewrite its registers (or cannot
@@ -7196,17 +7406,21 @@ process); unread facts refuse. Before each request starts, and before each step
 of a continuous batch, it checks again that no other process has modified it
 (`TASK_EXTMOD_INFO`) and that nothing traces it; if either changed, the
 coordinator fails the active requests, releases the model and the worker exits.
-The worker is always compiled with the release configuration, so "release" is
-the signature the kernel holds it to: team `SLDQ2GJ6TL`
-(`ProcessIntegrity.teamIdentifier`, `csops(CS_OPS_TEAMID)`). A signed provider
+Release builds always enforce `ProcessServingGate` fail-closed even when
+`ProcessIntegrity.teamIdentifier()` is unreadable (`csops(CS_OPS_TEAMID)`);
+debug builds enforce when signed by the release team `SLDQ2GJ6TL`, while ad hoc
+debug builds only report the facts in their startup record. A signed provider
 starts only a worker with its own leaf certificate (see
 [launched cluster children](#launched-cluster-children-run-the-verified-executable)),
-so every worker of a release provider enforces; an ad hoc local build only
-reports the facts in its startup record. Apple's platform restrictions are not
+so every worker of a release provider enforces. Apple's platform restrictions are not
 part of the worker's gate: the provider that owns it requires them before it
 serves, and the release lane checks the signed worker reports them. The `--describe-runtime` and
 `--uptime-nanoseconds` commands read no key and are not gated; the per-request
-check runs only for a rank. The
+check runs only for a rank. Tensor-parallel per-request stderr telemetry
+(`GLM5NextTensorParallelLanes`) omits raw request UUIDs and prompt token counts,
+and `QwenTensorParallelSealCodec` atomically reserves each `(direction, counter, piece)`
+once and locks framing geometry per counter so duplicate callbacks cannot reuse
+AES-GCM nonces. The
 stage runtimes reuse the CBv2
 engine: `libs/darkbloom-cluster/Sources/DarkbloomClusterRuntime/` hosts each
 stage's KV pool (`CBv2StageKVHost`, at the single-Mac live precision, see
@@ -7280,8 +7494,8 @@ restart can end this re-plan after its stop: the re-plan marks the setup record 
 ends (`ClusterSetupRecord.updateReplan`), and the service's next run drops the mark and puts the saved start back
 when the mark is under an hour old, this Mac still holds the control claim
 (`followsPeer`, not the onboarding's role), the start is still cleared and no stop was counted since
-(`ClusterService.resumeInterruptedUpdateReplan`; `darkbloom stop` while the pair is down and `releaseForSingleMac`
-drop it first, `forgetInterruptedUpdateReplan`). `DARKBLOOM_CLUSTER_LOCAL_UPDATE_RESTART=0` turns both off. Any other
+(`ClusterService.resumeInterruptedRestart`; `darkbloom stop` while the pair is down and `releaseForSingleMac`
+drop it first, `ClusterService.forgetInterruptedRestart`). `DARKBLOOM_CLUSTER_LOCAL_UPDATE_RESTART=0` turns both off. Any other
 pair's coordinated update also installs before it restarts the services, so the old leader service's check could find
 the new workers on disk and begin a re-plan that the restart then ended, the start cleared (seen on a DevNet pair
 during an update): while this Mac's update has drained or is restarting into a release this process doesn't run, its
@@ -7638,6 +7852,22 @@ evidence, not a change to the normal final-row contract or the near-tie rule
    `provider-swift/Sources/ProviderCore/Inference/Engine/InferenceRefusalReason.swift`
    (`init(promptRefusal:)`). The lines are listed in the
    [CLI reference](../provider/cli-reference.md#refusal-lines).
+11. Each non-NAX MLX kernel that keeps data in a threadgroup array zeroes the
+   whole array before the threadgroup exits, after its last use and between
+   two barriers. The kernel guards its work and its stores instead of letting
+   some threads return early, so every thread reaches the clear; a return
+   before the clear exits the whole threadgroup before it uses threadgroup
+   memory. Every mlx-swift-lm custom kernel that stages request data in a
+   threadgroup array clears it the same way, with a shared helper prepended to
+   the kernel's header: paged attention, the continuous-batching sampling
+   kernels and the model kernels, their NAX variants included. The clears do
+   not change outputs. Outside this rule are MLX's NAX kernels, which run only
+   on M5-class GPUs, and the mlx-swift-lm kernels whose threadgroup arrays hold
+   only weights or seeded calibration rows —
+   `libs/mlx-swift/Source/Cmlx/mlx/mlx/backend/metal/kernels/utils.h`
+   (`clear_threadgroup_memory`),
+   `libs/mlx-swift-lm/Libraries/MLXLMCommon/ThreadgroupScratch.swift`
+   (`threadgroup_clear`, `threadgroup_zero_span`).
 
 ## Failure modes
 
@@ -7809,7 +8039,10 @@ generated. A schema outside the subset is a 400 before generation.
 [constrained Qwen answers](#constrained-qwen-json-answers), decodes and checks
 the completed content again; a failure is a typed 422 rather than a successful
 completion, and an output budget that ends before the value completes ends the
-answer as `length` ([cut answers](#answers-cut-at-the-token-limit)).
+answer as `length` ([cut answers](#answers-cut-at-the-token-limit)). A client
+`stop` matched inside the answer ends it with `stop` as generated, unchecked:
+the stop can come before the value completes, and what preceded it has already
+left.
 Its strings admit a `\uXXXX` escape exactly as `JSONDecoder` reads one:
 - a high surrogate (`\uD800`-`\uDBFF`) only with its low surrogate
   (`\uDC00`-`\uDFFF`) right after it;
@@ -8568,12 +8801,17 @@ Keychain, so a record changed in the file (any field) no longer matches it, and 
 (`ClusterPairingStoreError.recordChanged`, "the Macs must pair again"). The link key's own item keeps the binding it
 always had, so a release before this one still reads it after a rollback. The first link key read after the update
 gives every pairing of the store its record item (`bindLocked`; 0.10.12's files are moved in first, as before), so
-existing pairs keep working, then marks the store bound with a third item, account `pairing-records-bound`, no secret;
+existing pairs keep working, then marks the store bound with a third item, account `pairing-records-bound`, no secret,
+stored in the dedicated `<service>.bound` Keychain service (`ClusterKeychainEdgeSecretVault.readMigrationBoundMarker`
+and `writeMigrationBoundMarker`; older markers on the pairing service are promoted on first read);
 a store's first pairing marks it once that pairing is stored. A link key is given only from a marked store.
 From then on no key file is moved in any more: a made-up record with a key file of its own beside it never becomes a
 pairing. A link key whose ceremony has no record item yet (one a release without them stored, before the update or
 after a rollback) gets one for the record as it is then; a record item of the same ceremony that names another record
-is the refusal. The last unpairing's sweep of the service keeps the mark. These reads are the link key's own: after the
+is the refusal. Because the bound marker lives on its own Keychain service, the last unpairing's `deleteAll()` sweep of
+the pairing service preserves the mark monotonically. `ClusterPairingStore.rollback` binds rollback under the store lock
+to the exact committed records digest, record, and Keychain bindings so a concurrent ceremony cannot be undone by a
+stale rollback handle. These reads are the link key's own: after the
 Mac's first unlock, a locked screen changes nothing, and before it the link key was not readable either. A store
 without a vault (unentitled builds) has no record items.
 
@@ -10112,8 +10350,9 @@ tensor parallel's executor contract and one lane:
   artifact file is hashed against the registered manifest, and then only this
   rank's byte runs are read (`MiMoTensorParallelVerifiedLoad`: the plan disposes
   of each indexed name; the runs equal the SDK shard's `byteRuns`; any difference
-  refuses). Runs less than a page apart are read together, up to one 8 MiB
-  scratch read, and copied out exactly (`CheckpointAlignedReader.read(…stride:count:)`):
+  refuses). Runs less than a verified 1 MiB chunk apart are read together, up
+  to one 8 MiB scratch read, and copied out exactly once their chunks match the
+  verifying read (`CheckpointAlignedReader.read(…stride:count:)`):
   the expert `down_proj`, divided on its inner axis, is about a million runs of
   512 or 32 bytes per tensor, which one uncached read each took over an hour per
   rank to load, past the pair's startup deadline. Both ranks compare what they
@@ -12519,8 +12758,25 @@ types them ([fields](../reference/configuration.md#cluster-runtime-facts),
    which a member's `NativePairMemberInstallation.verifyInstalledFiles` calls,
    hashes with the same function and compares the result. Before the committed
    launch the member hashes the metallib and resource library again
-   (`DistributedInstalledFiles.Identity.requireSameBytes`): the native worker
-   maps them itself, so no launch verifier binds them to the verified bytes.
+   (`DistributedInstalledFiles.Identity.requireSameBytes`). The native worker
+   then reads its `mlx.metallib` once into read-only memory, hashes those bytes
+   and gives them to MLX before any GPU work (`WorkerMetallibBinding`, the same
+   read as the provider's [runtime metallib binding](../reference/configuration.md#runtime-metallib-binding)),
+   so a later change to the file cannot change its kernels. The worker never
+   reads `pagedattention.metal`: it compiles the paged-attention source built
+   into its binary, and the shipped file is that source's copy. The installed
+   owner hashes both files beside the pinned worker (`DistributedInstalledValidation`)
+   and passes the digests as `--metallib-sha256` and `--resource-library-sha256`;
+   under a member each must equal the digest the member checked and registers,
+   which the member hands the owner in `DARKBLOOM_CLUSTER_WORKER_METALLIB_SHA256`
+   and `DARKBLOOM_CLUSTER_WORKER_RESOURCE_LIBRARY_SHA256` (`ClusterWorkerLaunchDigest`).
+   Before any GPU work the worker compares the digest of the bytes it bound and
+   of its built-in paged-attention source with those values and refuses to start
+   on a difference, so the member's digests are those of the code Metal runs. A
+   provider signed by the project's team refuses to launch a worker that cannot
+   compare both, and a release-signed worker refuses to start without them; a
+   development worker started by hand without them runs what it has and logs
+   `launcher=none` with the digests.
 2. The capability digest is the SHA-256 of the exact `--describe-runtime` output
    of the build's own worker, pinned to the worker hash just computed. A member's
    setup saves the same digest (`DistributedCapabilityProbe.verify` compares it).
@@ -12831,7 +13087,11 @@ configuration declares, and answers each request shape as one Mac does.
    and so the live status report it as on; the pair's `/metrics` sets
    `mtp_enabled` from the session before any request
    (`ProviderMTPStatusSnapshot.init(pair:placementDecodesWithHead:)`). Its
-   pipeline runs no head.
+   pipeline runs no head. A pair reports no plain-loop emissions, so its
+   `/metrics` omits `mtp_tokens_emitted_total`, which a single-Mac slot exports
+   under `DARKBLOOM_CBV2_MTP_ACCOUNTING` as verify-round plus plain-loop tokens
+   (`ProviderMTPStatusSnapshot.plainEmittedTokens`); a partial count is never
+   reported as a total.
 3. Request shapes are refused alike. A content part type no engine serves is
    refused before acquisition by the shared request preparation
    (`OpenAIRequestValidationError.unsupportedContentPart`) and before
@@ -12857,11 +13117,24 @@ configuration declares, and answers each request shape as one Mac does.
    deterministic preparation shapes and the processor's `VLMError` media cases
    (geometry it cannot resize, such as Qwen's side below
    `patch_size × merge_size` or aspect ratio above 200:1; a video without a
-   decodable track; a media count it does not take) into the
+   decodable track or whose frames the in-order reader did not produce; a
+   media count it does not take; media placeholders that do not pair with the
+   media, `VLMError.mediaPlaceholderMismatch`) into the
    `multimodalRejected` 400 in the single-Mac preparation and in both pairs'
-   media ingress (`prepareClusterGLMMedia`, `prepareClusterQwenMedia`). Only
+   media ingress (`prepareClusterGLMMedia`, `prepareClusterQwenMedia`); Qwen4's
+   native chat encoder refusing the request's messages or tool calls
+   (`Qwen4ChatEncoderError`) is the fixed `invalid_request` 400. Before any
+   tower work the single-Mac preparation also counts the prompt's image
+   placeholder runs: another count than the request's images is
+   `placeholderMismatch` (a 400), or `mediaRoleNotRendered` when media sits
+   outside user messages. On Qwen, a placeholder of a kind the request has no
+   media of (`rejectPlaceholdersWithoutMedia`) is the same 400, and the Qwen
+   pair's ingress requires each kind's placeholder tokens to number exactly
+   what its media expanded to (`DistributedQwenMediaIngress.describe`). Only
    construction faults (processor configuration, MLX, tower budget, span
-   agreement) remain the retriable 503 refusal. Wire and HTTP details:
+   agreement) remain the retriable 503 refusal, error reason
+   `media_preparation_refused`: it says nothing about the slot's text/KV
+   capacity. Wire and HTTP details:
    [protocol messages](../reference/protocol-messages.md#unserved-content-part-types),
    [the local API](../provider/direct-mode.md#refused-request-shapes).
 

@@ -100,5 +100,5 @@ cat "$out/provider-coverage-summary.md"
   echo
   echo "Denominator: Swift lines and regions in \`provider-swift/Sources\`, from this job's provider test processes (each provider test job reports its own: Prompt Parity counts in shard 1, the gates in Provider Gates)."
   echo
-  echo "Excluded: \`Tests/\`, \`.build/\` (dependencies and generated code), the \`libs/\` checkouts, and the one C++ file in \`ProviderMetallibControl\`, which is not instrumented; Swift has no branch counters, so branches are not reported."
+  echo "Excluded: \`Tests/\`, \`.build/\` (dependencies and generated code), and the \`libs/\` checkouts; Swift has no branch counters, so branches are not reported."
 } >> "$GITHUB_STEP_SUMMARY"

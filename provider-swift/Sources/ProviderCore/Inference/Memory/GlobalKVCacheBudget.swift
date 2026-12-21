@@ -17,6 +17,7 @@ public actor GlobalKVCacheBudget {
         public var systemAvailable: UInt64
     }
 
+    nonisolated let visionFeatureCacheBudget: VisionFeatureCacheBudget
     nonisolated let processLedger: ProcessMemoryLedger
     /// The RAM-only prefix tier's entries, charged here and yielding to this
     /// budget's refused charges. `.shared` outside tests.
@@ -159,9 +160,10 @@ public actor GlobalKVCacheBudget {
         let ledger = Self.makeLedger(
             total: total, capFraction: capFraction, activationReserveBytes: activationReserveBytes,
             configReserveBytes: configReserveBytes,
-            prepareUsage: { _ = Self.allocatorReady }, snapshot: snapshot)
+            prepareUsage: { _ = Self.allocatorReady }, snapshot: snapshot, environment: environment)
         self.processLedger = ledger
         self.memoryOnlyPool = .shared
+        self.visionFeatureCacheBudget = VisionFeatureCacheBudget(ledger: ledger)
         let idleSweep = Self.idleCacheSweepEnabled(environment: environment)
         self.signalsEngineRefusals = Self.busyEnginesKeepReclaimableMemory(environment: environment)
         self.flushCache = clearCache
@@ -211,7 +213,8 @@ public actor GlobalKVCacheBudget {
         auditMinInterval: Duration = GlobalKVCacheBudget.defaultAuditMinInterval,
         clockNow: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
         emitAuditEvent: @escaping @Sendable (TelemetrySeverity, String, [String: AnyCodableValue]) -> Void = { _, _, _ in },
-        memoryOnlyPool: MemoryOnlyCheckpointPool = .shared
+        memoryOnlyPool: MemoryOnlyCheckpointPool = .shared,
+        environment: [String: String] = [:]
     ) {
         self.memoryOnlyPool = memoryOnlyPool
         let serviceBudget = suppliedServiceBudget ?? WholeMacServiceBudget()
@@ -221,9 +224,11 @@ public actor GlobalKVCacheBudget {
         self.configReserveBytes = configReserveBytes
         self.loadReserveBytes = UnifiedMemoryCap.loadReserveBytes(
             physicalBytes: total, configReserveBytes: configReserveBytes, capFraction: capFraction)
-        self.processLedger = Self.makeLedger(
+        let ledger = Self.makeLedger(
             total: total, capFraction: capFraction, activationReserveBytes: activationReserveBytes,
-            configReserveBytes: configReserveBytes, snapshot: memorySnapshot)
+            configReserveBytes: configReserveBytes, snapshot: memorySnapshot, environment: environment)
+        self.processLedger = ledger
+        self.visionFeatureCacheBudget = VisionFeatureCacheBudget(ledger: ledger)
         self.sustainedRejectionAuditThreshold = sustainedRejectionAuditThreshold
         self.rejectionStreakContinuityWindow = rejectionStreakContinuityWindow
         self.clockNow = clockNow
@@ -376,7 +381,8 @@ public actor GlobalKVCacheBudget {
     }
 
     private func commit(requestID: String, bytes: UInt64) -> Bool {
-        let owner = processLedger.createOwner()
+        if bytes > processLedger.snapshot().remainingBytes { visionFeatureCacheBudget.trim() }
+        let owner = processLedger.createOwner(category: .kvCache)
         func charge() throws -> ProcessMemoryLedger.OwnerState {
             try processLedger.replaceCharge(
                 owner: owner.owner, expectedRevision: owner.revision,
@@ -531,7 +537,7 @@ public actor GlobalKVCacheBudget {
     private static func makeLedger(
         total: UInt64, capFraction: Double?, activationReserveBytes: UInt64?,
         configReserveBytes: UInt64, prepareUsage: @escaping @Sendable () -> Void = {},
-        snapshot: @escaping @Sendable () -> MemorySnapshot
+        snapshot: @escaping @Sendable () -> MemorySnapshot, environment: [String: String]
     ) -> ProcessMemoryLedger {
         let cap = UnifiedMemoryCap.hardCapBytes(physicalBytes: total, capFraction: capFraction)
         let operatorCap = total > configReserveBytes ? total - configReserveBytes : 0
@@ -545,7 +551,7 @@ public actor GlobalKVCacheBudget {
                 return .init(
                     activeBytes: current.active, cacheBytes: current.cache,
                     systemAvailableBytes: current.systemAvailable)
-            })
+            }, environment: environment)
     }
 
     // MARK: - Test support

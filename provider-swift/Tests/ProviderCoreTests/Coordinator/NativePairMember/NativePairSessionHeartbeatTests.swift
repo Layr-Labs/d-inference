@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import DarkbloomClusterProtocol
 @testable import ProviderCore
 
 /// The coordinator lets a cluster serve public requests only once every
@@ -29,8 +30,9 @@ struct NativePairSessionHeartbeatTests {
             let session = try #require(reported?.heartbeats.compactMap(\.clusterSession).first { $0.epoch == epoch },
                 "no heartbeat named the formed session within 5 s of its owner's launch (periodic interval 60 s)")
             #expect(ContinuousClock.now - launched < .seconds(5))
-            // The key-only fixture keys no data plane: the report says so, never more.
+            // The key-only fixture keys no data plane: neither booleans nor ACI commitments are claimed (P2-2).
             #expect(session.encryptedDataPlane == false && session.peerVerified == false)
+            #expect(session.dataPlaneTranscriptSHA256 == nil && session.helperCodeDirectorySHA256 == nil)
             // The session's timeline (`darkbloom-pair-owner-timeline-v1`): each step up to the launch, in order, on
             // the uptime clock; the first session of this member has no previous one.
             let timeline = try #require(peer.control.sessionTimeline)
@@ -72,6 +74,108 @@ struct NativePairSessionHeartbeatTests {
         try await memberFixtureWaitUntil { !short.live }
         try await Task.sleep(for: .milliseconds(50))
         #expect(ended.values == [plain])
+    }
+
+    /// Session-to-heartbeat bridge: verifies transcript and helper CodeDirectory
+    /// gating across pre-readiness, plain plane, verified encrypted_v1 readiness,
+    /// malformed-optional degradation, stop/invalidation, and named worker pin selection.
+    @Test func sessionObservationToHeartbeatStatusGatesCommitmentsAndPreservesBaseReport() throws {
+        let epoch = "00112233445566778899aabbccddeeff"
+        let transcript = String(repeating: "a1", count: 32)
+        let workerCD = String(repeating: "b2", count: 32)
+        let edgeID = String(repeating: "c3", count: 16)
+        let identity = ClusterWorkerIdentity(
+            membershipEpoch: try #require(UUID(uuidString: "00112233-4455-6677-8899-AABBCCDDEEFF")),
+            modelID: "fixture-model",
+            artifactSHA256: String(repeating: "11", count: 32),
+            configurationSHA256: String(repeating: "22", count: 32),
+            peers: [
+                ClusterWorkerPeer(id: "rank-0", buildSHA256: String(repeating: "33", count: 32)),
+                ClusterWorkerPeer(id: "rank-1", buildSHA256: String(repeating: "33", count: 32)),
+            ]
+        )
+        let profile = ClusterWorkerProfile(
+            id: "fixture-profile", vocabularySize: 256,
+            maximumPromptTokens: 8, maximumOutputTokens: 2, maximumChunkTokens: 4, maximumContextTokens: 16
+        )
+        func readiness(dataPlane: ClusterWorkerDataPlane?) -> ClusterWorkerReady {
+            ClusterWorkerReady(
+                identity: identity, rank: 0, profile: profile,
+                executionPlanSHA256: String(repeating: "44", count: 32),
+                requestCapacityBytes: 4096, dataPlane: dataPlane
+            )
+        }
+
+        // 1. Stopped / invalidated session yields nil status.
+        let stoppedObs = NativePairMemberSession.observeDataPlane(
+            live: false,
+            readiness: readiness(dataPlane: .init(protection: ClusterWorkerDataPlane.encrypted, peerVerified: true,
+                                                  transcriptSHA256: transcript, edgeID: edgeID)),
+            workerCodeDirectorySHA256: workerCD
+        )
+        #expect(NativePairMemberControl.makeSessionStatus(epoch: epoch, generation: 7, observation: stoppedObs) == nil)
+
+        // 2. Launched owner before worker readiness: neither transcript nor helper digest is emitted (P2-2).
+        let preReadyObs = NativePairMemberSession.observeDataPlane(
+            live: true, readiness: nil, workerCodeDirectorySHA256: workerCD
+        )
+        let preReady = try #require(NativePairMemberControl.makeSessionStatus(epoch: epoch, generation: 7, observation: preReadyObs))
+        #expect(preReady.encryptedDataPlane == false && preReady.peerVerified == false)
+        #expect(preReady.dataPlaneTranscriptSHA256 == nil && preReady.helperCodeDirectorySHA256 == nil)
+
+        // 3. Ready worker on plain / unverified data plane: both ACI commitments stay nil.
+        let plainObs = NativePairMemberSession.observeDataPlane(
+            live: true, readiness: readiness(dataPlane: nil), workerCodeDirectorySHA256: workerCD
+        )
+        let plainStatus = try #require(NativePairMemberControl.makeSessionStatus(epoch: epoch, generation: 7, observation: plainObs))
+        #expect(plainStatus.encryptedDataPlane == false && plainStatus.peerVerified == false)
+        #expect(plainStatus.dataPlaneTranscriptSHA256 == nil && plainStatus.helperCodeDirectorySHA256 == nil)
+
+        let unverifiedObs = NativePairMemberSession.observeDataPlane(
+            live: true,
+            readiness: readiness(dataPlane: .init(protection: ClusterWorkerDataPlane.encrypted, peerVerified: false,
+                                                  transcriptSHA256: transcript, edgeID: edgeID)),
+            workerCodeDirectorySHA256: workerCD
+        )
+        let unverifiedStatus = try #require(NativePairMemberControl.makeSessionStatus(epoch: epoch, generation: 7, observation: unverifiedObs))
+        #expect(unverifiedStatus.encryptedDataPlane == true && unverifiedStatus.peerVerified == false)
+        #expect(unverifiedStatus.dataPlaneTranscriptSHA256 == nil && unverifiedStatus.helperCodeDirectorySHA256 == nil)
+
+        // 4. Ready worker on encrypted_v1 + peerVerified: emits both transcript and worker CodeDirectory digest.
+        let verifiedObs = NativePairMemberSession.observeDataPlane(
+            live: true,
+            readiness: readiness(dataPlane: .init(protection: ClusterWorkerDataPlane.encrypted, peerVerified: true,
+                                                  transcriptSHA256: transcript, edgeID: edgeID)),
+            workerCodeDirectorySHA256: workerCD
+        )
+        let verifiedStatus = try #require(NativePairMemberControl.makeSessionStatus(epoch: epoch, generation: 7, observation: verifiedObs))
+        #expect(verifiedStatus.encryptedDataPlane == true && verifiedStatus.peerVerified == true)
+        #expect(verifiedStatus.dataPlaneTranscriptSHA256 == transcript)
+        #expect(verifiedStatus.helperCodeDirectorySHA256 == workerCD)
+
+        // 5. Invalid optional field omits only that field and preserves the base report (P2-4).
+        let badHelperObs = NativePairMemberSession.observeDataPlane(
+            live: true,
+            readiness: readiness(dataPlane: .init(protection: ClusterWorkerDataPlane.encrypted, peerVerified: true,
+                                                  transcriptSHA256: transcript, edgeID: edgeID)),
+            workerCodeDirectorySHA256: "not-valid-hex"
+        )
+        let degraded = try #require(NativePairMemberControl.makeSessionStatus(epoch: epoch, generation: 7, observation: badHelperObs))
+        #expect(degraded.encryptedDataPlane == true && degraded.peerVerified == true)
+        #expect(degraded.dataPlaneTranscriptSHA256 == transcript)
+        #expect(degraded.helperCodeDirectorySHA256 == nil)
+
+        // 6. Named worker pin is distinct from owner pin in VerifiedFiles (P2-3).
+        let fixture = try NativePairMemberFixture()
+        let installation = fixture.installations[0]
+        let deadline = DispatchTime.now().uptimeNanoseconds + 10_000_000_000
+        let prepared = try installation.prepare(start: fixture.starts[0], deadline: deadline)
+        #expect(prepared.count == 4)
+        #expect(prepared.worker.url == installation.artifacts[0])
+        #expect(prepared.owner.url == installation.localOwner.installedDarkbloom)
+        #expect(prepared.worker.url.lastPathComponent == "native-fixture")
+        #expect(prepared.owner.url.lastPathComponent == "owner-fixture")
+        #expect(prepared.worker.url != prepared.owner.url)
     }
 }
 

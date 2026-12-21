@@ -12,6 +12,7 @@
 // and `SlotSizingSnapshot` (context window / fallback rate).
 
 import Foundation
+import ProviderCoreFoundation
 import MLXLMCommon
 
 /// Events emitted for a single inference request.
@@ -133,10 +134,16 @@ public final class TokenizerHandle: @unchecked Sendable {
     /// pairs (local API and coordinator path) build it the same way, so
     /// `tool_choice` takes the same path on both.
     static func serving(
-        _ inner: any MLXLMCommon.Tokenizer, modelType: String?, modelDirectory: URL
+        _ inner: any MLXLMCommon.Tokenizer, modelType: String?, modelDirectory: URL,
+        verifiedArtifacts: VerifiedModelArtifacts? = nil
     ) -> TokenizerHandle {
-        TokenizerHandle(inner, toolConstraintContractVerified:
-            Gemma4ToolConstraintContract.isVerified(modelType: modelType, modelDirectory: modelDirectory))
+        let verified = if let verifiedArtifacts {
+            Gemma4ToolConstraintContract.isVerified(
+                modelType: modelType, chatTemplateBytes: try? verifiedArtifacts.bytes(for: "chat_template.jinja"))
+        } else {
+            Gemma4ToolConstraintContract.isVerified(modelType: modelType, modelDirectory: modelDirectory)
+        }
+        return TokenizerHandle(inner, toolConstraintContractVerified: verified)
     }
 
     /// A cluster pair's handle: `serving`, over the tokenizer a single-Mac
@@ -145,11 +152,13 @@ public final class TokenizerHandle: @unchecked Sendable {
     /// (`GLM5NextManagedLoad`), so `reasoning.enabled: false` and effort
     /// `none` close the think block on the pair as they do on one Mac.
     static func pairServing(
-        _ inner: any MLXLMCommon.Tokenizer, modelType: String?, modelDirectory: URL
+        _ inner: any MLXLMCommon.Tokenizer, modelType: String?, modelDirectory: URL,
+        verifiedArtifacts: VerifiedModelArtifacts? = nil
     ) throws -> TokenizerHandle {
         let rendering: any MLXLMCommon.Tokenizer = GLM5NextPromptPolicy.applies(modelType: modelType)
             ? try GLM5NextThinkingTokenizer(base: inner) : inner
-        return serving(rendering, modelType: modelType, modelDirectory: modelDirectory)
+        return serving(rendering, modelType: modelType, modelDirectory: modelDirectory,
+                       verifiedArtifacts: verifiedArtifacts)
     }
 
     func gemmaVocabulary(

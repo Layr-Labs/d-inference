@@ -4,6 +4,11 @@
 Signing and publication are separate jobs. Rerunning publication never signs or
 rebuilds. The coordinator validates the exact build and enforces revocation.
 
+The registration carries the publication job's GitHub Actions OIDC token for
+this release (header X-GitHub-OIDC-Token), minted with the lane's audience and
+the release binding (`release_audience`): the coordinator qualifies the build
+only with that token.
+
 A pen-test release (environment pentest) goes only to the pen-test's Cloud
 Storage bucket (`stage-pentest`): the bundle and the exact registration body.
 It never goes to R2, to a coordinator or to GitHub Releases. The pen-test's
@@ -17,10 +22,12 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from provider_release_github import publish_github_release
@@ -67,6 +74,23 @@ CLUSTER_DERIVED_ID_MAXIMUM_BYTES = 128
 # limit (MaxReleaseRegisterBodyBytes, applied as http.MaxBytesReader applies
 # it); a larger body would be refused only at publish, after staging.
 COORDINATOR_REGISTRATION_MAXIMUM_BYTES = 64 * 1024
+
+# The release OIDC token. The coordinator qualifies a build (records it as
+# approved by release-ci) only when the registration carries, in this header, a
+# GitHub Actions OIDC token of this workflow whose audience is
+# `<lane audience>:<release binding>`: the lane's RELEASE_OIDC_AUDIENCE and the
+# hex SHA-256 over the fields below, each a 4-byte big-endian length and its
+# UTF-8 bytes, the domain first. The coordinator derives the same digest from
+# the registration it receives, so a token names one exact build of one lane.
+RELEASE_OIDC_HEADER = 'X-GitHub-OIDC-Token'
+RELEASE_BINDING_DOMAIN = 'darkbloom-release-oidc-v1'
+RELEASE_BINDING_FIELDS = ('version', 'platform', 'backend', 'binary_hash', 'bundle_hash', 'metallib_hash',
+                          'code_directory_hash', 'source_commit', 'ci_run_id', 'url')
+# The lane audience the coordinator accepts, and the token it reads (16 KiB).
+LANE_AUDIENCE = re.compile(r'[\x21-\x7e]{1,200}')
+OIDC_TOKEN = re.compile(r'[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+')
+OIDC_TOKEN_MAXIMUM_BYTES = 16 * 1024
+OIDC_REPLY_MAXIMUM_BYTES = 32 * 1024
 
 # The pen-test serves its release bundles and its models from one CDN (David,
 # 2026-12-12), so a pen-test release's origin is the pen-test build's model CDN
@@ -323,11 +347,88 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise ValueError('Refusing a redirected coordinator request')
 
 
-def coordinator(env, path, payload=None):
+def release_binding(payload):
+    """The release binding of a registration payload: the hex SHA-256 over the domain and
+    RELEASE_BINDING_FIELDS, each a 4-byte big-endian length and its UTF-8 bytes; an absent field is empty."""
+    digest = hashlib.sha256()
+    for value in (RELEASE_BINDING_DOMAIN,) + tuple(payload.get(name, '') for name in RELEASE_BINDING_FIELDS):
+        if not isinstance(value, str):
+            raise ValueError('A release binding field is not text')
+        data = value.encode()
+        digest.update(struct.pack('>I', len(data)) + data)
+    return digest.hexdigest()
+
+
+def release_audience(lane, payload):
+    return f'{lane}:{release_binding(payload)}'
+
+
+def release_oidc_token(env, payload):
+    """The job's GitHub Actions OIDC token for this release, or None when the lane sets no audience or this run
+    did not build the release it registers (a resumed signing: its commit is not source_commit). The coordinator
+    then publishes the release only if an administrator approved its build. The token is masked in the job log
+    and never printed."""
+    lane = env.get('RELEASE_OIDC_AUDIENCE', '')
+    if not lane:
+        print('::notice title=No release OIDC token::RELEASE_OIDC_AUDIENCE is not set for this lane: the '
+              'registration carries no token, so the coordinator publishes the release only if an administrator '
+              'approved its build.', flush=True)
+        return None
+    if not LANE_AUDIENCE.fullmatch(lane):
+        raise ValueError('RELEASE_OIDC_AUDIENCE is not 1 to 200 printable ASCII characters without spaces')
+    if env.get('GITHUB_SHA') != payload['source_commit'] or env.get('GITHUB_RUN_ID') != payload['ci_run_id']:
+        print('::warning title=No release OIDC token::This run did not build the release it registers (its commit '
+              'or run is not the source_commit or ci_run_id of the release): the registration carries no token, so '
+              'the coordinator publishes the release only if an administrator approved its build.', flush=True)
+        return None
+    url = env.get('ACTIONS_ID_TOKEN_REQUEST_URL', '')
+    request_token = env.get('ACTIONS_ID_TOKEN_REQUEST_TOKEN', '')
+    if not url or not request_token:
+        raise ValueError('RELEASE_OIDC_AUDIENCE is set, but this job cannot request an OIDC token '
+                         '(it needs permissions: id-token: write)')
+    if not url.startswith('https://'):
+        raise ValueError('The OIDC token request URL is not https')
+    request = urllib.request.Request(url + '&audience=' + urllib.parse.quote(release_audience(lane, payload), safe=''),
+                                     headers={'Accept': 'application/json', 'Authorization': 'Bearer ' + request_token})
+    # At most one retry, after a transient failure.
+    for attempt in (1, 2):
+        try:
+            with urllib.request.build_opener(NoRedirect()).open(request, timeout=10) as response:
+                reply = response.read(OIDC_REPLY_MAXIMUM_BYTES + 1)
+            break
+        except urllib.error.HTTPError as exc:
+            if attempt == 2 or (exc.code not in (408, 429) and exc.code < 500):
+                raise RuntimeError(f'The OIDC token request failed (HTTP {exc.code})') from None
+        except OSError as exc:
+            if attempt == 2:
+                raise RuntimeError(f'The OIDC token request failed ({type(exc).__name__})') from None
+        time.sleep(1)
+    try:
+        token = json.loads(reply)['value'] if len(reply) <= OIDC_REPLY_MAXIMUM_BYTES else None
+    except (ValueError, KeyError, TypeError):
+        token = None
+    if not isinstance(token, str) or len(token) > OIDC_TOKEN_MAXIMUM_BYTES or not OIDC_TOKEN.fullmatch(token):
+        raise ValueError('The OIDC token reply is malformed')
+    print(f'::add-mask::{token}', flush=True)
+    return token
+
+
+def refusal_type(exc):
+    """The error type of a coordinator refusal ({"error": {"type": ...}}), or '' when it has none."""
+    try:
+        kind = json.loads(exc.read(4096))['error']['type']
+    except Exception:
+        return ''
+    return kind if isinstance(kind, str) and re.fullmatch(r'[a-z0-9_]{1,64}', kind) else ''
+
+
+def coordinator(env, path, payload=None, oidc_token=None):
     headers = {'Accept': 'application/json'}
     data = None
     if payload is not None:
         headers.update({'Content-Type': 'application/json', 'Authorization': 'Bearer ' + env['RELEASE_KEY']})
+        if oidc_token:
+            headers[RELEASE_OIDC_HEADER] = oidc_token
         data = registration_body(payload)
     request = urllib.request.Request(env['COORDINATOR_URL'].rstrip('/') + path, data=data, headers=headers)
     try:
@@ -336,12 +437,20 @@ def coordinator(env, path, payload=None):
     except urllib.error.HTTPError as exc:
         if exc.code == 503 and payload is None:
             raise ReadinessPending('Coordinator download policy is still converging') from exc
+        kind = refusal_type(exc) if payload is not None else ''
+        if exc.code == 409 and kind == 'app_attest_qualification_required':
+            raise RuntimeError('Publication blocked: the coordinator has no approval of this build (no valid release '
+                               'OIDC token for this release, and no administrator approval), the build identity is '
+                               'incomplete, conflicting or revoked, or its CodeDirectory hash differs; no latest '
+                               'aliases advanced. Do not rerun signing; it creates different signed bytes.') from exc
         if exc.code == 409:
             raise RuntimeError('Publication blocked: conflicting release identity or revoked artifact; '
                                'no latest aliases advanced. Resolve the conflict or revocation before '
                                'retrying the same retained artifact. Do not rerun signing; '
                                'it creates different signed bytes.') from exc
-        raise RuntimeError(f'Coordinator refused publication/readiness (HTTP {exc.code}); no latest aliases advanced') from exc
+        detail = f', {kind}' if kind else ''
+        raise RuntimeError(f'Coordinator refused publication/readiness (HTTP {exc.code}{detail}); '
+                           'no latest aliases advanced') from exc
 
 
 def refuse_pentest(env, step):
@@ -440,7 +549,7 @@ def publish(root, env):
         api = GitHub(env['GITHUB_REPOSITORY'])
         verify_tag(api, tag, payload['source_commit'])
         verify_source(api, payload['source_commit'])
-    coordinator(env, '/v1/releases', payload)
+    coordinator(env, '/v1/releases', payload, oidc_token=release_oidc_token(env, payload))
     # Confirm serving policy is active before public aliases/GitHub publication.
     # An older concurrently staged release must never roll latest aliases back.
     is_latest = await_latest(env, payload)

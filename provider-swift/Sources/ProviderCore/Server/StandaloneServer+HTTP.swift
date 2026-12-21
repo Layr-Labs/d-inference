@@ -12,6 +12,7 @@
 // responder.
 
 import Foundation
+import ProviderBuildEnvironment
 import Hummingbird
 import MLXLMServer
 import NIOCore
@@ -237,6 +238,14 @@ public struct CORSResponder<Inner: HTTPResponder>: HTTPResponder {
             // (a closed template, never request content): the client sees why.
             return Self.openAIErrorResponse(status: .badRequest, message: message, code: refusal.rawValue,
                 allowWildcardCORS: allowWildcardCORS)
+        } catch is FlashNextLoadRefusal {
+            return Self.openAIErrorResponse(status: .badRequest, message: FlashNextLoadRefusal.message,
+                code: FlashNextLoadRefusal.code, allowWildcardCORS: allowWildcardCORS)
+        } catch let refusal as ShippingProfileLoadRefusal {
+            // A model this process's shipping profile refuses (`acquireModelForLocal`): unavailable here, with its
+            // closed code and words that say how to serve it.
+            return Self.openAIErrorResponse(status: .serviceUnavailable, message: refusal.reason,
+                code: ShippingProfileLoadRefusal.code, allowWildcardCORS: allowWildcardCORS)
         } catch MultiModelBatchSchedulerEngineError.requestRejected(DistributedRequestQueue.unavailableMessage) {
             // A pair's API whose pair stopped serving once the request was in
             // (queued for a lane when a rank is lost or a stop begins, or
@@ -258,7 +267,7 @@ public struct CORSResponder<Inner: HTTPResponder>: HTTPResponder {
             FileHandle.standardError.write(Data(("local API: request failed: \(failure.code.rawValue) (\(kind)"
                 + (failure.errorReason.map { ", \($0.rawValue)" } ?? "") + ")\n").utf8))
             #if DEBUG
-            if ProcessInfo.processInfo.environment["DARKBLOOM_DEBUG_LOCAL_ERRORS"] == "1" {
+            if DeveloperSwitch.debugLocalErrors.value() == "1" {
                 FileHandle.standardError.write(Data("local API: error text (debug): \(String(describing: error).prefix(400))\n".utf8))
             }
             #endif
@@ -405,4 +414,14 @@ private struct OpenAIErrorEnvelope: Encodable {
         var code: String? = nil
     }
     let error: ErrorObject
+}
+
+// Taking only the sanitized failure keeps raw schema diagnostics out of stderr,
+// including when the local debug switch is set.
+extension InferenceFailure {
+    func writeLocalDiagnostic(to sink: FileHandle, debug: Bool) {
+        let reason = errorReason.map { ", \($0.rawValue)" } ?? ""
+        let status = debug ? ", HTTP \(statusCode)" : ""
+        sink.write(Data("local API: request failed: \(code.rawValue)\(reason)\(status)\n".utf8))
+    }
 }

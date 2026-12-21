@@ -245,6 +245,12 @@ public enum ProviderMessage: Sendable, Equatable {
         public var apnsDeviceToken: String?
         public var apnsEnvironment: String?
         public var appAttestProtocol: Int?
+        /// The newest App Attest transcript version this provider signs
+        /// (`AppAttestTranscript.v4`): a coordinator that knows it asks
+        /// for version 4, which signs the serving mode and the coordinator
+        /// peer; any other keeps version 3. Mirrors
+        /// RegisterMessage.AppAttestTranscript (Go).
+        public var appAttestTranscript: Int?
         public var appAttestResumeProtocol: Int?
         public var appAttestResumeNonce: String?
         /// Provider-confirmed prefix-cache protocol version. Omitted by legacy
@@ -308,6 +314,16 @@ public enum ProviderMessage: Sendable, Equatable {
         public var wireProtocol: Int?
         public var wireSessionID: String?
         public var wireSessionPublicKey: String?
+        /// Request resume v1 (`RequestResume`): `1` says this Mac keeps an
+        /// interrupted request's work for a matching dispatch, so a
+        /// coordinator may put a resume id in its sealed bodies. Omitted by
+        /// older providers and by the member role.
+        public var requestResumeProtocol: Int?
+        /// The resume ids of the requests this Mac holds or runs, newest
+        /// first, at most 64 and never more than it runs at once. A routing
+        /// hint only: unsigned, it grants nothing. Omitted when empty.
+        public var resumableRequests: [String]?
+        public var sepEphemeralKeyAgreement: SEPEphemeralKeyAdvertisement? = nil
 
         public init(
             hardware: HardwareInfo,
@@ -334,6 +350,7 @@ public enum ProviderMessage: Sendable, Equatable {
             toolConstraintProtocol: Int? = nil,
             toolConstraintModels: [String]? = nil,
             appAttestProtocol: Int? = nil,
+            appAttestTranscript: Int? = nil,
             appAttestResumeProtocol: Int? = nil,
             appAttestResumeNonce: String? = nil,
             modelAutopilot: ModelAutopilotSnapshot? = nil,
@@ -355,8 +372,12 @@ public enum ProviderMessage: Sendable, Equatable {
             wireSessionID: String? = nil,
             wireSessionPublicKey: String? = nil,
             pressureProtocol: Int? = nil,
-            pressure: ProviderPressureSignal? = nil
+            pressure: ProviderPressureSignal? = nil,
+            requestResumeProtocol: Int? = nil,
+            resumableRequests: [String]? = nil,
+            sepEphemeralKeyAgreement: SEPEphemeralKeyAdvertisement? = nil
         ) {
+            self.sepEphemeralKeyAgreement = sepEphemeralKeyAgreement
             self.attestationSigningProtocol = attestationSigningProtocol
             self.chunkFramingProtocol = chunkFramingProtocol
             self.wireProtocol = wireProtocol
@@ -370,6 +391,8 @@ public enum ProviderMessage: Sendable, Equatable {
             self.sealedCacheScope = sealedCacheScope
             self.blindProtocol = blindProtocol
             self.requestSigning = requestSigning
+            self.requestResumeProtocol = requestResumeProtocol
+            self.resumableRequests = resumableRequests
             self.executionRole = executionRole
             self.memberRegistrationNonce = memberRegistrationNonce
             self.clusterModels = clusterModels
@@ -394,6 +417,7 @@ public enum ProviderMessage: Sendable, Equatable {
             self.apnsDeviceToken = apnsDeviceToken
             self.apnsEnvironment = apnsEnvironment
             self.appAttestProtocol = appAttestProtocol
+            self.appAttestTranscript = appAttestTranscript
             self.appAttestResumeProtocol = appAttestResumeProtocol
             self.appAttestResumeNonce = appAttestResumeNonce
             self.prefixCacheProtocol = prefixCacheProtocol
@@ -453,6 +477,7 @@ public enum ProviderMessage: Sendable, Equatable {
         /// Latest pressure/drain snapshot for this heartbeat; omitted when no
         /// pressure signal is published so legacy heartbeats stay byte-identical.
         public var pressure: ProviderPressureSignal?
+        public var sepEphemeralKeyAgreement: SEPEphemeralKeyAdvertisement? = nil
 
         public init(
             status: ProviderStatus,
@@ -474,10 +499,12 @@ public enum ProviderMessage: Sendable, Equatable {
             busy: ProviderBusy? = nil,
             coordinatorConnectionCheck: String? = nil,
             pressureProtocol: Int? = nil,
-            pressure: ProviderPressureSignal? = nil
+            pressure: ProviderPressureSignal? = nil,
+            sepEphemeralKeyAgreement: SEPEphemeralKeyAdvertisement? = nil
         ) {
             self.pressureProtocol = pressureProtocol
             self.pressure = pressure
+            self.sepEphemeralKeyAgreement = sepEphemeralKeyAgreement
             self.clusterSession = clusterSession
             self.busy = busy
             self.coordinatorConnectionCheck = coordinatorConnectionCheck
@@ -1087,11 +1114,13 @@ extension ProviderMessage: Codable {
         case authToken = "auth_token"
         case templateHashes = "template_hashes"
         case privacyCapabilities = "privacy_capabilities"
+        case sepEphemeralKeyAgreement = "sep_ephemeral_key_agreement"
         case runtimeCapabilities = "runtime_capabilities"
         case privateOnly = "private_only"
         case apnsDeviceToken = "apns_device_token"
         case apnsEnvironment = "apns_environment"
         case appAttestProtocol = "app_attest_protocol"
+        case appAttestTranscript = "app_attest_transcript"
         case appAttestResumeProtocol = "app_attest_resume_protocol"
         case appAttestResumeNonce = "app_attest_resume_nonce"
         case payload
@@ -1113,6 +1142,8 @@ extension ProviderMessage: Codable {
         case wireProtocol = "wire_protocol"
         case wireSessionID = "wire_session_id"
         case wireSessionPublicKey = "wire_session_public_key"
+        case requestResumeProtocol = "request_resume_protocol"
+        case resumableRequests = "resumable_requests"
         case modelAutopilot = "model_autopilot"
         case autopilotInventory = "autopilot_inventory"
         // Heartbeat
@@ -1257,6 +1288,7 @@ extension ProviderMessage: Codable {
             try container.encodeIfPresent(r.apnsDeviceToken, forKey: .apnsDeviceToken)
             try container.encodeIfPresent(r.apnsEnvironment, forKey: .apnsEnvironment)
             try container.encodeIfPresent(r.appAttestProtocol, forKey: .appAttestProtocol)
+            try container.encodeIfPresent(r.appAttestTranscript, forKey: .appAttestTranscript)
             try container.encodeIfPresent(r.appAttestResumeProtocol, forKey: .appAttestResumeProtocol)
             try container.encodeIfPresent(r.appAttestResumeNonce, forKey: .appAttestResumeNonce)
             if let version = r.prefixCacheProtocol, version != 0 {
@@ -1280,6 +1312,7 @@ extension ProviderMessage: Codable {
             try container.encodeIfPresent(r.sealedCacheScope, forKey: .sealedCacheScope)
             try container.encodeIfPresent(r.blindProtocol, forKey: .blindProtocol)
             try container.encodeIfPresent(r.attestationSigningProtocol, forKey: .attestationSigningProtocol)
+            try container.encodeIfPresent(r.sepEphemeralKeyAgreement, forKey: .sepEphemeralKeyAgreement)
             try container.encodeIfPresent(r.requestSigning, forKey: .requestSigning)
             if let version = r.chunkFramingProtocol, version != 0 {
                 try container.encode(version, forKey: .chunkFramingProtocol)
@@ -1289,6 +1322,10 @@ extension ProviderMessage: Codable {
             }
             try container.encodeIfPresent(r.wireSessionID, forKey: .wireSessionID)
             try container.encodeIfPresent(r.wireSessionPublicKey, forKey: .wireSessionPublicKey)
+            try container.encodeIfPresent(r.requestResumeProtocol, forKey: .requestResumeProtocol)
+            if let held = r.resumableRequests, !held.isEmpty {
+                try container.encode(held, forKey: .resumableRequests)
+            }
             try Self.encodeBusy(r.busy, into: &container)
             try container.encodeIfPresent(r.pressureProtocol, forKey: .pressureProtocol)
             try Self.encodePressure(r.pressure, into: &container)
@@ -1323,6 +1360,7 @@ extension ProviderMessage: Codable {
             try container.encodeIfPresent(h.coordinatorConnectionCheck, forKey: .coordinatorConnectionCheck)
             try container.encodeIfPresent(h.pressureProtocol, forKey: .pressureProtocol)
             try Self.encodePressure(h.pressure, into: &container)
+            try container.encodeIfPresent(h.sepEphemeralKeyAgreement, forKey: .sepEphemeralKeyAgreement)
 
         case .serviceReservationReleased(let id):
             try container.encode(TypeValue.serviceReservationReleased, forKey: .type)
@@ -1585,6 +1623,7 @@ extension ProviderMessage: Codable {
                 toolConstraintModels: try container.decodeIfPresent(
                     [String].self, forKey: .toolConstraintModels),
                 appAttestProtocol: try container.decodeIfPresent(Int.self, forKey: .appAttestProtocol),
+                appAttestTranscript: try container.decodeIfPresent(Int.self, forKey: .appAttestTranscript),
                 appAttestResumeProtocol: try container.decodeIfPresent(Int.self, forKey: .appAttestResumeProtocol),
                 appAttestResumeNonce: try container.decodeIfPresent(String.self, forKey: .appAttestResumeNonce),
                 modelAutopilot: try container.decodeIfPresent(ModelAutopilotSnapshot.self, forKey: .modelAutopilot),
@@ -1610,7 +1649,11 @@ extension ProviderMessage: Codable {
                     String.self, forKey: .wireSessionPublicKey),
                 pressureProtocol: try container.decodeIfPresent(
                     Int.self, forKey: .pressureProtocol),
-                pressure: Self.decodePressure(from: container)
+                pressure: Self.decodePressure(from: container),
+                requestResumeProtocol: try container.decodeIfPresent(Int.self, forKey: .requestResumeProtocol),
+                resumableRequests: try container.decodeIfPresent([String].self, forKey: .resumableRequests),
+                sepEphemeralKeyAgreement: try container.decodeIfPresent(
+                    SEPEphemeralKeyAdvertisement.self, forKey: .sepEphemeralKeyAgreement)
             ))
 
         case .heartbeat:
@@ -1642,7 +1685,9 @@ extension ProviderMessage: Codable {
                     String.self, forKey: .coordinatorConnectionCheck),
                 pressureProtocol: try container.decodeIfPresent(
                     Int.self, forKey: .pressureProtocol),
-                pressure: Self.decodePressure(from: container)
+                pressure: Self.decodePressure(from: container),
+                sepEphemeralKeyAgreement: try container.decodeIfPresent(
+                    SEPEphemeralKeyAdvertisement.self, forKey: .sepEphemeralKeyAgreement)
             ))
 
         case .serviceReservationReleased:
@@ -1920,6 +1965,8 @@ public enum CoordinatorMessage: Sendable, Equatable {
         public var promptWork: PromptWork?
         public var cacheReceiptNonce: String?
         public var cacheScope: String?
+        /// Authenticated coordinator image-feature namespace, independent of prefix receipts.
+        public var visionCacheScope: String?
         public var prefixCacheProtocol: Int?
         public var cacheReceiptBoundaryMode: String?
         /// Coordinator-observed fleet-wide repeat demand: the deepest boundary
@@ -1928,6 +1975,10 @@ public enum CoordinatorMessage: Sendable, Equatable {
         /// Nil means an older coordinator (or no granted scope); 0 is a real
         /// value, so it is NOT normalised away like `firstContentBudgetMs`.
         public var cacheRepeatedPrefixTokens: Int?
+        /// Coordinator admission for one speculative first-sight checkpoint of
+        /// this prompt (its token count), sent only with a session-narrowed
+        /// `cacheScope`. Nil (absent, or not positive) means no admission.
+        public var cacheFirstSightTokens: Int?
         public var toolSchemaMetadataProtocol: Int?
         /// Opaque coordinator reservation identity, independent of requestId.
         /// Nil preserves compatibility with coordinators without service leases.
@@ -1967,9 +2018,11 @@ public enum CoordinatorMessage: Sendable, Equatable {
             firstContentBudgetMs: Int64? = nil,
             cacheReceiptNonce: String? = nil,
             cacheScope: String? = nil,
+            visionCacheScope: String? = nil,
             prefixCacheProtocol: Int? = nil,
             cacheReceiptBoundaryMode: String? = nil,
             cacheRepeatedPrefixTokens: Int? = nil,
+            cacheFirstSightTokens: Int? = nil,
             toolSchemaMetadataProtocol: Int? = nil,
             serviceReservationID: String? = nil,
             promptWork: PromptWork? = nil,
@@ -1991,9 +2044,11 @@ public enum CoordinatorMessage: Sendable, Equatable {
             self.firstContentBudgetMs = firstContentBudgetMs.flatMap { $0 > 0 ? $0 : nil }
             self.cacheReceiptNonce = cacheReceiptNonce
             self.cacheScope = cacheScope
+            self.visionCacheScope = visionCacheScope
             self.prefixCacheProtocol = prefixCacheProtocol
             self.cacheReceiptBoundaryMode = cacheReceiptBoundaryMode
             self.cacheRepeatedPrefixTokens = cacheRepeatedPrefixTokens.map { max(0, $0) }
+            self.cacheFirstSightTokens = cacheFirstSightTokens.flatMap { $0 > 0 ? $0 : nil }
             self.toolSchemaMetadataProtocol = toolSchemaMetadataProtocol
             self.serviceReservationID = serviceReservationID
             self.promptWork = promptWork
@@ -2209,9 +2264,11 @@ extension CoordinatorMessage: Codable {
         case serviceReservationID = "service_reservation_id"
         case cacheReceiptNonce = "cache_receipt_nonce"
         case cacheScope = "cache_scope"
+        case visionCacheScope = "vision_cache_scope"
         case prefixCacheProtocol = "prefix_cache_protocol"
         case cacheReceiptBoundaryMode = "cache_receipt_boundary_mode"
         case cacheRepeatedPrefixTokens = "cache_repeated_prefix_tokens"
+        case cacheFirstSightTokens = "cache_first_sight_tokens"
         case toolSchemaMetadataProtocol = "tool_schema_metadata_protocol"
         case gemmaPromptContract = "gemma_prompt_contract"
         case responsePadding = "response_padding"
@@ -2275,9 +2332,11 @@ extension CoordinatorMessage: Codable {
             }
             try container.encodeIfPresent(r.cacheReceiptNonce, forKey: .cacheReceiptNonce)
             try container.encodeIfPresent(r.cacheScope, forKey: .cacheScope)
+            try container.encodeIfPresent(r.visionCacheScope, forKey: .visionCacheScope)
             try container.encodeIfPresent(r.prefixCacheProtocol, forKey: .prefixCacheProtocol)
             try container.encodeIfPresent(r.cacheReceiptBoundaryMode, forKey: .cacheReceiptBoundaryMode)
             try container.encodeIfPresent(r.cacheRepeatedPrefixTokens, forKey: .cacheRepeatedPrefixTokens)
+            try container.encodeIfPresent(r.cacheFirstSightTokens, forKey: .cacheFirstSightTokens)
             try container.encodeIfPresent(
                 r.toolSchemaMetadataProtocol,
                 forKey: .toolSchemaMetadataProtocol)
@@ -2417,12 +2476,15 @@ extension CoordinatorMessage: Codable {
                     Int64.self, forKey: .firstContentBudgetMs),
                 cacheReceiptNonce: try container.decodeIfPresent(String.self, forKey: .cacheReceiptNonce),
                 cacheScope: try container.decodeIfPresent(String.self, forKey: .cacheScope),
+                visionCacheScope: try container.decodeIfPresent(String.self, forKey: .visionCacheScope),
                 prefixCacheProtocol: try container.decodeIfPresent(
                     Int.self, forKey: .prefixCacheProtocol),
                 cacheReceiptBoundaryMode: try container.decodeIfPresent(
                     String.self, forKey: .cacheReceiptBoundaryMode),
                 cacheRepeatedPrefixTokens: try container.decodeIfPresent(
                     Int.self, forKey: .cacheRepeatedPrefixTokens),
+                cacheFirstSightTokens: try container.decodeIfPresent(
+                    Int.self, forKey: .cacheFirstSightTokens),
                 toolSchemaMetadataProtocol: try container.decodeIfPresent(
                     Int.self, forKey: .toolSchemaMetadataProtocol),
                 serviceReservationID: try container.decodeIfPresent(

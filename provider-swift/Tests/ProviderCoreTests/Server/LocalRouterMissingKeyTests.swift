@@ -113,7 +113,7 @@ struct LocalRouterMissingKeyTests {
     /// Saves or removes the key as `route key` does, with its change notification, and waits until the router drops
     /// its copy.
     static func changeKey(to key: String?, fixture: RouterFixture, config: LocalRouterConfig) async throws {
-        if let key { try fixture.keys.save(key) } else { try fixture.keys.remove() }
+        if let key { try fixture.keys.save(key, issuer: RouterFixture.upstreamIssuer) } else { try fixture.keys.remove() }
         notify_post(try #require(config.keyChangeNotification))
         #expect(await holdsWithinTwoSeconds { !config.keyCache.keepsACopy })
     }

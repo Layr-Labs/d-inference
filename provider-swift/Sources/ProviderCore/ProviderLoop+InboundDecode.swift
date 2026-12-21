@@ -184,7 +184,7 @@ extension ProviderLoop {
         templateControls: ChatTemplateControls
     ) -> Int {
         let strippedRequest = ChatTemplateFixes.droppingClientBudgetMarkers(request)
-        guard let request = try? templateControls.rawMiMoTools.restoring(strippedRequest, modelType: modelType),
+        guard let request = try? templateControls.restoringOriginalRequest(strippedRequest, modelType: modelType),
             let prepared = try? ToolChoicePromptPolicy.prepare(request, modelType: modelType) else { return 0 }
         if modelType == "mimo_v2" || GLM5NextPromptPolicy.applies(modelType: modelType)
             || ((TemplateJSONOrder.asks(templateControls.templateJSON)
@@ -247,6 +247,19 @@ struct InboundChatRequest: Decodable {
     let request: OpenAIChatCompletionRequest
     let extensions: InboundChatExtensions
 
+    /// Sealed coordinator chat only. Use the effective choice from the request
+    /// that will actually be served and the unrepaired bytes for authored keys.
+    static func inklingPropertyRefusal(
+        body: Data, request: OpenAIChatCompletionRequest, modelType: String?
+    ) -> InferenceRefusalReason? {
+        guard Inkling2PromptContract.applies(modelType: modelType),
+            request.tools?.count == 1, request.tools?.first?.type == "function",
+            request.toolChoice == nil || request.toolChoice == .mode(.auto),
+            NemotronSuperOrderedJSON.hasSingleFunctionPropertyCollision(in: body)
+        else { return nil }
+        return .invalidToolSchema
+    }
+
     init(request: OpenAIChatCompletionRequest, extensions: InboundChatExtensions) {
         self.request = request
         self.extensions = extensions
@@ -286,6 +299,10 @@ struct InboundChatExtensions {
     /// `max_completion_tokens`, which a blind request body may carry in place
     /// of `max_tokens`; the upstream request shape reads only `max_tokens`.
     private(set) var maxCompletionTokens: Int?
+    /// The coordinator's resume id for this request (`_darkbloom_resume_id`,
+    /// `RequestResume`). Like `_darkbloom_cache`, the member never reaches
+    /// the model: the request decoders ignore it.
+    private(set) var resumeID: String?
 
     init(from data: Data) {
         struct Whole: Decodable {
@@ -320,5 +337,6 @@ struct InboundChatExtensions {
         promptTokenCarry = (try? SealedPromptTokenCarry.BodyProbe(from: decoder))?.value
         blindBinding = SealedBlindBinding.lookup(decoder: decoder)
         maxCompletionTokens = (try? CompletionTokensProbe(from: decoder))?.max_completion_tokens
+        resumeID = (try? RequestResume.BodyProbe(from: decoder))?.value
     }
 }

@@ -49,10 +49,18 @@ struct RouteKey: AsyncParsableCommand {
     func run() async throws {
         Darkbloom.ensureLogging()
         let loaded = try? loadRuntimeConfiguration(configPath: configOptions.config)
+        if loaded == nil, !remove {
+            // The key is checked with, and saved for, the configured coordinator; without the configuration there is
+            // no telling which one that is.
+            printError("✗ Not saved: the provider configuration can't be read, so the coordinator to save the key for "
+                + "is unknown.")
+            throw ExitCode(1)
+        }
         let upstream = LocalRouterPolicy.upstreamBaseURL(coordinatorURL: loaded?.config.coordinator.url)
         var flow = RouteKeyFlow(
             store: KeychainLocalRouterAccountKeyStore(),
             savedRoute: loaded?.config.local?.route,
+            upstream: upstream,
             check: { key in await RouteKeyFlow.checkWithDarkbloom(key: key, upstream: upstream) },
             say: { print($0) })
         flow.seesLocalAPI(LocalEndpoint.readLiveInfo())
@@ -88,6 +96,8 @@ enum RouteKeyCheck: Equatable, Sendable {
 struct RouteKeyFlow {
     let store: any LocalRouterAccountKeyStore
     let savedRoute: LocalSettings.Route?
+    /// The coordinator the key is checked with and saved for: the router sends it there only.
+    let upstream: URL
     let check: @Sendable (String) async -> RouteKeyCheck
     let say: (String) -> Void
     /// The local API running now has no local key (`--no-auth`), so its router never passes a request on.
@@ -110,6 +120,10 @@ struct RouteKeyFlow {
             say("✗ Not saved: \(refusal).")
             return 1
         }
+        guard let issuer = AuthTokenStore.normalizedOrigin(of: upstream) else {
+            say("✗ Not saved: the configured coordinator URL can't be used with an account key.")
+            return 1
+        }
         let note: String
         switch await check(key) {
         case .refused(let message):
@@ -121,12 +135,13 @@ struct RouteKeyFlow {
             note = "It couldn't be checked with Darkbloom now (\(reason))."
         }
         do {
-            try store.save(key)
+            try store.save(key, issuer: issuer)
         } catch {
             say("✗ Not saved: \(error).")
             return 1
         }
-        say("✓ Account key saved in this Mac's Keychain. " + note)
+        say("✓ Account key saved in this Mac's Keychain. It goes to \(issuer.scheme)://\(issuer.host):\(issuer.port) only. "
+            + note)
         for line in Self.routeLines(savedRoute: savedRoute, keySaved: true, here: RouteSaved.thisMacOrPair(pair)) {
             say(line)
         }

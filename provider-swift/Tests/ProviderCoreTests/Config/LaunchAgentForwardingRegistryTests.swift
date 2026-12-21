@@ -1,5 +1,6 @@
 // Copyright © 2026 Eigen Labs.
 import Foundation
+import ProviderHardwareTelemetry
 import Testing
 
 @testable import ProviderAppAttest
@@ -14,9 +15,261 @@ struct LaunchAgentForwardingRegistryTests {
     // Frozen snapshot from the parent allowlists at 2e301e74 plus the special
     // forwarding keys; do not regenerate from the registry under test.
     static let expectedInferenceKeys = [
+        "DARKBLOOM_LOCAL_CATALOG",
+        "DARKBLOOM_INKLING_FOLD_SYSTEM",
+        "DARKBLOOM_INKLING_THINKING_OFF_SKIPS_THOUGHT",
+        "DARKBLOOM_GITHUB_RELEASE_MIRROR",
+        "DARKBLOOM_DESKTOP_EXTENDED_ACTIONS",
+        "DARKBLOOM_CANCELLED_ROW_ADMISSION_WAIT",
+        "DARKBLOOM_MTP_MUSE_GLIMMER_DEPTH",
+        "DARKBLOOM_R2_CHUNKS",
+        "DARKBLOOM_LM_STUDIO_DISCOVERY",
+        "DARKBLOOM_CLUSTER_SESSION_DIGESTS",
+        "DARKBLOOM_MUSE_GLIMMER",
+        "DARKBLOOM_MTP_MUSE_GLIMMER_ROWS",
+        "DARKBLOOM_MUSE_GLIMMER_REFERENCE_TOOL_CALLS",
+        "DARKBLOOM_MUSE_GLIMMER_REFERENCE_PROMPT",
+        "DARKBLOOM_USAGE_SQLITE",
+        "DARKBLOOM_MODEL_SLOT_REVIEW",
+        "DARKBLOOM_PLANNED_RECONNECT",
+        "DARKBLOOM_QWEN_CLOSE_OPEN_CALLS",
+        "DARKBLOOM_GEMMA_SYSTEM_PARTS_RENDER",
+        "DARKBLOOM_CLUSTER_OWNER_APPROVAL",
+        "DARKBLOOM_REQUEST_RESUME",
+        "DARKBLOOM_GEMMA_ORPHAN_CALL_GUARD",
+        "DARKBLOOM_JSON_RESPONSE_PROPERTY_NAMES",
+        // Qwen4-35B-A3B M5 Ultra shipping profile: installed value or rollback.
+        "DARKBLOOM_CBV2_MTP_ACCOUNTING",
+        "DARKBLOOM_CBV2_MTP_FIXED_DEPTH_GATE",
+        "DARKBLOOM_CBV2_SHARED_INDEX_RAMP",
+        "DARKBLOOM_MTP_DEFER_RECURRENT_COMMIT",
+        "DARKBLOOM_QWEN4_DRAFT_LIST_FUSED",
+        "DARKBLOOM_QWEN4_DRAFT_RESCORE_FAST",
+        "DARKBLOOM_QWEN4_DRAFT_RESCORE_FUSED",
+        "DARKBLOOM_QWEN4_DRAFT_RESCORE_PANEL",
+        "DARKBLOOM_QWEN4_DRAFT_RESCORE_TILES",
+        "DARKBLOOM_QWEN4_FUSED_OUTPUT_SUMS",
+        "DARKBLOOM_QWEN4_GDN_W23_VEC",
+        "DARKBLOOM_QWEN4_HC_DOWN_16K",
+        "DARKBLOOM_QWEN4_HC_FOLD_OPT",
+        "DARKBLOOM_QWEN4_HC_PAIR_FIXED",
+        "DARKBLOOM_QWEN4_HC_PREFILL_NAX_RACE",
+        "DARKBLOOM_QWEN4_INDEX_QUERY_NARROW_SG1",
+        "DARKBLOOM_QWEN4_MAGIC_PROMPT_EXPERT",
+        "DARKBLOOM_QWEN4_MOE_DOWN_SB",
+        "DARKBLOOM_QWEN4_MOE_FRONT_WORDS_COMPACT",
+        "DARKBLOOM_QWEN4_MOE_ROUTE_ONCE",
+        "DARKBLOOM_QWEN4_MTP_COPY_PACK",
+        "DARKBLOOM_QWEN4_MTP_COPY_REALIGN_CONTIGUOUS",
+        "DARKBLOOM_QWEN4_MTP_COPY_REALIGN_LONG_MIN",
+        "DARKBLOOM_QWEN4_MTP_FUSE_EMBED_NORMS",
+        "DARKBLOOM_QWEN4_MTP_FUSE_FC_LOWGPR",
+        "DARKBLOOM_QWEN4_MTP_FUSE_FINAL_HC_RESIDUAL",
+        "DARKBLOOM_QWEN4_MTP_NEXT_STATE",
+        "DARKBLOOM_QWEN4_MTP_PAIR_DEDUP_HEAVY_FIRST",
+        "DARKBLOOM_QWEN4_MTP_PAIR_FILL",
+        "DARKBLOOM_QWEN4_MTP_PAIR_FILL_AFTER",
+        "DARKBLOOM_QWEN4_MTP_PAIR_LEAD",
+        "DARKBLOOM_QWEN4_MTP_PAIR_LEAD_BESIDE",
+        "DARKBLOOM_QWEN4_MTP_PAIR_LEAD_LATE",
+        "DARKBLOOM_QWEN4_MTP_PAIR_LEAD_WEAVE_EVERY",
+        "DARKBLOOM_QWEN4_MTP_RESCORE_K",
+        "DARKBLOOM_QWEN4_MTP_ROUTE_ONCE",
+        "DARKBLOOM_QWEN4_PACKED_HEAD_COMPACT",
+        "DARKBLOOM_QWEN4_PACKED_HEAD_R1",
+        "DARKBLOOM_QWEN4_PAIR_QSA_8X3X2",
+        "DARKBLOOM_QWEN4_PAIR_QSA_SUMS",
+        "DARKBLOOM_QWEN4_PFMOE_AHEAD_DOWN",
+        "DARKBLOOM_QWEN4_PFMOE_AHEAD_UP",
+        "DARKBLOOM_QWEN4_PFMOE_AHEAD_V2",
+        "DARKBLOOM_QWEN4_PFMOE_REGFAST_VEC",
+        "DARKBLOOM_QWEN4_PFMOE_SPLIT_EARLY",
+        "DARKBLOOM_QWEN4_PFMOE_WIDE_EARLY",
+        "DARKBLOOM_QWEN4_PLANE_HEAD_FP16",
+        "DARKBLOOM_QWEN4_PLANE_V3_F16",
+        "DARKBLOOM_QWEN4_PROMPT_TAIL_1ROW_COALESCED",
+        "DARKBLOOM_QWEN4_PROMPT_TAIL_1ROW_ROLL2",
+        "DARKBLOOM_QWEN4_QSA_PAIR8_SDPA",
+        "DARKBLOOM_QWEN4_QSA_QK_FAST",
+        "DARKBLOOM_QWEN4_QSA_SPARSE_SPLIT_W4",
+        "DARKBLOOM_QWEN4_RECURRENT_SPEC_CACHE",
+        "DARKBLOOM_QWEN4_RESCORE_CONF",
+        "DARKBLOOM_QWEN4_SINGLE_DEDUP_FRONT",
+        "DARKBLOOM_QWEN4_SINGLE_TAIL_TGP",
+        "DARKBLOOM_QWEN4_SMALL_MIXER_2",
+        "DARKBLOOM_QWEN4_SMALL_MIXER_3",
+        "DARKBLOOM_QWEN4_VERIFY_FIRST_MIXER_SUBMIT",
+        "DARKBLOOM_QWEN4_VERIFY_TILE8_W23_OUT",
+        "DARKBLOOM_QWEN4_WAVE6_KERNEL_PINS",
+        "DARKBLOOM_QWEN4_WAVE6_PREFOLD_HEAD_SKIP",
+        "DARKBLOOM_QWEN4_WIRED_LIMIT",
+        "MLXFAST_QWEN4_HC_SHORT_HOST",
+        "MLXFAST_QWEN4_HC_WINDOW",
+        "MLXFAST_QWEN4_ROUTER_MT",
+        "MLX_ENABLE_TF32",
+        "DARKBLOOM_QWEN4_B3_EXPERT_REUSE",
+        "DARKBLOOM_QWEN4_B3_EXPERT_DOWN",
+        "DARKBLOOM_QWEN4_B3_GDN3",
+        "DARKBLOOM_CBV2_STRIDED_SEGMENT_WRITE",
+        "DARKBLOOM_QWEN4_SKIP_FINAL_SUFFIX_MIRROR",
+        "DARKBLOOM_INKLING2_BOUNDED_PREFILL",
+        "DARKBLOOM_INKLING2_PREFILL_EARLY_STRIDE",
+        "DARKBLOOM_INKLING2_PREFILL_EARLY_FIRST",
+        "DARKBLOOM_INKLING2_PREFILL_CB_OPS",
+        "DARKBLOOM_QWEN4_FAIR_TAIL_TRIO",
+        "DARKBLOOM_QWEN4_FAIR_TAIL_PROGRESS",
+        "DARKBLOOM_QWEN4_QSA_B3_K_FIRST",
+        "DARKBLOOM_QWEN4_B3_SCORE3",
+        "DARKBLOOM_QWEN4_B3_RANK3",
+        "DARKBLOOM_QWEN4_B3_ADAPTIVE_TOPK",
+        "DARKBLOOM_QWEN4_B3_LONG_TOPK",
+        "DARKBLOOM_QWEN4_B3_GATEUP_REUSE",
+        "DARKBLOOM_QWEN4_HC_FOLD3_WIDTH",
+        "DARKBLOOM_QWEN4_MTP_ACCEPT3",
+        "DARKBLOOM_QWEN4_MTP_HEAD6",
+        "DARKBLOOM_QWEN4_MTP_B3_PROJECT_ONE",
+        "DARKBLOOM_QWEN4_MTP_B3_COLD_PREFOLD",
+        "DARKBLOOM_QWEN4_MTP_B3_PARALLEL_IDS",
+        "DARKBLOOM_QWEN4_MTP_FIXED_DEPTH",
+        "DARKBLOOM_QWEN4_MTP_DRAFT_PICK",
+        "DARKBLOOM_QWEN4_MTP_SKIP_PROMPT_REPLAY",
+        "DARKBLOOM_QWEN4_MTP_COPY_HEAD_WAIT",
+        "DARKBLOOM_QWEN4_PREFILL_TAIL_ALIGN",
+        "DARKBLOOM_CBV2_PREP_HOLD_MAX_MS",
+        "DARKBLOOM_CBV2_PREP_HOLD_DEFER_TO_TAIL_ALIGN",
+        "DARKBLOOM_QWEN4_SHIPPING_PROFILE",
+        "DARKBLOOM_QWEN4_PLANE_HEAD_PAIR8",
+        "DARKBLOOM_QWEN4_MTP_LIST_IDS",
+        "DARKBLOOM_QWEN4_GDN_PREFILL_SLIDE",
+        "DARKBLOOM_QWEN4_PREFILL_ROW_OWNED_ROUTE",
+        "MLXFAST_QWEN4_HC_PAIRS",
+        "DARKBLOOM_INKLING2_DECODE_CB_OPS",
+        "DARKBLOOM_INKLING2_GATE_FEW",
+        "DARKBLOOM_INKLING2_CERTIFIED_VERIFY",
+        "DARKBLOOM_INKLING2_ROW_SKIP",
+        "DARKBLOOM_INKLING2_SIBLING_VERIFY",
+        "DARKBLOOM_INKLING2_POST_VERIFY_OVERLAP",
+        "DARKBLOOM_INKLING2_DSPARK_POST_VERIFY_SPEC",
+        "DARKBLOOM_CBV2_MTP_CERTIFIED_VERIFY",
+        "DARKBLOOM_CBV2_MTP_POST_VERIFY_SPEC",
+        "DARKBLOOM_INKLING2_MTP_CB_MB",
+        "DARKBLOOM_PREWARM_ALL",
+        "DARKBLOOM_PREWARM_PROMPT_ROWS",
+        "DARKBLOOM_CBV2_FAIR_SHARE_DECODE",
+        "DARKBLOOM_CBV2_FAIR_SHARE_MIN_TOKENS",
+        "DARKBLOOM_CBV2_FAIR_SHARE_TARGET_ROUND_US",
+        "DARKBLOOM_CBV2_FAIR_SHARE_DECODE_FIXED_US",
+        "DARKBLOOM_CBV2_FAIR_SHARE_DECODE_ROW_US",
+        "DARKBLOOM_CBV2_FAIR_SHARE_DRAFT_DEPTH",
+        "DARKBLOOM_CBV2_FAIR_SHARE_CONTEXT_NS",
+        "DARKBLOOM_CBV2_FAIR_SHARE_PREFILL_TOKEN_US",
+        "DARKBLOOM_CBV2_FAIR_SHARE_SLICE_OVERHEAD_US",
+        "DARKBLOOM_CBV2_FAIR_SHARE_MAX_STALL_ROUNDS",
+        "DARKBLOOM_CBV2_FAIR_SHARE_SHORT_GRACE_US",
+        "DARKBLOOM_UNIFIED_MEMORY_BUDGET",
+        "DARKBLOOM_GEMMA4_CERTIFIED_HEAD",
+        "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_MULTI_ROW",
+        "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_TEMPERATURE",
+        "DARKBLOOM_QWEN4_KERNEL_PROFILE", "DARKBLOOM_QWEN4_KERNEL_DISABLE",
+        "DARKBLOOM_GEMMA4_MTP_COLUMNS_AS_ROWS",
+        "DARKBLOOM_GEMMA4_MTP_DRAFTER_FUSED",
+        "DARKBLOOM_GEMMA4_MULTIROW_QMV",
+        "DARKBLOOM_QWEN35_VISION_FAST_PATH",
+        "DARKBLOOM_QWEN4_GDN_DEFERRED_STATE",
+        "DARKBLOOM_QWEN4_GDN_MULTIROW_DEFERRED",
+        "DARKBLOOM_QWEN4_GDN_PREFILL_WINDOW",
+        "DARKBLOOM_QWEN4_GDN_PREWORK_SLIDING",
+        "DARKBLOOM_QWEN4_METAL_KERNEL_CACHE",
+        "DARKBLOOM_QWEN4_MOE_FLASHNEXT_FOLDS",
+        "DARKBLOOM_QWEN4_MOE_PREFILL_GROUPED",
+        "DARKBLOOM_QWEN4_MOE_PREFILL_ROW_ROUTER",
+        "DARKBLOOM_QWEN4_PFMOE_ROUTER",
+        "DARKBLOOM_QWEN4_QSA_SELECTOR_FORWARD",
+        "DARKBLOOM_QWEN4_QSA_SPARSE_SPLIT_VSTAGE",
+        "DARKBLOOM_QWEN4_ROUTER_PREFILL",
+        "DARKBLOOM_QWEN4_DETOK_BATCH",
+        "DARKBLOOM_QWEN4_PFMOE",
+        "DARKBLOOM_CBV2_DECODE_FIXED_COST",
+        "DARKBLOOM_CBV2_DECODE_PRIORITY",
+        "DARKBLOOM_CBV2_DECODE_ROW_COST",
+        "DARKBLOOM_CBV2_MULTI_DECODE_HOLD_CAP",
+        "DARKBLOOM_CBV2_PREFILL_DECODE_BUDGET",
+        "DARKBLOOM_CBV2_PREFILL_DECODE_MAX_ROWS",
+        "DARKBLOOM_CBV2_PREFILL_HOLD_WAITERS",
+        "DARKBLOOM_CBV2_PREFILL_TOKEN_COST",
+        "DARKBLOOM_QWEN4_ALIGN_THREE_PROMPTS",
+        "DARKBLOOM_QWEN4_DECODE_MOE_SB20",
+        "DARKBLOOM_QWEN4_GDN_HALF_OUT_JOIN",
+        "DARKBLOOM_QWEN4_GDN_HALF_OUT_V2",
+        "DARKBLOOM_QWEN4_GDN_PREFILL_FGATES",
+        "DARKBLOOM_QWEN4_GDN_PREFILL_SLIDE_V2",
+        "DARKBLOOM_QWEN4_HEAD_TILE_ROWS6",
+        "DARKBLOOM_QWEN4_JOIN_B3_PREFOLD",
+        "DARKBLOOM_QWEN4_LAYER_SUBMIT_BATCH",
+        "DARKBLOOM_QWEN4_MOE_COMBINE_VEC8",
+        "DARKBLOOM_QWEN4_MTP_B3_EARLY_MOE",
+        "DARKBLOOM_QWEN4_MTP_B3_PLANE_HEAD",
+        "DARKBLOOM_QWEN4_MTP_COHORT_ROW_BUDGET",
+        "DARKBLOOM_QWEN4_MTP_COHORT_SMALL_PLAN_CAP",
+        "DARKBLOOM_QWEN4_MTP_DEPTH_POLICY",
+        "DARKBLOOM_QWEN4_MTP_PREWARM_ENVELOPE",
+        "DARKBLOOM_QWEN4_MULTIROW_MOE_FRONT_BAND",
+        "DARKBLOOM_QWEN4_PFMOE_AHEAD",
+        "DARKBLOOM_QWEN4_PFMOE_PANELS",
+        "DARKBLOOM_QWEN4_PFMOE_REG_FAST_WIDE",
+        "DARKBLOOM_QWEN4_PLAIN_LONGCTX_STACK",
+        "DARKBLOOM_QWEN4_PLAIN_SINGLE_CB",
+        "DARKBLOOM_QWEN4_PREFILL_DENSE_GDN_IN_TILES",
+        "DARKBLOOM_QWEN4_PREFILL_DENSE_TALL",
+        "DARKBLOOM_QWEN4_PREFILL_DENSE_V2",
+        "DARKBLOOM_QWEN4_PREFILL_MAX_DEFERRALS",
+        "DARKBLOOM_QWEN4_PREFILL_SLICE_LAYERS",
+        "DARKBLOOM_QWEN4_PREFILL_SLICE_PENDING_ROWS",
+        "DARKBLOOM_QWEN4_QSA_BLOCK_BITMAP",
+        "DARKBLOOM_QWEN4_QSA_FUSED_GATED",
+        "DARKBLOOM_QWEN4_QSA_GATE_FUSED",
+        "DARKBLOOM_QWEN4_QSA_GQA8_DEPAD",
+        "DARKBLOOM_QWEN4_QSA_HEADPACK_SCORE",
+        "DARKBLOOM_QWEN4_QSA_PACKED_SCORE",
+        "DARKBLOOM_QWEN4_QSA_POOLED_APPEND_EVAL",
+        "DARKBLOOM_QWEN4_QSA_POOLED_BANK_KEEP",
+        "DARKBLOOM_QWEN4_QSA_POOLED_BANK_TIGHT",
+        "DARKBLOOM_QWEN4_QSA_POOLED_INPLACE",
+        "DARKBLOOM_QWEN4_QSA_POOLED_OVERLAY",
+        "DARKBLOOM_QWEN4_QSA_SELECT_REFRESH",
+        "DARKBLOOM_QWEN4_QSA_TOPK_PARTITIONS",
+        "DARKBLOOM_QWEN4_QSA_WIDE_BN",
+        "DARKBLOOM_QWEN4_QSA_WIDE_GROUPS",
+        "DARKBLOOM_QWEN4_SPARSE_BATCH_OPT",
         "DARKBLOOM_QWEN_FORCED_TOOL_THINKING", "DARKBLOOM_GPTOSS_COMMENTARY_CONTENT", "DARKBLOOM_QWEN_ABSORB_STRAY_THINK_CLOSE", "DARKBLOOM_TOOL_ORDER_RESTORE",
         "DARKBLOOM_TRUTHFUL_AUX_BUDGET", "DARKBLOOM_EXCEEDS_NODE_REASON", "DARKBLOOM_QWEN4_TRUTHFUL_LISTING", "DARKBLOOM_CBV2_MAX_PARTIAL_PREFILLS",
         "DARKBLOOM_CBV2_PREFILL_CHUNK", "DARKBLOOM_CBV2_STEP_TOKENS", "DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE", "DARKBLOOM_QWEN38_PREFILL_CHUNK",
+        "DARKBLOOM_PREFIX_CACHE_SSD_BATCH_LRU",
+        "DARKBLOOM_CBV2_DEADLINE_RETIRED_INFLIGHT",
+        "DARKBLOOM_QWEN35_DECODE_INTERLEAVE",
+        "DARKBLOOM_PREFIX_CACHE_SSD_CHECKPOINT_MAX_STAGE_MB",
+        "DARKBLOOM_PREFIX_CACHE_SSD_MAX_STAGE_MB",
+        "DARKBLOOM_NATIVE_CHECKPOINT_DEFAULTS",
+        "DARKBLOOM_DOWNLOAD_SEGMENTS",
+        "DARKBLOOM_QWEN35_PAGED_BANK",
+        "DARKBLOOM_GLM_GPU_LIMIT_KV",
+        "DARKBLOOM_PROFILE_MTP_INELIGIBLE",
+        "DARKBLOOM_CBV2_CANONICAL_PREFILL",
+        "DARKBLOOM_CBV2_CANONICAL_PREFILL_GRID",
+        "DARKBLOOM_CBV2_TURN_CONTINUATION",
+        "DARKBLOOM_PREFIX_CACHE_SSD_COMPRESSION",
+        "DARKBLOOM_PREFIX_CACHE_SSD_UTILITY_RETENTION",
+        "DARKBLOOM_CBV2_ELASTIC_WINDOW",
+        "DARKBLOOM_GEMMA_TP_ASSISTANT",
+        "DARKBLOOM_GEMMA4_REQUEST_PROBE",
+        "DARKBLOOM_GEMMA4_PREFILL_LAST_QUERY",
+        "DARKBLOOM_CBV2_PAGED_LAST_QUERY",
+        "DARKBLOOM_GEMMA4_FUSED_QKV",
+        "DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD_MAX_ROWS",
+        "DARKBLOOM_VISION_FEATURE_CACHE",
+        "DARKBLOOM_SSD_FIRST_SIGHT",
+        "DARKBLOOM_CBV2_SELECTIVE_KV",
+        "DARKBLOOM_MTP_STATEFUL_PREFIX_GUARD",
         "DARKBLOOM_PREFILL_DEADLINE_MODE", "DARKBLOOM_TTFT_ADMISSION_FIXES", "DARKBLOOM_TTFT_REFUSAL_PROBE", "DARKBLOOM_CONTENDED_PREFILL_ADMISSION",
         "DARKBLOOM_TTFT_RATE_FLOOR", "DARKBLOOM_TTFT_NATIVE_PREFILL_EVIDENCE", "DARKBLOOM_TTFT_SHORT_PREFILL_FILTER", "DARKBLOOM_TTFT_IDLE_CACHE_SWEEP", "DARKBLOOM_TTFT_SEGMENT_RETENTION",
         "DARKBLOOM_TTFT_SEGMENT_HOST_ZEROS", "DARKBLOOM_TTFT_MEDIA_PREP_STREAM", "DARKBLOOM_GEMMA_MEDIA_PREP_STREAM", "DARKBLOOM_MEMORY_AVAILABILITY",
@@ -65,7 +318,7 @@ struct LaunchAgentForwardingRegistryTests {
         "DARKBLOOM_TOOL_REASONING_HOLD_QWEN4", "DARKBLOOM_INKLING_AUTO_CALL_RETRY", "DARKBLOOM_GEMMA_AUTO_CALL_RETRY", "DARKBLOOM_GEMMA_AUTO_CALL_CHECK",
         "DARKBLOOM_GEMMA_TOOL_ARGUMENT_CHECKS", "DARKBLOOM_GEMMA_AUTO_TOOL_FRAME_AT_LIMIT", "DARKBLOOM_TOOL_ARGUMENT_NULLS", "DARKBLOOM_TOOL_ARGUMENT_FORMATS",
         "DARKBLOOM_TOOL_SCHEMA_TYPELESS_NULL", "DARKBLOOM_TOOL_SCHEMA_PASSTHROUGH", "DARKBLOOM_TOOL_SCHEMA_TRISTATE", "DARKBLOOM_TOOL_PATTERN_REGEX",
-        "DARKBLOOM_GEMMA_AUTO_TOOL_GRAMMAR", "DARKBLOOM_TOOL_CONSTRAINT_MASKS", "DARKBLOOM_FLINT_SURROGATE_PAIRS", "DARKBLOOM_LOGPROB_RAW_BYTES",
+        "DARKBLOOM_GEMMA_AUTO_TOOL_GRAMMAR", "DARKBLOOM_TOOL_CALL_SCHEMA_GUARD", "DARKBLOOM_TOOL_ARGS_DRAFT7_NULLABLE", "DARKBLOOM_GEMMA_HELD_START_AT_LIMIT_TEXT", "DARKBLOOM_TOOL_CONSTRAINT_MASKS", "DARKBLOOM_FLINT_SURROGATE_PAIRS", "DARKBLOOM_LOGPROB_RAW_BYTES",
         "DARKBLOOM_LOGPROB_BYTE_FALLBACK", "DARKBLOOM_LOGPROB_FINITE_CLAMP", "DARKBLOOM_LOGPROBS_RETURNED_THOUGHT_FILTER", "DARKBLOOM_SEED_ANY_INTEGER",
         "DARKBLOOM_MAX_COMPLETION_TOKENS", "DARKBLOOM_CONTEXT_REFUSAL_AS_PAIR", "DARKBLOOM_REASONING_TOKENS_FROM_IDS", "DARKBLOOM_SUPER_STOP_SCOPE",
         "DARKBLOOM_NATIVE_BLOCK_STOP_SCOPE", "DARKBLOOM_STREAM_FAILURE_CLASS", "DARKBLOOM_COLLECTED_LOGPROBS_AS_STREAMED", "DARKBLOOM_RESPONSES_INCOMPLETE_ITEM",
@@ -178,8 +431,215 @@ struct LaunchAgentForwardingRegistryTests {
         "DARKBLOOM_NO_UPDATE_CHECK", "DARKBLOOM_STATE_FILE", "DARKBLOOM_WATCHDOG_STATE", "DARKBLOOM_KV_BACKEND_GUARD",
     ]
 
+    @Test func reinstallClearsMarkedPromotionsAndKeepsOperatorZeros() throws {
+        for key in SDKFeatureDefaults.providerPromotions.keys {
+            let marker = SDKFeatureDefaults.injectedMarkerKey
+            #expect(try Self.plistEnvironment(environment: [key: "1", marker: key]).isEmpty)
+            #expect(try Self.plistEnvironment(environment: [key: "0", marker: key]) == [key: "0"])
+        }
+    }
+
+    @Test func stridedSegmentWriteReachesInstalledProviderWithDefaultRetention() throws {
+        let key = "DARKBLOOM_CBV2_STRIDED_SEGMENT_WRITE"
+        let installed = try Self.plistEnvironment(environment: [key: "1"])
+        #expect(installed == [key: "1"])
+        #expect(EngineV2Factory.segmentRetentionEnabled(environment: installed))
+        #expect(try Self.watchdogPlistEnvironment(installed).isEmpty)
+    }
+
+    @Test func stridedSegmentWriteRollbackSurvivesReinstallAndRemoval() throws {
+        let key = "DARKBLOOM_CBV2_STRIDED_SEGMENT_WRITE"
+        var env = try Self.plistEnvironment(environment: [key: "1"])
+        env[key] = "0"
+        let rollback = try Self.plistEnvironment(environment: env)
+        #expect(rollback == [key: "0"])
+        #expect(EngineV2Factory.segmentRetentionEnabled(environment: rollback))
+        #expect(try Self.plistEnvironment(environment: rollback) == rollback)
+        env[key] = nil
+        #expect(try Self.plistEnvironment(environment: env)[key] == nil)
+    }
+
+    @Test func finalSuffixRollbackLeavesMirrorSelectionAutomatic() throws {
+        let key = "DARKBLOOM_QWEN4_SKIP_FINAL_SUFFIX_MIRROR"
+        for value in ["0", "1"] {
+            let installed = try Self.plistEnvironment(environment: [key: value])
+            #expect(installed == [key: value])
+            #expect(try Self.plistEnvironment(environment: installed) == installed)
+            #expect(try Self.watchdogPlistEnvironment(installed).isEmpty)
+        }
+        for invalid in ["", " 0", "false", "off", "2"] {
+            #expect(try Self.plistEnvironment(environment: [key: invalid]).isEmpty)
+        }
+        #expect(try Self.plistEnvironment(environment: [:])[key] == nil)
+    }
+
+    @Test func promptReplayChoiceReachesTheServiceAtBothValues() throws {
+        // `0` keeps assistant prompt replay and `1` skips it, whichever the
+        // SDK's default for the model and chip is; absent leaves the default.
+        let key = "DARKBLOOM_QWEN4_MTP_SKIP_PROMPT_REPLAY"
+        for value in ["0", "1"] {
+            let installed = try Self.plistEnvironment(environment: [key: value])
+            #expect(installed == [key: value])
+            #expect(try Self.plistEnvironment(environment: installed) == installed)
+            #expect(try Self.watchdogPlistEnvironment(installed).isEmpty)
+        }
+        for invalid in ["", " 1", "true", "on", "off", "2"] {
+            #expect(try Self.plistEnvironment(environment: [key: invalid]).isEmpty, "\(invalid)")
+        }
+        #expect(try Self.plistEnvironment(environment: [:])[key] == nil)
+        // The cold-only experiment stays a foreground diagnostic.
+        let cold = "DARKBLOOM_QWEN4_MTP_SKIP_COLD_PROMPT_REPLAY"
+        #expect(try Self.plistEnvironment(environment: [cold: "1"]).isEmpty)
+    }
+
+    @Test func draftListAndRescoreChoicesReachTheServiceAtTheirValues() throws {
+        // Each forwards its SDK default and its one measured alternative only.
+        for (key, values, invalid) in [
+            ("MLX_ENABLE_TF32", ["0", "1"], ["", "2", "true", " 0", "on"]),
+            ("DARKBLOOM_QWEN4_MTP_LIST_IDS", ["64", "2048"], ["", "0", "128", " 2048", "4096", "on"]),
+            ("DARKBLOOM_QWEN4_MTP_RESCORE_K", ["0", "8"], ["", "16", " 8", "block", "on"]),
+        ] {
+            for value in values {
+                let installed = try Self.plistEnvironment(environment: [key: value])
+                #expect(installed == [key: value], "\(key)=\(value)")
+                #expect(try Self.plistEnvironment(environment: installed) == installed)
+                #expect(try Self.watchdogPlistEnvironment(installed).isEmpty)
+            }
+            for value in invalid {
+                #expect(try Self.plistEnvironment(environment: [key: value]).isEmpty, "\(key)=\(value)")
+            }
+            #expect(try Self.plistEnvironment(environment: [:])[key] == nil)
+        }
+    }
+
+    @Test func prepHoldBoundReachesTheService() throws {
+        // 500 ms in the SDK when unset; `0` turns the hold off.
+        let key = "DARKBLOOM_CBV2_PREP_HOLD_MAX_MS"
+        for value in ["0", "250", "500", "10000"] {
+            let installed = try Self.plistEnvironment(environment: [key: value])
+            #expect(installed == [key: value], "\(value)")
+            #expect(try Self.plistEnvironment(environment: installed) == installed)
+            #expect(try Self.watchdogPlistEnvironment(installed).isEmpty)
+        }
+        for invalid in ["", "-1", "10001", "off", "1.5"] {
+            #expect(try Self.plistEnvironment(environment: [key: invalid]).isEmpty, "\(invalid)")
+        }
+        #expect(try Self.plistEnvironment(environment: [:])[key] == nil)
+    }
+
+    @Test func prepHoldTailAlignDeferralReachesTheService() throws {
+        // On by default in the SDK; each off word holds whenever peers prepare.
+        let key = "DARKBLOOM_CBV2_PREP_HOLD_DEFER_TO_TAIL_ALIGN"
+        for value in ["0", "false", "no", "off", "1"] {
+            let installed = try Self.plistEnvironment(environment: [key: value])
+            #expect(installed == [key: value], "\(value)")
+            #expect(try Self.plistEnvironment(environment: installed) == installed)
+            #expect(try Self.watchdogPlistEnvironment(installed).isEmpty)
+        }
+        for invalid in ["", "OFF", " 0", "true", "2"] {
+            #expect(try Self.plistEnvironment(environment: [key: invalid]).isEmpty, "\(invalid)")
+        }
+        #expect(try Self.plistEnvironment(environment: [:])[key] == nil)
+    }
+
+    @Test func prefillTailAlignRollbackReachesTheService() throws {
+        // On by default in the SDK; each off word rolls it back.
+        let key = "DARKBLOOM_QWEN4_PREFILL_TAIL_ALIGN"
+        for value in ["0", "false", "no", "off", "1"] {
+            let installed = try Self.plistEnvironment(environment: [key: value])
+            #expect(installed == [key: value], "\(value)")
+            #expect(try Self.plistEnvironment(environment: installed) == installed)
+            #expect(try Self.watchdogPlistEnvironment(installed).isEmpty)
+        }
+        for invalid in ["", " 0", "OFF", "2", "on"] {
+            #expect(try Self.plistEnvironment(environment: [key: invalid]).isEmpty, "\(invalid)")
+        }
+        #expect(try Self.plistEnvironment(environment: [:])[key] == nil)
+    }
+
+    @Test func copyHeadWaitOverrideReachesTheServiceAtBothValues() throws {
+        // Off by default in the SDK: `1` waits for the prefolded first draft
+        // and `0` keeps the default; the shipping profile leaves it unset.
+        let key = "DARKBLOOM_QWEN4_MTP_COPY_HEAD_WAIT"
+        #expect(SDKFeatureDefaults.shippingSettings[key] == nil)
+        for value in ["0", "1"] {
+            #expect(Self.provider([key: value]) == [key: value], "\(value)")
+            let installed = try Self.plistEnvironment(environment: [key: value])
+            #expect(installed == [key: value], "\(value)")
+            #expect(try Self.plistEnvironment(environment: installed) == installed)
+            #expect(try Self.watchdogPlistEnvironment(installed).isEmpty)
+        }
+        for invalid in ["", " 1", "true", "on", "off", "2"] {
+            #expect(try Self.plistEnvironment(environment: [key: invalid]).isEmpty, "\(invalid)")
+        }
+        #expect(try Self.plistEnvironment(environment: [:])[key] == nil)
+    }
+
+    @Test func roundThreeKernelOverrides() throws {
+        let keys = [
+        "DARKBLOOM_GEMMA4_MTP_COLUMNS_AS_ROWS",
+        "DARKBLOOM_GEMMA4_MTP_DRAFTER_FUSED",
+        "DARKBLOOM_GEMMA4_MULTIROW_QMV",
+        "DARKBLOOM_QWEN35_VISION_FAST_PATH",
+        "DARKBLOOM_QWEN4_GDN_DEFERRED_STATE",
+        "DARKBLOOM_QWEN4_GDN_MULTIROW_DEFERRED",
+        "DARKBLOOM_QWEN4_GDN_PREFILL_WINDOW",
+        "DARKBLOOM_QWEN4_GDN_PREWORK_SLIDING",
+        "DARKBLOOM_QWEN4_METAL_KERNEL_CACHE",
+        "DARKBLOOM_QWEN4_MOE_FLASHNEXT_FOLDS",
+        "DARKBLOOM_QWEN4_MOE_PREFILL_GROUPED",
+        "DARKBLOOM_QWEN4_MOE_PREFILL_ROW_ROUTER",
+        "DARKBLOOM_QWEN4_PFMOE_ROUTER",
+        "DARKBLOOM_QWEN4_QSA_SELECTOR_FORWARD",
+        "DARKBLOOM_QWEN4_QSA_SPARSE_SPLIT_VSTAGE",
+        "DARKBLOOM_QWEN4_ROUTER_PREFILL",
+        ]
+        for key in keys {
+            for value in ["0", "1", ""] {
+                let env = LaunchAgentForwardingRegistry.providerEnvironment(from: [key: value], injected: [])
+                #expect(env[key] == value)
+                let installed = try Self.plistEnvironment(environment: [key: value])
+                #expect(installed == [key: value])
+                #expect(try Self.plistEnvironment(environment: installed) == installed)
+                #expect(try Self.watchdogPlistEnvironment(installed).isEmpty)
+            }
+        }
+        let independent = ["DARKBLOOM_QWEN4_GDN_PREFILL_SLIDE": "1", "DARKBLOOM_QWEN4_GDN_PREWORK_SLIDING": "0",
+                           "DARKBLOOM_QWEN4_PREFILL_ROW_OWNED_ROUTE": "1", "DARKBLOOM_QWEN4_MOE_PREFILL_ROW_ROUTER": "0"]
+        #expect(try Self.plistEnvironment(environment: independent) == independent)
+        let gate = "DARKBLOOM_QWEN4_EXACT_SHARED_GATE"
+        let router = "DARKBLOOM_QWEN4_ROUTER_PREFILL"
+        let env = [gate: "1", router: "1", "DARKBLOOM_PREFIX_CACHE": "0", "DARKBLOOM_PREFIX_CACHE_MEMORY": "0"]
+        #expect(LaunchAgentForwardingRegistry.providerEnvironment(from: env, injected: [])[gate] == "1")
+        #expect(LaunchAgentForwardingRegistry.providerEnvironment(from: [gate: "1"], injected: [])[gate] == nil)
+    }
+
+    @Test func kernelProfileRollbacksAndExactCohort() {
+        let profile = "DARKBLOOM_QWEN4_KERNEL_PROFILE"
+        let disabled = "DARKBLOOM_QWEN4_KERNEL_DISABLE"
+        let depth = "DARKBLOOM_QWEN4_MTP_COHORT_MAX_DEPTH"
+        let mask = "DARKBLOOM_QWEN4_RESERVED_TOKEN_MASK"
+        let group = [profile: "P3", depth: "1", mask: "1", "DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS": "5",
+                     "DARKBLOOM_PREFIX_CACHE": "0", "DARKBLOOM_PREFIX_CACHE_MEMORY": "0"]
+        func forwarded(_ e: [String: String]) -> [String: String] {
+            LaunchAgentForwardingRegistry.providerEnvironment(from: e, injected: [])
+        }
+        for (key, value) in group { #expect(forwarded(group)[key] == value) }
+        for key in group.keys {
+            var e = group
+            e[key] = nil
+            #expect(forwarded(e)[depth] == nil)
+            #expect(forwarded(e)[mask] == nil)
+        }
+        for token in ["0", "", "P1", "P2", "P3:adaptive", "P3:gdn", "P3:gdn-parent", "P3:gdn-off"] {
+            let e = [profile: token, disabled: "HC_DOWN_TC2,OUT_TILE_ROWS6"]
+            #expect(forwarded(e)[profile] == token)
+            #expect(forwarded(e)[disabled] == e[disabled])
+        }
+    }
+
     @Test func frozenExpectedKeySnapshotMatchesRegistry() {
-        #expect(Self.expectedInferenceKeys.count == 339)
+        #expect(Self.expectedInferenceKeys.count == 594)
         #expect(Self.expectedServiceOnlyKeys.count == 28)
         #expect(Self.expectedQwen4Keys.count == 216)
         #expect(Self.expectedSpecialKeys.count == 5)
@@ -193,23 +653,23 @@ struct LaunchAgentForwardingRegistryTests {
             .union(Self.expectedNetworkKeys)
         let expectedWatchdog = Set(Self.expectedWatchdogKeys)
         let expectedAll = expectedProvider.union(expectedWatchdog)
-        #expect(expectedAll.count == 593)
+        #expect(expectedAll.count == 848)
         #expect(Set(LaunchAgentForwardingRegistry.providerInferenceKeys) == expectedInference)
-        #expect(LaunchAgentForwardingRegistry.providerInferenceKeys.count == 339)
+        #expect(LaunchAgentForwardingRegistry.providerInferenceKeys.count == 594)
         #expect(Set(LaunchAgent.inferencePassthroughEnvKeys) == expectedInference)
-        #expect(LaunchAgent.inferencePassthroughEnvKeys.count == 339)
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.count == 594)
         #expect(Set(LaunchAgent.passthroughEnvKeys) == expectedInference.union(Self.expectedServiceOnlyKeys))
-        #expect(LaunchAgent.passthroughEnvKeys.count == 367)
+        #expect(LaunchAgent.passthroughEnvKeys.count == 622)
         #expect(Set(LaunchAgentForwardingRegistry.providerServiceKeys)
             == expectedInference.union(Self.expectedServiceOnlyKeys))
-        #expect(LaunchAgentForwardingRegistry.providerServiceKeys.count == 367)
+        #expect(LaunchAgentForwardingRegistry.providerServiceKeys.count == 622)
         #expect(Set(LaunchAgentForwardingRegistry.providerServiceEntries.map(\.key)) == expectedProvider)
-        #expect(LaunchAgentForwardingRegistry.providerServiceEntries.count == 590)
+        #expect(LaunchAgentForwardingRegistry.providerServiceEntries.count == 845)
         #expect(Set(LaunchAgentForwardingRegistry.watchdogKeys) == expectedWatchdog)
         #expect(WatchdogAgent.passthroughEnvKeys == Self.expectedWatchdogKeys)
         #expect(LaunchAgentForwardingRegistry.watchdogEntries.count == 4)
         #expect(Set(LaunchAgentForwardingRegistry.entries.map(\.key)) == expectedAll)
-        #expect(LaunchAgentForwardingRegistry.entries.count == 594)
+        #expect(LaunchAgentForwardingRegistry.entries.count == 849)
         #expect(LaunchAgentForwardingRegistry.providerServiceEntries.filter { $0.rule == .restoringQwen4 }
             .map(\.key).sorted() == Self.expectedQwen4Keys.sorted())
         let specialRuleKeys = Set(LaunchAgentForwardingRegistry.providerServiceEntries.filter {
@@ -233,7 +693,13 @@ struct LaunchAgentForwardingRegistryTests {
             CapacityHeartbeatThrottle.environmentKey,
             PrefixCachePolicy.statsIntervalEnvironmentFlag,
         ]).union(LaunchAgentForwardingRegistry.exactInferenceOverrides)
+            .union(LaunchAgentForwardingRegistry.sweepRules.keys)
+            .union(LaunchAgentForwardingRegistry.shippingProfileRules.keys)
         #expect(specialRuleKeys == expectedSpecialRuleKeys)
+        // A shipping-profile rule forwards only the operator's rollback.
+        for (key, rule) in LaunchAgentForwardingRegistry.shippingProfileRules {
+            #expect(rule == .exactValues([SDKFeatureDefaults.shippingSettings[key]?.rollback ?? ""]), "\(key)")
+        }
         #expect(Set(LaunchAgentForwardingRegistry.providerServiceEntries.filter {
             $0.rule == .qwen4NetworkPolicy
         }.map(\.key)) == Set(Self.expectedNetworkKeys))
@@ -316,6 +782,246 @@ struct LaunchAgentForwardingRegistryTests {
         #expect(WatchdogAgent.passthroughEnvKeys.contains("DARKBLOOM_KV_BACKEND_GUARD"))
     }
 
+    @Test func installedSweepValuesAreTypedScopedAndReversible() throws {
+        let q = "DARKBLOOM_QWEN4_"
+        let binary = [
+            "FAIR_TAIL_TRIO", "FAIR_TAIL_PROGRESS", "QSA_B3_K_FIRST",
+            "B3_SCORE3", "B3_RANK3", "B3_ADAPTIVE_TOPK",
+            "B3_EXPERT_REUSE", "B3_EXPERT_DOWN", "B3_GDN3",
+            "B3_GATEUP_REUSE", "MTP_ACCEPT3", "MTP_HEAD6",
+            "MTP_B3_PROJECT_ONE", "MTP_B3_COLD_PREFOLD", "MTP_B3_PARALLEL_IDS",
+            "MTP_DRAFT_PICK", "PLANE_HEAD_PAIR8",
+        ].map { q + $0 } + ["MLXFAST_QWEN4_HC_PAIRS"]
+        var cases = Dictionary(uniqueKeysWithValues: binary.map { ($0, ["0", "1"]) })
+        cases[q + "B3_LONG_TOPK"] = ["0", "wide", "p4", "simd", "both"]
+        cases[q + "HC_FOLD3_WIDTH"] = ["0", "3", "6"]
+        cases[q + "MTP_FIXED_DEPTH"] = ["0", "3"]
+        for (key, values) in cases {
+            #expect(!ServingPerformanceProfiles.runtimeOverridesAreAbsent([key: values[1]], injected: []))
+            for raw in values + ["", " 1", "true", "invalid", "01", "2"] {
+                let env = [key: raw, key + "_TRACE": "1"]
+                let expected = values.contains(raw) ? [key: raw] : [:]
+                #expect(try Self.plistEnvironment(environment: env) == expected, "\(key)=\(raw)")
+                #expect(try Self.watchdogPlistEnvironment(env).isEmpty)
+                #expect(LaunchAgent.passthroughEnvironment(from: env, injected: [key]).isEmpty)
+            }
+            let process = PrefixCachePolicy.attentionCheckpointEpoch(
+                layout: "layout", environment: [:], processEnvironment: [key: values[1]])
+            let slot = PrefixCachePolicy.attentionCheckpointEpoch(
+                layout: "layout", environment: [key: values[1]], processEnvironment: [:])
+            #expect(process != "layout" && slot != "layout" && process != slot, "\(key)")
+        }
+    }
+
+    @Test func installedSelectorRollbackKeepsMatchedControlsAndAbsentCompetitors() throws {
+        let q = "DARKBLOOM_QWEN4_"
+        let selectors = ["B3_SCORE3", "B3_RANK3", "B3_ADAPTIVE_TOPK"].map { q + $0 }
+        for key in selectors {
+            var env = [key: "1", "DARKBLOOM_PREFIX_CACHE": "0", "DARKBLOOM_PREFIX_CACHE_MEMORY": "0",
+                       q + "MTP_COHORT_MAX_ROWS": "5", q + "MTP_COHORT_MAX_DEPTH": "1",
+                       q + "SPARSE_VERIFY_BATCH": "1", "DARKBLOOM_CBV2_STRIDED_SEGMENT_WRITE": "0"]
+            if key == q + "B3_ADAPTIVE_TOPK" {
+                env[q + "B3_LONG_TOPK"] = "p4"
+                env[q + "SPARSE_BATCH_OPT"] = "all"
+                env[q + "RESERVED_TOKEN_MASK"] = "1"
+            }
+            let installed = try Self.plistEnvironment(environment: env)
+            #expect(installed == env)
+            var rollback = installed
+            rollback[key] = "0"
+            let restored = try Self.plistEnvironment(environment: rollback)
+            #expect(restored == rollback)
+            for other in selectors where other != key { #expect(restored[other] == nil) }
+            rollback[key] = nil
+            let removed = try Self.plistEnvironment(environment: rollback)
+            #expect(removed[key] == nil)
+            #expect(removed[q + "SPARSE_VERIFY_BATCH"] == nil)
+        }
+    }
+
+    @Test func expertDownAndGDN3KeepCompanionsOnlyForExplicitArms() throws {
+        let q = "DARKBLOOM_QWEN4_"
+        let expert = q + "B3_EXPERT_DOWN", gdn = q + "B3_GDN3"
+        let gate = q + "EXACT_SHARED_GATE", front = q + "SINGLE_DEDUP_FRONT", vec = q + "GDN_W23_VEC"
+        let base = ["DARKBLOOM_PREFIX_CACHE": "0", "DARKBLOOM_PREFIX_CACHE_MEMORY": "0",
+                    q + "MTP_COHORT_MAX_ROWS": "5", q + "MTP_COHORT_MAX_DEPTH": "1",
+                    q + "SPARSE_VERIFY_BATCH": "1", q + "RESERVED_TOKEN_MASK": "1"]
+        for (key, recipe) in [(expert, [q + "B3_EXPERT_REUSE": "1", gate: "1", front: "1"]),
+                              (gdn, [vec: "1"])] {
+            var env = base.merging(recipe) { _, value in value }
+            for value in ["1", "0"] {
+                env[key] = value
+                let installed = try Self.plistEnvironment(environment: env)
+                #expect(installed == env)
+                #expect(try Self.plistEnvironment(environment: installed) == env)
+                #expect(try Self.watchdogPlistEnvironment(env).isEmpty)
+            }
+            env[key] = nil
+            let removed = try Self.plistEnvironment(environment: env)
+            for name in [expert, gdn, gate, front, vec] { #expect(removed[name] == nil) }
+        }
+    }
+
+    @Test func installedCompanionsRequireExplicitRecipes() throws {
+        let q = "DARKBLOOM_QWEN4_"
+        let depth = q + "MTP_COHORT_MAX_DEPTH"
+        let mask = q + "RESERVED_TOKEN_MASK"
+        let wide = q + "SPARSE_SELECT_WIDE"
+        let verify = q + "SPARSE_VERIFY_BATCH"
+        let base = ["DARKBLOOM_PREFIX_CACHE": "0", "DARKBLOOM_PREFIX_CACHE_MEMORY": "0",
+                    q + "MTP_COHORT_MAX_ROWS": "5", depth: "1"]
+        for extra in [[q + "MTP_ACCEPT3": "1", mask: "1", q + "MTP_FIXED_DEPTH": "3"],
+                      [q + "MTP_HEAD6": "1", mask: "1", q + "MTP_FIXED_DEPTH": "3", q + "PLANE_HEAD_PAIR8": "1"],
+                      [q + "B3_GATEUP_REUSE": "1", q + "EXACT_SHARED_GATE": "1"],
+                      [q + "B3_SCORE3": "0", verify: "1", mask: "1"],
+                      [q + "B3_SCORE3": "1", verify: "1"],
+                      [q + "B3_RANK3": "0", verify: "1"],
+                      [q + "B3_RANK3": "1", verify: "1"],
+                      [q + "B3_GDN3": "0", q + "GDN_W23_VEC": "1", verify: "1", mask: "1"],
+                      [q + "B3_GDN3": "1", q + "GDN_W23_VEC": "1", verify: "1", mask: "1"],
+                      [q + "B3_EXPERT_REUSE": "1", q + "B3_EXPERT_DOWN": "0", verify: "1",
+                       q + "EXACT_SHARED_GATE": "1", q + "SINGLE_DEDUP_FRONT": "1", mask: "1"],
+                      [q + "B3_EXPERT_REUSE": "1", q + "B3_EXPERT_DOWN": "1", verify: "1",
+                       q + "EXACT_SHARED_GATE": "1", q + "SINGLE_DEDUP_FRONT": "1", mask: "1"],
+                      [q + "B3_ADAPTIVE_TOPK": "0", q + "B3_LONG_TOPK": "p4",
+                       q + "SPARSE_BATCH_OPT": "all", mask: "1", verify: "1"],
+                      [q + "B3_ADAPTIVE_TOPK": "1", q + "B3_LONG_TOPK": "p4",
+                       q + "SPARSE_BATCH_OPT": "all", mask: "1", verify: "1"],
+                      [q + "B3_LONG_TOPK": "both", wide: "1", verify: "1"],
+                      [q + "HC_FOLD3_WIDTH": "6", "MLXFAST_QWEN4_HC_PAIRS": "1", q + "MTP_FIXED_DEPTH": "3"],
+                      [q + "MTP_B3_PROJECT_ONE": "1", q + "FAIR_TAIL_TRIO": "1"],
+                      [q + "MTP_B3_COLD_PREFOLD": "1", q + "MTP_B3_PARALLEL_IDS": "1", mask: "1",
+                       q + "MTP_DRAFT_PICK": "1", q + "MTP_FIXED_DEPTH": "3", q + "FAIR_TAIL_TRIO": "1"]] {
+            var env = base.merging(extra) { _, new in new }
+            #expect(try Self.plistEnvironment(environment: env) == env)
+            env[q + "MTP_COHORT_ROW_BUDGET"] = "1"
+            #expect(Self.provider(env)[depth] == nil)
+        }
+        #expect(Self.provider([wide: "1", q + "QSA_B3_K_FIRST": "1"])[wide] == "1")
+        #expect(Self.provider([wide: "1", verify: "1", mask: "1", depth: "1"]).isEmpty)
+    }
+
+    @Test func installedJobsExcludeDiagnostics() throws {
+        let keys = [
+            "QSA_DIAG_SKIP_SELECTOR", "QSA_DIAG_SKIP_SCORE", "QSA_DIAG_SKIP_TOPK",
+            "QSA_DIAG_SKIP_ATTEND", "QSA_DIAG_GATHER_PIN", "QSA_DIAG_TOPK_PARTS", "QSA_DIAG_TOPK_SINGLE",
+        ].map { "DARKBLOOM_QWEN4_" + $0 }
+        for key in keys {
+            #expect(LaunchAgentForwardingRegistry.entry(for: key) == nil)
+            #expect(!ServingPerformanceProfiles.runtimeOverridesAreAbsent([key: "1"], injected: []))
+            let slot = PrefixCachePolicy.attentionCheckpointEpoch(
+                layout: "layout", environment: [key: "1"], processEnvironment: [:])
+            let process = PrefixCachePolicy.attentionCheckpointEpoch(
+                layout: "layout", environment: [:], processEnvironment: [key: "1"])
+            #expect(slot != "layout" && process != "layout" && slot != process, "\(key)")
+        }
+        for value in ["1", "0", "3", "6", "p4", "both", "17000", "bad", ""] {
+            let env = Dictionary(uniqueKeysWithValues: keys.map { ($0, value) })
+            #expect(try Self.plistEnvironment(environment: env).isEmpty)
+            #expect(try Self.watchdogPlistEnvironment(env).isEmpty)
+        }
+    }
+
+    @Test func inklingPrewarmAndCommandBufferValuesSurvivePlistRoundTrip() throws {
+        let mb = "DARKBLOOM_INKLING2_MTP_CB_MB"
+        let rows = "DARKBLOOM_PREWARM_PROMPT_ROWS"
+        let warm = "DARKBLOOM_PREWARM_ALL"
+        let veto = "DARKBLOOM_TTFT_SHAPE_WARMUP"
+        for env in [[mb: "1024", rows: "64,512,2048", warm: "1", veto: "0"],
+                    [mb: "0", rows: "0", warm: "0"], [:]] {
+            let installed = try Self.plistEnvironment(environment: env)
+            #expect(installed == env)
+            #expect(try Self.plistEnvironment(environment: installed) == env)
+            #expect(try Self.watchdogPlistEnvironment(env).isEmpty)
+        }
+    }
+
+    @Test func inklingServiceStringsSurviveReinstallAndRemoval() throws {
+        let decode = "DARKBLOOM_INKLING2_DECODE_CB_OPS"
+        let mtp = "DARKBLOOM_INKLING2_MTP_CB_OPS"
+        let bounded = "DARKBLOOM_INKLING2_BOUNDED_PREFILL"
+        for env in [[:], [decode: "0"], [mtp: "0"], [decode: "0", mtp: "0"],
+                    [decode: "100", bounded: "1"], [decode: "off", bounded: "0"],
+                    [decode: " -1 ", bounded: " FALSE "], [decode: "400", bounded: " yes "], [:]] {
+            #expect(try Self.plistEnvironment(environment: env) == env)
+            #expect(try Self.watchdogPlistEnvironment(env).isEmpty)
+        }
+        let args = ["darkbloom", "start", "--foreground", "--model", "thinkingmachines/Inkling-2-Mini"]
+        // The bounded-prefill promotion applies at process start, where an operator value wins.
+        func promoted(_ env: [String: String]) -> [String: String] {
+            let profile = SDKFeatureDefaults.shippingProfile(arguments: args, environment: env, inklingBoundedPrefill: true)
+            return SDKFeatureDefaults.plan(onByDefault: [], shippingProfile: profile?.settings ?? [:], environment: env)
+                .set.filter { $0.key == bounded }
+        }
+        #expect(promoted([:]) == [bounded: "1"])
+        #expect(promoted([bounded: "0"]).isEmpty)
+        #expect(promoted([bounded: "off"]).isEmpty)
+        for suffix in ["EARLY_FIRST", "EARLY_STRIDE", "CB_OPS"] {
+            let env = ["DARKBLOOM_INKLING2_PREFILL_" + suffix: "0", bounded: "1"]
+            #expect(try Self.plistEnvironment(programArguments: args, environment: env) == env)
+        }
+        // The plist carries operator settings only, never a promotion.
+        #expect(try Self.plistEnvironment(programArguments: args, environment: [:]).isEmpty)
+        #expect(try Self.plistEnvironment(programArguments: args, environment: [bounded: "0"]) == [bounded: "0"])
+    }
+
+    @Test func installedTrialAndRollbackReachEachProviderReader() throws {
+        let compact = CompactChunkFraming.providerEnvironmentKey
+        let coResident = CoResidencyMemoryPolicy.environmentKey
+        let encoder = Gemma4NativeChatEncoding.environmentKey
+        let fast = Gemma4NativeChatEncoding.fastRenderEnvironmentKey
+        let telemetry = HardwareTelemetrySwitch.environmentKey
+        let duplicate = SSDPrefixCachePolicy.duplicateIdentityCacheFlag
+        let generated = SSDPrefixCachePolicy.terminalGeneratedCheckpointFlag
+        let detok = Qwen4DetokBatch.environmentKey
+        let near = EngineV2Factory.qwen4NearEndCheckpointKey
+        let steps = EngineV2Factory.gptossDecodeStepsKey
+        let keys = [compact, coResident, encoder, fast, telemetry, duplicate, generated, detok, near, steps]
+        for on in [true, false] {
+            var raw = Dictionary(uniqueKeysWithValues: keys.map { ($0, on ? "1" : "0") })
+            raw[encoder] = on ? "on" : "off"
+            raw["DARKBLOOM_INCREMENTAL_DETOKENIZER"] = on ? "0" : "1"
+            let installed = try Self.plistEnvironment(environment: raw)
+            #expect(installed == raw)
+            #expect(try Self.watchdogPlistEnvironment(raw).isEmpty)
+            #expect(CompactChunkFraming.providerOptIn(environment: installed) == on)
+            #expect(CoResidencyMemoryPolicy.isEnabled(environment: installed) == on)
+            #expect(Gemma4NativeChatEncoding.enabled(environment: installed) == on)
+            #expect(Gemma4NativeChatEncoding.fastRenderEnabled(environment: installed) == on)
+            #expect(HardwareTelemetrySwitch.isEnabled(environment: installed) == on)
+            #expect(SSDPrefixCachePolicy.duplicateIdentityCache(environment: installed) == on)
+            #expect(SSDPrefixCachePolicy.terminalGeneratedCheckpoint(environment: installed) == on)
+            #expect(Qwen4DetokBatch.enabled(modelType: "qwen4_moe_text", environment: installed) == on)
+            #expect(!Qwen4DetokBatch.enabled(modelType: "qwen4_exp_text", environment: installed))
+            #expect(EngineV2Factory.qwen4NearEndCheckpointEnabled(environment: installed) == on)
+            #expect(EngineV2Factory.gptossDecodeStepsBetweenChunks(environment: installed) == (on ? 1 : 0))
+            #expect(installed["DARKBLOOM_MMAP_WEIGHTS"] == nil)
+            #expect(installed["DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR"] == nil)
+        }
+        let shadow = try Self.plistEnvironment(environment: [encoder: "shadow"])
+        #expect(Gemma4NativeChatEncoding.mode(environment: shadow) == .shadow)
+        for (value, expected) in [("", 0), ("64", 64), ("65", 0), ("-1", 0), ("bad", 0)] {
+            let env = try Self.plistEnvironment(environment: [steps: value])
+            #expect(EngineV2Factory.gptossDecodeStepsBetweenChunks(environment: env) == expected)
+        }
+    }
+
+    @Test func memoryOptInsStayUnsetThroughServiceAndChipDefaults() throws {
+        let keys = ["DARKBLOOM_MMAP_WEIGHTS", "DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR"]
+        let plist = try Self.plistEnvironment(environment: [:])
+        for chip in ["Apple M5 Ultra", "Apple M5 Max", "unknown"] {
+            let defaults = SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip)
+            let plan = SDKFeatureDefaults.plan(onByDefault: defaults, environment: plist)
+            let slot = SSDPrefixCacheFactory.sanitizedProcessEnvironment(
+                plist.merging(plan.set) { _, new in new }, readsTestEnvironment: false)
+            for key in keys {
+                #expect(plist[key] == nil && plan.set[key] == nil && slot[key] == nil, "\(chip): \(key)")
+                #expect(try Self.plistEnvironment(environment: [key: "1"])[key] == "1")
+                #expect(try Self.plistEnvironment(environment: [key: "0"])[key] == "0")
+            }
+        }
+    }
+
     @Test func allocatorGovernorRequiresOperatorOptIn() throws {
         let key = "DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR"
         let tuning = ["\(key)_CACHE_HIGH_MB": "64", "\(key)_RESOURCE_HIGH_PERCENT": "95", "\(key)_COOLDOWN_MS": "0"]
@@ -350,6 +1056,19 @@ struct LaunchAgentForwardingRegistryTests {
         for entry in entries { empties[entry.key] = "" }
         #expect(Self.provider(empties).isEmpty)
         #expect(try Self.plistEnvironment(environment: empties).isEmpty)
+    }
+
+    @Test func reviewedArmsNeverOverrideReleaseRestorationOrInjectedDefaults() throws {
+        let keys = LaunchAgentForwardingRegistry.installedArmKeys
+        #expect(keys.count == 4)
+        #expect(keys.isDisjoint(with: Qwen4KillSwitches.all.map(\.key)))
+        for key in keys {
+            #expect(LaunchAgentForwardingRegistry.entry(for: key)?.rule == .qwen4ReviewedArm)
+            let on = key == "DARKBLOOM_QWEN4_QSA_HEADPACK_SCORE" ? "32" : "1"
+            #expect(Self.provider([key: on])[key] == on)
+            #expect(LaunchAgent.passthroughEnvironment(from: [key: on], injected: [key])[key] == nil)
+            #expect(try Self.plistEnvironment(environment: [key: "bogus"])[key] == nil)
+        }
     }
 
     @Test func everyQwen4KillSwitchForwardsOnlyRestoringValues() throws {

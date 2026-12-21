@@ -9,7 +9,9 @@ import Testing
 
 /// Qwen4-35B-A3B `auto` calls are checked like `strict` ones until the
 /// response starts (`Qwen4AutoCallCheck`).
-@Suite("Qwen4 auto calls: checked before the response starts")
+// Pins the pre-guard rules (`DARKBLOOM_TOOL_CALL_SCHEMA_GUARD=0`, the rollback);
+// `ToolCallSchemaGuardTests` covers the default (TC).
+@Suite("Qwen4 auto calls: checked before the response starts", .toolCallSchemaGuardOff)
 struct Qwen4AutoCallCheckTests {
     static let key = "DARKBLOOM_QWEN4_AUTO_CALL_CHECK"
 

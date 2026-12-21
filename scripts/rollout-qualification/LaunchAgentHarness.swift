@@ -377,6 +377,25 @@ struct LaunchAgentQualification {
                 "DARKBLOOM_CBV2_MIXED_PREFILL_CAP_BY_MODEL": "gemma-4-26b-qat-4bit=1024",
                 "UNRELATED_SECRET": "must-not-appear",
                 "DARKBLOOM_PREFIX_CACHE_MEMORY": "",
+                "DARKBLOOM_QWEN4_QSA_HEADPACK_SCORE": " 32 ",
+                "DARKBLOOM_QWEN4_QSA_POOLED_OVERLAY": " OFF ",
+                "DARKBLOOM_QWEN4_DECODE_MOE_SB20": "true",
+                "DARKBLOOM_QWEN4_QSA_GQA8_DEPAD": "1",
+                "DARKBLOOM_QWEN4_DETOK_BATCH": "1",
+                "DARKBLOOM_QWEN4_SPARSE_SELECT_WIDE": "1",
+                "DARKBLOOM_QWEN4_SPARSE_VERIFY_BATCH": "off",
+                "DARKBLOOM_QWEN4_MTP_COHORT_MAX_DEPTH": "1",
+                "DARKBLOOM_QWEN4_GDN_PREFILL_SLIDE": "0",
+                "DARKBLOOM_QWEN4_PREFILL_ROW_OWNED_ROUTE": "0",
+                "DARKBLOOM_INKLING2_DECODE_CB_OPS": "0",
+                "DARKBLOOM_INKLING2_BOUNDED_PREFILL": "0",
+                "DARKBLOOM_QWEN4_FAIR_TAIL_TRIO": "1",
+                "DARKBLOOM_QWEN4_B3_LONG_TOPK": "p4",
+                "DARKBLOOM_QWEN4_HC_FOLD3_WIDTH": "5",
+                "DARKBLOOM_QWEN4_MTP_HEAD6_TRACE": "1",
+                "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_MULTI_ROW": "1",
+                "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_FORCE_FALLBACK": "1",
+                "DARKBLOOM_UNIFIED_MEMORY_BUDGET": "0",
             ]
             let out = LaunchAgent.passthroughEnvironment(from: env)
             c.expect("off value DARKBLOOM_PREFIX_CACHE forwarded", out["DARKBLOOM_PREFIX_CACHE"] == "0", "\(out["DARKBLOOM_PREFIX_CACHE"] ?? "nil")")
@@ -393,6 +412,29 @@ struct LaunchAgentQualification {
             let args = LaunchAgent.serviceProgramArguments(binaryPath: "/bin/darkbloom", coordinatorURL: "wss://x.invalid", models: ["gemma-4-26b-qat-4bit"], configPath: nil, localEndpoint: .init())
             let plist = LaunchAgent.makeServicePlist(label: LaunchAgent.label, programArguments: args, logPath: "/tmp/x/provider.log", environment: env)
             let plistEnv = plist["EnvironmentVariables"] as? [String: String] ?? [:]
+            c.expect("headpack canonicalized", plistEnv["DARKBLOOM_QWEN4_QSA_HEADPACK_SCORE"] == "32")
+            c.expect("overlay off canonicalized", plistEnv["DARKBLOOM_QWEN4_QSA_POOLED_OVERLAY"] == "0")
+            c.expect("SB20 rejects aliases", plistEnv["DARKBLOOM_QWEN4_DECODE_MOE_SB20"] == nil)
+            c.expect("depad opt-in preserved", plistEnv["DARKBLOOM_QWEN4_QSA_GQA8_DEPAD"] == "1")
+            c.expect("detok opt-in preserved", plistEnv["DARKBLOOM_QWEN4_DETOK_BATCH"] == "1")
+            c.expect("wide opt-in excluded", plistEnv["DARKBLOOM_QWEN4_SPARSE_SELECT_WIDE"] == nil)
+            c.expect("verify restore preserved", plistEnv["DARKBLOOM_QWEN4_SPARSE_VERIFY_BATCH"] == "off")
+            c.expect("depth opt-in excluded", plistEnv["DARKBLOOM_QWEN4_MTP_COHORT_MAX_DEPTH"] == nil)
+            for key in ["DARKBLOOM_QWEN4_GDN_PREFILL_SLIDE", "DARKBLOOM_QWEN4_PREFILL_ROW_OWNED_ROUTE",
+                        "DARKBLOOM_INKLING2_DECODE_CB_OPS", "DARKBLOOM_INKLING2_BOUNDED_PREFILL",
+                        "DARKBLOOM_UNIFIED_MEMORY_BUDGET",
+                        "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_MULTI_ROW", "DARKBLOOM_QWEN4_FAIR_TAIL_TRIO",
+                        "DARKBLOOM_QWEN4_B3_LONG_TOPK"] {
+                c.expect("service preserves \(key)", plistEnv[key] == env[key])
+            }
+            for key in ["DARKBLOOM_QWEN4_HC_FOLD3_WIDTH", "DARKBLOOM_QWEN4_MTP_HEAD6_TRACE",
+                        "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_FORCE_FALLBACK"] {
+                c.expect("service rejects \(key)", plistEnv[key] == nil)
+            }
+            for key in ["DARKBLOOM_MMAP_WEIGHTS", "DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR"] {
+                c.expect("no default for \(key)", plistEnv[key] == nil)
+                c.expect("preserve explicit \(key)", LaunchAgent.passthroughEnvironment(from: [key: "1"])[key] == "1")
+            }
             var plistEnvWithoutPermitted = plistEnv
             plistEnvWithoutPermitted.removeValue(forKey: "DARKBLOOM_CBV2_MIXED_PREFILL_CAP_BY_MODEL")
             c.expect("plist env equals passthroughEnvironment plus only permitted mixed-prefill entry", plistEnvWithoutPermitted == out, "plist=\(plistEnv.sorted { $0.key < $1.key })")
@@ -457,6 +499,9 @@ struct LaunchAgentQualification {
             launchctlOverride: "LaunchctlControl.runnerForTesting (no /bin/launchctl process spawned)",
             sourceRoot: sourceRoot,
             sourceFiles: [
+                "libs/mlx-swift-lm/Libraries/MLXLMCommon/Qwen4ExpProductionArms.swift": fileSha(sourceRoot + "/libs/mlx-swift-lm/Libraries/MLXLMCommon/Qwen4ExpProductionArms.swift"),
+                "provider-swift/Sources/ProviderCore/Config/Qwen4KillSwitches.swift": fileSha(sourceRoot + "/provider-swift/Sources/ProviderCore/Config/Qwen4KillSwitches.swift"),
+                "provider-swift/Sources/ProviderCore/Inference/Qwen4DetokBatch.swift": fileSha(sourceRoot + "/provider-swift/Sources/ProviderCore/Inference/Qwen4DetokBatch.swift"),
                 "provider-swift/Sources/ProviderCore/Service/LaunchAgent.swift": fileSha(sourceRoot + "/provider-swift/Sources/ProviderCore/Service/LaunchAgent.swift"),
                 "provider-swift/Sources/ProviderCore/Service/LaunchAgentForwardingRegistry.swift": fileSha(sourceRoot + "/provider-swift/Sources/ProviderCore/Service/LaunchAgentForwardingRegistry.swift"),
                 "provider-swift/Sources/ProviderCore/Service/EngineRollbackForwarding.swift": fileSha(sourceRoot + "/provider-swift/Sources/ProviderCore/Service/EngineRollbackForwarding.swift"),

@@ -27,14 +27,14 @@ extension EngineV2Factory {
         let retention = segmentRetentionEnabled(environment: environment)
         let chunk = max(schedulerConfig.prefillChunkSize, schedulerConfig.soloPrefillStripeTokens ?? 0)
         let length = max(1, maxContextLength ?? 8192)
-        var segmentBytes = PagedKVBackend.servingSegmentBytes
-        var segmentTailPolicy: PagedKVSegmentTailPolicy = .powerOfTwo
+        let segmentBytes = PagedKVBackend.servingSegmentBytes
+        let segmentTailPolicy: PagedKVSegmentTailPolicy = .powerOfTwo
         if !retention || modelType != nil {
             // Only the SDK knows the model, device and storage gates. Its
             // constructor does not yet accept the provider's retention policy.
             // The validated pool is empty until admission; reuse it directly
-            // when no retention is requested, otherwise carry its target and
-            // tail policy over.
+            // when no retention is requested, otherwise keep all SDK-selected pool
+            // settings and add only the provider retention policy.
             let backend = try PagedKVBackend.segmented(
                 admittedGrantBytes: admittedGrantBytes, layerKinds: layerKinds, layerDTypes: layerDTypes,
                 maxPrefillChunk: chunk, nominalMaxSequenceLength: length, maxBufferLength: maxBufferLength,
@@ -42,8 +42,14 @@ extension EngineV2Factory {
                 residentPrefixCache: residentPrefixCache, modelType: modelType,
                 environment: environment, gpuName: deviceName)
             if !retention { return backend }
-            segmentBytes = backend.pool.config.segmentSizeBytes ?? segmentBytes
-            segmentTailPolicy = backend.pool.config.segmentTailPolicy
+            var config = backend.pool.config
+            config.retainedFreeSegmentBytes = PagedKVPoolConfig.retentionAllowance(
+                admittedGrantBytes: admittedGrantBytes,
+                segmentBytes: config.segmentSizeBytes ?? segmentBytes, modelType: modelType)
+            config.hostZeroedSegments = environment[segmentHostZerosEnvironmentKey] != "0"
+            return try PagedKVBackend(
+                layerKinds: layerKinds, config: config, slabCommitment: .atFirstAdmission,
+                residentPrefixCache: residentPrefixCache)
         }
         return try makeRetainedSegmentedPagedBackend(
             admittedGrantBytes: admittedGrantBytes, modelType: modelType,

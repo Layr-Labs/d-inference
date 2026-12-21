@@ -23,15 +23,17 @@ struct Gemma4TensorParallelRequestCharge {
     let memory: QwenLayerStageGenerationProfile
     /// Whether this rank keeps prompt prefixes: a request is then charged its capture.
     let keepsPrefixes: Bool
+    let speculativeDepth: Int
     let allocationBound: (Int) throws -> Int
 
     init(profile: QwenLayerStageGenerationProfile, memory: QwenLayerStageGenerationProfile, keepsPrefixes: Bool,
-         allocationBound: @escaping (Int) throws -> Int) throws {
+         speculativeDepth: Int = 0, allocationBound: @escaping (Int) throws -> Int) throws {
         guard memory.identifier == profile.identifier, memory.maximumContextTokens <= profile.maximumContextTokens,
               memory.maximumChunkTokens == profile.maximumChunkTokens else {
             throw ProbeError("Gemma tensor-parallel memory plan differs from its profile")
         }
         self.profile = profile; self.memory = memory; self.keepsPrefixes = keepsPrefixes
+        self.speculativeDepth = speculativeDepth
         self.allocationBound = allocationBound
     }
 
@@ -43,7 +45,7 @@ struct Gemma4TensorParallelRequestCharge {
     func budget(contextTokens: Int, chunkTokens: Int, promptTokens: Int? = nil,
                 keepsPrefixes: Bool? = nil) throws -> Gemma4TensorParallelRequestBudget {
         try .derive(contextTokens: contextTokens, chunkTokens: chunkTokens, promptTokens: promptTokens,
-            keepsPrefixes: keepsPrefixes ?? self.keepsPrefixes, allocationBound: allocationBound)
+            keepsPrefixes: keepsPrefixes ?? self.keepsPrefixes, speculativeDepth: speculativeDepth, allocationBound: allocationBound)
     }
 
     /// LOAD's quote: one request at the memory plan's longest context, with

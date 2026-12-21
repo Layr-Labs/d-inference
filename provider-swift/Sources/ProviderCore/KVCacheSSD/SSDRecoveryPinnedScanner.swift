@@ -35,8 +35,8 @@ enum SSDRecoveryPinnedScanCompletion: Sendable {
 /// descriptor-relative `readdir`/`fstatat`/`openat` calls with no pathname
 /// re-walk per entry. Every directory and file access keeps the parent's
 /// no-follow, regular-file, volume-validation, coordinator-lease, TTL, corrupt
-/// drop and delta-parent-pairing semantics. The switch defaults ON (`=0`
-/// restores the parent scan untouched).
+/// drop, delta-parent-pairing and cumulative header-budget semantics. The
+/// switch defaults ON (`=0` restores the parent scan untouched).
 struct SSDRecoveryPinnedScanner {
     let root: URL
     let modelAggregateHash: String
@@ -51,6 +51,9 @@ struct SSDRecoveryPinnedScanner {
     let isClosed: () -> Bool
     let removeCorrupt: (Data) -> Void
     let removeExpired: (Data) -> Void
+    /// Header bytes the whole scan may read before it fails, as the parent
+    /// scan charges them (`SSDBlockStore.defaultMaximumScanHeaderBytes`).
+    var maximumScanHeaderBytes = SSDBlockStore.defaultMaximumScanHeaderBytes
 
     private enum FileAction { case next, failed, closed }
     private enum FanoutAction { case finished, failed, closed }
@@ -69,12 +72,14 @@ struct SSDRecoveryPinnedScanner {
         }
         var commitments: [String: Data] = [:]
         var parents: [Data: String] = [:]
+        var remainingHeaderBytes = maximumScanHeaderBytes
         let expectedLayoutEpoch = layoutEpoch
         for fanoutName in rootNames where SSDBlockStore.isLowerHex(fanoutName, count: 2) {
             let fanoutURL = root.appendingPathComponent(fanoutName, isDirectory: true)
             switch scanFanout(
                 modelFD: modelFD, fanoutName: fanoutName, fanoutURL: fanoutURL,
                 expectedLayoutEpoch: expectedLayoutEpoch, stats: &stats,
+                remainingHeaderBytes: &remainingHeaderBytes,
                 commitments: &commitments, parents: &parents)
             {
             case .finished: continue
@@ -91,8 +96,8 @@ struct SSDRecoveryPinnedScanner {
 
     private func scanFanout(
         modelFD: Int32, fanoutName: String, fanoutURL: URL, expectedLayoutEpoch: String,
-        stats: inout SSDRecoveryPinnedScanStats, commitments: inout [String: Data],
-        parents: inout [Data: String]
+        stats: inout SSDRecoveryPinnedScanStats, remainingHeaderBytes: inout Int,
+        commitments: inout [String: Data], parents: inout [Data: String]
     ) -> FanoutAction {
         let fanoutFD = fanoutName.withCString {
             openat(modelFD, $0, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
@@ -116,6 +121,7 @@ struct SSDRecoveryPinnedScanner {
             let action = process(
                 fileName: fileName, fanoutName: fanoutName, fanoutFD: fanoutFD,
                 expectedLayoutEpoch: expectedLayoutEpoch, stats: &stats,
+                remainingHeaderBytes: &remainingHeaderBytes,
                 commitments: &commitments, parents: &parents)
             access.release()
             switch action {
@@ -129,8 +135,8 @@ struct SSDRecoveryPinnedScanner {
 
     private func process(
         fileName: String, fanoutName: String, fanoutFD: Int32, expectedLayoutEpoch: String,
-        stats: inout SSDRecoveryPinnedScanStats, commitments: inout [String: Data],
-        parents: inout [Data: String]
+        stats: inout SSDRecoveryPinnedScanStats, remainingHeaderBytes: inout Int,
+        commitments: inout [String: Data], parents: inout [Data: String]
     ) -> FileAction {
         let stem = URL(fileURLWithPath: fileName).deletingPathExtension().lastPathComponent
         guard SSDBlockStore.isLowerHex(stem, count: 32), stem.hasPrefix(fanoutName),
@@ -169,8 +175,26 @@ struct SSDRecoveryPinnedScanner {
             removeCorrupt(tag)
             return .next
         }
-        guard let header = try? SSDBlockStore.readHeader(
-            from: handle, maximumMetadataBytes: 1 << 20, maximumWrappedDEKBytes: 60),
+        var remaining = remainingHeaderBytes
+        let parsed: SSDBlockStore.ParsedHeader?
+        do {
+            parsed = try SSDBlockStore.readHeader(
+                from: handle, maximumMetadataBytes: SSDBlockStore.defaultMaximumMetadataBytes,
+                maximumWrappedDEKBytes: SSDBlockStore.exactWrappedDEKBytes,
+                beforeRead: { count in
+                    guard count <= remaining else {
+                        throw SSDBlockStoreError.sizeOverflow("startup scan header budget exceeded")
+                    }
+                    remaining -= count
+                })
+        } catch SSDBlockStoreError.sizeOverflow {
+            // The caller discards the partial index of a failed scan.
+            return .failed
+        } catch {
+            parsed = nil
+        }
+        remainingHeaderBytes = remaining
+        guard let header = parsed,
             case let metadata = header.metadata,
             let fullTag = SSDPrefixCache.hexDecode(metadata.lookupTag),
             metadata.weightHash == modelAggregateHash,

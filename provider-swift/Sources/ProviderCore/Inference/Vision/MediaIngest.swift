@@ -20,6 +20,7 @@ import AVFoundation
 import CoreGraphics
 import CoreImage
 import DarkbloomClusterProtocol
+import DarkbloomProcessHardening
 import Foundation
 import ImageIO
 import Jinja
@@ -27,6 +28,9 @@ import Logging
 import MLXLMCommon
 import MLXLMServer
 import MLXVLM
+import os
+
+private let mediaLogger = Logger(subsystem: BuildEnvironment.current.serviceLogSubsystem, category: "media")
 
 /// Namespace for media ingest: decode, caps, validation, projections.
 /// Static helpers; holds no state.
@@ -339,6 +343,7 @@ public enum MediaIngest {
         preserveTemplateFields: Bool = false,
         keepNonUserMedia: Bool = false,
         modelType: String? = nil,
+        imageIdentity: VisionImageIdentityCapture? = nil,
         maxImagePixels: Int = Self.maxImagePixels,
         maxRequestImagePixels: Int = Self.maxRequestImagePixels,
         maxImagesPerRequest: Int? = nil,
@@ -372,7 +377,8 @@ public enum MediaIngest {
         var videoCount = 0
         for message in request.messages {
             let (text, images, videos) = try await parts(
-                from: message.content, totalPixels: &totalPixels,
+                from: message.content,
+                imageIdentity: message.role == .user ? imageIdentity : nil, totalPixels: &totalPixels,
                 totalVideoPixels: &totalVideoPixels,
                 imageCount: &imageCount, videoCount: &videoCount,
                 maxImagePixels: maxImagePixels,
@@ -467,6 +473,7 @@ public enum MediaIngest {
     /// rather than being silently ignored.
     private static func parts(
         from content: OpenAIMessageContent,
+        imageIdentity: VisionImageIdentityCapture? = nil,
         totalPixels: inout Int,
         totalVideoPixels: inout Int,
         imageCount: inout Int,
@@ -508,18 +515,12 @@ public enum MediaIngest {
                             "request has \(imageCount) images; cap is \(maxImagesPerRequest)")
                     }
                     let data = try dataFromDataURI(uri)
-                    // Charge the request-wide aggregate from the HEADER pixel count
-                    // BEFORE decoding — CIImage(data:) is the allocation we're
-                    // guarding against, so an over-aggregate request (with prior
-                    // images already retained) must be rejected before this image's
-                    // raster is ever materialized. Overflow-safe (matches
-                    // imagePixelCount). The header read is O(header), ~0 RSS.
-                    //
-                    // When the header is unreadable (imagePixelCount nil), charge
-                    // 0 here and let decodeImageData enforce the per-image cap on
-                    // the realized extent; the post-decode extent is then folded
-                    // into the aggregate below so a nil-header image still counts.
-                    let headerPixels = imagePixelCount(data) ?? 0
+                    try requireInProcessImageType(data)
+                    guard let headerPixels = imagePixelCount(data) else { throw MediaError.imageDecodeFailed }
+                    guard headerPixels <= maxImagePixels else {
+                        throw MediaError.mediaTooLarge(
+                            "image is \(headerPixels) px; per-image cap is \(maxImagePixels) px")
+                    }
                     let (preSum, preOverflow) =
                         totalPixels.addingReportingOverflow(headerPixels)
                     let projectedTotal = preOverflow ? Int.max : preSum
@@ -530,10 +531,7 @@ public enum MediaIngest {
                     }
                     // Within aggregate: now decode (per-image cap + extent backstop).
                     let image = try decodeImageData(data, maxImagePixels: maxImagePixels)
-                    // Reconcile the aggregate with the REALIZED extent: when the
-                    // header was readable both are equal; when it was nil the
-                    // extent is the real charge. Re-check so a nil-header image
-                    // can't slip an over-aggregate raster through.
+                    // A realized extent can enlarge the header-based charge.
                     if case .ciImage(let ci) = image.source {
                         let realized = safeExtentPixels(ci.extent)
                         let charge = max(headerPixels, realized)
@@ -546,6 +544,7 @@ public enum MediaIngest {
                                     + "\(maxRequestImagePixels) px")
                         }
                     }
+                    imageIdentity?.record(data)
                     images.append(image)
                 case .videoURL(let uri):
                     // Per-request video caps: count + summed per-frame pixels.
@@ -963,8 +962,9 @@ public enum MediaIngest {
     static func imagePixelSize(_ data: Data) -> (width: Int, height: Int)? {
         guard let src = CGImageSourceCreateWithData(data as CFData, nil),
             let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
-            let w = props[kCGImagePropertyPixelWidth] as? Int,
-            let h = props[kCGImagePropertyPixelHeight] as? Int,
+            let width = props[kCGImagePropertyPixelWidth] as? NSNumber,
+            let height = props[kCGImagePropertyPixelHeight] as? NSNumber,
+            let w = Int(exactly: width.doubleValue), let h = Int(exactly: height.doubleValue),
             w > 0, h > 0
         else { return nil }
         return (w, h)
@@ -1025,9 +1025,10 @@ public enum MediaIngest {
         _ data: Data, maxImagePixels: Int = Self.maxImagePixels
     ) throws -> UserInput.Image {
         try requireInProcessImageType(data)
-        if let pixels = imagePixelCount(data), pixels > maxImagePixels {
+        guard let headerPixels = imagePixelCount(data) else { throw MediaError.imageDecodeFailed }
+        if headerPixels > maxImagePixels {
             throw MediaError.mediaTooLarge(
-                "image is \(pixels) px; per-image cap is \(maxImagePixels) px")
+                "image is \(headerPixels) px; per-image cap is \(maxImagePixels) px")
         }
         // Full image at index 0 (never the EXIF thumbnail) with the file's
         // orientation applied. `CIImage(data:)` skips EXIF rotation and can
@@ -1052,10 +1053,8 @@ public enum MediaIngest {
         } else {
             throw MediaError.imageDecodeFailed
         }
-        // Backstop: if ImageIO couldn't size the header (imagePixelCount nil) but
-        // CIImage still rasterized, enforce the cap on the realized extent so the
-        // nil-fallthrough can't carry an oversized raster downstream.
         let extentPixels = safeExtentPixels(image.extent)
+        guard extentPixels > 0 else { throw MediaError.imageDecodeFailed }
         if extentPixels > maxImagePixels {
             throw MediaError.mediaTooLarge(
                 "image extent is \(extentPixels) px; per-image cap is \(maxImagePixels) px")
@@ -1067,15 +1066,34 @@ public enum MediaIngest {
     /// every build today), admits only an image type that ImageIO decodes in
     /// this process. Bytes ImageIO recognizes no type in fail as undecodable; a
     /// recognized type outside the set is unsupported media. Called before any
-    /// raster is decoded, wherever encoded image bytes are admitted for decoding.
+    /// raster is decoded, wherever encoded image bytes are admitted for decoding,
+    /// and so first refuses every request image while a Core Image or ImageIO
+    /// diagnostic is on (`requireImageDiagnosticsOff`).
     static func requireInProcessImageType(
         _ data: Data, enforced: Bool = InProcessImageTypes.enforcedInThisBuild
     ) throws {
+        try requireImageDiagnosticsOff()
         switch InProcessImageTypes.refusal(for: data, enforced: enforced) {
         case nil: return
         case .unrecognized: throw MediaError.imageDecodeFailed
         case .notDecodedInProcess: throw MediaError.unsupportedMedia(InProcessImageTypes.refusalDetail)
         }
+    }
+
+    /// Refuses a request image, before ImageIO reads it, while a Core Image or
+    /// ImageIO setting that writes, prints or changes what is decoded or
+    /// rendered is on (`CoreImageDiagnostics.requestImageViolations`, read
+    /// afresh for each image). That is this Mac's state, not the request's: the
+    /// refusal is the retryable `mediaMemoryUnavailable`, so the coordinator
+    /// can place the request elsewhere. The setting names are logged here,
+    /// never sent.
+    static func requireImageDiagnosticsOff(
+        violations: () -> [String] = { CoreImageDiagnostics.requestImageViolations() }
+    ) throws {
+        let names = violations()
+        guard !names.isEmpty else { return }
+        mediaLogger.error("Refusing a request image while \(names.joined(separator: ", "), privacy: .public) is on")
+        throw MultiModelBatchSchedulerEngineError.mediaMemoryUnavailable
     }
 
     /// `oriented()` (and some ImageIO decodes) can leave a non-zero origin.
@@ -1096,7 +1114,8 @@ public enum MediaIngest {
     /// The payload must be base64 (`;base64`); anything else is
     /// `malformedDataURI`. Bytes that are no ISO BMFF file at all (WebM,
     /// Matroska, MPEG streams) are `unsupportedMedia`; a damaged ISO BMFF
-    /// file is `malformedDataURI`.
+    /// file is `malformedDataURI`; a reference movie, whose sample data is not
+    /// in its own bytes, is `unsupportedMedia`.
     /// Anything but a `data:` URI is REJECTED for the same reason as
     /// `decodeImage`: accepting an arbitrary `http(s)://`/`file://` URL would
     /// hand a crafted request an SSRF / local-file-read primitive via
@@ -1148,8 +1167,15 @@ public enum MediaIngest {
         } catch {
             throw MediaError.mediaTooLarge("video metadata is unreadable")
         }
+        // A reference movie's tracks keep their samples in other files or at
+        // URLs, which the in-memory asset never reads: every provider would
+        // fail it the same way, so it is the request's fault, not a retry.
+        guard metadata.isSelfContained else {
+            throw MediaError.unsupportedMedia(
+                "inline video must contain its own sample data; reference movies are not supported")
+        }
         let framePixels = try enforceVideoLimits(
-            metadata, maxFramePixels: maxFramePixels,
+            metadata, data: data, maxFramePixels: maxFramePixels,
             maxDurationSeconds: maxVideoDurationSeconds)
         return (.memoryBacked(memoryAsset), framePixels)
     }
@@ -1178,14 +1204,14 @@ public enum MediaIngest {
     /// probeable here — fail-closed never rejects a usable video.
     @discardableResult
     static func enforceVideoLimits(
-        _ metadata: VideoMetadata, maxFramePixels: Int, maxDurationSeconds: Double
+        _ metadata: VideoMetadata, data: Data, maxFramePixels: Int, maxDurationSeconds: Double
     ) throws -> Int {
         try Task.checkCancellation()
 
         // Duration bounds the sampled frame count (frames = duration × fps).
         // Unreadable / non-finite / over-cap → reject.
         let durationSeconds = metadata.duration.seconds
-        guard durationSeconds.isFinite else {
+        guard durationSeconds.isFinite, durationSeconds > 0 else {
             throw MediaError.mediaTooLarge("video duration is unreadable")
         }
         try Task.checkCancellation()
@@ -1198,35 +1224,20 @@ public enum MediaIngest {
                     + "\(secondsString(maxDurationSeconds))s")
         }
 
-        guard !metadata.tracks.isEmpty else {
-            throw MediaError.mediaTooLarge("no readable video track")
-        }
-        // EVERY track's CODED frame dimensions (what the decoder allocates before
-        // AVAssetImageGenerator scales to naturalSize) must be readable and ≤ cap.
-        // A file can understate naturalSize while coding huge frames, so charge
-        // the larger of naturalSize and the format-description dimensions.
-        var maxTrackPixels = 0
-        for track in metadata.tracks {
-            try Task.checkCancellation()
+        let trackSizes = try metadata.tracks.map { track in
             guard !track.decodedFrameDimensions.isEmpty else {
                 throw MediaError.mediaTooLarge("video frame dimensions are unreadable")
             }
-            var framePixels = 0
-            if let size = track.naturalSize {
-                framePixels = safeExtentPixels(CGRect(origin: .zero, size: size))
-            }
-            for size in track.decodedFrameDimensions {
-                framePixels = max(
-                    framePixels,
-                    safeExtentPixels(CGRect(origin: .zero, size: size)))
-            }
-            if framePixels > maxFramePixels {
-                throw MediaError.mediaTooLarge(
-                    "video frame is \(framePixels) px; per-frame cap is \(maxFramePixels) px")
-            }
-            maxTrackPixels = max(maxTrackPixels, framePixels)
+            return track.decodedFrameDimensions + [track.naturalSize].compactMap { $0 }
         }
-        return maxTrackPixels
+        guard let framePixels = ISOBMFFDisplayMatrices.maxTransformedPixels(in: data, trackSizes: trackSizes) else {
+            throw MediaError.mediaTooLarge("video display bounds are unreadable")
+        }
+        guard framePixels <= maxFramePixels else {
+            throw MediaError.mediaTooLarge(
+                "video frame is \(framePixels) px; per-frame cap is \(maxFramePixels) px")
+        }
+        return framePixels
     }
 
     /// Extract the raw bytes from a `data:` URI. The header before the

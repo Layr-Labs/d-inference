@@ -32,7 +32,8 @@ extension Start {
             config: config,
             modelOverrides: model,
             includeDisabled: all,
-            runtimeCapabilities: runtimeCapabilities
+            runtimeCapabilities: runtimeCapabilities,
+            hardware: snapshot.hardware
         )
 
         // v0.7.5 ONE ENGINE, fail loud: say why each model this server can't serve is skipped, and refuse to start
@@ -84,6 +85,7 @@ extension Start {
                 maxCachedModels: Int(clamping: config.backend.maxModelSlots),
                 authToken: token,
                 runtimeCapabilities: runtimeCapabilities,
+                hardware: snapshot.hardware,
                 engineV2MaxConcurrent: config.backend.engineV2MaxConcurrentIsExplicit
                     ? config.backend.engineV2MaxConcurrent : nil,
                 engineV2MaxConcurrentByModel: config.backend.engineV2MaxConcurrentByModel,
@@ -158,11 +160,15 @@ extension Start {
     /// The models this Mac's own server serves (every one through engine v2), and a line for each other one: why it
     /// is skipped.
     static func locallyServable(_ selected: [ModelInfo], mtpMode: MTPMode) -> (servable: [ModelInfo], skipped: [String]) {
-        let (adapted, unsupported) = GLM5NextLocalQualification.partition(selected)
+        let available = selected.filter { !FlashNextLoadRefusal.blocks($0.id, type: $0.modelType) }
+        let (adapted, unsupported) = GLM5NextLocalQualification.partition(available)
         var skipped = unsupported.map { dropped in
             "Skipping \(dropped.id): " + (GLM5NextLocalQualification.localSelectionRefusal(model: dropped)
                 ?? "model_type '\(dropped.modelType ?? "unknown")' has no engine-v2 adapter (v0.7.5 serves everything "
                 + "through engine v2)")
+        }
+        for model in selected where FlashNextLoadRefusal.blocks(model.id, type: model.modelType) {
+            skipped.append("Skipping \(model.id): \(FlashNextLoadRefusal.code): \(FlashNextLoadRefusal.message)")
         }
         let (servable, withoutNativeMTP) = GLM5NextLocalServing.partition(adapted, mode: mtpMode)
         skipped += withoutNativeMTP.map {
@@ -215,19 +221,55 @@ extension Start {
         // Before anything of a running service is touched (`prepareForegroundReplacement`).
         try Self.requireServiceLaunch(.provider)
         let serving = resolved ?? servingFromFlags
+        Qwen4NgramResidency.enforceMemoryResidencyForNetworkServing()
+        let enforced = ServiceLaunchCheck.enforcedInThisBuild
+        let panicHook = PanicHook.install(suppressCrashReports: enforced)
+        if enforced, !panicHook.signalsInstalled {
+            printError("Cannot serve the Darkbloom network: fatal crash handlers could not be installed.")
+            throw ExitCode.failure
+        }
+        try Self.verifyMetalCaptureGuardIfEnforced(enforced: enforced)
         warnBootSecurity(snapshot: bootSecuritySnapshot, coordinatorEnforced: true)
 
-        let launchManaged = LaunchAgent.isCurrentProcessJob()
-        let usePinnedSelection = Self.usesPinnedModelSelection(configPath: snapshot.configPath, launchManaged: launchManaged)
-        let selectedModels = advertisedModels(
+        let localOnlyModelIDs = await LocalOnlyCatalogStore.resolve(
+            coordinatorURL: coordinatorURL,
+            configDirectory: snapshot.configPath.deletingLastPathComponent())
+
+        // `SDKFeatureDefaults.servedModel` resolves this same selection at process start to decide the shipping
+        // profile: change one, change the other.
+        let usePinnedSelection = LaunchAgent.usesPinnedModelSelection(
+            configPath: snapshot.configPath, launchManaged: LaunchAgent.isCurrentProcessJobOnce)
+        let selectedModels = Self.offeredOnNetwork(advertisedModels(
             from: snapshot.models,
             config: config,
             modelOverrides: usePinnedSelection ? [] : model,
             includeDisabled: usePinnedSelection ? false : all,
-            runtimeCapabilities: runtimeCapabilities)
+            runtimeCapabilities: runtimeCapabilities,
+            networkOnly: true,
+            localOnlyModelIDs: localOnlyModelIDs))
 
         guard !selectedModels.isEmpty else {
-            printError("No models selected.")
+            let localEligible = advertisedModels(
+                from: snapshot.models,
+                config: config,
+                modelOverrides: usePinnedSelection ? [] : model,
+                includeDisabled: usePinnedSelection ? false : all,
+                runtimeCapabilities: runtimeCapabilities,
+                hardware: snapshot.hardware,
+                networkOnly: false
+            ).filter {
+                ModelRuntimeRequirements.isLocalOnly(
+                    modelID: $0.id,
+                    modelType: $0.modelType,
+                    localOnlyModelIDs: localOnlyModelIDs)
+            }
+            if !localEligible.isEmpty {
+                let ids = localEligible.map(\.id).joined(separator: ", ")
+                printError("Selected model(s) are local-only and cannot serve on the Darkbloom network: \(ids).")
+                printError("hint: serve local-only models with `\(BuildEnvironment.current.cliName) start --local`")
+            } else {
+                printError("No models selected.")
+            }
             throw ExitCode.failure
         }
 
@@ -236,7 +278,7 @@ extension Start {
         // A Mac whose boot security keeps Darkbloom serving off waits without
         // serving (`ProviderLoop.holdWithoutDarkbloomServing`): let it sleep.
         if bootSecuritySnapshot.servingRefusals.isEmpty { ProcessLifecycle.preventSystemSleep() }
-        defer { ProcessLifecycle.releaseSingleInstanceLock() }
+        defer { ProcessLifecycle.finishConnectedServing() }
         // Only the lock holder is the serving process: record its start
         // (previous_exit / start_reason) before any in-place update exec.
         ProviderProcessRun.begin()
@@ -255,7 +297,10 @@ extension Start {
         let inventory = autopilot.hasConsent
             ? snapshot.models.filter {
                 autopilot.allows($0.id)
-                    && ModelRuntimeRequirements.isEligible(modelID: $0.id, available: runtimeCapabilities)
+                    && ModelRuntimeRequirements.isNetworkEligible(
+                        modelID: $0.id, modelType: $0.modelType,
+                        localOnlyModelIDs: localOnlyModelIDs, available: runtimeCapabilities)
+                    && Qwen4NetworkPolicy.flashNextWithheldReason($0) == nil
             } : []
         let combined = selectedModels + inventory.filter { !selectedIDs.contains($0.id) }
         let (verified, modelHashes, modelHashFingerprints) = attachWeightHashes(
@@ -279,17 +324,12 @@ extension Start {
                 + (autopilotStart.catalog == nil ? " (catalog unavailable: recorded downloads only)" : ""))
         }
         let runtimeHashes = (try? RuntimeHashReporter().report().coordinatorRuntimeHashes)
-        let authToken = AuthTokenStore.load()
+        let authToken = Self.providerToken(for: coordinatorURL)
         Self.confirmRunningRelease(coordinatorURL: coordinatorURL)
 
         if config.provider.autoUpdate {
             try await runStartupAutoUpdate(coordinatorURL: coordinatorURL)
         }
-
-        // Housekeeping has removed the legacy telemetry queue. Install the
-        // panic hook now; its only provider-owned output is a bounded local
-        // stderr marker.
-        PanicHook.install()
 
         // Arm crash recovery for the running daemon however it was launched
         // (manual start, login, or auto-update relaunch). Idempotent (skip when
@@ -370,7 +410,9 @@ extension Start {
             localEndpoint: localEndpointConfig,
             configPath: snapshot.configPath,
             autopilotInventory: autopilotInventory,
-            autopilotPendingCandidates: autopilotPending
+            autopilotPendingCandidates: autopilotPending,
+            apnsRelayAvailable: Self.servingAPNsAvailable,
+            localOnlyModelIDs: localOnlyModelIDs
         )
 
         do {
@@ -400,6 +442,44 @@ extension Start {
     static func onlyMeRouter(config: ProviderConfig, configFile: URL, coordinatorURL: String?) -> LocalRouterConfig {
         .host(local: config.local, settingsFile: configFile, coordinatorURL: coordinatorURL ?? config.coordinator.url,
               takesCoordinatorWork: false)
+    }
+
+    /// `models` less each Flash-Next row this network start does not offer, each
+    /// reported with its reason (`Qwen4NetworkPolicy.flashNextWithheldReason`:
+    /// this release withholds Flash-Next on every Mac).
+    static func offeredOnNetwork(
+        _ models: [ModelInfo],
+        withheldReason: (ModelInfo) -> String? = Qwen4NetworkPolicy.flashNextWithheldReason,
+        report: (String) -> Void = { print($0) }
+    ) -> [ModelInfo] {
+        models.filter { model in
+            guard let reason = withheldReason(model) else { return true }
+            report("Not offered on the Darkbloom network: \(reason).")
+            return false
+        }
+    }
+
+    /// Whether the loops this process serves have an APNs producer: a start the AppKit host runs registers for APNs
+    /// itself (`InProcessAPNsRegistration`), so each loop it starts, solo or cluster member, waits for the device token,
+    /// answers code-identity pushes and reconnects for a late token, as 0.10.28's do (`ProviderLoopConfig.apnsRelayAvailable`).
+    static var servingAPNsAvailable: Bool {
+        #if os(macOS)
+        return InProcessAPNsRegistration.shared.isActive
+        #else
+        return false
+        #endif
+    }
+
+    static func verifyMetalCaptureGuardIfEnforced(
+        enforced: Bool, verify: () throws -> MetalCaptureGuard.VerifiedDevice = MetalCaptureGuard.verifyNativeMetalDevice
+    ) throws {
+        guard enforced else { return }
+        do {
+            _ = try verify()
+        } catch {
+            printError("Cannot serve the Darkbloom network: Metal capture verification failed (\(error)).")
+            throw ExitCode.failure
+        }
     }
 
     /// The unified local API of a provider that serves Darkbloom and its owner (Both); nil for the Darkbloom network

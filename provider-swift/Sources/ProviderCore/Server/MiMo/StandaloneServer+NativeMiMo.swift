@@ -337,8 +337,8 @@ extension StandaloneServer {
         let modelArtifactSHA256: String?
         let cacheHash: String?
         if artifactIdentityRequired {
-            switch ProviderLoop.reusableSSDWeightHashDecision(preLoadHash: beforeHash, postLoadHash: afterHash) {
-            case .eligible(let hash):
+            switch ProviderLoop.loadWeightHashDecision(preLoadHash: beforeHash, postLoadHash: afterHash) {
+            case .matched(let hash):
                 modelArtifactSHA256 = hash
                 cacheHash = reusableSSD ? hash : nil
             case .unavailable:

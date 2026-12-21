@@ -54,6 +54,14 @@ func sanitizeJinjaMessages(
     }
 }
 
+/// Sanitize a chat-template tool spec, keeping nulls inside its parameter
+/// schema as Jinja `null` (`sanitizeToolForJinja`).
+func sanitizeJinjaTool(
+    _ tool: [String: any Sendable]
+) -> [String: any Sendable] {
+    sanitizeToolForJinja(tool) as? [String: any Sendable] ?? [:]
+}
+
 /// Strip raw Harmony channel framing from assistant string fields before the
 /// null sanitizer runs. Non-assistant messages and non-string values (for
 /// example multimodal content arrays) pass through unchanged.

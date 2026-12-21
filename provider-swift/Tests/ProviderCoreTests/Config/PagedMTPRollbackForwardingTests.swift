@@ -14,9 +14,6 @@ struct PagedMTPRollbackForwardingTests {
         "DARKBLOOM_PAGED_MTP_MULTI_QUERY",
     ]
     static let removedCertifiedHeadKeys = [
-        "DARKBLOOM_GEMMA4_CERTIFIED_HEAD",
-        "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_MULTI_ROW",
-        "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_TEMPERATURE",
         "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_FORCE_FALLBACK",
     ]
     static let values = ["0", "1", "off", "false", "on", "unexpected", " 0 "]

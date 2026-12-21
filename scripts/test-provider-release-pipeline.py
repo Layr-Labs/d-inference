@@ -272,7 +272,7 @@ class ReleasePipelineTests(unittest.TestCase):
         # The build stays on Blacksmith in the credentialed workflow; the
         # shards read their lane in the workflow that gets no secrets.
         lanes = [(RELEASE, 'build-provider', 'release', 'resolve-env', 'blacksmith-12vcpu-macos-27'),
-                 (QUALIFY, 'qualify-sdk-shard', 'qualification', 'route',
+                 (QUALIFY, 'qualify-sdk-shard', 'qualification', r'\[route, qualify-sdk-build\]',
                   "${{ fromJSON(needs.route.outputs.routes)['release-qualify'] }}")]
         for workflow, name, lane, needed, runner in lanes:
             content = job(workflow, name)
@@ -862,7 +862,7 @@ class ReleasePipelineTests(unittest.TestCase):
         for runner in re.findall(r'(?m)^    runs-on: (.+)$', RELEASE):
             self.assertRegex(runner, r'^(blacksmith-[a-z0-9-]+|ubuntu-24\.04)$')
         self.assertEqual(set(re.findall(r'(?m)^  ([a-z][a-z0-9-]*):\n', QUALIFY.split('\njobs:\n', 1)[1])),
-                         {'route', 'qualify-sdk-shard', 'qualify-sdk'})
+                         {'route', 'qualify-sdk-build', 'qualify-sdk-shard', 'qualify-sdk'})
         # Qualification builds and tests on the release toolchain, as before.
         self.assertIn("  DARKBLOOM_PROVIDER_TOOLCHAIN: release\n", QUALIFY)
         self.assertIn("  MLX_METALLIB_DEPLOYMENT_TARGET: '26.2'\n", QUALIFY)
@@ -983,9 +983,9 @@ class ReleasePipelineTests(unittest.TestCase):
                          "${{ needs.resolve-env.outputs.publish == 'true' && "
                          "((needs.resolve-env.outputs.environment == 'dev' && vars.DEV_CLUSTER_RUNTIME_ENABLED == 'true') || "
                          "(needs.resolve-env.outputs.environment == 'staging' && vars.STAGING_CLUSTER_RUNTIME_ENABLED == 'true') || "
-                         "((needs.resolve-env.outputs.environment == 'prod' || "
-                         "needs.resolve-env.outputs.environment == 'pentest') && vars.PROD_CLUSTER_RUNTIME_ENABLED == 'true')) }}")
-        for variable in ('DEV', 'STAGING', 'PROD'):
+                         "(needs.resolve-env.outputs.environment == 'prod' && vars.PROD_CLUSTER_RUNTIME_ENABLED == 'true') || "
+                         "(needs.resolve-env.outputs.environment == 'pentest' && vars.PENTEST_CLUSTER_RUNTIME_ENABLED == 'true')) }}")
+        for variable in ('DEV', 'STAGING', 'PROD', 'PENTEST'):
             self.assertEqual(RELEASE.count(f'vars.{variable}_CLUSTER_RUNTIME_ENABLED'), 1)
         self.assertEqual(RELEASE.count('CLUSTER_RUNTIME_SEND: >-'), 1)
         # The facts step names the file for prepare only when the block is sent.
@@ -1208,6 +1208,35 @@ class ReleasePipelineTests(unittest.TestCase):
         for name in ('qualify-sdk-shard', 'qualify-sdk'):
             with self.subTest(job=name):
                 self.assertIn('    permissions:\n      contents: read\n', job(QUALIFY, name))
+
+    def test_only_the_registration_and_the_pentest_upload_request_an_oidc_token(self):
+        # publish-release mints the release OIDC token of the registration; stage-pentest
+        # exchanges one for the pen-test bucket. No other job of the lane can request one,
+        # and every caller grants the union of the jobs' permissions.
+        jobs = re.findall(r'(?m)^  ([A-Za-z0-9_-]+):\n', RELEASE.split('\njobs:\n', 1)[1])
+        with_token = [name for name in jobs if 'id-token: write' in job(RELEASE, name)]
+        self.assertEqual(with_token, ['publish-release', 'stage-pentest'])
+        self.assertNotIn('id-token', RELEASE.split('\njobs:\n', 1)[0].split('\npermissions:', 1)[1].split('\nenv:', 1)[0])
+        self.assertIn('    permissions:\n      contents: write   # gh release create; no other job of this workflow writes\n'
+                      '      actions: read\n      id-token: write   ', job(RELEASE, 'publish-release'))
+        self.assertIn('\n  id-token: write   # publish-release and stage-pentest OIDC', CALLER.split('\njobs:\n', 1)[0])
+        self.assertIn('    permissions:\n      contents: write\n      actions: read\n      id-token: write\n',
+                      job(DEV_CALLER, 'dev'))
+
+    def test_the_registration_mints_its_token_with_the_lanes_audience_variable(self):
+        # The audience is each lane's repository variable, never a secret, and the
+        # registration step alone reads it; the script mints and masks the token.
+        publish = job(RELEASE, 'publish-release')
+        register = dict(named_steps(publish))['Register release with coordinator and publish aliases']
+        self.assertIn("          RELEASE_OIDC_AUDIENCE: >-\n"
+                      "            ${{ (needs.resolve-env.outputs.environment == 'prod' && vars.PROD_RELEASE_OIDC_AUDIENCE) ||\n"
+                      "                (needs.resolve-env.outputs.environment == 'staging' && vars.STAGING_RELEASE_OIDC_AUDIENCE) ||\n"
+                      "                (needs.resolve-env.outputs.environment == 'dev' && vars.DEV_RELEASE_OIDC_AUDIENCE) || '' }}\n",
+                      register)
+        self.assertIn('provider-release-publication.py publish', register)
+        self.assertEqual(RELEASE.count('RELEASE_OIDC_AUDIENCE: >-'), 1)
+        self.assertNotRegex(RELEASE, r'secrets\.[A-Z_]*OIDC')
+        self.assertNotIn('ACTIONS_ID_TOKEN_REQUEST', RELEASE)
 
     def test_the_provider_build_list_is_prepared_after_publication_without_credentials(self):
         # The next signed provider build list adds this release's build, read

@@ -13,11 +13,17 @@ import MLXLMServer
 /// route, which resolves the same guard from its request plan
 /// (`NemotronSuperRequestPlan.loopGuard()`), its image and video requests
 /// included. One Mac's image and video requests (`EngineV2VisionPrefill`) take
-/// the same rule as text; the pairs' media routes and MiMo's native media pass
-/// none.
+/// the same rule as text. A route that passes none names its exemption where
+/// it submits (`RouteExemption`): the pairs' media routes, MiMo's native and
+/// decoded media, the bridge's direct submission and model calibration.
 /// Off for every other family (diffusion Gemma, exact Flint, Bonsai,
 /// Qwen3-VL), and for any request whose output is a constrained or JSON value:
 /// a token constraint, a forced tool call, or a JSON `response_format`.
+/// Each served model type's default is one explicit decision (`decision(_:)`).
+/// Muse Glimmer (`muse_glimmer`), admitted by its exact identities rather than
+/// as a served type, is off by default until its A/B shows the guard firing on
+/// the model; listing it turns it on, with its ATEM frame as the call markers
+/// (`museGlimmerToolCallMarkers`).
 ///
 /// `DARKBLOOM_LOOP_GUARD`: unset, `1` or `on` keeps the default list; `0` or
 /// `off` turns the guard off; any other value is the comma-separated list of
@@ -25,21 +31,20 @@ import MLXLMServer
 enum GenerationLoopGuardPolicy {
     static let environmentKey = "DARKBLOOM_LOOP_GUARD"
 
-    static let defaultModelTypes: Set<String> = [
-        "gemma4", "gemma4_text",
-        "qwen3_5", "qwen3_5_moe", "qwen4_exp", "qwen4_exp_text", "qwen4_moe", "qwen4_moe_text",
-        "gpt_oss",
-        "nemotron_h", "nemotron_h_omni",
-        "glm5_next",
-        "mimo_v2",
-        "inkling2_loop",
-    ]
+    /// The model types `decision(_:)` guards.
+    static let defaultModelTypes: Set<String> = Set(
+        ServedModelType.allCases.filter { decision($0).exit != nil }.map(\.rawValue))
 
     /// Text that opens a tool call in any served family's output (Qwen, GLM,
     /// MiMo, Nemotron, Gemma 4, Harmony). The request's own parser adds its tags.
     static let genericToolCallMarkers = [
         "<tool_call>", "<|tool_call>", "<function=", "to=functions.", "<start_function_call>",
     ]
+
+    /// Muse Glimmer's call frame: the ATEM wrapper, and a bare invoke, which
+    /// its channel splitter also reads as a call. The splitter reads calls on
+    /// any tool channel, declared tools or not.
+    static let museGlimmerToolCallMarkers = ["<atem:function_calls>", MuseGlimmerChannelSplitter.invokeOpen]
 
     enum Setting: Sendable, Equatable {
         case off
@@ -92,7 +97,8 @@ enum GenerationLoopGuardPolicy {
         // reasoning and text free: a loop there is still stopped, and one
         // inside a call ends it as at `max_tokens`.
         guard tokenConstraint == nil || tokenConstraint is QwenStrictToolConstraint
-                || tokenConstraint is GPTOSSAutoToolConstraint || tokenConstraint is InklingAutoToolConstraint,
+                || tokenConstraint is GPTOSSAutoToolConstraint || tokenConstraint is InklingAutoToolConstraint
+                || tokenConstraint is GemmaOrphanCallGuardConstraint || tokenConstraint is GemmaGuardedAutoConstraint,
               !prepared.requiresToolCall,
               prepared.responseFormat == nil, prepared.glmResponseFormat == nil,
               request.responseFormat?.requiresJSONOutput != true else { return nil }
@@ -101,6 +107,11 @@ enum GenerationLoopGuardPolicy {
             // Inkling 2's calls open with their own message token, read by its
             // channel lexer, never by a text tool parser (`ToolStreamPreparation`).
             markers += Inkling2PromptContract.toolCallMarkers
+        } else if MuseGlimmerModelPolicy.isModelType(modelType) {
+            // Its own parser only (`MuseGlimmerRequestPolicy`); another is refused before generation.
+            guard (try? MuseGlimmerRequestPolicy.toolCallFormat(
+                requested: request.toolCallParser, modelType: modelType)) != nil else { return nil }
+            markers += museGlimmerToolCallMarkers
         } else if prepared.tools?.isEmpty == false || modelType == "mimo_v2" {
             // MiMo parses calls even without declared tools (`ToolStreamPreparation`).
             // A parser that also reads a call without any tag (bare JSON, or a
@@ -116,7 +127,9 @@ enum GenerationLoopGuardPolicy {
         // the grammar, so its call could miss the schema the request asked
         // for. The GPT-OSS `auto` grammar keeps both: its continuation is
         // submitted under the same grammar (`GPTOSSAutoToolConstraint.withMaxTokens`).
-        let exit = tokenConstraint == nil || tokenConstraint is GPTOSSAutoToolConstraint ? exitThinking : nil
+        let exit = tokenConstraint == nil || tokenConstraint is GPTOSSAutoToolConstraint
+            || tokenConstraint is GemmaOrphanCallGuardConstraint || tokenConstraint is GemmaGuardedAutoConstraint
+            ? exitThinking : nil
         // A budget-only guard whose exit the strict-tool grammar took away
         // has nothing left to do.
         guard detectsLoops || exit != nil else { return nil }

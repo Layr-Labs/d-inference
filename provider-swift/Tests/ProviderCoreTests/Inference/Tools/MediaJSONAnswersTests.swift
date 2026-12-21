@@ -68,7 +68,8 @@ struct MediaJSONAnswersTests {
             .filter { !$0.isWhitespace }
         #expect(source.contains("MediaJSONAnswers.constraint("))
         #expect(source.contains("mediaKind:visionPrepared.mediaKind,tokenConstraint:mediaAnswerConstraint,"))
-        #expect(source.contains("nativeReasoningPrefix:mediaJSONAnswer?.channelPrefix"))
+        #expect(source.contains("letmediaNativePrefix=mediaJSONAnswer?.channelPrefix??"))
+        #expect(source.contains("nativeReasoningPrefix:mediaNativePrefix,"))
         #expect(source.contains("answerFormat:mediaJSONAnswer?.format"))
     }
 

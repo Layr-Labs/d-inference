@@ -34,6 +34,7 @@ extension ModelDownloader {
     }
 
     static func validateArtifactManifest(_ manifest: ModelManifest, model: CatalogModel) throws {
+        try validateChunkedManifest(manifest)
         func digest(_ value: String) -> Bool {
             value.utf8.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
         }

@@ -436,6 +436,31 @@ struct SSDPinnedRecoveryScanTests {
         #expect(index.count == 1)
     }
 
+    @Test("both hybrid scans fail closed once the cumulative header budget is spent")
+    func headerBudgetFailsScan() async throws {
+        let parentDirectory = try SSDTestDirectory.parent()
+            .appendingPathComponent("w2-53-budget-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: parentDirectory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: parentDirectory) }
+        let baseNow = Int64(Date().timeIntervalSince1970) + 60
+        let tree = try PinnedScanTree(parent: parentDirectory)
+        let checkpoint = try tree.writeCheckpoint(
+            seed: 70, modifiedAt: Date(timeIntervalSince1970: TimeInterval(baseNow - 60)))
+        for pinned in [false, true] {
+            let store = tree.makeStore(pinned: pinned, now: baseNow)
+            #expect(store.index.count == 1, "pinned: \(pinned)")
+            // The 24-byte prefix fits; the wrapped key that follows does not.
+            store.scanOnDisk(maximumScanHeaderBytes: 24)
+            #expect(store.scanFailed, "pinned: \(pinned)")
+            #expect(!store.scanReady, "pinned: \(pinned)")
+            #expect(store.index.count == 0, "pinned: \(pinned)")
+            #expect(store.stats().corruptDropped == 0, "pinned: \(pinned)")
+            #expect(FileManager.default.fileExists(atPath: checkpoint.url.path), "pinned: \(pinned)")
+            await store.closeAndWait()
+        }
+    }
+
     @Test("pinned recovery scan is default ON with off-word rollback")
     func policyParser() {
         let key = SSDPrefixCachePolicy.pinnedRecoveryScanFlag

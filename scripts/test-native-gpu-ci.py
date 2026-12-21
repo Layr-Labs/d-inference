@@ -238,6 +238,19 @@ class NativeGPUTestRouting(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('executed ZERO tests', result.stdout)
 
+    def test_sdk_window_lifetime(self):
+        self.env.pop('DARKBLOOM_EXCLUSIVE_NATIVE_GPU_TEST')
+        expected = ['CBv2ElasticWindowStorageTests', 'CBv2ElasticWindowModelParityTests',
+                    'CBv2ElasticWindowCheckpointTests', 'CBv2WindowLifetimeBackingTests',
+                    'BenchWindowLifetimeConfigurationTests']
+        result, calls = self.run_script('check-sdk-window-lifetime.sh')
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual([c['filter'] for c in calls], expected)
+        self.assertTrue(all('--no-parallel' in c['args'] for c in calls))
+        for fault in ('FAKE_SWIFT_EMPTY', 'FAKE_SWIFT_SKIP'):
+            result, _ = self.run_script('check-sdk-window-lifetime.sh', **{fault: expected[-1]})
+            self.assertNotEqual(result.returncode, 0)
+
     def test_mimo_gate_rejects_empty_and_skipped_runs(self):
         self.env.pop('DARKBLOOM_EXCLUSIVE_NATIVE_GPU_TEST')
         selected = 'MiMoV26NativeLoadTransactionTests.testNativeCompletePrefix'

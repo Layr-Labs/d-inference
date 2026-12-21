@@ -25,7 +25,8 @@ import Foundation
 /// lookaround, named groups, `\p{...}`, modifiers, and every pattern `u` mode
 /// refuses as a syntax error (cfworker's `new RegExp` throws on it, so the
 /// schema itself is broken). So is a pattern past `maxPatternScalars`, one that
-/// compiles past `maxInstructions`, and a check past `maxSteps`.
+/// compiles past `maxInstructions` or `maxEmits`, a check past its step
+/// budget (`maxSteps`), and a check in a cancelled task.
 ///
 /// Without backreferences and lookaround, whether JavaScript's backtracking
 /// finds a match at some start is whether the input has a substring in the
@@ -53,26 +54,54 @@ enum JSPatternRegex {
 
     static let maxPatternScalars = 1_024
     static let maxInstructions = 2_048
+    /// Nodes the compiler may visit for one pattern: a repeated body can visit
+    /// many nodes for each instruction it adds (`(?:()()a){1000}`).
+    static let maxEmits = 16 * maxInstructions
     /// Input code points (plus one) times instructions, for one check.
     static let maxSteps = 4_000_000
 
     /// Whether `new RegExp(pattern, "u").test(value)` is true, or nil when the
     /// pattern is outside the subset or the check is past its bounds.
     static func test(_ pattern: String, _ value: String) -> Bool? {
-        guard let program = cache.program(for: pattern) else { return nil }
-        return program.test(value.unicodeScalars.map(\.value))
+        var steps = maxSteps
+        return test(pattern, value, steps: &steps)
     }
 
-    /// The compiled pattern, or nil outside the subset.
-    static func compile(_ pattern: String) -> Program? {
+    /// `test`, charged to `steps`, a budget shared by the checks of one
+    /// verdict: each check pays its pattern's compilation (`Compiled.cost`,
+    /// cached or not) and its run, and one that does not fit in what is left
+    /// is undecided.
+    static func test(_ pattern: String, _ value: String, steps: inout Int) -> Bool? {
+        guard steps > 0 else { return nil }
+        let compiled = cache.compiled(for: pattern)
+        guard compiled.cost <= steps else {
+            steps = 0
+            return nil
+        }
+        steps -= compiled.cost
+        guard let program = compiled.program else { return nil }
+        return program.test(value.unicodeScalars.map(\.value), steps: &steps)
+    }
+
+    /// A pattern's program (nil outside the subset) and the work compiling it
+    /// took: code points parsed and nodes emitted.
+    struct Compiled: Sendable {
+        let program: Program?
+        let cost: Int
+    }
+
+    /// Compiles `pattern`, uncached (`cache` keeps recent compilations).
+    static func compiled(_ pattern: String) -> Compiled {
         let scalars = Array(pattern.unicodeScalars)
-        guard scalars.count <= maxPatternScalars else { return nil }
+        guard scalars.count <= maxPatternScalars else { return Compiled(program: nil, cost: 1) }
         var parser = Parser(scalars: scalars)
-        guard let node = try? parser.parsePattern() else { return nil }
         var compiler = Compiler()
-        guard (try? compiler.emit(node)) != nil else { return nil }
-        compiler.instructions.append(.match)
-        return Program(instructions: compiler.instructions, sets: compiler.sets)
+        var program: Program?
+        if let node = try? parser.parsePattern(), (try? compiler.emit(node)) != nil {
+            compiler.instructions.append(.match)
+            program = Program(instructions: compiler.instructions, sets: compiler.sets)
+        }
+        return Compiled(program: program, cost: scalars.count + compiler.emits + 1)
     }
 
     // MARK: - Code point sets
@@ -479,9 +508,12 @@ enum JSPatternRegex {
         var instructions: [Instruction] = []
         var sets: [CodePointSet] = []
         var setIndex: [CodePointSet: Int] = [:]
+        var emits = 0
 
         mutating func emit(_ node: Node) throws {
-            guard instructions.count <= JSPatternRegex.maxInstructions else { throw Unsupported() }
+            emits += 1
+            guard instructions.count <= JSPatternRegex.maxInstructions, emits <= JSPatternRegex.maxEmits
+            else { throw Unsupported() }
             switch node {
             case .empty:
                 break
@@ -518,7 +550,12 @@ enum JSPatternRegex {
                 guard minimum <= JSPatternRegex.maxInstructions,
                       (maximum ?? minimum) - minimum <= JSPatternRegex.maxInstructions
                 else { throw Unsupported() }
-                for _ in 0 ..< minimum { try emit(body) }
+                for _ in 0 ..< minimum {
+                    let start = instructions.count
+                    try emit(body)
+                    // A body that adds no instruction (`()`, `a{0}`) adds none again.
+                    if instructions.count == start { break }
+                }
                 if let maximum {
                     for _ in minimum ..< maximum {
                         let split = instructions.count
@@ -573,9 +610,14 @@ enum JSPatternRegex {
         /// zero-width assertion sees no start, no end and no word character on
         /// either side, and nothing can be consumed (`/\B./u` does not match
         /// there), so such a start matches only through zero-width steps.
-        func test(_ input: [UInt32]) -> Bool? {
-            let steps = (input.count + 1).multipliedReportingOverflow(by: instructions.count)
-            guard !steps.overflow, steps.partialValue <= JSPatternRegex.maxSteps else { return nil }
+        ///
+        /// The check is charged to `budget` before it runs: nil when it costs
+        /// more than is left (or than `maxSteps`), or when the task is
+        /// cancelled while it runs.
+        func test(_ input: [UInt32], steps budget: inout Int) -> Bool? {
+            let cost = (input.count + 1).multipliedReportingOverflow(by: instructions.count)
+            guard !cost.overflow, cost.partialValue <= min(budget, JSPatternRegex.maxSteps) else { return nil }
+            budget -= cost.partialValue
             var current = ThreadSet(capacity: instructions.count)
             var next = ThreadSet(capacity: instructions.count)
             var stack: [Int] = []
@@ -585,6 +627,7 @@ enum JSPatternRegex {
             }
             current.clear()
             for position in 0 ... input.count {
+                if Task.isCancelled { return nil }
                 if add(0, Context(at: position, input), into: &current, stack: &stack) { return true }
                 guard position < input.count else { break }
                 let scalar = input[position]
@@ -659,30 +702,46 @@ enum JSPatternRegex {
 
     // MARK: - Cache
 
-    /// Compiled patterns (nil: outside the subset), most recent `capacity`.
+    /// The compilations of the most recent `capacity` patterns. One caller
+    /// compiles a pattern; concurrent callers for it wait for that result.
     final class ProgramCache: @unchecked Sendable {
-        private let lock = NSLock()
-        private var programs: [String: Program?] = [:]
+        private enum Entry {
+            case compiling
+            case compiled(Compiled)
+        }
+
+        private let condition = NSCondition()
+        private var entries: [String: Entry] = [:]
         private var order: [String] = []
+        private let compile: @Sendable (String) -> Compiled
         let capacity: Int
 
-        init(capacity: Int) { self.capacity = capacity }
+        init(capacity: Int, compile: @escaping @Sendable (String) -> Compiled = JSPatternRegex.compiled) {
+            self.capacity = capacity
+            self.compile = compile
+        }
 
-        func program(for pattern: String) -> Program? {
-            lock.lock()
-            if let cached = programs[pattern] {
-                lock.unlock()
-                return cached
+        func compiled(for pattern: String) -> Compiled {
+            condition.lock()
+            defer { condition.unlock() }
+            while true {
+                switch entries[pattern] {
+                case .compiled(let compiled)?:
+                    return compiled
+                case .compiling?:
+                    condition.wait()
+                case nil:
+                    entries[pattern] = .compiling
+                    condition.unlock()
+                    let compiled = compile(pattern)
+                    condition.lock()
+                    entries[pattern] = .compiled(compiled)
+                    order.append(pattern)
+                    if order.count > capacity { entries.removeValue(forKey: order.removeFirst()) }
+                    condition.broadcast()
+                    return compiled
+                }
             }
-            lock.unlock()
-            let compiled = JSPatternRegex.compile(pattern)
-            lock.lock()
-            defer { lock.unlock() }
-            if programs.updateValue(compiled, forKey: pattern) == nil {
-                order.append(pattern)
-                if order.count > capacity { programs.removeValue(forKey: order.removeFirst()) }
-            }
-            return compiled
         }
     }
 

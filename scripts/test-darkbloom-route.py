@@ -131,7 +131,10 @@ PLAN_LANES = {
     "test-provider-5": (requested("provider"), "4x24"),
     "test-provider-gates": (requested("provider"), "4x24"),
     "build-cluster": (requested("cluster"), "8x16"),
-    "build-provider": (requested("provider"), "12x32"),
+    # Also on a dev push that runs no provider test but moves the build
+    # cache's dependency tier: the build saves its caches, and no test job runs.
+    "build-provider": ("${{ (needs.components.outputs.provider == 'true' || "
+                       "needs.components.outputs.warm_provider_cache == 'true') && 1 || 0 }}", "12x32"),
     "cluster-release-checks": (requested("cluster"), "8x16"),
     "test-cluster-gpu-1": (requested("cluster_gpu"), "4x24"),
     "test-cluster-gpu-2": (requested("cluster_gpu"), "4x24"),
@@ -878,6 +881,19 @@ class RouteStepTests(unittest.TestCase):
 class RouteWorkflowTests(unittest.TestCase):
     def setUp(self):
         self.texts = {path.name: path.read_text() for path in WORKFLOWS.glob("*.yml")}
+
+    def test_signed_provider_and_compatibility_jobs_keep_pinned_macos_runners(self):
+        release = jobs(self.texts["release-provider.yml"])
+        for job, sdk in (("build-provider", 27), ("build-and-release", 27), ("validate-older-macos", 26)):
+            self.assertEqual(job_field(release[job], "runs-on"), f"blacksmith-12vcpu-macos-{sdk}")
+
+    def test_plan_routes_once_in_a_job_without_permissions(self):
+        plan = jobs(self.texts[PLAN])
+        routers = [job for job in plan.values() if job_field(job, "uses") == "./.github/workflows/darkbloom-route.yml"]
+        self.assertEqual(len(routers), 1)
+        self.assertEqual(job_field(routers[0], "permissions"), "{}")
+        self.assertIsNone(job_field(routers[0], "secrets"))
+        self.assertEqual(job_field(routers[0], "needs"), "components")
 
     def test_every_workflow_is_classified(self):
         self.assertEqual(set(self.texts), set(ROUTED) | set(UNROUTED) | set(CALLERS) |

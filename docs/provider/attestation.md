@@ -1,6 +1,6 @@
 # Provider verification with App Attest
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-20
 
 How to check provider verification. Darkbloom verifies Macs with App Attest
 only, which needs macOS 27 or later; a `hardware` label is not required to
@@ -17,6 +17,12 @@ or proof of deployment. The connected coordinator's verdict remains authoritativ
 for serving.
 
 Optional [App Attest shadow checks](../reference/app-attest-shadow.md) run in the background. Shadow results do not change these enrollment requirements or your existing trust eligibility. Version/cohort controls protect older clients; see the [rollout procedure](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/docs/operations/app-attest-rollout.md).
+
+A provider that supports [App Attest transcript version 4](../reference/app-attest-shadow.md#wire-exchange)
+also signs how it was started (`serve` or `diagnostic`) and the coordinator host
+whose TLS certificate its connection accepted. A coordinator that supports
+version 4 authorizes public serving only for a serving process that connected
+over TLS.
 
 App Attest replies and received grant updates can progress while model loading
 is suspended. A local Apple success still does not establish coordinator
@@ -65,6 +71,10 @@ and the [wire contract](https://github.com/Layr-Labs/darkbloom-platform/blob/48a
 
 
 ## App Attest setup and recovery
+
+The provider stores the App Attest identifier and enrollment state under its
+[current key epoch](../operations/provider-release.md#key-epoch). An older
+record can move on the first successful read.
 
 A failed initial enrollment can leave an Apple key unusable even when its identifier is still in Keychain. Darkbloom replaces that identifier after non-service-unavailable failures, or after an attempt whose answer was lost because the provider ended during the Apple call, subject to the persisted one-hour replacement cooldown and shared hourly generation budget. A crash or forced kill can lose that answer; a disconnect, `darkbloom stop` or a cluster restart lets Apple answer first. Service-unavailable failures keep the same key, and already saved enrollment proofs are retained for retry. Do not delete account, machine, Keychain or employer-management state to force retries. This recovery is not proof that the Mac is authorized; check the coordinator verdict. See the [key lifecycle](../reference/app-attest-shadow.md#bounds-and-credential-lifecycle).
 

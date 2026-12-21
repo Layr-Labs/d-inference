@@ -20,7 +20,7 @@ struct RouteKeyLiveWordsTests {
                       saved: String? = nil, keyless: Bool = false) -> (RouteKeyFlow, Lines) {
         let lines = Lines()
         var flow = RouteKeyFlow(store: InMemoryLocalRouterAccountKeyStore(saved), savedRoute: route,
-                                check: { _ in .accepted(models: 1) }, say: { lines.append($0) })
+                                upstream: RouteKeyCommandTests.upstream, check: { _ in .accepted(models: 1) }, say: { lines.append($0) })
         flow.localAPIRunning = running && !keyless
         flow.liveEndpointHasNoLocalKey = running && keyless
         flow.pair = pair
@@ -148,7 +148,7 @@ struct RouteKeyLiveWordsTests {
         ]
         for (name, live, running, noKey) in cases {
             var flow = RouteKeyFlow(store: InMemoryLocalRouterAccountKeyStore(), savedRoute: .myMacs,
-                                    check: { _ in .accepted(models: 1) }, say: { _ in })
+                                    upstream: RouteKeyCommandTests.upstream, check: { _ in .accepted(models: 1) }, say: { _ in })
             flow.seesLocalAPI(live)
             #expect(flow.localAPIRunning == running && flow.liveEndpointHasNoLocalKey == noKey, "\(name)")
         }

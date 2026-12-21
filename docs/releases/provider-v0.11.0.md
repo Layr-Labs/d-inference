@@ -51,8 +51,8 @@ improvements, token-ID embedding bounds, and cluster/desktop hardening.
   batched operational telemetry, opt-in `/metrics` hardware telemetry,
   `darkbloom config-schema`, `darkbloom switch-matrix`, deterministic release
   archive/notarization audit scripts, and centralized
-  `LaunchAgentForwardingRegistry` (593 unique forwarded keys across provider and
-  watchdog agents, including all `0.11.0` opt-in SDK switches).
+  `LaunchAgentForwardingRegistry` (647 unique forwarded keys across provider and
+  watchdog agents. Fair-share scheduling is available only in the foreground).
 - **CBv2 allocator governor** (SDK #660) defaults off: measured 6–8% B4 decode and 10% cold 64K TTFT cost on M5 Ultra; opt in with `DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR=1`.
   Idle cache trimming and provider OOM containment remain enabled by default.
 - **Opt-in mapped weights** (`DARKBLOOM_MMAP_WEIGHTS=1`, #3029 and SDK #646):

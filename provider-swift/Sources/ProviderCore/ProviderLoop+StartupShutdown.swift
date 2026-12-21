@@ -5,12 +5,12 @@ extension ProviderLoop {
     /// Before the coordinator exists, the ordinary event-loop teardown has no
     /// chance to run. Coalesce signal and schedule cancellation into one owned
     /// cleanup task so a cancelled serve caller cannot abandon loaded bridges.
-    internal func shutdownBeforeRegistration() async -> Bool {
+    internal func shutdownBeforeRegistration(allowingRetainedNativeFault: Bool = false) async -> Bool {
         if let task = preRegistrationCleanupTask {
             return await task.value
         }
         let task = Task.detached(priority: .userInitiated) {
-            await self.performPreRegistrationShutdown()
+            await self.performPreRegistrationShutdown(allowingRetainedNativeFault: allowingRetainedNativeFault)
         }
         preRegistrationCleanupTask = task
         let finished = await task.value
@@ -20,7 +20,8 @@ extension ProviderLoop {
         return finished
     }
 
-    private func performPreRegistrationShutdown() async -> Bool {
+    private func performPreRegistrationShutdown(allowingRetainedNativeFault: Bool = false) async -> Bool {
+        systemSleepRelease?.cancel()
         isShuttingDown = true
         closeNativeMiMoLifecycle()
         // A stop supersedes an add-on hold; the hold record stays for the next start.
@@ -56,7 +57,8 @@ extension ProviderLoop {
         // Host memory: released even when a native owner keeps its models.
         kvBudget.memoryOnlyPool.releaseAll(reason: .shutdown)
         await coordinatorClient?.shutdown()
-        guard await drainNativeMiMoOwners() else {
+        let nativeOwnersDrained = await drainNativeMiMoOwners()
+        guard nativeOwnersDrained || (allowingRetainedNativeFault && nativeMiMoRetainedFaultAlone()) else {
             writeDaemonState()
             return false
         }
@@ -78,6 +80,7 @@ extension ProviderLoop {
     /// (or one whose unload refuses) instead of never exiting, which left only
     /// `--force` to stop the provider.
     internal func unloadAllModelsForShutdown() async {
+        systemSleepRelease?.cancel()
         kvBudget.memoryOnlyPool.releaseAll(reason: .shutdown)
         var abandoned = Set<String>()
         while let modelID = modelSlots.keys.sorted().first(where: { !abandoned.contains($0) }) {

@@ -106,7 +106,7 @@ struct UpdateRollbackPlanTests {
         holder.release()
 
         // A live bundle replaced outside the updater is not the recorded release.
-        let liveBinary = installed.fixture.installRoot.appendingPathComponent("Darkbloom.app/Contents/MacOS/darkbloom")
+        let liveBinary = installed.fixture.liveBinaryURL
         let original = try Data(contentsOf: liveBinary)
         try Data("hand-copied".utf8).write(to: liveBinary)
         #expect(throws: SelfUpdater.RollbackRefusal.installNotRecorded("2.0.0")) {
@@ -115,8 +115,7 @@ struct UpdateRollbackPlanTests {
         try original.write(to: liveBinary)
 
         // A changed predecessor is never restored.
-        let predecessorBinary = installed.fixture.installRoot
-            .appendingPathComponent("recovery/predecessor/Darkbloom.app/Contents/MacOS/darkbloom")
+        let predecessorBinary = installed.fixture.predecessorBinaryURL
         let retained = try Data(contentsOf: predecessorBinary)
         try Data("tampered".utf8).write(to: predecessorBinary)
         #expect {
@@ -152,7 +151,10 @@ struct UpdateRollbackPlanTests {
         #expect(pendingPlan.fromIsCandidate)
         let health = watchdogRecovery(promotedLater.updater, stabilizationSeconds: 0).observeHealthyProvider(
             providerRunning: true,
-            daemonState: DaemonState(pid: 4242, version: "2.0.0", writtenAt: 150, startedAt: 120),
+            daemonState: DaemonState(
+                pid: rollbackTestProviderProcess.pid,
+                processIdentity: rollbackTestProviderProcess,
+                version: "2.0.0", writtenAt: 150, startedAt: 120),
             now: 150)
         #expect(health == .promoted(version: "2.0.0"))
         let promotedSession = try promotedLater.updater.beginUpdateSession(operation: "test-rollback")

@@ -54,6 +54,7 @@ public enum ProviderStreamErrorArchitecture {
         case requestExceedsBatchTokenBudget = "request_exceeds_batch_token_budget"
         case tokenBudgetExhausted = "token_budget_exhausted"
         case mediaMemoryUnavailable = "media_memory_unavailable"
+        case mediaPreparationRefused = "media_preparation_refused"
         case modelUnavailable = "model_unavailable"
         case invalidRequest = "invalid_request"
         case invalidMedia = "invalid_media"
@@ -375,6 +376,8 @@ public enum ProviderStreamErrorArchitecture {
             return .tokenBudgetExhausted
         case .mediaMemoryUnavailable?:
             return .mediaMemoryUnavailable
+        case .mediaPreparationRefused?:
+            return .mediaPreparationRefused
         case .requestExceedsContext?:
             return .requestExceedsContext
         case .requestExceedsNode?:
@@ -470,7 +473,7 @@ public enum ProviderStreamErrorArchitecture {
             return .clientRequest
         case .deadlineUnreachable, .admissionTimeout, .capacityBusy, .queueFull,
             .requestExceedsContext, .requestExceedsNode, .requestExceedsNodeBudget,
-            .requestExceedsBatchTokenBudget, .tokenBudgetExhausted, .mediaMemoryUnavailable:
+            .requestExceedsBatchTokenBudget, .tokenBudgetExhausted, .mediaMemoryUnavailable, .mediaPreparationRefused:
             return .capacity
         case .modelUnavailable:
             return .modelAvailability
@@ -492,7 +495,7 @@ public enum ProviderStreamErrorArchitecture {
 
     private static func retryScope(for kind: FailureKind) -> RetryScope {
         switch kind {
-        case .admissionTimeout, .capacityBusy, .queueFull, .tokenBudgetExhausted, .mediaMemoryUnavailable:
+        case .admissionTimeout, .capacityBusy, .queueFull, .tokenBudgetExhausted, .mediaMemoryUnavailable, .mediaPreparationRefused:
             return .beforeFirstOutputOnly
         default:
             return .never
@@ -509,6 +512,7 @@ public enum ProviderStreamErrorArchitecture {
             .requestExceedsBatchTokenBudget, .deadlineUnreachable:
             return false
         case .admissionTimeout, .capacityBusy, .queueFull, .tokenBudgetExhausted, .mediaMemoryUnavailable,
+            .mediaPreparationRefused,
             .modelUnavailable, .toolNoncompliance, .prefillStall, .decodeStall, .backpressureTimeout,
             .safetyDeadline, .watchdog, .engineError, .streamClosedWithoutTerminal,
             .encryptionFailure, .internalFailure, .unknown:
@@ -525,7 +529,7 @@ public enum ProviderStreamErrorArchitecture {
             return false
         case .deadlineUnreachable, .admissionTimeout, .capacityBusy, .queueFull,
             .requestExceedsContext, .requestExceedsNode, .requestExceedsNodeBudget,
-            .requestExceedsBatchTokenBudget, .tokenBudgetExhausted, .mediaMemoryUnavailable:
+            .requestExceedsBatchTokenBudget, .tokenBudgetExhausted, .mediaMemoryUnavailable, .mediaPreparationRefused:
             return false
         case .modelUnavailable, .prefillStall, .decodeStall, .backpressureTimeout, .safetyDeadline,
             .watchdog, .engineError, .streamClosedWithoutTerminal, .encryptionFailure,

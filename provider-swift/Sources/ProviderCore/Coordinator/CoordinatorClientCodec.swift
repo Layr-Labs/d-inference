@@ -1,4 +1,5 @@
 import Foundation
+import ProviderAppAttest
 
 /// Testable message construction for the NWConnection-based coordinator
 /// client. The client owns transport/reconnect concerns; this type owns the
@@ -31,7 +32,8 @@ public enum CoordinatorClientCodec {
         wireV2OptIn: Bool? = nil,
         environment: [String: String] = ProcessInfo.processInfo.environment,
         pressureProtocol: Int? = nil,
-        pressure: ProviderPressureSignal? = nil
+        pressure: ProviderPressureSignal? = nil,
+        resumableRequests: [String] = []
     ) -> ProviderMessage {
         // A token that arrived after the config was built (APNs slow at startup)
         // overrides the config value so a reconnect re-registers WITH it.
@@ -46,7 +48,7 @@ public enum CoordinatorClientCodec {
         // A Mac that does not qualify for Qwen4's network serving never lists it (`Qwen4NetworkPolicy`).
         // Nor a model Autopilot keeps off it while not resident (`AutopilotExclusionFilter`).
         let baseModels = AutopilotExclusionFilter.advertisable(
-            Qwen4NetworkPolicy.advertisable((models ?? config.models).filter { config.admitsModel($0.id) }))
+            Qwen4NetworkPolicy.advertisable((models ?? config.models).filter { config.admitsModel($0.id, modelType: $0.modelType) }))
         let effectiveModels: [ModelInfo]
         if let modelWeightHashOverrides {
             effectiveModels = baseModels.map { model in
@@ -63,7 +65,9 @@ public enum CoordinatorClientCodec {
             Qwen4NetworkPolicy.advertisable((autopilotInventory ?? config.autopilotInventory))).filter {
             modelAutopilot?.enabled == true
                 && modelAutopilot?.selectedModels.contains($0.id) == true
-                && ModelRuntimeRequirements.isEligible(modelID: $0.id, available: config.runtimeCapabilities)
+                && ModelRuntimeRequirements.isNetworkEligible(
+                    modelID: $0.id, modelType: $0.modelType,
+                    localOnlyModelIDs: config.localOnlyModelIDs, available: config.runtimeCapabilities)
         }.map { model in
             var current = model
             if let overrides = modelWeightHashOverrides, overrides[model.id] != model.weightHash { current.weightHash = nil }
@@ -108,6 +112,7 @@ public enum CoordinatorClientCodec {
             toolConstraintProtocol: constrainedModels.isEmpty ? nil : 1,
             toolConstraintModels: constrainedModels.isEmpty ? nil : constrainedModels,
             appAttestProtocol: 3,
+            appAttestTranscript: AppAttestTranscript.v4,
             appAttestResumeProtocol: appAttestResumeNonce == nil ? nil : 1,
             appAttestResumeNonce: appAttestResumeNonce,
             modelAutopilot: modelAutopilot,
@@ -133,7 +138,14 @@ public enum CoordinatorClientCodec {
             wireSessionID: offeredWireProtocol == nil ? nil : wireSessionID,
             wireSessionPublicKey: offeredWireProtocol == nil ? nil : wireSessionPublicKey,
             pressureProtocol: pressureProtocol,
-            pressure: pressure
+            pressure: pressure,
+            // Request resume v1: never on a member's control connection (pair
+            // and cluster requests are never resumed). The held list is a
+            // routing hint, newest first: the newest 64 at most.
+            requestResumeProtocol: memberMode || !RequestResume.enabled ? nil : RequestResume.protocolVersion,
+            resumableRequests: memberMode || !RequestResume.enabled || resumableRequests.isEmpty
+                ? nil : Array(resumableRequests.prefix(RequestResume.maxHeldRequests)),
+            sepEphemeralKeyAgreement: memberMode ? nil : config.sepEphemeralKeyAgreement()
         ))
     }
 
@@ -164,7 +176,8 @@ public enum CoordinatorClientCodec {
         wireV2OptIn: Bool? = nil,
         environment: [String: String] = ProcessInfo.processInfo.environment,
         pressureProtocol: Int? = nil,
-        pressure: ProviderPressureSignal? = nil
+        pressure: ProviderPressureSignal? = nil,
+        resumableRequests: [String] = []
     ) throws -> Data {
         try ProviderProtocolCodec.encodeProviderMessage(
             registrationMessage(
@@ -194,7 +207,8 @@ public enum CoordinatorClientCodec {
                 wireV2OptIn: wireV2OptIn,
                 environment: environment,
                 pressureProtocol: pressureProtocol,
-                pressure: pressure
+                pressure: pressure,
+                resumableRequests: resumableRequests
             )
         )
     }
@@ -219,7 +233,8 @@ public enum CoordinatorClientCodec {
         busy: ProviderBusy? = nil,
         coordinatorConnectionCheck: String? = nil,
         pressureProtocol: Int? = nil,
-        pressure: ProviderPressureSignal? = nil
+        pressure: ProviderPressureSignal? = nil,
+        sepEphemeralKeyAgreement: SEPEphemeralKeyAdvertisement? = nil
     ) -> ProviderMessage {
         .heartbeat(ProviderMessage.Heartbeat(
             status: status,
@@ -241,7 +256,8 @@ public enum CoordinatorClientCodec {
             busy: busy,
             coordinatorConnectionCheck: coordinatorConnectionCheck,
             pressureProtocol: pressureProtocol,
-            pressure: pressure
+            pressure: pressure,
+            sepEphemeralKeyAgreement: sepEphemeralKeyAgreement
         ))
     }
 

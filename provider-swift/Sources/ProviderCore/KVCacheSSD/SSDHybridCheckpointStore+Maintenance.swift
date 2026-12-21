@@ -3,11 +3,13 @@ import MLXLMCommon
 
 extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenceSource {
     var evictionRoot: URL { config.root }
+    var utilityRetentionEnabled: Bool { config.utilityRetentionEnabled }
     var ownsEvictionRoot: Bool {
         lock.withLock { !closed }
             && (config.epochStore == nil || config.epochStore?.current != nil)
     }
     var diskBytesOnDisk: Int { index.totalBytes }
+    func finishEvictionPass() { index.finishEvictionPass() }
     func oldestEntryAccess() -> Int64? { index.oldest()?.lastAccess }
 
     func evictOldestEntry() -> Int {
@@ -19,6 +21,46 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
         }
         if freed > 0 { statsBox.update { $0.evictions += 1 } }
         return freed
+    }
+
+    func evictionPriority(now: Int64) -> SSDEvictionPriority? {
+        guard config.utilityRetentionEnabled else {
+            return oldestEntryAccess().map {
+                .init(savedMillisPerByte: 0, lastAccess: $0, tieBreak: config.root.path)
+            }
+        }
+        guard let priority = index.lowestRetentionPriority(now: now) else { return nil }
+        return .init(probationary: priority.probationary, savedMillisPerByte: priority.savedMillisPerByte,
+            lastAccess: priority.lastAccess, tieBreak: config.root.path + ":" + priority.tieBreak)
+    }
+
+    func evictLowestPriorityEntry(now: Int64) -> Int {
+        guard config.utilityRetentionEnabled else { return evictOldestEntry() }
+        return evictEntries(index.retentionEntries(now: now).map(\.tag16))
+    }
+
+    func retentionPriorities(urls: [URL], now: Int64) -> [String: SSDEvictionPriority] {
+        guard config.utilityRetentionEnabled else { return [:] }
+        return Dictionary(uniqueKeysWithValues: urls.compactMap { url in
+            guard let tag = SSDPrefixCache.hexDecode(url.deletingPathExtension().lastPathComponent) else { return nil }
+            guard let priority = index.retentionPriority(tag16: tag, now: now) else { return nil }
+            return (url.standardizedFileURL.path, priority)
+        })
+    }
+
+    private func evictEntries(_ tags: [Data]) -> Int {
+        for tag in tags {
+            let url = SSDBlockStore.fileURL(root: config.root, tag16Hex: tag.hexString)
+            guard !isClosed else { return 0 }
+            let retired = retireIndexedEntries([url])
+            if retired.externalChange { return 0 }
+            let freed = retired.indexedBytesFreed
+            if freed > 0 {
+                statsBox.update { $0.evictions += 1 }
+                return freed
+            }
+        }
+        return 0
     }
 
     func retireOwnedEntries(_ urls: [URL], unusedSince: Int64? = nil) -> Set<String> {
@@ -130,7 +172,7 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
         forgetValidatedDurableFile(tag16: tag)
     }
 
-    func scanOnDisk() {
+    func scanOnDisk(maximumScanHeaderBytes: Int = SSDBlockStore.defaultMaximumScanHeaderBytes) {
         let shouldScan = lock.withLock { () -> Bool in
             guard !closed else { return false }
             scanReady = false
@@ -145,10 +187,11 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
         forgetAllValidatedDurableFiles()
         if config.pinnedRecoveryScan {
             #if canImport(Darwin)
-            scanOnDiskWithPinnedRecoveryIO()
+            scanOnDiskWithPinnedRecoveryIO(maximumScanHeaderBytes: maximumScanHeaderBytes)
             return
             #endif
         }
+        var remainingHeaderBytes = maximumScanHeaderBytes
         SSDBlockStore.sweepStaleTempFiles(under: config.root)
         let manager = FileManager.default
         guard let fanouts = try? manager.contentsOfDirectory(
@@ -180,9 +223,27 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
                     markScanFailed()
                     return
                 }
-                guard let header = try? SSDBlockStore.readHeaderOnly(
-                    from: file, maximumMetadataBytes: 1 << 20, maximumWrappedDEKBytes: 60),
-                    case let metadata = header.metadata, let fullTag = SSDPrefixCache.hexDecode(metadata.lookupTag),
+                let header: SSDBlockStore.ParsedHeader
+                do {
+                    header = try SSDBlockStore.readHeaderOnly(
+                        from: file, maximumMetadataBytes: SSDBlockStore.defaultMaximumMetadataBytes,
+                        maximumWrappedDEKBytes: SSDBlockStore.exactWrappedDEKBytes,
+                        beforeRead: { count in
+                            guard count <= remainingHeaderBytes else {
+                                throw SSDBlockStoreError.sizeOverflow("startup scan header budget exceeded")
+                            }
+                            remainingHeaderBytes -= count
+                        })
+                } catch SSDBlockStoreError.sizeOverflow {
+                    // An exhausted budget leaves a partial index: discard it and
+                    // keep SSD reuse unavailable for this scan.
+                    markScanFailed()
+                    return
+                } catch {
+                    removeCorrupt(tag)
+                    continue
+                }
+                guard case let metadata = header.metadata, let fullTag = SSDPrefixCache.hexDecode(metadata.lookupTag),
                     metadata.weightHash == identity.modelAggregateHash,
                     metadata.layoutEpoch == SSDHybridCheckpointEnvelope.layoutEpoch(
                         identity: identity, backendLayout: config.backendLayout),
@@ -198,7 +259,7 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
                     continue
                 }
                 index.insert(tag16: tag, fileBytes: size, lastAccess: Int64(date.timeIntervalSince1970),
-                             parent: metadata.parentCommitment.map { _ in Data() })
+                             parent: metadata.parentCommitment.map { _ in Data() }, writtenAt: metadata.createdAt)
                 commitments[lookupKeys.checkpointParentCommitmentHex(parentTag: fullTag, parentFileIV: header.fileIV)] = tag
                 parents[tag] = metadata.parentCommitment
             }
@@ -227,7 +288,7 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
     }
 
     #if canImport(Darwin)
-    private func scanOnDiskWithPinnedRecoveryIO() {
+    private func scanOnDiskWithPinnedRecoveryIO(maximumScanHeaderBytes: Int) {
         let scanner = SSDRecoveryPinnedScanner(
             root: config.root,
             modelAggregateHash: identity.modelAggregateHash,
@@ -242,7 +303,8 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
             fileCoordinator: fileCoordinator,
             isClosed: { self.isClosed },
             removeCorrupt: { self.removeCorrupt($0) },
-            removeExpired: { self.removeFile($0) })
+            removeExpired: { self.removeFile($0) },
+            maximumScanHeaderBytes: maximumScanHeaderBytes)
         let completion = scanner.scan()
         let stats = completion.stats
         switch completion {

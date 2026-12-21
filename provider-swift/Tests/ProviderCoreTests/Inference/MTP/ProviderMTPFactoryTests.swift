@@ -684,3 +684,25 @@ extension ProviderMTPFactoryTests {
         }
     }
 }
+
+@Test func statefulDrafterPrefixRequirements() {
+    func blocks(_ stateful: Bool, _ restores: Bool, _ enabled: Bool, _ env: [String: String] = [:]) -> Bool {
+        EngineV2Factory.blocksAttentionPrefixReuse(stateful: stateful, restoresPrefix: restores,
+            enabled: enabled, environment: env)
+    }
+    #expect(blocks(true, false, true))
+    #expect(!blocks(true, true, true))
+    #expect(!blocks(false, false, true))
+    #expect(!blocks(true, false, false))
+    #expect(!blocks(true, false, true, ["DARKBLOOM_MTP_STATEFUL_PREFIX_GUARD": "0"]))
+}
+
+@Test func gemmaRejectsUnboundDFlash() throws {
+    try ProductionProviderMTPAssistantLoader.requireSupportedGemmaConfiguration(
+        Data(#"{"model_type":"gemma4_assistant"}"#.utf8))
+    for config in [#"{"architectures":["DFlashDraftModel"]}"#, #"{"dflash_config":{}}"#] {
+        #expect(throws: ProviderMTPAssistantLoadError.self) {
+            try ProductionProviderMTPAssistantLoader.requireSupportedGemmaConfiguration(Data(config.utf8))
+        }
+    }
+}

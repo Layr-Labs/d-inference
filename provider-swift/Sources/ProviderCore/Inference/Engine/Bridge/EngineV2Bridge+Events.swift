@@ -177,7 +177,10 @@ extension EngineV2Bridge {
                 }
                 recordProgress(id: id, newTokens: tokens.count)
                 if reasoningSpan != nil, !tokens.isEmpty {
-                    reasoningSpan?.observe(tokens, stopTokenIds: stopTokenIds)
+                    reasoningSpan?.observe(tokens, stopTokenIds: stopTokenIds) { [inner = tokenizer.inner] token in
+                        ToolChoiceEnforcementPolicy.isFramingWhitespace(
+                            inner.decode(tokenIds: [token], skipSpecialTokens: false))
+                    }
                     if let count = reasoningSpan?.count { usageSignal?.record(reasoningSpanTokens: count) }
                 }
                 if trackStopTokens {
@@ -264,9 +267,13 @@ extension EngineV2Bridge {
                 usageSignal?.record(
                     usage: usage,
                     fallbackTier: prefixCacheFallbackTier)
-                ssdPrefixCache?.recordPrefillTokensSaved(
-                    usage.prefixCachePrefillTokensSaved)
-                emitPrefixReuseTelemetry(requestId: id, usage: usage)
+                // A turn continuation serves no client: what it reuses is
+                // counted when the follow-up it prepared arrives.
+                if modelCalibration.requests[id]?.continuation != true {
+                    ssdPrefixCache?.recordPrefillTokensSaved(
+                        usage.prefixCachePrefillTokensSaved)
+                    emitPrefixReuseTelemetry(requestId: id, usage: usage)
+                }
                 finishAndEmit(
                     id: id, reason: reason, usage: usage,
                     sawFirstToken: sawFirstToken, continuation: continuation,

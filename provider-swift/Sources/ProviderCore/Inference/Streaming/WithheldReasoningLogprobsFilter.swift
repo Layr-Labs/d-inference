@@ -9,7 +9,11 @@
 /// prompt opens it when thinking is on, so its first entry is already
 /// reasoning. Entries are matched on their bytes, so a marker assembled from
 /// ordinary tokens is recognized too. Every entry of the span is dropped,
-/// including the ones that open or complete a marker.
+/// including the ones that open or complete a marker. As the native channel
+/// splitter reads the text (`NativeChannelSplitter`), framing whitespace
+/// before the span is released and keeps the span possible; any other first
+/// text that does not spell `<think>` is the answer, whose later `<think>` is
+/// its text.
 struct WithheldReasoningLogprobsFilter: Sendable {
     private static let open = Array("<think>".utf8)
     private static let close = Array("</think>".utf8)
@@ -34,8 +38,19 @@ struct WithheldReasoningLogprobsFilter: Sendable {
             case .visible:
                 out.append(entry)
             case .undecided:
+                var bytes = Self.bytes(entry)[...]
+                if tail.isEmpty {
+                    // Framing whitespace before anything else is the answer's and
+                    // decides nothing (a separator before the thought). Nothing is
+                    // held while the tail is empty.
+                    bytes = bytes.drop(while: Self.isFraming)
+                    if bytes.isEmpty {
+                        out.append(entry)
+                        continue
+                    }
+                }
                 held.append(entry)
-                tail += Self.bytes(entry)
+                tail += bytes
                 if tail.starts(with: Self.open) {
                     held = []
                     tail.removeFirst(Self.open.count)
@@ -64,6 +79,11 @@ struct WithheldReasoningLogprobsFilter: Sendable {
         } else if tail.count >= width {
             tail.removeFirst(tail.count - (width - 1))
         }
+    }
+
+    /// `ToolChoiceEnforcementPolicy.isFramingWhitespace`'s bytes.
+    private static func isFraming(_ byte: UInt8) -> Bool {
+        byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D
     }
 
     private static func bytes(_ entry: SSETokenLogprob) -> [UInt8] {

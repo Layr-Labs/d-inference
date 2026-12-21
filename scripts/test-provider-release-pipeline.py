@@ -2,6 +2,7 @@
 """Pin release safety/DAG boundaries without credentials, runners or downloads."""
 from fnmatch import fnmatchcase
 from pathlib import Path
+import os
 import re
 import shutil
 import subprocess
@@ -96,6 +97,29 @@ QUALIFIED = ("(needs.qualify.result == 'success' || "
 
 
 class ReleasePipelineTests(unittest.TestCase):
+    def test_metallib_completeness_contract(self):
+        helper = (ROOT / 'scripts/fetch-metallib.sh').read_text()
+        assignment = re.compile(r'^\s*(\w+_SYMBOL)="([^"]+)"', re.MULTILINE)
+        symbols = dict(assignment.findall(helper))
+        self.assertEqual(symbols, dict(assignment.findall(RELEASE)))
+        self.assertEqual(len(set(symbols.values())), 9)
+        for bits in (4, 8):
+            for rows, batch in ((2, 0), (4, 1)):
+                self.assertIn(f'affine_qmv_wide_bfloat16_t_gs_64_b_{bits}_hgs_0_nv_{rows}_kl_8_batch_{batch}',
+                              symbols.values())
+
+        # Qualification can supply the source-built library. CI plan tests run before it exists.
+        if library := os.environ.get('TEST_PROVIDER_METALLIB'):
+            data = Path(library).read_bytes()
+            self.assertEqual(data[:4], b'MTLB')
+            for key, symbol in symbols.items():
+                with self.subTest(symbol=symbol):
+                    # NAX and GEMV identify families; the other seven are whole entry names.
+                    needle = symbol.encode()
+                    if key not in ('NAX_SYMBOL', 'GEMV_SYMBOL'):
+                        needle = b'NAME' + (len(needle) + 1).to_bytes(2, 'little') + needle + b'\0'
+                    self.assertTrue(needle in data, f'Missing metallib symbol: {symbol}')
+
     maxDiff = 1000
     def test_master_push_and_tags_start_the_release_lanes(self):
         # The caller owns the triggers; path filters still apply to pushes, not tags.

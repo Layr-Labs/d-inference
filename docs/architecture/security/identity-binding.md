@@ -1,6 +1,6 @@
 # Identity binding
 
-> Last updated: 2026-12-03
+> Last updated: 2026-12-18
 
 How the coordinator binds a provider's process encryption key, account and
 verification credentials. Legacy SE/APNs evidence and App Attest credentials
@@ -136,7 +136,7 @@ not a public CLI signing command.
 flowchart LR
     C["Originating coordinator socket"] --> P["ProviderLoop: parent-only endpoint key"]
     P -->|"Typed exchange; decrypted assertion challenge"| W["Same signed executable: App Attest worker"]
-    P <-->|"Kernel audit peer and exact-code checks"| W
+    P <-->|"Mach frames: kernel audit trailer per frame; exact-code checks"| W
     W --> A["Apple DeviceCheck and scoped credential state"]
     W -->|"Proof reply; no endpoint private key"| P
     P -->|"AppAttestShadowReply: same socket only"| C
@@ -150,19 +150,30 @@ The security boundary is enforced by these provider-owned components:
    team `SLDQ2GJ6TL`, identifier `io.darkbloom.provider`, hardened runtime and no
    ad-hoc/debug/library-validation/loader/JIT relaxations. Both sides compare
    CodeDirectory identity and full executable SHA-256 at authentication, read
-   in 1 MiB chunks that are each released before the next read. The
-   kernel `LOCAL_PEERTOKEN` audit token, including PID version, selects the
-   running code; a peer-supplied PID/path or same team alone is insufficient.
-   Subsequent exchanges recheck the captured audit/code identity
-   (`provider-swift/Sources/ProviderAppAttest/Worker/WorkerPeerIdentity.swift`).
+   in 1 MiB chunks that are each released before the next read. Parent and
+   worker exchange Mach messages, and each side receives every frame with the
+   kernel's audit trailer, which names the task that sent that frame,
+   including its PID version. The parent authenticates the sender of the
+   worker's `hello` as its child; the worker authenticates the sender of the
+   parent's `bind` as its parent. Each side then accepts a frame only from that
+   exact task (`WorkerLink`) and rechecks its code; another process that holds
+   a send right is named as itself and refused. A peer-supplied PID/path or
+   same team alone is insufficient (`WorkerChannel.swift` and
+   `WorkerPeerIdentity.swift` in `provider-swift/Sources/ProviderAppAttest/Worker/`).
+   The worker finds its parent's port through a registered port inherited at
+   spawn (`WorkerSpawnHandoff.swift`); that says where to send `hello`, not who
+   the parent is. Each port keeps its name reserved until it is released, so a
+   reader never waits on a reused name, and shutting a link down wakes its
+   reader at once and refuses its later sends.
    Before that, the parent spawns the worker suspended and applies the same
    requirement and full measurement to it, found by its unreaped PID
    (`WorkerCodeIdentity.authenticateLaunched`). The child must then still be
    stopped, with no user time and no child of its own, before it is resumed
    and its bootstrap is written; otherwise it is killed and reaped
    (`WorkerProcess.resume(afterVerifying:)` in `WorkerProcess.swift`).
-2. **Parent-only endpoint custody.** The bootstrap pipe carries a one-use
-   secret, generation, parent audit token, scope and public endpoint, never the
+2. **Parent-only endpoint custody.** The bootstrap pipe carries only a one-use
+   secret and the generation. The scope, public endpoint and qualification
+   switch come in `bind`, from the authenticated parent; neither carries the
    endpoint private key or account bearer token. The worker seals a fresh
    generation-bound custody challenge to that endpoint before any credential or
    Apple operation. Only the parent closure capturing `ProviderLoop.keyPair`
@@ -171,12 +182,13 @@ The security boundary is enforced by these provider-owned components:
    (`AppAttestWorkerHost.run` in `provider-swift/Sources/ProviderAppAttest/Worker/AppAttestWorkerHost.swift`;
    `handleAppAttestWorker` in `provider-swift/Sources/ProviderCore/ProviderLoop+AppAttestWorker.swift`).
 3. **Typed RPC, not arbitrary signing.** `WorkerFrame.Body` permits the bootstrap
-   handshake and typed protocol-3 `prepare`/`attest`/`assert` exchanges, never
-   `sign(hash)`. Generation and increasing sequence bind replies; account and
-   environment stay fixed, the endpoint is captured at bootstrap, and the
+   handshake and typed protocol-3 and protocol-4 `prepare`/`attest`/`assert`
+   exchanges, never `sign(hash)`. Generation and increasing sequence bind
+   replies; account and environment stay fixed, the endpoint is captured at
+   `bind`, and the
    binary hash must match the running signed code. The authenticated parent
-   supplies locally derived status, not server-selected claims. The private Unix socket uses bounded framing and
-   monotonic deadlines (`WorkerProtocol.swift`, `WorkerTransport.swift` in
+   supplies locally derived status, not server-selected claims. The channel uses one bounded message per frame and
+   monotonic deadlines (`WorkerProtocol.swift`, `WorkerChannel.swift` in
    `provider-swift/Sources/ProviderAppAttest/Worker/`).
 4. **Retire before replace.** `AppAttestWorkerClient.respond` has one fixed
    80-second exchange deadline. An outstanding Apple operation, timeout or

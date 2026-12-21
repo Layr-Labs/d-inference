@@ -100,7 +100,11 @@ extension ProviderLoop {
         // first destructive step. A same-ID changed hash retires old bytes too.
         for id in retiring {
             _ = await unloadModel(id)
-            if modelsUnloading.contains(id) { await waitForModelUnload(id) }
+            if modelsUnloading.contains(id) {
+                do { try await waitForModelUnload(id) } catch {
+                    throw ModelSelectionFailure("\(id) could not be unloaded; it stays resident until the provider restarts.")
+                }
+            }
             try checkModelSwitchOwnership()
         }
         await acquireResliceGate()

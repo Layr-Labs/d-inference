@@ -439,6 +439,29 @@ struct ProviderModelSwitchTests {
         #expect(await !loop.isModelAdvertised("new-model"))
     }
 
+    private struct UnloadNotProven: Error {}
+
+    /// A retiring model whose unload failed refuses the switch instead of
+    /// parking it with the load gate held.
+    @Test(.timeLimit(.minutes(1)))
+    func failedUnloadRefusesTheSwitchAndReleasesTheLoadGate() async throws {
+        let (loop, root) = try await switchLoop()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let candidate = switchModel("new-model")
+        try await loop.validateModelSwitchSelfTests([candidate])
+        await loop.modelLoadingInstallSlot("old-model", bridge: makeInertStubBridge(modelId: "old-model").bridge)
+        await loop.modelLoadingMarkUnloading("old-model")
+        await loop.failUnload("old-model", with: UnloadNotProven())
+        await loop.beginServingDrain(owner: .modelSwitch)
+
+        await #expect(throws: ModelSelectionFailure.self) {
+            try await loop.applyModelSelection(.init(models: [candidate], fingerprints: [:]))
+        }
+        #expect(await loop.modelLoadingIsLoadingAny() == false)
+        #expect(await loop.advertisedLocalModelIds() == ["old-model"])
+        #expect(await loop.modelLoadingResidentIDs() == ["old-model"])
+    }
+
     @Test(arguments: [false, true])
     func replacementAndRejectionKeepOneCoordinatorSession(reject: Bool) async throws {
         let mock = MockCoordinator(rejectedReplacementModelIDs: reject ? ["new-model"] : [])

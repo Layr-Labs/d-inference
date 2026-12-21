@@ -266,7 +266,8 @@ func makeLocalInferenceApplication(
     let responseStore = InMemoryResponseStore()
     let metrics = ServerMetrics()
     // One authenticated local application, not a request-controlled identity
-    // or a credential-derived value. Existing model cache scopes are unchanged.
+    // or a credential-derived value: every model's prefix reuse for this API's
+    // requests is partitioned by it, so nothing outside this start shares it.
     let nativeCacheScope = "local-native-" + UUID().uuidString
     let serviceForTemplateControls: @Sendable (ChatTemplateControls) -> MLXOpenAIService = {
         controls in

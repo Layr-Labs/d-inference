@@ -885,6 +885,7 @@
 "ProviderCoreTests.LoadedModelsPersistenceWiringTests": 0.006,
 "ProviderCoreTests.LoadedModelsStoreTests": 0.003,
 "ProviderCoreTests.LocalAPIPortTests": 0.006,
+"ProviderCoreTests.LocalCacheScopeTests": 0.02,
 "ProviderCoreTests.LocalChatBatchLimitTests": 0.008,
 "ProviderCoreTests.LocalChatRequestTests": 0.008,
 "ProviderCoreTests.LocalContentPartRefusalTests": 0.008,

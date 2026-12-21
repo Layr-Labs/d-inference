@@ -272,7 +272,8 @@ where Inner.Context == BasicRequestContext {
             var body = buffer
             var inputItems: Data?
             switch LocalResponseConversation.prepare(
-                body: Data(buffer: buffer), conversation: responseConversations.conversation(for:)) {
+                body: Data(buffer: buffer), maxBytes: maxUploadBytes,
+                conversation: responseConversations.conversation(for:)) {
             case .opaque:
                 break
             case .prepared(let rewritten, let items):
@@ -282,6 +283,12 @@ where Inner.Context == BasicRequestContext {
                 return CORSResponder<Inner>.openAIErrorResponse(
                     status: .badRequest, message: "previous_response_id not found",
                     code: "previous_response_not_found")
+            case .continuationTooLarge(let limit):
+                return CORSResponder<Inner>.openAIErrorResponse(
+                    status: .contentTooLarge,
+                    message: "previous_response_id history plus this request exceeds the "
+                        + "\(limit / (1024 * 1024)) MiB local endpoint limit",
+                    code: "continuation_too_large")
             }
             var item: LocalResponseRequest
             switch decodeBody(LocalResponseRequest.self, from: body) {

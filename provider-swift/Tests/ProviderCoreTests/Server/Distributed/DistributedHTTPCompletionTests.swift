@@ -254,16 +254,17 @@ struct DistributedHTTPCompletionTests {
     }
 
     /// The local endpoint's requests are its operator's own: they reach the
-    /// pair's owner with the prefix cache on and no tenant salt, which the
-    /// owner sends as no partition, the ranks' caches as they were before
-    /// requests carried one (`DistributedPrefixPartitionTests`).
-    @Test func localRequestsReachThePairWithTheCacheOnAndNoSalt() async throws {
+    /// pair's owner with the prefix cache on and the local application's scope
+    /// as their salt, which the owner sends as that application's partition
+    /// (`DistributedPrefixPartitionTests`), apart from every coordinator tenant
+    /// and from unscoped requests.
+    @Test func localRequestsReachThePairWithTheCacheOnAndTheLocalScope() async throws {
         try await withCompletionFixture { fixture in
             let client = Task { try await URLSession.shared.data(for: try fixture.request(stream: false)) }
             fixture.completeTwoTokens(try await fixture.startedLease())
             #expect((try await client.value.1 as? HTTPURLResponse)?.statusCode == 200)
             let reserved = try #require(fixture.session.base.reservedRequests.last)
-            #expect(reserved.cacheSalt == nil && reserved.prefixCacheEnabled)
+            #expect(reserved.cacheSalt?.hasPrefix("local-native-") == true && reserved.prefixCacheEnabled)
         }
     }
 

@@ -363,6 +363,21 @@ struct LocalRouterTests {
         #expect(fixture.upstream.posts.count == 1)
     }
 
+    @Test func aFullUploadBudgetIsABusyRefusalNotAnUnreachableCoordinator() async throws {
+        let fixture = RouterFixture(route: .myMacsFirst) { _ in throw LocalRouterUpstreamError.uploadBudgetExhausted }
+        try await fixture.app.test(.router) { client in
+            try await client.execute(uri: "/v1/chat/completions", method: .post, headers: RouterFixture.authorized,
+                                     body: ByteBuffer(string: RouterFixture.chat("absent"))) { response in
+                #expect(response.status == .serviceUnavailable)
+                #expect(response.headers[.retryAfter] == "1")
+                let text = String(buffer: response.body)
+                #expect(text.contains("local_router_busy"))
+                #expect(!text.contains("darkbloom_unreachable"))
+            }
+        }
+        #expect(fixture.upstream.posts.count == 1)
+    }
+
     @Test func thisMacNeverDialsOutWithoutAnUpstreamRoute() async throws {
         let cases: [(LocalSettings.Route?, String?)] = [(.thisMac, RouterFixture.accountKey), (nil, nil),
                                                         (.myMacs, nil), (.myMacsFirst, nil)]

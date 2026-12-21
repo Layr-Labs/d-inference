@@ -154,7 +154,7 @@ struct NemotronSuperSlotLoader: Sendable {
             defaultMaxTokens: request.defaultMaxTokens)
         let tokenizer = TokenizerHandle(try await LocalTokenizerLoader(
             verifiedArtifacts: vaultedArtifacts, requireVerifiedArtifacts: requireVerifiedArtifacts
-        ).load(from: request.directory))
+        ).load(from: request.directory), artifactHashes: vaultedArtifacts.fileDigests)
         if requireVerifiedArtifacts { try vaultedArtifacts.verifyMatchesDirectory(request.directory) }
         let transaction = NemotronSuperLocalLoad(budget: request.budget)
         do {

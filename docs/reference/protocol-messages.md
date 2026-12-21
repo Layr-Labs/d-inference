@@ -1,6 +1,6 @@
 # Provider ↔ coordinator protocol messages
 
-> Last updated: 2026-12-08
+> Last updated: 2026-12-21
 
 Every JSON frame on the provider WebSocket (`GET /ws/provider`), with the Go
 type, the Swift type, and the presence rule for each field. Go is the canon in
@@ -1482,6 +1482,16 @@ a NUL byte is refused before it is parsed, with `failure_code`
 `invalid_request` (400) and `refusal_reason` `malformed_body`; a request whose
 tool-call `arguments` nest that deep is refused with `invalid_tool_arguments`. The coordinator's own tool-schema
 normalisation stops at depth 64 and forwards deeper nodes unchanged; see
+[request JSON limits](../architecture/inference.md#request-json-limits-before-decoding).
+
+The provider writes no value back out that Foundation's JSON writer would
+raise on (`WritableJSON`,
+`provider-swift/Sources/ProviderCore/Protocol/WritableJSON.swift`).
+Foundation's parser reads a negative number literal past the range of a
+double, such as `-1e400`, as negative infinity, and the writer raises an
+Objective-C exception for it that ends the process. A body that holds one is
+refused as `malformed_body`, or left as sent by a repair that cannot write it.
+The local API applies the same check; see
 [request JSON limits](../architecture/inference.md#request-json-limits-before-decoding).
 
 `prompt_work` is defined in [coordinator/protocol/prompt_work.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/protocol/prompt_work.go) and

@@ -80,7 +80,7 @@ enum ToolSchemaNormalization {
             return data
         }
         root["tools"] = normalizedTools
-        guard let out = try? JSONSerialization.data(withJSONObject: root) else { return data }
+        guard let out = try? WritableJSON.data(withJSONObject: root) else { return data }
         return out
     }
 

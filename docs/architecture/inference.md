@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-12
+> Last updated: 2026-12-21
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -4917,6 +4917,21 @@ A tool call's `arguments` is JSON inside a string, which the scan skips and
 template rendering decodes and walks, so after decoding each one is checked
 against the same limit and refused as `invalid_tool_arguments`. The local API
 applies the same limits ([direct mode](../provider/direct-mode.md)).
+
+Every place the provider writes back out JSON it parsed with Foundation goes
+through `WritableJSON.data(withJSONObject:options:)`. That covers the tool-schema
+repair and `$ref` resolution, the chat repairs (`InboundChatNormalization`),
+the local API's Responses conversation and router rewrites, and the frame
+rewrites. `WritableJSON` checks the value with
+`JSONSerialization.isValidJSONObject` first. Foundation's parser reads a
+negative number literal past the range of a double, such as `-1e400`, as
+negative infinity, and `JSONSerialization.data` raises an Objective-C
+exception for it, and for NaN, non-JSON types and non-string keys, that `try?`
+does not catch. A repair that falls back keeps the body as sent, and the strict
+decoder then refuses the number; a throwing one refuses the body as
+`malformed_body`. The SDK's JSON tool-call parser checks the arguments it
+parses from generated text the same way, and a call it cannot write is no call
+(`provider-swift/Sources/ProviderCore/Protocol/WritableJSON.swift`).
 
 Tool-schema normalization (`ToolSchemaNormalization.ensureParameterTypes`)
 rewrites at most 100,000 schema nodes per request

@@ -382,6 +382,20 @@ let package = Package(
             path: "Tests/MetalCaptureGuardFixture"
         ),
 
+        // Test-only: runs one request-body rewrite, or the SDK's JSON tool-call
+        // parser, on bytes from standard input in its own process
+        // (`RequestJSONRewriteFixtureTests`), so a value that makes Foundation's
+        // JSON writer raise ends the child, not the test run.
+        // Not a product, so no release build ships it.
+        .executableTarget(
+            name: "request-json-rewrite-fixture",
+            dependencies: [
+                "ProviderCore",
+                .product(name: "MLXLMCommon", package: "mlx-swift-lm"),
+            ],
+            path: "Tests/RequestJSONRewriteFixture"
+        ),
+
         // Test-only stand-in for an installed owner and its native child, run
         // by the native-pair member control tests over the real owner pipe and
         // key prelude. CPU only: no model, mesh or GPU. Not a product, so no
@@ -408,6 +422,7 @@ let package = Package(
                 "metal-capture-guard-fixture",
                 "cluster-member-fixture-child",
                 "process-sandbox-check-fixture",
+                "request-json-rewrite-fixture",
                 "image-decode-service-fixture",
                 // Exercise the actual pure capability producer in image-policy tests.
                 // The normal provider target continues to exclude this runtime.

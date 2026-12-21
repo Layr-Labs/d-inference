@@ -92,6 +92,7 @@ private struct SpanStreamOutcome {
     var content = ""
     var reasoning = ""
     var deltas: [ServerToolCallDelta] = []
+    var calls: [ToolCall] = []
     var info: ServerGenerationInfo?
     var terminals = 0
     private var parser = StreamingReasoningParser(format: .qwen3)
@@ -102,7 +103,8 @@ private struct SpanStreamOutcome {
         case .parsed(let value): apply(value)
         case .toolCallDelta(let delta): deltas.append(delta)
         case .info(let value): info = value; terminals += 1
-        case .toolCall, .logprobs: break
+        case .toolCall(let call): calls.append(call)
+        case .logprobs: break
         }
     }
     mutating func finish() { parser.finish().forEach { apply($0) } }
@@ -211,11 +213,11 @@ struct QwenConstraintSpanServingTests {
             let metrics = try #require(native.mtpMetricsSnapshot())
             #expect(outcome.reasoning == "Let me check the time.")
             #expect(outcome.content == "One moment, please. All done, thank you.")
-            let calls = outcome.deltas.compactMap(\.completed)
+            let calls = outcome.calls
             #expect(calls.count == 1)
             #expect(calls.first?.function.name == "get_time")
             #expect(calls.first?.function.arguments == ["city": .string("Rome")])
-            #expect(outcome.deltas.count > 2 && outcome.deltas.first?.name == "get_time")
+            #expect(outcome.deltas.isEmpty)
             #expect(outcome.terminals == 1)
             if enabled {
                 #expect(metrics.acceptedTokens > 0)
@@ -255,10 +257,10 @@ struct QwenConstraintSpanServingTests {
             let metrics = try #require(native.mtpMetricsSnapshot())
             #expect(outcome.reasoning == (thinking ? "Let me check both clocks." : ""))
             #expect(outcome.content == "First city is next. One more city to check. All done, thank you.")
-            let calls = outcome.deltas.compactMap(\.completed)
+            let calls = outcome.calls
             #expect(calls.map(\.function.name) == ["get_time", "get_time"])
             #expect(calls.map(\.function.arguments) == [["city": .string("Rome")], ["city": .string("Paris")]])
-            #expect(outcome.deltas.count > 4 && outcome.terminals == 1)
+            #expect(outcome.deltas.isEmpty && outcome.terminals == 1)
             if enabled {
                 #expect(metrics.acceptedTokens > 0)
                 #expect(drafter.starts.contains { (before..<firstCall).contains($0) })
@@ -391,7 +393,8 @@ struct QwenConstraintSpanServingTests {
                 : (thinking ? "One moment, please. All done, thank you." : "All done, thank you.")))
             #expect(outcome.terminals == 1 && outcome.info?.stopReason == "stop")
             #expect(outcome.info?.completionTokens == (json ? (thinking ? 16 : 9) : (thinking ? 28 : 15)))
-            let calls = outcome.deltas.compactMap(\.completed)
+            let calls = outcome.calls
+            #expect(outcome.deltas.isEmpty)
             #expect(calls.count == (json ? 0 : 1))
             if !json { #expect(calls.first?.function.arguments == ["city": .string("Rome")]) }
             let metrics = try #require(native.mtpMetricsSnapshot())
@@ -488,7 +491,7 @@ struct QwenConstraintSpanServingTests {
             #expect(outcome.reasoning == expectedReasoning[limit])
             #expect(outcome.terminals == 1 && outcome.info?.stopReason == "length")
             #expect(outcome.info?.completionTokens == limit)
-            #expect(outcome.deltas.compactMap(\.completed).isEmpty)
+            #expect(outcome.calls.isEmpty && outcome.deltas.isEmpty)
             if let baseline {
                 #expect(outcome.content == baseline.content)
                 #expect(outcome.deltas.map(\.arguments).joined() == baseline.deltas.map(\.arguments).joined())

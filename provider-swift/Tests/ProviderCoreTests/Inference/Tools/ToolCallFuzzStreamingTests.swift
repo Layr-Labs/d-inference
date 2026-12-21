@@ -50,10 +50,38 @@ struct ToolCallFuzzStreamingTests {
 
     // MARK: Gemma 4
 
+    // With the guard enabled the scheduler settles whole calls, not deltas.
+    // Check both paths against the same independent expected arguments.
+    private func guardedCalls(_ text: String, request: OpenAIChatCompletionRequest,
+                              prepared: ToolChoicePromptPolicy.Prepared, chunking: Int) throws -> [ToolCall] {
+        var router = try FuzzSupport.gemmaStreamingRouter(request: request, prepared: prepared)
+        #expect(!router.streamsToolCalls)
+        let events = try FuzzSupport.runStream(text, router: &router, chunking: chunking, finishToolCalls: false)
+        #expect(events.isEmpty)
+        let finished = try router.finishCompleteCalls(truncated: false)
+        try router.checkNativeToolFailure()
+        #expect(finished.residual?.isEmpty != false)
+        let calls = ParallelToolCallPolicy.admitted(finished.calls, prepared: prepared)
+        return try ToolCallSchemaGuard.settle(calls, prepared: prepared, modelID: prepared.guardModelID,
+            modelType: prepared.guardModelType, responseStarted: router.responseStarted)
+    }
+
     @Test func gemmaUnicodeCallSurvivesEveryChunkBoundary() throws {
         let frame = FuzzSupport.gemmaFrame(name: "record", value: Self.unicodeValue)
         let expected = Self.expectedArguments(Self.unicodeValue)
         let request = FuzzSupport.streamingRequest(tools: Self.tools, parallel: false, strict: true, model: "gemma-4-fuzz")
+        let prepared = try ToolChoicePromptPolicy.prepare(request, modelType: "gemma4")
+        for chunking in [1, 2, 3, 5, 8, frame.count] {
+            let calls = try guardedCalls(frame, request: request, prepared: prepared, chunking: chunking)
+            #expect(calls.map(\.function.name) == ["record"])
+            #expect(calls.map(\.function.arguments) == [expected])
+        }
+        try ToolCallSchemaGuard.$enabled.withValue(false) {
+            try checkUnicodeFragments(frame, request: request, expected: expected)
+        }
+    }
+
+    private func checkUnicodeFragments(_ frame: String, request: OpenAIChatCompletionRequest, expected: [String: Value]) throws {
         let prepared = try ToolChoicePromptPolicy.prepare(request, modelType: "gemma4")
         for chunking in [1, 2, 3, 5, 8, frame.count] {
             var router = try FuzzSupport.gemmaStreamingRouter(request: request, prepared: prepared)
@@ -86,22 +114,24 @@ struct ToolCallFuzzStreamingTests {
                 tools: Self.tools, parallel: parallel, strict: true, model: "gemma-4-fuzz")
             let prepared = try ToolChoicePromptPolicy.prepare(request, modelType: "gemma4")
             for chunking in [1, 7, text.count] {
-                var router = try FuzzSupport.gemmaStreamingRouter(request: request, prepared: prepared)
-                let events = try FuzzSupport.runStream(text, router: &router, chunking: chunking)
-                let label = "parallel \(parallel) chunking \(chunking)"
-                if parallel {
-                    #expect(router.completedToolCalls.count == 2, Comment(rawValue: label))
-                    #expect(router.completedToolCalls.map { $0.function.arguments }
-                        == [Self.expectedArguments(first), Self.expectedArguments(second)], Comment(rawValue: label))
+                let calls = try guardedCalls(text, request: request, prepared: prepared, chunking: chunking)
+                let expected = (parallel ? [first, second] : [first]).map(Self.expectedArguments)
+                #expect(calls.map(\.function.arguments) == expected)
+                #expect(calls.map(\.function.name) == Array(repeating: "record", count: expected.count))
+                #expect(calls.allSatisfy(Self.isSchemaValid))
+            }
+            try ToolCallSchemaGuard.$enabled.withValue(false) {
+                let prepared = try ToolChoicePromptPolicy.prepare(request, modelType: "gemma4")
+                for chunking in [1, 7, text.count] {
+                    var router = try FuzzSupport.gemmaStreamingRouter(request: request, prepared: prepared)
+                    let events = try FuzzSupport.runStream(text, router: &router, chunking: chunking)
+                    let label = Comment(rawValue: "parallel \(parallel) chunking \(chunking)")
+                    let expected = (parallel ? [first, second] : [first]).map(Self.expectedArguments)
+                    #expect(router.completedToolCalls.map(\.function.arguments) == expected, label)
                     let completedIndexes = Set(FuzzSupport.deltas(events).filter { $0.completed != nil }.compactMap(\.index))
-                    #expect(completedIndexes == [0, 1], Comment(rawValue: label))
-                } else {
-                    #expect(router.completedToolCalls.count == 1, Comment(rawValue: label))
-                    #expect(router.completedToolCalls.first?.function.arguments == Self.expectedArguments(first), Comment(rawValue: label))
-                    let completedIndexes = Set(FuzzSupport.deltas(events).filter { $0.completed != nil }.compactMap(\.index))
-                    #expect(completedIndexes == [0], Comment(rawValue: label))
+                    #expect(completedIndexes == Set(expected.indices), label)
+                    #expect(router.completedToolCalls.allSatisfy(Self.isSchemaValid), label)
                 }
-                #expect(router.completedToolCalls.allSatisfy(Self.isSchemaValid), Comment(rawValue: label))
             }
         }
     }

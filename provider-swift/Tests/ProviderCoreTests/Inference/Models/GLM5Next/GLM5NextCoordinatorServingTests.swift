@@ -67,8 +67,10 @@ struct GLM5NextHardwareGateTests {
 
     @Test func capabilityIsReportedOnlyOnQualifyingHardware() {
         let qualified = ProviderRuntimeCapabilityDetector.detectPrepared(
-            hardware: hardware(.m5, .max, 256), boundMetallibHash: "abc", naxAvailable: { true })
-        #expect(qualified == [.appleM5, .mlxNAX, .modelRevisions, .cachePolicy, .glm5Next])
+            hardware: hardware(.m5, .max, 256), boundMetallibHash: "abc", naxAvailable: { true }, metalDeviceName: { nil })
+        var expected: Set<ProviderRuntimeCapability> = [.appleM5, .mlxNAX, .modelRevisions, .cachePolicy, .glm5Next]
+        if ModelDownloader.chunkDownloadsEnabled { expected.insert(.r2Chunks) }
+        #expect(qualified == expected)
         let small = ProviderRuntimeCapabilityDetector.detectPrepared(
             hardware: hardware(.m5, .max, 128), boundMetallibHash: "abc", naxAvailable: { true })
         #expect(!small.contains(.glm5Next))

@@ -591,7 +591,7 @@ struct KillSwitchForwardingTests {
     }
 
 
-    /// W13G P0 prefill opt-ins are strict default-OFF and reach the installed
+    /// Prefill opt-ins are off by default and reach the installed
     /// service at any non-empty value (including the parser's race/force words).
     @Test func eachQwen4PrefillOptInIsForwardedExactly() {
         let keys = [

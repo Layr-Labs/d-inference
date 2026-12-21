@@ -1,6 +1,5 @@
 // Copyright © 2026 Eigen Labs.
-// Unit tests for v0.10.28 Provider Autopilot v2 swap-safety fixes (P0-1..P0-4,
-// P1-1..P1-3): inventory withdrawal under active lease, 0 ms swap-start
+// Autopilot v2 swap safety: inventory withdrawal under active lease, 0 ms swap-start
 // heartbeats, WorkFIFO warm-direct & pre-decrypt fencing, mid-unload prefix
 // cache snapshot filtering & scan-ready notifications, pending publication
 // retirement busy gating, and surviving-slot idle Metal residency pause/resume.
@@ -16,9 +15,9 @@ import Testing
 struct V28AutopilotSwapSafetyTests {
     private typealias Fixture = AutopilotPlacementFixture
 
-    // MARK: - P0-1: withdrawInactiveAutopilotModels under active lease & reserve relax
+    // MARK: - Inventory withdrawal under an active lease and reserve adjustment
 
-    @Test("P0-1: withdrawInactiveAutopilotModels drops unloaded & failed-load inventory even while lease is active")
+    @Test("withdrawInactiveAutopilotModels drops unloaded and failed-load inventory even while a lease is active")
     func withdrawInactiveDropsNonResidentUnderActiveLease() async throws {
         let fixture = try await Fixture.make(resident: [Fixture.ordinary, Fixture.spare])
         defer { Task { await fixture.remove() } }
@@ -56,7 +55,7 @@ struct V28AutopilotSwapSafetyTests {
         #expect(await loop.canAdmitInWorkFIFOWarmDirect == true)
     }
 
-    @Test("P0-1: withdrawInactiveAutopilotModels preserves active command load target until command clears")
+    @Test("withdrawInactiveAutopilotModels preserves the load target until the command clears")
     func withdrawInactivePreservesActiveLoadTarget() async throws {
         let fixture = try await Fixture.make(resident: [Fixture.ordinary])
         defer { Task { await fixture.remove() } }
@@ -74,7 +73,7 @@ struct V28AutopilotSwapSafetyTests {
         #expect(await loop.isModelAdvertised(Fixture.inventory) == false)
     }
 
-    @Test("P0-1: clearAutopilotControl relaxes activation reserve after withdrawing non-ordinary inventory")
+    @Test("clearAutopilotControl relaxes activation reserve after withdrawing non-ordinary inventory")
     func clearAutopilotControlRelaxesActivationReserve() async throws {
         let fixture = try await Fixture.make(resident: [Fixture.ordinary, Fixture.spare])
         defer { Task { await fixture.remove() } }
@@ -92,9 +91,9 @@ struct V28AutopilotSwapSafetyTests {
         #expect(actualReserve == expectedReserve)
     }
 
-    // MARK: - P0-2: loadTransitionActive & urgent swap-start edges
+    // MARK: - Load transitions and urgent swap-start updates
 
-    @Test("P0-2: updateAggregateCapacity sets loadTransitionActive during autopilot command or unload")
+    @Test("updateAggregateCapacity sets loadTransitionActive during an Autopilot command or unload")
     func loadTransitionActiveReflectsAutopilotAndUnload() async throws {
         let fixture = try await Fixture.make(resident: [Fixture.ordinary])
         defer { Task { await fixture.remove() } }
@@ -119,7 +118,7 @@ struct V28AutopilotSwapSafetyTests {
         #expect(await loop.state.backendCapacity?.loadTransitionActive == false)
     }
 
-    @Test("P0-2: swap-start reloading, slot removal, and loadTransitionActive false->true bypass throttle at 0 ms")
+    @Test("Reload, slot removal and the start of a load transition bypass throttling at 0 ms")
     func urgentSwapStartEdgesBypassThrottle() {
         let idleA = BackendSlotCapacity(
             model: "model-a", state: "idle", numRunning: 0, numWaiting: 0,
@@ -155,9 +154,9 @@ struct V28AutopilotSwapSafetyTests {
         #expect(throttle.noteMaterialChange(now: t1, urgent: true) == .sendNow)
     }
 
-    // MARK: - P0-3: Warm-direct WorkFIFO fencing & pre-decrypt fast-reject
+    // MARK: - WorkFIFO admission and rejection before decryption
 
-    @Test("P0-3: canAdmitInWorkFIFOWarmDirect fences all Autopilot and lifecycle transition states")
+    @Test("canAdmitInWorkFIFOWarmDirect fences all Autopilot and lifecycle transition states")
     func warmDirectWorkFIFOFencesLifecycleStates() async throws {
         let fixture = try await Fixture.make(resident: [Fixture.ordinary])
         defer { Task { await fixture.remove() } }
@@ -208,7 +207,7 @@ struct V28AutopilotSwapSafetyTests {
         #expect(await loop.canAdmitInWorkFIFOWarmDirect == true)
     }
 
-    @Test("P0-3: handleInferenceRequest short-circuits before NaCl decrypt while autopilotCommand is active")
+    @Test("handleInferenceRequest stops before NaCl decryption while autopilotCommand is active")
     func preDecryptFastRejectDuringAutopilotSwap() async throws {
         let fixture = try await Fixture.make(resident: [Fixture.ordinary])
         defer { Task { await fixture.remove() } }
@@ -233,9 +232,9 @@ struct V28AutopilotSwapSafetyTests {
         await loop.installSwapSafetyCommandForTesting(nil)
     }
 
-    // MARK: - P0-4: Mid-unload prefix-cache filtering & SSDPrefixCache scan-ready notification
+    // MARK: - Prefix cache filtering during unload and scan completion notifications
 
-    @Test("P0-4: publishLoadedPrefixCacheSnapshot drops unloading slots before store close so cacheClosed never leaks")
+    @Test("publishLoadedPrefixCacheSnapshot drops unloading slots before store close so cacheClosed never leaks")
     func unloadDropsPrefixCacheSourceBeforeClose() async throws {
         let root = FileManager.default.temporaryDirectory
             .resolvingSymlinksInPath()
@@ -280,7 +279,7 @@ struct V28AutopilotSwapSafetyTests {
         await bridge.shutdown()
     }
 
-    @Test("P0-4: SSDPrefixCache.scanOnDisk() notifies registered observers and EngineV2Runtime.prefixCacheReadyUpdates")
+    @Test("SSDPrefixCache.scanOnDisk() notifies registered observers and EngineV2Runtime.prefixCacheReadyUpdates")
     func scanOnDiskNotifiesReadyObserversAndRuntime() async throws {
         let root = FileManager.default.temporaryDirectory
             .resolvingSymlinksInPath()
@@ -327,9 +326,9 @@ struct V28AutopilotSwapSafetyTests {
         await bridge.shutdown()
     }
 
-    // MARK: - P1-1: Pending publication retirement blocks Autopilot as inflight_work
+    // MARK: - Pending publication retirement
 
-    @Test("P1-1: pending post-terminal publication retirement marks Autopilot busy with inflight_work")
+    @Test("Pending post-terminal publication retirement marks Autopilot busy with inflight_work")
     func pendingPublicationRetirementBlocksAutopilot() async throws {
         let fixture = try await Fixture.make(resident: [Fixture.ordinary, Fixture.spare])
         defer { Task { await fixture.remove() } }
@@ -359,9 +358,9 @@ struct V28AutopilotSwapSafetyTests {
         #expect(await loop.autopilotBusyReasons().isEmpty)
     }
 
-    // MARK: - P1-2: reconcileAutopilotPlacements cleans up non-resident inventory before reserve relax
+    // MARK: - Inventory cleanup before reserve adjustment
 
-    @Test("P1-2: reconcileAutopilotPlacements withdraws non-resident inventory even when adopted and hold sets are empty")
+    @Test("reconcileAutopilotPlacements withdraws non-resident inventory even when adopted and hold sets are empty")
     func reconcileAutopilotPlacementsWithdrawsWithoutAdoptionsOrHolds() async throws {
         let fixture = try await Fixture.make(resident: [Fixture.ordinary, Fixture.spare])
         defer { Task { await fixture.remove() } }
@@ -379,9 +378,9 @@ struct V28AutopilotSwapSafetyTests {
         #expect(await loop.isModelAdvertised(Fixture.spare) == false)
     }
 
-    // MARK: - P1-3: IdleResidencyHeartbeat pauses on surviving slots during swap/load and resumes cleanly
+    // MARK: - Idle residency during swaps and loads
 
-    @Test("P1-3: surviving slots pause IdleResidencyHeartbeat during Autopilot swap or model load and resume after")
+    @Test("Surviving slots pause IdleResidencyHeartbeat during an Autopilot swap or model load and resume afterward")
     func idleResidencyHeartbeatPausesDuringSwapAndLoad() async throws {
         let kinds = [CBv2LayerKind(attention: .full, headDim: 64, valueHeadDim: 32, kvHeads: 1, queryHeads: 1)]
         let engine = EngineV2(

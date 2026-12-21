@@ -7,8 +7,7 @@ import Testing
 /// shorter than the chunk size: the prompt is one chunk, as the plain path takes it. CPU only; never a model pass.
 @Suite("Gemma 4 rounds request")
 struct Gemma4TensorParallelAssistantChunkTests {
-    /// H1/H2 ran 43-167-token prompts with `--chunk-size 512`: the rounds request must accept them (it refused with
-    /// "Generation profile exceeds native software bounds") and prefill them in one chunk of the prompt's length.
+    /// With `--chunk-size 512`, a shorter prompt must prefill in one chunk of the prompt's length.
     @Test func aChunkLongerThanThePromptIsThePrompt() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("gemma4-rounds-chunk-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }

@@ -30,7 +30,7 @@ struct NativePairSessionHeartbeatTests {
             let session = try #require(reported?.heartbeats.compactMap(\.clusterSession).first { $0.epoch == epoch },
                 "no heartbeat named the formed session within 5 s of its owner's launch (periodic interval 60 s)")
             #expect(ContinuousClock.now - launched < .seconds(5))
-            // The key-only fixture keys no data plane: neither booleans nor ACI commitments are claimed (P2-2).
+            // The key-only fixture has no data plane, so it claims neither booleans nor ACI commitments.
             #expect(session.encryptedDataPlane == false && session.peerVerified == false)
             #expect(session.dataPlaneTranscriptSHA256 == nil && session.helperCodeDirectorySHA256 == nil)
             // The session's timeline (`darkbloom-pair-owner-timeline-v1`): each step up to the launch, in order, on
@@ -115,7 +115,7 @@ struct NativePairSessionHeartbeatTests {
         )
         #expect(NativePairMemberControl.makeSessionStatus(epoch: epoch, generation: 7, observation: stoppedObs) == nil)
 
-        // 2. Launched owner before worker readiness: neither transcript nor helper digest is emitted (P2-2).
+        // 2. Before worker readiness the owner emits neither transcript nor helper digest.
         let preReadyObs = NativePairMemberSession.observeDataPlane(
             live: true, readiness: nil, workerCodeDirectorySHA256: workerCD
         )
@@ -153,7 +153,7 @@ struct NativePairSessionHeartbeatTests {
         #expect(verifiedStatus.dataPlaneTranscriptSHA256 == transcript)
         #expect(verifiedStatus.helperCodeDirectorySHA256 == workerCD)
 
-        // 5. Invalid optional field omits only that field and preserves the base report (P2-4).
+        // 5. Omit the invalid optional field and preserve the base report.
         let badHelperObs = NativePairMemberSession.observeDataPlane(
             live: true,
             readiness: readiness(dataPlane: .init(protection: ClusterWorkerDataPlane.encrypted, peerVerified: true,
@@ -165,7 +165,7 @@ struct NativePairSessionHeartbeatTests {
         #expect(degraded.dataPlaneTranscriptSHA256 == transcript)
         #expect(degraded.helperCodeDirectorySHA256 == nil)
 
-        // 6. Named worker pin is distinct from owner pin in VerifiedFiles (P2-3).
+        // 6. The named worker pin is distinct from the owner pin in VerifiedFiles.
         let fixture = try NativePairMemberFixture()
         let installation = fixture.installations[0]
         let deadline = DispatchTime.now().uptimeNanoseconds + 10_000_000_000

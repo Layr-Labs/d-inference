@@ -103,7 +103,7 @@ extension InstalledSessionCheck {
             try rejected { _ = try identity.launchVerifier(.worker) }
         }
 
-        // Synthetic Mach-O / fat-binary fixtures exercising hash-type ranking and P2-1 mixed-slice fail-closed behavior.
+        // Synthetic Mach-O fixtures check hash-type ranking and rejection of mixed hash algorithms.
         func appendBE32(_ out: inout Data, _ v: UInt32) {
             out.append(contentsOf: [UInt8((v >> 24) & 0xff), UInt8((v >> 16) & 0xff), UInt8((v >> 8) & 0xff), UInt8(v & 0xff)])
         }
@@ -185,7 +185,7 @@ extension InstalledSessionCheck {
         try require(parsed(dualSlice).count == 1 && parsedSHA256(dualSlice) == [expectedDualFull],
             "dual SHA-1 + SHA-256 signature must select SHA-256 CodeDirectory digest")
 
-        // 3. Mixed fat binary (arm64 SHA-256 + arm64e SHA-384): P2-1 fail-closed -> empty SHA-256 set.
+        // 3. A mixed fat binary (arm64 SHA-256 + arm64e SHA-384) must yield an empty SHA-256 set.
         let sha256SliceA = makeThinArm64(directories: [(0, makeCodeDirectory(hashType: 2, tag: 0xaa))])
         let mixedFat = makeFatArm64(slices: [sha256SliceA, sha384Slice])
         try require(parsed(mixedFat).count == 2 && parsedSHA256(mixedFat).isEmpty,

@@ -205,7 +205,7 @@ struct MuseGlimmerLiveTests {
 
     // MARK: - Phases
 
-    /// P1 and P2: greedy and sampled text, the reasoning split, ATEM calls,
+    /// Check greedy and sampled text, the reasoning split, ATEM calls,
     /// streaming and not.
     static func http(_ client: MuseGlimmerLiveClient) async throws {
         let question: [[String: Any]] = [["role": "user", "content": "What is 17 times 23? Answer with the number."]]

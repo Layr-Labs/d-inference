@@ -239,7 +239,7 @@ struct NemotronSuperToolGrammarTests {
         }
     }
 
-    // H45: the string satisfies the enum and date format, but cannot be
+    // The string satisfies the enum and date format, but cannot be
     // an integer. The negated schema therefore permits this date.
     @Test(arguments: [true, false], [true, false])
     func superKeepsValidNegatedDate(guarded: Bool, streaming: Bool) throws {

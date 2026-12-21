@@ -1,5 +1,5 @@
 <!--
-> Last updated: 2026-12-19
+> Last updated: 2026-12-21
 
 The GitHub release notes of provider v0.11.0.
 -->
@@ -36,7 +36,7 @@ improvements, token-ID embedding bounds, and cluster/desktop hardening.
     default-on `DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION` for
     unseeded non-native-tracked donors, default `gemma-4-26b-8bit` prefix
     caching, and ZDR `memory_only` isolation defense-in-depth.
-  - Autopilot v2 swap safety fixes (`P0-1..P0-4`, `P1-1..P1-3`): clean inventory
+  - Autopilot v2 swap safety fixes: clean inventory
     withdrawal, warm-direct admission fences, pre-shutdown snapshot filtering,
     and post-terminal publication retirement gating.
 - **Consolidated provider runtime and default-ON rollback-guarded features (`#3056`):**
@@ -79,7 +79,7 @@ improvements, token-ID embedding bounds, and cluster/desktop hardening.
 
 ## SDK pin
 
-- `libs/mlx-swift-lm`: `a22984e752153d0139d714440c04fe9fa03b9e58` (`Layr-Labs/mlx-swift-lm#680`, `release/sdk-0.11.0`, descending from `origin/main` `80b18f42` / `v0.10.28` `2e91426e`).
+- `libs/mlx-swift-lm`: `6ba46bac439876f3bef082d18ac03567075ef48a` ([Layr-Labs/mlx-swift-lm#680](https://github.com/Layr-Labs/mlx-swift-lm/pull/680)).
 
 ## Operator controls and rollback
 

@@ -168,7 +168,7 @@ struct OOMContainmentLoopTests {
         return await condition()
     }
 
-    /// Regression for [CARBON-P1-1] case (a): an accepted request parked inside
+    /// An accepted request parked inside
     /// `ensureModelLoaded` (`requestToModel` set, not yet in `inflightTasks`)
     /// must not silently drop its terminal when OOM containment cancels active
     /// work — it must emit retryable `503 draining` (`Self.drainRefusal`) once
@@ -198,7 +198,7 @@ struct OOMContainmentLoopTests {
         await h.remove()
     }
 
-    /// Regression for [CARBON-P1-1] cases (b) & (c): on a live coordinator
+    /// On a live coordinator
     /// WebSocket, OOM containment cancellation must:
     /// - emit retryable `503 draining` (not unverified `499 cancelled`) for
     ///   in-flight pre-output requests;

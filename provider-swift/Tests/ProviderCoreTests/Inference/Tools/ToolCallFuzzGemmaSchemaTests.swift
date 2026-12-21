@@ -359,7 +359,7 @@ struct ToolCallFuzzGemmaSchemaTests {
         ]]
         let normalized = Gemma4TemplateFix.normalizeTools(raw)
         let issues = Self.issues(normalized)
-        let ceiling: Comment = "H55 (0.11.1): the shared node budget leaves malformed required and items.type unnormalized"
+        let ceiling: Comment = "Exhausting the shared node budget leaves malformed required and items.type unnormalized"
         // Keep unrelated render invariant violations visible on the same tool.
         let unexpected = issues.filter {
             !$0.hasPrefix("tools[0].parameters.required is not an array of Strings:")

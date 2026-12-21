@@ -17,8 +17,8 @@
 - Policy only: draft depth changes, the target authors every token at any
   depth, and no kernel, dispatch or cache geometry changes. Unset/off words,
   malformed values, other models and other chips leave 1-2 rows uncapped.
-  Promoted per chip only after an H1 parity/timing cell (M5 Max needs its own
-  cell) and a fresh G7 audit. Forwarded by the LaunchAgent at any non-empty
+  Enabling this by default requires a fresh review and separate parity and
+  timing checks for each chip, including M5 Max. The LaunchAgent forwards any non-empty
   value through `inferencePassthroughEnvKeys` (passthrough-only opt-in, not a
   restoring `Qwen4KillSwitches` entry); setting any `DARKBLOOM_QWEN4_`
   override drops the reviewed serving profile and enters the checkpoint

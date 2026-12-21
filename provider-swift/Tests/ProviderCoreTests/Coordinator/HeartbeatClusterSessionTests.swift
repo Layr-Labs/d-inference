@@ -99,7 +99,7 @@ struct HeartbeatClusterSessionTests {
         guard case .heartbeat(let heartbeat) = decoded else { Issue.record("expected a heartbeat"); return }
         #expect(heartbeat.clusterSession == full)
 
-        // Unverified or unencrypted data plane clears BOTH transcript and helper CodeDirectory (P2-2).
+        // An unverified or unencrypted data plane clears both transcript and helper CodeDirectory.
         let unverified = ClusterSessionStatus(
             epoch: Self.epoch, generation: 4, encryptedDataPlane: true, peerVerified: false,
             dataPlaneTranscriptSHA256: transcript, helperCodeDirectorySHA256: helperCD)
@@ -115,7 +115,7 @@ struct HeartbeatClusterSessionTests {
         #expect(unencrypted.dataPlaneTranscriptSHA256 == nil)
         #expect(unencrypted.helperCodeDirectorySHA256 == nil)
 
-        // Malformed optional digests degrade gracefully via validDigestOrNil without dropping the base report (P2-4).
+        // validDigestOrNil omits malformed optional digests and keeps the base report.
         #expect(ClusterSessionStatus.validDigestOrNil(transcript) == transcript)
         #expect(ClusterSessionStatus.validDigestOrNil("not-hex") == nil)
         #expect(ClusterSessionStatus.validDigestOrNil(String(repeating: "00", count: 32)) == nil)

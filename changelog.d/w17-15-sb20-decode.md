@@ -1,4 +1,4 @@
-### W17-15 SB20 lossless decode port on the clean-G1 P1 base
+### Optional lossless SB20 decode for Qwen4 on M5 Ultra
 
 - Adds the default-OFF production-managed `DARKBLOOM_QWEN4_DECODE_MOE_SB20=1` arm (`Qwen4ExpProductionArms`/`Qwen4ExpProductionGates`), scoped to exact `qwen4_moe`/`qwen4_moe_text` on Apple M5 Ultra, with canonical reviewed `1`/restoring `0` LaunchAgent forwarding, parent-path profile/identity behavior, and unreviewed-value omission. `Qwen4ExpProductionArms.managedKeys` now has six keys.
 - Ports upstream `Qwen4ExpSB20Interleaved` lossless 20-bit scale+bias packets (meta LUT + raw escapes, in-kernel pack re-decode `bad == 0`, GPU/bf16/shape guards) and wires single-window decode (2–4 rows) routed gate/up and down banks into `Qwen4ExpExpertFront`/`Qwen4ExpExpertTail` behind load-time bit checks and races. A mismatch or missing bank keeps the dense parent path; unused packed groups are released after load.

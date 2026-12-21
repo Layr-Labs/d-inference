@@ -253,12 +253,13 @@ public final class LocalRouter: Sendable {
         return object?["model"] as? String
     }
 
-    /// `body` with its top-level `model` set to `model`; nil when the body isn't a JSON object.
+    /// `body` with its top-level `model` set to `model`; nil when the body isn't a JSON object, or holds a
+    /// value Foundation's writer cannot write back out (`WritableJSON`).
     private static func replacingModel(in body: ByteBuffer, with model: String) -> ByteBuffer? {
         guard var object = (try? JSONSerialization.jsonObject(with: Data(buffer: body), options: [])) as? [String: Any]
         else { return nil }
         object["model"] = model
-        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes])
+        guard let data = try? WritableJSON.data(withJSONObject: object, options: [.withoutEscapingSlashes])
         else { return nil }
         return ByteBuffer(data: data)
     }
@@ -600,7 +601,7 @@ public final class LocalRouter: Sendable {
               var error = object["error"] as? [String: Any] else { return nil }
         error["message"] = prefix + ((error["message"] as? String) ?? "")
         object["error"] = error
-        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
+        guard let data = try? WritableJSON.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
         else { return nil }
         return ByteBuffer(data: data)
     }

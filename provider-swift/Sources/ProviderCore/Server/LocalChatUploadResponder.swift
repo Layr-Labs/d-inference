@@ -521,7 +521,7 @@ where Inner.Context == BasicRequestContext {
             usage["completion_tokens_details"] = details
             object["usage"] = usage
         }
-        return try JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes])
+        return try WritableJSON.data(withJSONObject: object, options: [.withoutEscapingSlashes])
     }
 
     /// The reasoning tokens of a response: `sent` and what `signal` recorded
@@ -582,8 +582,8 @@ where Inner.Context == BasicRequestContext {
         choice["logprobs"] = ["content": entries.map(\.jsonObject)]
         choices[0] = choice
         object["choices"] = choices
-        let spliced = try JSONSerialization.data(withJSONObject: object,
-                                                 options: [.sortedKeys, .withoutEscapingSlashes])
+        let spliced = try WritableJSON.data(withJSONObject: object,
+                                            options: [.sortedKeys, .withoutEscapingSlashes])
         return Response(status: .ok, headers: [.contentType: "application/json"],
                         body: .init(byteBuffer: ByteBuffer(bytes: spliced)))
     }

@@ -39,7 +39,7 @@ enum LocalResponseConversation {
         items = earlier + items
         object["input"] = items
         object.removeValue(forKey: "previous_response_id")
-        guard let rewritten = try? JSONSerialization.data(withJSONObject: object),
+        guard let rewritten = try? WritableJSON.data(withJSONObject: object),
               let inputItems = encoded(items)
         else { return .opaque }
         return .prepared(body: rewritten, inputItems: inputItems)
@@ -98,6 +98,6 @@ enum LocalResponseConversation {
     }
 
     private static func encoded(_ items: [Any]) -> Data? {
-        try? JSONSerialization.data(withJSONObject: items)
+        try? WritableJSON.data(withJSONObject: items)
     }
 }

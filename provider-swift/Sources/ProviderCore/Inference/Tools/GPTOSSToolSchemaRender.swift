@@ -94,7 +94,7 @@ enum GPTOSSToolSchemaRender {
     }
 
     private static func jsonValue(_ node: Any) -> MLXLMCommon.JSONValue? {
-        guard let data = try? JSONSerialization.data(withJSONObject: [node]) else { return nil }
+        guard let data = try? WritableJSON.data(withJSONObject: [node]) else { return nil }
         return (try? JSONDecoder().decode([MLXLMCommon.JSONValue].self, from: data))?.first
     }
 }

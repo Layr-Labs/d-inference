@@ -123,7 +123,7 @@ enum DistributedHTTPEventStream {
             "choices": [["index": 0, "delta": ["content": ""], "finish_reason": "error"] as [String: Any]],
             "attempt_usage": ["prompt_tokens": terminal.promptTokens, "completion_tokens": terminal.completionTokens]]
         if let identity { object["id"] = identity.id; object["created"] = identity.created; object["model"] = identity.model }
-        let bytes = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
+        let bytes = try WritableJSON.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
         let frame = "data: \(String(decoding: bytes, as: UTF8.self))\n\n"
         guard frame.utf8.count + ServerSentEventEncoder.done.utf8.count <= maximumTerminalBytes else { throw Failure.outputLimit }
         return frame

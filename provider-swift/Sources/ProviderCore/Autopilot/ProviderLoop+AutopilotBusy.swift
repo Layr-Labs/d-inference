@@ -32,7 +32,9 @@ extension ProviderLoop {
         case .modelUnloading: return !modelsUnloading.isEmpty
         case .modelRetiring: return !retiringModels.isEmpty
         case .nativeMemoryRetained: return !nativeMiMoAllowsReclamation()
-        case .inflightWork: return hasInflightWork
+        case .inflightWork:
+            return hasInflightWork
+                || modelSlots.values.contains { $0.engineV2.hasPendingPublicationRetirement }
         }
     }
 

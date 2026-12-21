@@ -536,14 +536,14 @@ struct LaunchAgentEnvironmentTests {
         #expect(!SSDPrefixCachePolicy.duplicateIdentityCache(environment: [key: "0"]))
     }
 
-    @Test func forwardsTerminalBeforePublicationOptInToProviderJob() {
-        // The early terminal is off by default. launchd does not inherit the
-        // shell, so an installed provider takes the opt-in only if its plist
-        // carries it; the watchdog serves no request.
+    @Test func forwardsTerminalBeforePublicationRollbackToProviderJob() {
+        // The early terminal is on by default for non-native-tracked engines.
+        // launchd does not inherit the shell, so an installed provider takes a
+        // rollback only if its plist carries it; the watchdog serves no request.
         let key = SSDPrefixCachePolicy.terminalBeforePublicationFlag
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
         #expect(!WatchdogAgent.passthroughEnvKeys.contains(key))
-        for value: String? in [nil, "", "1", " ON ", "true", "yes", "0", "off", "typo"] {
+        for value: String? in [nil, "", "1", " ON ", "true", "yes", "0", " OFF ", "false", "no", "typo"] {
             var foreground = ["UNRELATED_SECRET": "excluded"]
             foreground[key] = value
             let plist = LaunchAgent.makeServicePlist(
@@ -554,10 +554,10 @@ struct LaunchAgentEnvironmentTests {
             #expect(SSDPrefixCachePolicy.terminalBeforePublication(environment: launchd)
                 == SSDPrefixCachePolicy.terminalBeforePublication(environment: foreground))
         }
-        let optIn = LaunchAgent.passthroughEnvironment(from: [key: "1"])
-        #expect(optIn == [key: "1"])
-        #expect(SSDPrefixCachePolicy.terminalBeforePublication(environment: optIn))
-        #expect(!SSDPrefixCachePolicy.terminalBeforePublication(
+        let rollback = LaunchAgent.passthroughEnvironment(from: [key: "0"])
+        #expect(rollback == [key: "0"])
+        #expect(!SSDPrefixCachePolicy.terminalBeforePublication(environment: rollback))
+        #expect(SSDPrefixCachePolicy.terminalBeforePublication(
             environment: LaunchAgent.passthroughEnvironment(from: [:])))
     }
 
@@ -621,6 +621,31 @@ struct LaunchAgentEnvironmentTests {
                     == ToolSchemaNormalization.isPassthroughEnabled(value),
                 "\(String(describing: value))")
         }
+    }
+
+    @Test func forwardsMuseGlimmerSpeculativeRowsOptInToProviderJob() {
+        // Wide rounds (`wide`) are the default for Muse Glimmer; overrides
+        // (`1`, `2`) work on an installed provider only if its plist carries the key.
+        let key = MTPAutomaticVerificationPolicy.museGlimmerSpeculativeRowsEnvironmentKey
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
+        #expect(!WatchdogAgent.passthroughEnvKeys.contains(key))
+        for value: String? in [nil, "", "1", " 1 ", "2", "wide", "typo"] {
+            var foreground = ["UNRELATED_SECRET": "excluded"]
+            foreground[key] = value
+            let plist = LaunchAgent.makeServicePlist(
+                label: LaunchAgent.label, programArguments: ["/test/darkbloom", "start", "--foreground"],
+                logPath: "/test/provider.log", environment: foreground)
+            let launchd = plist["EnvironmentVariables"] as? [String: String] ?? [:]
+            #expect(launchd["UNRELATED_SECRET"] == nil)
+            #expect(MTPAutomaticVerificationPolicy.museGlimmerSpeculativeRows(environment: launchd).rows
+                == MTPAutomaticVerificationPolicy.museGlimmerSpeculativeRows(environment: foreground).rows)
+        }
+        let optIn = LaunchAgent.passthroughEnvironment(from: [key: "2"])
+        #expect(optIn == [key: "2"])
+        #expect(MTPAutomaticVerificationPolicy.museGlimmerSpeculativeRows(environment: optIn).rows == .paired)
+        let wideOptIn = LaunchAgent.passthroughEnvironment(from: [key: "wide"])
+        #expect(wideOptIn == [key: "wide"])
+        #expect(MTPAutomaticVerificationPolicy.museGlimmerSpeculativeRows(environment: wideOptIn).rows == .wide)
     }
 
     @Test func forwardsGemmaRowMappedNAXRollbackWithoutInventingAnOverride() throws {
@@ -886,5 +911,25 @@ struct LaunchAgentServicePlistTests {
             configPath: nil
         )
         #expect(!arguments.contains("--idle-timeout"))
+    }
+
+    @Test func forwardsIdleResidencyHeartbeatAndCBv2RollbackSwitches() {
+        let keys = [
+            IdleResidencyHeartbeat.environmentKey,
+            "DARKBLOOM_CBV2_IDLE_WAKE",
+            "DARKBLOOM_CBV2_IDLE_WAKE_LONG_BACKOFF",
+            "DARKBLOOM_CBV2_IDLE_WAKE_COALESCE",
+            "DARKBLOOM_CBV2_WARM_FINISHING_CLAIM",
+            "DARKBLOOM_CBV2_FINISHING_LANE_MAX_TOKENS",
+            "DARKBLOOM_CBV2_PREFILL_COMPLETION_PUBLISH",
+        ]
+        var env: [String: String] = ["UNRELATED_SECRET": "drop"]
+        for key in keys { env[key] = "0" }
+        let forwarded = LaunchAgent.passthroughEnvironment(from: env)
+        for key in keys {
+            #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key), "\(key)")
+            #expect(forwarded[key] == "0", "\(key)")
+        }
+        #expect(forwarded["UNRELATED_SECRET"] == nil)
     }
 }

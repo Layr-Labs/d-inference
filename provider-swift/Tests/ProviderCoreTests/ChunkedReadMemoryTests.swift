@@ -1,4 +1,5 @@
 import CryptoKit
+import DarkbloomProcessHardening
 import Darwin
 import Foundation
 import Testing
@@ -68,17 +69,24 @@ struct ChunkedReadMemoryTests {
         }
     }
 
-    @Test("the metallib snapshot copies and hashes a file in bounded memory")
-    func metallibSnapshotCopy() throws {
+    @Test("the metallib image holds the file once and frees it with the image")
+    func metallibImageRead() throws {
         try Self.withSparseFile { file in
-            let snapshot = try Self.expectBoundedGrowth("makeRuntimeMetallibSnapshot") {
-                try makeRuntimeMetallibSnapshot(
-                    sourceURL: file, environment: ["TMPDIR": file.deletingLastPathComponent().path])
+            // MLX needs the whole library in memory, so the image is one copy of
+            // the file: no chunk or second copy beyond it, none after release.
+            let before = try #require(Self.footprint())
+            let held: UInt64 = try autoreleasepool {
+                let image = try ProcessMetallibImage.read(file)
+                #expect(image.bytes.length == Self.fileBytes)
+                #expect(image.sha256 == Self.zeroDigest)
+                return try #require(Self.footprint())
             }
-            var copied = stat()
-            #expect(fstat(snapshot.fileDescriptor, &copied) == 0)
-            #expect(copied.st_size == off_t(Self.fileBytes))
-            #expect(snapshot.digest == Self.zeroDigest)
+            let after = try #require(Self.footprint())
+            let growth = held > before ? held - before : 0
+            #expect(growth < UInt64(Self.fileBytes) + Self.allowedGrowth,
+                    "ProcessMetallibImage.read of \(Self.fileBytes) bytes left \(growth) bytes resident")
+            let left = after > before ? after - before : 0
+            #expect(left < Self.allowedGrowth, "a released image left \(left) bytes resident")
         }
     }
 

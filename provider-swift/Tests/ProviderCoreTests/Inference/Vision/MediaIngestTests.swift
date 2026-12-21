@@ -232,6 +232,37 @@ func vlmDecodeVideoQuickTimeDataURI() async throws {
     #expect(framePixels == 64 * 64)
 }
 
+@Test("decodeVideo refuses a reference movie whose samples are in another file")
+func vlmDecodeVideoRefusesAReferenceMovie() async throws {
+    let folder = FileManager.default.temporaryDirectory
+        .appendingPathComponent("reference-movie-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let source = folder.appendingPathComponent("source.mp4")
+    try #require(Data(base64Encoded: tinyMP4Base64)).write(to: source)
+    let asset = AVURLAsset(url: source)
+    let movie = AVMutableMovie()
+    try await movie.insertTimeRange(
+        CMTimeRange(start: .zero, duration: asset.load(.duration)), of: asset, at: .zero,
+        copySampleData: false)
+    let reference = folder.appendingPathComponent("reference.mov")
+    try movie.writeHeader(to: reference, fileType: .mov, options: .truncateDestinationToMovieHeaderOnly)
+    let uri = "data:video/quicktime;base64," + (try Data(contentsOf: reference)).base64EncodedString()
+
+    do {
+        _ = try await MediaIngest.decodeVideo(uri)
+        Issue.record("a reference movie decoded")
+    } catch let error as MediaIngest.MediaError {
+        guard case .unsupportedMedia(let detail) = error else {
+            Issue.record("expected unsupportedMedia, got \(error)")
+            return
+        }
+        #expect(detail.contains("reference movies are not supported"))
+        let failure = ProviderLoop.sanitizedInferenceFailure(from: error, phase: .request)
+        #expect(failure.statusCode == 400 && failure.code == .unsupportedMedia)
+    }
+}
+
 @Test("startup purge removes only exact legacy plaintext-video temp files")
 func vlmLegacyVideoTempPurgeIsNarrow() throws {
     let fileManager = FileManager.default

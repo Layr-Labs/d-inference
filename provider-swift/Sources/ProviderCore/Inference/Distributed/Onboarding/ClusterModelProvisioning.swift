@@ -516,6 +516,25 @@ public struct ClusterModelReceiveState: Codable, Sendable, Equatable {
     public var offsets: [Int64]
     public var freeBytes: Int64?
     public var refusal: String?
+
+    /// The bytes of `artifact` still to copy from these offsets.
+    public func remainingBytes(of artifact: ClusterCatalogArtifact) -> Int64? {
+        Self.remainingBytes(of: artifact, offsets: offsets)
+    }
+
+    /// Nil unless there is one offset per file and each lies inside its file (0 through its size), and the sum fits:
+    /// offsets another Mac sent never start a read outside a file or overflow the total.
+    public static func remainingBytes(of artifact: ClusterCatalogArtifact, offsets: [Int64]) -> Int64? {
+        guard offsets.count == artifact.files.count else { return nil }
+        var total: Int64 = 0
+        for (file, offset) in zip(artifact.files, offsets) {
+            guard offset >= 0, offset <= file.sizeBytes else { return nil }
+            let (sum, overflow) = total.addingReportingOverflow(file.sizeBytes - offset)
+            guard !overflow else { return nil }
+            total = sum
+        }
+        return total
+    }
 }
 
 /// Receives one artifact into a model store: staged in a hidden folder, written with the file cache off (F_NOCACHE,
@@ -597,7 +616,9 @@ public final class ClusterModelReceiver: @unchecked Sendable {
                 offsets.append(min(Int64(partInfo.st_size), file.sizeBytes))
             } else { offsets.append(0) }
         }
-        let left = zip(artifact.files, offsets).reduce(Int64(0)) { $0 + $1.0.sizeBytes - $1.1 }
+        guard let left = ClusterModelReceiveState.remainingBytes(of: artifact, offsets: offsets) else {
+            throw ClusterModelProvisioningError("the staged files of \(artifact.modelID) do not match its manifest")
+        }
         let reserve = ClusterModelProvisioning.reserveBytes
         var disk = diskSpace(store)
         if let short = disk, !short.holds(left, keeping: reserve), reclaimAbandonedStaging() {
@@ -855,8 +876,11 @@ public final class ClusterModelSender: @unchecked Sendable {
 
     deinit { if let open { close(open.fd) } }
 
-    /// Up to `count` bytes of file `index` from `offset`.
+    /// Up to `count` bytes of file `index` from `offset`, which must lie inside the file.
     public func read(index: Int, offset: Int64, count: Int) throws -> Data {
+        guard artifact.files.indices.contains(index), offset >= 0, offset <= artifact.files[index].sizeBytes else {
+            throw ClusterModelProvisioningError("a read outside this Mac's copy of the model was asked for")
+        }
         if open?.index != index {
             if let open { close(open.fd) }
             let fd = Darwin.open(directory.appendingPathComponent(artifact.files[index].path).path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)

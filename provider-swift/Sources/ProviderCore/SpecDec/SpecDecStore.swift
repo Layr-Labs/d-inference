@@ -53,6 +53,25 @@ enum SpecDecStore {
         root.appendingPathComponent(key(forR2Prefix: r2Prefix), isDirectory: true)
     }
 
+    /// The published artifact under `root` whose manifest names `aggregateSHA256`
+    /// (a cluster worker verifies every file before it reads one); nil when none
+    /// is published here. Staging directories and symlinks are skipped.
+    static func publishedDirectory(aggregateSHA256: String, root: URL = defaultRoot()) -> URL? {
+        guard let entries = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isSymbolicLinkKey],
+            options: [.skipsHiddenFiles]) else { return nil }
+        for entry in entries.sorted(by: { $0.path < $1.path }) {
+            guard (try? entry.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true,
+                  let bytes = regularFileSize(entry.appendingPathComponent(manifestFileName)),
+                  bytes > 0, bytes <= UInt64(SpecDecLimits.maximumManifestBytes),
+                  let data = try? Data(contentsOf: entry.appendingPathComponent(manifestFileName)),
+                  data.count <= SpecDecLimits.maximumManifestBytes,
+                  let manifest = try? ModelCatalogClient.manifestDecoder.decode(ModelManifest.self, from: data),
+                  manifest.aggregateSHA256.lowercased() == aggregateSHA256 else { continue }
+            return entry
+        }
+        return nil
+    }
+
     static func stagingDirectory(root: URL, r2Prefix: String) -> URL {
         root.appendingPathComponent(
             ".staging-\(key(forR2Prefix: r2Prefix))-\(UUID().uuidString)",
@@ -263,16 +282,35 @@ enum SpecDecStore {
             guard !overflow, sum <= SpecDecLimits.maximumArtifactBytes else { return nil }
             total = sum
         }
-        guard hasConfig, !weightDigests.isEmpty, let configDigest else { return nil }
+        guard hasConfig, !weightDigests.isEmpty, let configDigest,
+            let identity = localIdentityDigest(configSHA256: configDigest, weightSHA256: weightDigests)
+        else { return nil }
         return SpecDecArtifact(
             directory: directory,
             source: .local,
-            revision: "local-\(configDigest.prefix(16))",
+            revision: "local-\(identity.prefix(16))",
             artifactBytes: total,
             residentBytes: SpecDecLimits.residentEstimate(artifactBytes: total),
             manifestSHA256: nil,
             localWeightSHA256: weightDigests,
             localConfigSHA256: configDigest)
+    }
+
+    /// One digest over a local assistant's config and every weight file by
+    /// name, so a changed weight file changes the assistant's label and its
+    /// serving-profile identity (`ServingMTPConfiguration.artifactDigest`).
+    /// Serving profiles record it as `artifact_sha256`, so the encoding below
+    /// must stay byte-stable.
+    static func localIdentityDigest(configSHA256: String, weightSHA256: [String: String]) -> String? {
+        struct Identity: Encodable {
+            let config_sha256: String
+            let weights_sha256: [String: String]
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        guard let data = try? encoder.encode(Identity(config_sha256: configSHA256, weights_sha256: weightSHA256))
+        else { return nil }
+        return sha256Hex(data)
     }
 
     /// Inspect an inline Qwen MTP payload without copying or re-hashing the
@@ -731,6 +769,68 @@ enum SpecDecStore {
             }
             return .resolved(refreshed)
         }
+    }
+
+    /// The `config.json` and `*.safetensors` files (in name order) of a catalog or
+    /// local assistant, each read once and checked against the digest that admitted
+    /// it, so a load uses exactly the bytes that were checked instead of reading the
+    /// directory again.
+    static func readVerifiedFiles(
+        of artifact: SpecDecArtifact
+    ) throws -> (configuration: Data, safetensors: [Data]) {
+        func failure(_ description: String) -> VerificationError {
+            .init(reason: .fileDigestMismatch, description: description)
+        }
+        let digests: [String: String]
+        switch artifact.source {
+        case .catalog:
+            guard let reference = artifact.catalogReference, let manifestSHA256 = artifact.manifestSHA256 else {
+                throw failure("catalog artifact has no retained manifest digest")
+            }
+            let manifestData = try readRegularFile(
+                artifact.directory.appendingPathComponent(manifestFileName, isDirectory: false),
+                maximumBytes: UInt64(SpecDecLimits.maximumManifestBytes))
+            guard sha256Hex(manifestData) == manifestSHA256,
+                let manifest = try? ModelCatalogClient.manifestDecoder.decode(ModelManifest.self, from: manifestData),
+                case .success = validateManifest(manifest, data: manifestData, reference: reference)
+            else { throw failure("manifest changed after admission") }
+            digests = Dictionary(manifest.files.map { ($0.path, $0.sha256.lowercased()) }) { first, _ in first }
+            guard digests["config.json"] == reference.configSHA256 else {
+                throw failure("assistant config digest mismatch")
+            }
+        case .local:
+            guard let config = artifact.localConfigSHA256, let weights = artifact.localWeightSHA256 else {
+                throw failure("local artifact has no retained digests")
+            }
+            digests = weights.merging(["config.json": config]) { first, _ in first }
+        case .inline:
+            throw failure("an inline assistant is part of its target's checkpoint")
+        }
+        func read(_ name: String, digest: String, maximumBytes: UInt64) throws -> Data {
+            let data = try readRegularFile(
+                artifact.directory.appendingPathComponent(name, isDirectory: false), maximumBytes: maximumBytes)
+            guard sha256Hex(data) == digest else { throw failure("stored file digest mismatch") }
+            return data
+        }
+        guard let configDigest = digests["config.json"] else { throw failure("artifact has no config.json") }
+        let configuration = try read(
+            "config.json", digest: configDigest, maximumBytes: SpecDecLimits.maximumConfigBytes)
+        let safetensors = try digests.filter { $0.key.hasSuffix(".safetensors") }.sorted { $0.key < $1.key }
+            .map { try read($0.key, digest: $0.value, maximumBytes: SpecDecLimits.maximumArtifactBytes) }
+        return (configuration, safetensors)
+    }
+
+    private static func readRegularFile(_ url: URL, maximumBytes: UInt64) throws -> Data {
+        guard let size = regularFileSize(url), size <= maximumBytes else {
+            throw VerificationError(
+                reason: .warmArtifactCorrupt, description: "stored file is missing, non-regular, or oversized")
+        }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        guard let data = try handle.read(upToCount: Int(maximumBytes) + 1), data.count <= Int(maximumBytes) else {
+            throw VerificationError(reason: .warmArtifactCorrupt, description: "stored file is unreadable or oversized")
+        }
+        return data
     }
 
     static func publishImmutable(

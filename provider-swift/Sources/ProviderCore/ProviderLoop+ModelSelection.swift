@@ -74,6 +74,10 @@ extension ProviderLoop {
     /// advertised set changes only after resident survivors pass the same floor
     /// check used by prefetch. New slots still use ensureModelLoaded on demand.
     internal func applyModelSelection(_ selection: ProviderModelSwitchValidation.Result) async throws {
+        if ModelHotSwapSwitch.isEnabled() {
+            try await applyModelSelectionHotSwap(selection)
+            return
+        }
         let models = selection.models
         try checkModelSwitchOwnership()
         try validateModelSwitchSelfTests(models)
@@ -100,7 +104,11 @@ extension ProviderLoop {
         // first destructive step. A same-ID changed hash retires old bytes too.
         for id in retiring {
             _ = await unloadModel(id)
-            if modelsUnloading.contains(id) { await waitForModelUnload(id) }
+            if modelsUnloading.contains(id) {
+                do { try await waitForModelUnload(id) } catch {
+                    throw ModelSelectionFailure("\(id) could not be unloaded; it stays resident until the provider restarts.")
+                }
+            }
             try checkModelSwitchOwnership()
         }
         await acquireResliceGate()
@@ -132,6 +140,7 @@ extension ProviderLoop {
     }
 
     internal func validateModelSwitchSelfTests(_ models: [ModelInfo]) throws {
+        for model in models { try FlashNextLoadRefusal.check(model.id, type: model.modelType) }
         for model in models {
             if retiringModels.contains(model.id) {
                 throw ModelSelectionFailure("Model '\(model.id)' is being retired after a failed self-test.")

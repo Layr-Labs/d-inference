@@ -1,6 +1,6 @@
 # The local API: an OpenAI-compatible server on your Mac
 
-> Last updated: 2026-12-15
+> Last updated: 2026-12-21
 
 Your Mac's models as an OpenAI-compatible HTTP server for your own tools,
 served two ways: **Both**, the default (`darkbloom start`: beside the Darkbloom
@@ -24,6 +24,14 @@ as a pair's local API. Capture still depends on the selected native
 runtime: an unsupported cluster mode returns `logprob_capture_unsupported`
 before reservation. Shared API tests do not establish native feature support.
 See [inference and logprob admission](../architecture/inference.md).
+A pair's local API does not start when the pinned tokenizer assigns a token
+id at or past the pair's vocabulary, and every API refuses a prompt whose
+token ids fall outside the model's token tables before the model runs
+([token id bounds](../architecture/inference.md)).
+
+Saving a router account key requires the current epoch's data-protection
+Keychain access group. A build without the entitlement can still read an
+existing legacy login-keychain item.
 
 ## Prerequisites
 
@@ -256,17 +264,23 @@ take it (`LocalRouter`, `provider-swift/Sources/ProviderCore/Server/LocalRouter*
 | `my-macs` (the default once a key is saved) | Passed to the coordinator with `X-Darkbloom-Route: self`: only your Macs answer, free |
 | `my-macs-first` | Passed to the coordinator with `X-Darkbloom-Route: prefer`: your Macs first (free), then the network, billed to your balance. The coordinator picks among the Macs that can take the request now, so a busy Mac of yours doesn't hold it while another Mac, yours or the network's, can take it. `prefer` reserves the price up front even when one of your Macs answers: on any `402` (no balance, or the key's spend cap), the request is sent once more with `self` (your Macs only, free, never spending) |
 
-**Requests from other machines never use the paid network; they can use this
-Mac and your other Macs.** A local API that listens beyond loopback (a pair's
-Both, me first or Only me API on `0.0.0.0`, or any `--bind`) can be reached by
-anyone there with its key, and a request this Mac can't take would go on with
-this Mac's account key. So the router decides per connection, from its TCP
-peer and never from a header (`LocalHTTPClient`): a peer that isn't loopback
-(`127.0.0.0/8`, `::1`, or an IPv4 loopback peer seen as `::ffff:127.x.y.z`)
-gets `my-macs-first` as `my-macs` (`self` only, never `prefer`), and its
-`/v1/models` lists no network model. Programs on this Mac keep the route as
-saved. A connection's peer is read once, when it opens, and nothing is added to
-this Mac's own path.
+**Requests from other machines, or relayed through a reverse proxy on this Mac,
+never use the paid network; they can use this Mac and your other Macs.** A local
+API that listens beyond loopback (a pair's Both, me first or Only me API on
+`0.0.0.0`, or any `--bind`), or a loopback listener fronted by a reverse proxy on
+the same Mac, can be reached by external callers with its key, and a request this
+Mac can't take would go on with this Mac's account key. So the router requires a
+direct local caller (`LocalHTTPClient.isDirectLocalCaller`,
+`paidNetworkFallbackPermitted`): a peer that isn't loopback (`127.0.0.0/8`,
+`::1`, or an IPv4 loopback peer seen as `::ffff:127.x.y.z`), any request
+carrying reverse-proxy forwarding headers (`Forwarded`, `Via`,
+`X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-IP`,
+`CF-Connecting-IP`, `True-Client-IP`, `X-Original-Forwarded-For`,
+`X-Client-IP`), or any request failing direct-local host/origin checks gets
+`my-macs-first` as `my-macs` (`self` only, never `prefer`), and its `/v1/models`
+lists no network model. Direct programs on this Mac keep the route as saved. A
+connection's peer is read once, when it opens, and reverse-proxy header
+detection fails closed per request.
 
 `darkbloom route this-mac`, `darkbloom route my-macs` and
 `darkbloom route my-macs-first` save the route; the last two need a saved
@@ -331,6 +345,16 @@ next request reads it again, with no restart.
   ran, or with `this-mac`, the answer is this Mac's own, as before
   (`LocalRouter.needsAccountKey`,
   `provider-swift/Sources/ProviderCore/Server/LocalRouterResponder.swift`).
+- **The key goes only to the coordinator it was saved for.** `darkbloom route
+  key` records the origin (scheme, host and port) of the coordinator it checked
+  the key with. A key saved for another origin, or one saved by an older build
+  with no recorded origin, counts as no key: the router sends nothing upstream
+  (no inference request, model list or catalog read), answers
+  `account_key_needed` as above, and logs ``… needs an account key, and the
+  saved one isn't saved for this coordinator (`darkbloom route key` saves
+  one)``. The upstream request attaches the key only when its URL has the
+  recorded origin (`LocalRouterConfig.effectiveRoute`,
+  `LocalRouterAccountKey.issued(to:)`).
 - **What passes a request on:** only this Mac's own `404` (it doesn't serve
   the model), `429` (its queue is full) or `503` (draining, an add-on hold, a
   refused load, no capacity), before any byte reached the client. A client
@@ -338,8 +362,9 @@ next request reads it again, with no restart.
   failure, a request that ran here to its overall deadline (its busy `503`:
   run again elsewhere it would start over) and anything after the first
   streamed byte stay this Mac's answer.
-  The routed paths are chat completions, completions and responses; every
-  other route is this Mac's only. A `404` for a public alias of a build this
+  The routed paths are chat completions, completions and responses, in any
+  spelling the router resolves to them ([request limits](#request-limits));
+  every other route is this Mac's only. A `404` for a public alias of a build this
   Mac serves (the name the coordinator lists it under) is first answered by
   this Mac, under the build's own id.
 - **What is sent:** the request body as the client wrote it, with the account
@@ -368,6 +393,14 @@ next request reads it again, with no restart.
   waits on one: URLSession delivers every request's bytes on one queue, which
   never waits (`UpstreamTaskHandler`,
   `provider-swift/Sources/ProviderCore/Server/LocalRouterUpstream.swift`).
+- **The bodies being passed on share one budget.** A request body is copied
+  for its upstream request only once its size fits 64 MiB shared by every
+  pass-on in flight, twice the largest body the local API takes
+  (`LocalRouterUploadBudget.standardCapacity`,
+  `provider-swift/Sources/ProviderCore/Server/LocalRouterUploadBudget.swift`);
+  the copy's share comes back when its upstream request ends. A request that
+  would go past it is not sent: HTTP `503`, code `local_router_busy`,
+  `Retry-After: 1` (`URLSessionLocalRouterTransport.send`).
 - **What comes back:** the coordinator's answer with its status, body and
   `Retry-After` as sent, plus `X-Darkbloom-Served-By: darkbloom` and
   `X-Darkbloom-Route-Used: self|prefer`. This Mac's own answers carry
@@ -486,7 +519,8 @@ models, the catalog decides.
 ## Routes
 
 The responder stack is auth → the local router → CORS → `/metrics` →
-chat-upload interception → the upstream `MLXLMServer` router
+chat-upload interception, behind the [request limits](#request-limits) →
+the upstream `MLXLMServer` router
 (`provider-swift/Sources/ProviderCore/Server/LocalInferenceHTTP.swift`,
 `makeLocalInferenceApplication`). Routes are registered in
 `libs/mlx-swift-lm/Libraries/MLXLMServer/HTTP/MLXServerApplication.swift`
@@ -496,7 +530,7 @@ chat-upload interception → the upstream `MLXLMServer` router
 |---|---|---|
 | GET | `/health`, `/v1/health` | Unauthenticated |
 | GET | `/models`, `/v1/models` | Advertised catalog, not just resident models, merged by the [local router](#when-this-mac-cant-take-a-request-the-local-router) |
-| GET | `/props`, `/metrics` | `/metrics` adds per-slot MTP and serving-posture lines (`provider-swift/Sources/ProviderCore/Server/LocalMetricsResponder.swift`): `mtp_enabled`, `mtp_active`, the `mtp_rounds_total` / `mtp_tokens_proposed_total` / `mtp_tokens_accepted_total` counters, `mtp_controller_fallbacks_total{reason}` (the SDK's per-reason plan counts, `CBv2MTPMetrics.controllerFallbacks`: every planned round with decode rows under its reason, such as `ineligible` when a row of the step could not draft, plus skipped rows), `mtp_inactive_reason`, and the [cache policy counters](#cache-policy-of-local-requests); see [SSD cache observations](../reference/ssd-kv-cache.md#verification) for `prefix_cache_status` |
+| GET | `/props`, `/metrics` | `/metrics` adds per-slot MTP and serving-posture lines (`provider-swift/Sources/ProviderCore/Server/LocalMetricsResponder.swift`): `mtp_enabled`, `mtp_active`, the `mtp_rounds_total` / `mtp_tokens_proposed_total` / `mtp_tokens_accepted_total` counters; with `DARKBLOOM_CBV2_MTP_ACCOUNTING`, `mtp_tokens_emitted_total` (every token emitted while the drafter was attached: verify rounds plus the plain loop, `CBv2MTPMetrics.totalEmittedTokens`) and `mtp_tokens_plain_emitted_total` (the plain loop's share), omitted without the switch and for cluster pairs; `mtp_controller_fallbacks_total{reason}` (the SDK's per-reason plan counts, `CBv2MTPMetrics.controllerFallbacks`: every planned round with decode rows under its reason, such as `ineligible` when a row of the step could not draft, plus skipped rows), `mtp_inactive_reason`, `darkbloom_tool_call_schema_failures_total{model,cause,action}` (tool calls that failed their declaration as OpenRouter's validator reads it, by model, broken assertion family and what `ToolCallSchemaGuard` did: `repaired`, `refused` or `dropped`; counts only), and the [cache policy counters](#cache-policy-of-local-requests); see [SSD cache observations](../reference/ssd-kv-cache.md#verification) for `prefix_cache_status`; when provider admission control is on (`DARKBLOOM_PROVIDER_ADMISSION_CONTROL`), `provider_admission_waiting_requests`, `provider_admission_waiting_bytes`, `provider_admission_backpressure`, the `provider_admission_*_total` counters and the `provider_admission_admission_wait_seconds` histogram (closed reason labels only); with `DARKBLOOM_HARDWARE_TELEMETRY=1`, read-only `darkbloom_hardware_*` load, power, thermal, memory, fan RPM and GPU temperature gauges from `ProviderHardwareTelemetry` (unavailable readings omitted) |
 | POST | `/v1/chat/completions`, `/chat/completions` | Streaming and non-streaming; inline media; body capped at `localInferenceMaxUploadBytes` |
 | POST | `/v1/chat/completions/batch` | Same cap; at most 64 requests ([refused request shapes](#refused-request-shapes)) |
 | POST | `/v1/completions`, `/completions`, `/completion` | Text; upstream 2 MiB body ceiling |
@@ -511,14 +545,8 @@ value in [runtime constants](./cli-reference.md#runtime-constants))
 matches the coordinator WebSocket frame allowance. Per-image, per-video and
 per-audio limits are the same as fleet serving and are configured through the
 variables in [`reference/configuration.md`](../reference/configuration.md).
-A JSON body (chat, batch, Responses, completions, tokenizer utilities,
-embeddings, or one the [local router](#when-this-mac-cant-take-a-request-the-local-router)
-would pass on) that nests objects and arrays more than 64 deep
-(`JSONNestingLimit.maximumDepth`) or is not UTF-8 is HTTP `400` before it is
-parsed, and so is a chat, batch, Responses or `/apply-template` request whose
-tool-call `arguments` nest that deep or hold a NUL: the JSON parsers recurse
-once per level on the request task's 512 KiB stack, which a few KB nested a
-few hundred deep would exhaust, ending the process.
+Every route's body is held to the [request limits](#request-limits) before it
+is parsed.
 A request that omits `max_tokens` may write up to 32,768 tokens (`SlotSizingSnapshot.defaultOutputTokens`, as on a pair), cut to the context window its prompt leaves; a `max_tokens` may ask for the rest of the window ([each model's whole window](#each-models-whole-window-on-this-mac)).
 
 For Chat/Completions streaming, inspect every SSE event for `error`, even after
@@ -552,6 +580,12 @@ its text prefixes are kept in page-locked RAM only; elsewhere its prefix cache
 is off (`RequestCachePolicy.localServing`,
 `provider-swift/Sources/ProviderCore/Inference/PrefixCache/RequestCachePolicy.swift`).
 Unset, empty or `default` keeps the cache; any other value is `memory_only`.
+Whichever policy applies, this API's requests reuse prefixes (KV, SSD
+checkpoints and prompt tokens) only within one scope per start of the local
+API, for every model (`nativeLocalCacheScope` in `makeLocalInferenceApplication`,
+`provider-swift/Sources/ProviderCore/Server/LocalInferenceHTTP.swift`): no
+request from outside it finds what they cached, and a restart starts their
+caches cold.
 Coordinator requests never read it. `/metrics` counts the coordinator's
 requests by policy (`darkbloom_cache_policy_requests_total{policy}`), the SSD
 tier's refusals of a `memory_only` request's engine calls
@@ -566,6 +600,43 @@ stores by outcome, evictions by reason, bytes, entries and budget
 (`MemoryOnlyCheckpointPool+Metrics.swift`). A standalone server releases that
 tier on an OS memory-pressure warning or critical, before a model load and when
 it stops.
+### Request limits
+
+Every request but a GET, HEAD or OPTIONS passes one guard, `LocalIngress.admit`
+(`provider-swift/Sources/ProviderCore/Server/LocalIngress.swift`), before a
+parser or a model reads its body. It checks, in this order:
+
+| Limit | Value | Over it |
+|---|---|---|
+| Body size | `LocalRoute.bodyCeiling`: `localInferenceMaxUploadBytes` for chat and batch, `LocalIngress.defaultBodyCeiling = 2 * 1024 * 1024` for every other route | HTTP `413`: `request body exceeds the <N> MiB local endpoint limit` |
+| JSON nesting | 64 levels of objects and arrays (`JSONNestingLimit.maximumDepth`), and no NUL byte, which every UTF-16 or UTF-32 text holds | HTTP `400`: `request JSON nests deeper than 64 levels or is not UTF-8` |
+| Batch length | `LocalRoute.maxItems`: 64 requests in a `/v1/chat/completions/batch` array ([refused request shapes](#refused-request-shapes)) | HTTP `400`, code `batch_too_large` |
+
+The JSON parsers recurse once per level on the request task's 512 KiB stack,
+which a few KB nested a few hundred deep would exhaust, ending the process.
+For the same reason a chat, batch, Responses or `/apply-template` request
+whose tool-call `arguments` nest more than 64 deep or hold a NUL is HTTP `400`
+once its body is decoded (`LocalChatUploadResponder.respond`). A batch's
+requests are counted without being decoded (`LocalIngress.itemCount`), behind
+a UTF-8 byte-order mark as without one; a comma after the last request counts
+as one more.
+
+The limits belong to the route, not to the path as the client wrote it. The
+SDK router splits a path on `/` and drops its empty segments, so
+`/v1/chat/completions/`, `//v1/chat/completions` and `/v1//chat/completions`
+are the route `/v1/chat/completions`. `LocalRoute` reads the path the same
+way, so every such spelling gets its route's limits, its handler and its
+[local router](#when-this-mac-cant-take-a-request-the-local-router) hops.
+
+A request no route was given limits for keeps the default body ceiling and the
+nesting check (`LocalRoute.other`): `/v1/responses/:response_id/cancel`,
+`/tokenize`, `/detokenize`, embeddings, a route a later SDK registers, and a
+path or method no route serves, which gets the router's `404` only within
+them. No GET or HEAD route reads a body, and theirs is left unread; an OPTIONS
+request is answered as a CORS preflight before the guard, its body unread too.
+The local router takes the body of a request it may pass on from the same
+guard, before it reads it (`LocalRouter.route`,
+`provider-swift/Sources/ProviderCore/Server/LocalRouterResponder.swift`).
 
 ### A long prompt's progress
 
@@ -617,6 +688,27 @@ minute on an M5 Ultra with Qwen3.5-9B). One the engine admits at once gets its
 headers within a few milliseconds. A client that limits how long it waits for
 headers must allow a cold model load and, on a busy Mac, that wait, or send
 `X-Darkbloom-Max-Wait: <seconds>` to get the busy 503 at that bound instead.
+
+### Limits that depend on whose request it is
+
+Your own request on the local API gets a different limit from a Darkbloom
+request in five places: it waits for memory instead of a refusal at once; one
+the engine queued and could not admit is submitted again; on a two-Mac pair
+it has no first-token allowance, runs for up to the protocol's hour, and is
+held to what the pair serves its owner. One rule decides whose request it is,
+and one table what each of these limits does with it
+([the serving route and its policy table](../architecture/inference.md#the-serving-route-and-its-policy-table)).
+
+Three limits do not make that difference today:
+
+- A request with images or video that the media memory gate cannot hold now
+  is refused at once, yours too: HTTP `503` without `Retry-After`. The memory
+  wait above covers the engine's memory, not this gate.
+- On a pair, a request waiting for a lane is refused with `503` at the queue's
+  ceiling, which is counted from the setup's request timeout even though your
+  requests ahead of it may each run for the hour.
+- Nemotron Super's local requests never wait for memory, and wait for a busy
+  slot at most 1 second (a media request at most 3) before `429`.
 
 ### Reasoning effort
 
@@ -673,6 +765,11 @@ earlier typing); it reaches an installed service on `darkbloom start`, not
 
 ### Refused request shapes
 
+For local engine and media failures the diagnostic on standard error contains
+the failure code and bounded reason. `DARKBLOOM_DEBUG_LOCAL_ERRORS=1` adds the
+HTTP status; it does not print the engine error description. This also applies
+when a response schema fails to compile.
+
 The chat routes and Responses input answer these shapes with an OpenAI error
 envelope, the same on one Mac and on a [two-Mac cluster](./two-mac-cluster.md):
 
@@ -688,10 +785,11 @@ envelope, the same on one Mac and on a [two-Mac cluster](./two-mac-cluster.md):
 | `response_format` `json_object`/`json_schema` whose answer stopped at `max_tokens` before it was complete (a reasoning model can spend the whole budget thinking) | HTTP `422`: `The output was cut off by max_tokens before the structured (response_format) answer was complete. Raise max_tokens or lower the reasoning effort, and retry.` Invalid JSON at a natural stop keeps its `422` with the closed internal-failure message. A grammar-constrained answer (Qwen 3.5, 3.6 and 3.8; Bonsai 2 27B and Nemotron 3.5 Lightning on one Mac when the prompt starts in the answer) is checked by the provider instead: one cut at `max_tokens` ends `finish_reason: length` with its content as generated; one that misses at a natural stop is HTTP `422` with the family's closed message, `<family> content does not satisfy the json_schema` (or `is not a single JSON value`, `json_object content must be a JSON object`), after the content already streamed. GLM-5.3-Flash validates its withheld JSON answer itself (`GLM5NextResponseFormat`) and answers a truncated one with that closed `422` | `libs/mlx-swift-lm/Libraries/MLXLMServer/Runtime/MLXOpenAIService.swift` (`MLXOpenAIServiceError.responseFormatCutOffByMaxTokens`); `provider-swift/Sources/ProviderCore/Server/StandaloneServer+HTTP.swift` (`CORSResponder`); `provider-swift/Sources/ProviderCore/Inference/Prompting/JSONAnswerFormat.swift` (`JSONAnswerOutput`); `provider-swift/Sources/ProviderCore/Inference/Prompting/GLM5NextResponseFormat.swift` (`validatedContent`) |
 | A non-streamed answer the model's own output broke: a `response_format` answer that is not the requested JSON or schema (a family whose answers are not grammar-constrained, or a constrained answer's check after generation), or a second tool call under `parallel_tool_calls: false` | HTTP `422` `invalid_request_error`, code `tool_noncompliance`: `The model's answer did not match the requested response_format. Another attempt may succeed.` or `The model returned more than one tool call, but parallel_tool_calls is false. Another attempt may succeed.` It never quotes the request or the output. `DARKBLOOM_LOCAL_NONCOMPLIANCE_CODE=0` restores `Internal inference failure.` with no code | `provider-swift/Sources/ProviderCore/Server/LocalNoncomplianceRefusal.swift`; `provider-swift/Sources/ProviderCore/Server/StandaloneServer+HTTP.swift` (`CORSResponder`) |
 | GLM-5.3-Flash with images or video and a required or named `tool_choice` on any Mac, or `response_format` `json_object`/`json_schema` on a cluster pair | HTTP `400` `Invalid inference request.` (failure code `invalid_request`) before any media decode: only the text path withholds and validates a forced call, and a pair's media routes withhold neither. One Mac serves `json_object`/`json_schema` with images or video as on text: reasoning on its own channel, the answer withheld and validated (`422` when it isn't the JSON asked for). Hidden reasoning (`reasoning.exclude: true`, `include_reasoning: false`, `thinking.display: "omitted"`) is served with media too, its reasoning withheld | `provider-swift/Sources/ProviderCore/Inference/Engine/Scheduler/MultiModelBatchSchedulerEngine.swift` (`prepareCompletion`); `provider-swift/Sources/ProviderCore/Inference/Prompting/GLM5NextPromptPolicy.swift` (`withholdsOutput`, `withholdsReasoning`) |
-| An image or video the model's processor refuses: for Qwen 3.5 and 3.8 a side below `patch_size × merge_size` (32 pixels) or an aspect ratio above 200:1, which it does not upscale; a video without a decodable track; more images or videos than the processor takes | HTTP `400` `Invalid media input.` (failure code `invalid_media`), before the vision tower or any native reservation, never the retryable `503` | `provider-swift/Sources/ProviderCore/Inference/Vision/EngineV2VisionPrefill.swift` (`clientFault(for:)`) |
+| An image or video the model's processor refuses: for Qwen 3.5 and 3.8 a side below `patch_size × merge_size` (32 pixels) or an aspect ratio above 200:1, which it does not upscale; a video without a decodable track; more images or videos than the processor takes; a prompt whose image or video placeholders do not pair with its media, such as a placeholder token written in the message text | HTTP `400` `Invalid media input.` (failure code `invalid_media`), before the vision tower or any native reservation, never the retryable `503` | `provider-swift/Sources/ProviderCore/Inference/Vision/EngineV2VisionPrefill.swift` (`clientFault(for:)`) |
 | A video whose reader fails on GLM 5.3, MiMo V2.6, Qwen4 or Nemotron Super after its metadata checks passed, or whose audio track's reader fails on MiMo V2.6 | The provider decodes the track once more with a new reader. If that succeeds, the request is served. If it fails again with a decoder, hardware or interruption code, HTTP `503` (failure code `capacity`, error reason `media_memory_unavailable`), which a coordinator retries on another provider; any other second failure is HTTP `400` `Invalid media input.` (failure code `invalid_media`). Each failed pass logs a WARN `engine_health` event, `video_reader_failed` or `audio_reader_failed`, with the reader status and error codes only | `libs/mlx-swift-lm/Libraries/MLXLMCommon/VideoReaderFailure.swift` (`VideoReaderRetry`); `provider-swift/Sources/ProviderCore/Inference/Vision/EngineV2VisionPrefill.swift` (`clientFault(for:)`); `provider-swift/Sources/ProviderCore/Inference/Vision/MiMo/MiMoV26EncodedMediaIngress.swift` (`outwardFailure`); `provider-swift/Sources/ProviderCore/Server/NemotronSuperLocalImageHTTP.swift` (`SuperHTTPErrors.map`) |
 | A Nemotron Super video whose decoding outlasts its decode allowance (5 s, then 2 ms a frame and 4 ns a coded pixel, at most 120 s of wall time waiting on the decoder), as on a slow or loaded Mac | HTTP `503` (failure code `capacity`, error reason `media_memory_unavailable`), which a coordinator retries on another provider. The video's own limits (coded frame size, frame grid, source frames, control markers, decoded pixels) are HTTP `400` `Media input is too large.` (failure code `media_too_large`; the coordinator answers 413) | `provider-swift/Sources/ProviderCore/Inference/Vision/NemotronSuperVideoDecode.swift` (`decodeAllowance`); `provider-swift/Sources/ProviderCore/Server/NemotronSuperLocalImageHTTP.swift` (`SuperHTTPErrors.map`) |
-| A `/v1/chat/completions/batch` array of more than 64 requests. A batch's requests run one after another and its answer waits for the last, so its count is bounded as well as its body | HTTP `400`, code `batch_too_large`, after the body is read and before its requests are decoded (the array's items are counted first) or any model is acquired: `batch exceeds the 64-request local endpoint limit`. Send the rest as further batches | `provider-swift/Sources/ProviderCore/Server/LocalChatUploadResponder.swift` (`localInferenceMaxBatchRequests`, `respond`) |
+| A `/v1/chat/completions/batch` array of more than 64 requests. A batch's requests run one after another and its answer waits for the last, so its count is bounded as well as its body | HTTP `400`, code `batch_too_large`, after the body is read and before its requests are decoded (the array's items are counted first) or any model is acquired: `batch exceeds the 64-request local endpoint limit`. Send the rest as further batches | `provider-swift/Sources/ProviderCore/Server/LocalChatUploadResponder.swift` (`localInferenceMaxBatchRequests`, `respond`); `provider-swift/Sources/ProviderCore/Server/LocalIngress.swift` (`LocalIngress.admit`, `itemCount`) |
+| While the provider serves under the [Qwen4-35B-A3B shipping profile](../reference/configuration.md#qwen4-35b-a3b-shipping-profile), a model it lists other than the one it started for (a model it does not list is not found) | HTTP `503` before any eviction, load or SSE header, code `model_load_refused_profile`, with the refusal's words: the model, the profile, the keys it set (never their values) and the `darkbloom start --model ...` that serves it | `provider-swift/Sources/ProviderCore/Config/ShippingProfileLoadRefusal.swift` (`ShippingProfileLoadRefusal`); `provider-swift/Sources/ProviderCore/Server/StandaloneServer+HTTP.swift` (`CORSResponder`) |
 
 For GLM sharing a Mac with other models, a request larger than its current share but small enough for GLM alone waits for the grant to grow. By default this wait lasts up to 120 seconds; an explicit memory-wait setting or request header sets its limit instead. Finishing generation on the other model does not itself unload its weights. `DARKBLOOM_GLM_SHARED_GRANT_WAIT=0` (or `false`, `no`, `off`; `darkbloom start` passes it to the launchd provider) turns this off: such a request is refused at once with the larger-than-memory words, and the busy 503 reads `This Mac is at capacity: requests already running are using the memory this request needs. Retry in a moment, when they finish.`, both as in 0.10.17.
 
@@ -707,7 +805,7 @@ restart (`provider-swift/Sources/ProviderCore/Server/LocalResponseConversation.s
 
 | Behavior | Local contract | Source |
 |---|---|---|
-| Input limit | Responses POST bodies use `min(maxUploadBytes, 2 * 1024 * 1024)`; the larger Chat upload cap does not apply. Reconstructed history still passes ordinary token/context admission. | `provider-swift/Sources/ProviderCore/Server/LocalChatUploadResponder.swift` (`respond`) |
+| Input limit | Responses POST bodies use `min(maxUploadBytes, 2 * 1024 * 1024)`; the larger Chat upload cap does not apply. A continuation's stored history and its body together must fit `maxUploadBytes` (32 MiB), counted as serialized bytes before the history is parsed or joined to the body; past it, JSON HTTP `413`, code `continuation_too_large`, before model acquisition or SSE setup. Reconstructed history still passes ordinary token/context admission. | `provider-swift/Sources/ProviderCore/Server/LocalChatUploadResponder.swift` (`respond`); `LocalResponseConversation.prepare` |
 | Continuation ID | Omitted or JSON `null` starts without prior history. Non-null non-string values, empty/unknown IDs, evicted IDs and IDs whose history was too large to keep return JSON HTTP `400`, code `previous_response_not_found`, before model acquisition or SSE setup. | `LocalResponseConversation.prepare`; `LocalChatUploadResponder.respond` |
 | Saved history | Input plus one assistant turn containing answer, reasoning and tool calls; tool-result `call_id` is preserved. A streamed completed/incomplete response is recorded before its terminal frame is forwarded; a failed frame is not recorded. | `LocalResponseConversation.conversation`, `finalResponse`; `provider-swift/Sources/ProviderCore/Server/LocalResponseConversationStore.swift` (`record`, `recording`) |
 | Continuation lifetime | One history store per local application. Defaults are `maxResponses = 256`, `maxBytes = 64 * 1024 * 1024` and `maxEntryBytes = localInferenceMaxUploadBytes` (32 MiB, the largest body the local API takes), measured as retained serialized histories including inline media. Reads refresh recency; oldest entries are evicted. A history larger than `maxEntryBytes` (or the byte cap) is not saved and evicts nothing: it is larger than any request body the local API takes, and each continuation parses its history and serializes it again before admission. Continuing it returns `previous_response_not_found`. This is not a total process-memory bound. | `LocalResponseConversationStore.init`, `conversation`, `save`; `provider-swift/Sources/ProviderCore/Server/LocalInferenceHTTP.swift` (`makeLocalInferenceApplication`) |
@@ -757,6 +855,7 @@ cluster local`) doesn't list them yet.
 | `darkbloom local` says no server is running but a process is listening | The listener is not a Darkbloom server (foreign process on the port) or a stale `local.json` was cleaned; restart with a free port |
 | ``the local API isn't up: port 8001 is in use (`darkbloom start --port 8002`)`` (`status`, `local`) | Another program listens on this Mac's local API port. Free it and run `darkbloom restart`, or run the command it names: the new port is saved, and the start names each tool still set up for the old one: `darkbloom --opencode` or `--hermes` points it at the new one |
 | Model not in `/v1/models` | Only models with an engine-v2 adapter are advertised; `darkbloom models list` |
+| A request the engine or the media check fails leaves only `local API: request failed: …` in the log | That line names the failure's code and kind, never its text. `DARKBLOOM_DEBUG_LOCAL_ERRORS=1` in the server's environment adds up to 400 characters of the error's text on the next line (`CORSResponder` in `provider-swift/Sources/ProviderCore/Server/StandaloneServer+HTTP.swift`). The installed service does not receive the variable, so it applies to a server started from a terminal; every build reads it ([developer switches](../reference/configuration.md#build-posture-and-developer-switches)) |
 | Endpoint unreachable from another machine | Default bind is loopback; `--bind 0.0.0.0` and open the port, then set a reverse proxy with TLS |
 | A DevNet build (`darkbloom-dev`) fails a request for a model it hasn't loaded with ``The production Darkbloom on this Mac holds this Mac's GPU: … no model of this build loads here until production stops serving`` | The production app serves on this Mac, and two models don't fit one Mac's memory: a DevNet build refuses each cold load at its start, before any eviction, weight hash or reservation (`StandaloneServer.ensureModelLoaded`, `ClusterGPUHold.productionServesHere`). A model it loaded before production started keeps serving. Retry once production stops serving here; production's own build never refuses this way |
 

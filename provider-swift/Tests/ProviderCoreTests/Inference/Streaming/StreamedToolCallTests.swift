@@ -8,7 +8,9 @@ import Testing
 /// `auto` tool calls leave as OpenAI `tool_calls` fragments while they are
 /// generated, so a tool-call-first response's first content frame is the call
 /// name, not the engine terminal.
-@Suite("Streamed auto tool calls")
+// Pins the pre-guard rules (`DARKBLOOM_TOOL_CALL_SCHEMA_GUARD=0`, the rollback);
+// `ToolCallSchemaGuardTests` covers the default (TC).
+@Suite("Streamed auto tool calls", .toolCallSchemaGuardOff)
 struct StreamedToolCallTests {
     private static let tools = """
         [{"type":"function","function":{"name":"get_weather","parameters":{"type":"object",
@@ -63,6 +65,25 @@ struct StreamedToolCallTests {
 
     private static func deltas(_ events: [MLXServerGenerationEvent]) -> [ServerToolCallDelta] {
         events.compactMap { if case .toolCallDelta(let delta) = $0 { delta } else { nil } }
+    }
+
+    @Test func gemmaTwoCompletedCallsSurviveATruncatedThirdCall() async throws {
+        let upstream = AsyncStream<GenerationEvent>.makeStream()
+        let text = Self.gemmaCall("location:Paris") + Self.gemmaCall("location:Rome")
+            + "<|tool_call>call:get_weather{location:Tok"
+        for piece in Self.characters(text) { upstream.continuation.yield(.chunk(piece)) }
+        upstream.continuation.yield(.info(promptTokens: 9, completionTokens: 30, tokensPerSecond: 0, finishReason: "length"))
+        upstream.continuation.finish()
+        let service = MLXOpenAIService(engine: RoutedEngine(upstream: upstream.stream, modelType: "gemma4", settleAtLimit: true))
+        var request = try Self.request(parallel: true, deltas: false)
+        request.stream = false
+        let response = try await service.createChatCompletion(request: request)
+        let choice = try #require(response.choices.first)
+        #expect(choice.finishReason == "length")
+        let calls = choice.message.toolCalls ?? []
+        #expect(try calls.map {
+            try JSONDecoder().decode([String: String].self, from: Data($0.function.arguments.utf8))
+        } == [["location": "Paris"], ["location": "Rome"]])
     }
 
     @Test(arguments: [false, true])
@@ -155,6 +176,40 @@ struct StreamedToolCallTests {
         }
         #expect(calls.map(\.function.arguments) == [["days": .int(3)]])
         #expect(router.truncatedToolCall == trailingFrame)
+    }
+
+    /// A Gemma 4 answer the limit cut right after a held partial start tag
+    /// (`<|`, `<|tool_c`): Gemma writes `<|tool_call>` as one special token, so
+    /// the prefix opened no call. With the limit settle on it leaves as the
+    /// answer's text, on both paths, and counts no cut or failed call
+    /// (`GemmaHeldStartAtLimit`, TC; Ship's Gemma prefix-at-limit item).
+    @Test(arguments: [false, true], ["<|", "<|tool_c", "<start_"])
+    func aHeldPartialGemmaStartAtTheLimitIsText(streams: Bool, prefix: String) throws {
+        let request = try Self.request()
+        var router = try Self.router(request, streamToolCalls: streams, settleAtLimit: true)
+        var shown = ""
+        func text(_ events: [MLXServerGenerationEvent]) -> String {
+            events.map { event -> String in
+                switch event {
+                case .content(let text): return text
+                case .parsed(let piece): return piece.content
+                default: return ""
+                }
+            }.joined()
+        }
+        for piece in Self.characters("x " + prefix) { shown += text(try router.process(piece)) }
+        shown += text(try router.finishText(cutAtLimit: true))
+        if streams {
+            shown += text(try router.finishToolCalls(truncated: true, cutAtLimit: true))
+            #expect(router.completedToolCalls.isEmpty)
+        } else {
+            let finished = try router.finishCompleteCalls(truncated: true, cutAtLimit: true)
+            #expect(finished.calls.isEmpty)
+            shown += router.settleCompleteCallsAtCut(residual: finished.residual, droppedCalls: 0, calls: 0,
+                prepared: try ToolChoicePromptPolicy.prepare(request, modelType: "gemma4")) ?? ""
+        }
+        #expect(shown == "x " + prefix, "\(prefix) streams=\(streams)")
+        #expect(!router.truncatedToolCall, "\(prefix) streams=\(streams)")
     }
 
     /// The Gemma opt-in alone, with the cut-frame rule off (`TokenLimitCutPolicy.cutFramesOverride`): with
@@ -792,13 +847,21 @@ struct StreamedToolCallTests {
     private static func qwen36Frames(_ text: String, strict: Bool = true, asGenerated: Bool = false,
                                      model: String = "qwen3.6-35b-a3b-vl-mtp-mxfp8",
                                      modelType: String = "qwen3_5_moe", finish: String = "stop",
-                                     parallel: Bool? = nil, media: Bool = false, lengthPolicy: Bool = true) async throws -> [String] {
+                                     parallel: Bool? = nil, media: Bool = false, lengthPolicy: Bool = true,
+                                     nullable: Bool = false) async throws -> [String] {
         var request = try Self.request(parallel: parallel, strict: strict)
         request.tools = try JSONDecoder().decode([OpenAITool].self, from: Data("""
             [{"type":"function","function":{"name":"get_weather","strict":\(strict),
               "parameters":{"type":"object","properties":{"location":{"type":"string"},
               "unit":{"type":"string"},"days":{"type":"integer"}},"required":["location"],"additionalProperties":false}}}]
             """.utf8))
+        if nullable {
+            request.tools = try JSONDecoder().decode([OpenAITool].self, from: Data(#"""
+                [{"type":"function","function":{"name":"get_weather","strict":true,
+                  "parameters":{"type":"object","properties":{"location":{"type":["string","null"]}},
+                  "required":["location"],"additionalProperties":false}}}]
+                """#.utf8))
+        }
         request.model = model
         if media { request.messages = [.init(role: .user, content: .parts([.imageURL("data:image/png;base64,AA==")]))] }
         let upstream = AsyncStream<GenerationEvent>.makeStream()
@@ -886,6 +949,18 @@ struct StreamedToolCallTests {
             #expect(arguments == ["location": .string("007"), "days": .int(3)])
             #expect(chunks.compactMap(\.finishReason) == [finish])
         }
+    }
+
+    @Test func strictNullableCallSurvivesAnIncompleteFollowingValue() async throws {
+        let valid = #"<tool_call>{"function":{"name":"get_weather","arguments":{"location":null}}}</tool_call>"#
+        let cut = #"<tool_call>{"function":{"name":"get_weather","arguments":{"location":nu"#
+        let frames = try await Self.qwen36Frames(valid + cut, finish: "length", parallel: true, nullable: true)
+        let chunks = frames.compactMap(ProviderLoop.parseStreamChunk)
+        #expect(chunks.compactMap(\.finishReason) == ["length"])
+        #expect(chunks.flatMap { $0.toolCallsDelta ?? [] }.count == 1)
+        let call = Self.streamedCall(chunks)
+        let args = try JSONDecoder().decode([String: MLXLMCommon.JSONValue].self, from: Data(call.arguments.utf8))
+        #expect(args["location"] == .null)
     }
 
     @Test func qwen36StrictCutWithholdsPartialCallAndKeepsLength() async throws {
@@ -988,7 +1063,7 @@ struct StreamedToolCallTests {
         ("<tool_call>\n<function=get_weather>\n<parameter=location>\nParis\n</parameter>\n"
             + "oops</function>\n</tool_call>", ToolNoncomplianceCheck.malformed),
         ("<tool_call>\n<function=write_file>\n<parameter=path>\nfib.py\n</parameter>\n"
-            + "<parameter=content>\nprint(", .unterminated),
+            + "<parameter=content>\nprint(\n</param", .unterminated),
     ])
     func qwenCallsThatFailAfterStreamingAreRefused(text: String, check: ToolNoncomplianceCheck) async throws {
         for strict in [false, true] {
@@ -1029,6 +1104,7 @@ struct StreamedToolCallTests {
             + "<parameter=content>\nprint("
         var router = try Self.router(Self.request(), modelType: "qwen3_5")
         router.refusesFailedStreamedCalls = false
+        router.closesOpenQwenCalls = false
         for character in Self.characters(partial) { _ = try router.process(character) }
         let closing = Self.deltas(try router.finishToolCalls(truncated: false))
         #expect(closing.count == 1 && closing.first?.completed != nil)
@@ -1038,6 +1114,7 @@ struct StreamedToolCallTests {
 
         var strict = try Self.router(Self.request(strict: true), modelType: "qwen3_5")
         strict.refusesFailedStreamedCalls = false
+        strict.closesOpenQwenCalls = false
         for character in Self.characters(partial) { _ = try strict.process(character) }
         #expect(throws: MultiModelBatchSchedulerEngineError.self) { _ = try strict.finishToolCalls(truncated: false) }
     }
@@ -1074,6 +1151,80 @@ struct StreamedToolCallTests {
         }
         #expect(try router.finishToolCalls(truncated: true, cutAtLimit: true).isEmpty)
         #expect(router.completedToolCalls.isEmpty && router.callsLeftOpenAtCut == 1)
+    }
+
+    /// A Qwen 3.5 call the output ends inside (not at the token limit), its
+    /// function named, between parameters or after `</function>`: the frame
+    /// is closed at the end and the call completes with what was written,
+    /// streamed or withheld, `auto` or forced. Inside a value (it could be a
+    /// partial argument) or a tag, or with `DARKBLOOM_QWEN_CLOSE_OPEN_CALLS`
+    /// off, it stays `unterminated`.
+    @Test func qwenCallsTheOutputEndsInsideAreClosed() async throws {
+        let head = "<tool_call>\n<function=write_file>\n<parameter=path>\nREADME.md\n</parameter>\n"
+        let cases: [(String, [String: MLXLMCommon.JSONValue])] = [
+            (head + "<parameter=content>\nx\n</parameter>\n",
+                ["path": .string("README.md"), "content": .string("x")]),
+            (head + "<parameter=content>\nx\n</parameter>\n</function>",
+                ["path": .string("README.md"), "content": .string("x")]),
+        ]
+        for (text, arguments) in cases {
+            for strict in [false, true] {
+                let served = try await Self.serveQwen(text, strict: strict)
+                #expect(served.error == nil, "\(text) strict \(strict): \(String(describing: served.error))")
+                #expect(served.chunks.contains { $0.finishReason == "tool_calls" }, "\(text)")
+                #expect(try JSONDecoder().decode([String: MLXLMCommon.JSONValue].self,
+                    from: Data(Self.streamedCall(served.chunks).arguments.utf8)) == arguments, "\(text)")
+            }
+            for choice in [OpenAIToolChoice.mode(.required), .function(name: "write_file")] {
+                for clientStreams in [true, false] {
+                    let served = try await Self.serveForced("qwen3_5", text, choice: choice,
+                        clientStreams: clientStreams)
+                    #expect(served.error == nil,
+                        "\(text) \(choice) streams \(clientStreams): \(String(describing: served.error))")
+                    #expect(try JSONDecoder().decode([String: MLXLMCommon.JSONValue].self,
+                        from: Data(Self.streamedCall(served.chunks).arguments.utf8)) == arguments, "\(text)")
+                }
+            }
+        }
+        // The router counts each closed frame for its telemetry.
+        var router = try Self.router(Self.request(), modelType: "qwen3_5")
+        for character in Self.characters(cases[0].0) { _ = try router.process(character) }
+        let closing = Self.deltas(try router.finishToolCalls(truncated: false))
+        #expect(closing.last?.completed != nil && router.callsClosedAtEnd == 1)
+        #expect(router.completedToolCalls.map(\.function.name) == ["write_file"])
+
+        // Inside a value or a tag (a parameter name, a partial closing tag)
+        // nothing is closed, nor with the switch off.
+        for text in [head + "<parameter=content>partial", head + "<parameter=content>\nx\n</param", head + "<parameter=cont",
+            head + "<parameter=content>\nx\n</parameter>\n</func"] {
+            let served = try await Self.serveQwen(text, strict: false)
+            #expect(served.error.flatMap(classifyToolNoncomplianceCheck) == .unterminated,
+                "\(text): \(String(describing: served.error))")
+        }
+        var off = try Self.router(Self.request(), modelType: "qwen3_5")
+        off.closesOpenQwenCalls = false
+        for character in Self.characters(cases[0].0) { _ = try off.process(character) }
+        #expect(throws: MultiModelBatchSchedulerEngineError.self) { _ = try off.finishToolCalls(truncated: false) }
+        #expect(off.callsClosedAtEnd == 0)
+
+        // At the token limit the cut rules hold: nothing is closed and the
+        // call stays open. Where a `</parameter>` closes its value only once
+        // the text after it shows it does (`QwenXMLValueClose`, the default),
+        // the end of generation decides it: the value's end (`"`) leaves at
+        // the cut as its last fragment. Without that rule it left with the tag.
+        for valueClose in [true, false] {
+            try QwenXMLValueClose.$override.withValue(valueClose) {
+                var cut = try Self.router(Self.request(), modelType: "qwen3_5")
+                for character in Self.characters(cases[0].0) { _ = try cut.process(character) }
+                let events = try cut.finishToolCalls(truncated: true, cutAtLimit: true)
+                let deltas = Self.deltas(events)
+                #expect(deltas.count == events.count, "value close \(valueClose)")
+                #expect(deltas.map(\.arguments) == (valueClose ? ["\""] : []), "value close \(valueClose)")
+                #expect(deltas.allSatisfy { $0.name == nil && $0.completed == nil }, "value close \(valueClose)")
+                #expect(cut.callsClosedAtEnd == 0 && cut.callsLeftOpenAtCut == 1 && cut.completedToolCalls.isEmpty,
+                    "value close \(valueClose)")
+            }
+        }
     }
 
     /// `strict: true` keeps each a typed refusal that names its check
@@ -1478,11 +1629,16 @@ struct StreamedToolCallTests {
         #expect(Self.streamedCall(after.chunks).name == "get_weather", "the call had left")
         #expect(!after.chunks.contains { $0.finishReason != nil })
 
-        let stopped = try await Self.serveForced("qwen3_5", open)
-        #expect(stopped.error.flatMap(classifyToolNoncomplianceCheck) == .unterminated,
-            "\(String(describing: stopped.error))")
-        #expect(Self.streamedCall(stopped.chunks).name == "write_file", "it had started streaming")
-        #expect(!stopped.chunks.contains { $0.finishReason != nil })
+        // Stopped inside a closing tag or inside the value (not at the limit):
+        // an unterminated value could be a partial argument, so the frame is
+        // not closed (`QwenOpenCallFrame.closingAtEnd`) and the call is refused.
+        for text in [open + "\n</param", open] {
+            let stopped = try await Self.serveForced("qwen3_5", text)
+            #expect(stopped.error.flatMap(classifyToolNoncomplianceCheck) == .unterminated,
+                "\(text): \(String(describing: stopped.error))")
+            #expect(Self.streamedCall(stopped.chunks).name == "write_file", "it had started streaming")
+            #expect(!stopped.chunks.contains { $0.finishReason != nil })
+        }
         let schema = try await Self.serveForced("qwen3_5", "<tool_call>\n<function=get_weather>\n<parameter=unit>\n"
             + "celsius\n</parameter>\n</function>\n</tool_call>")
         #expect(schema.error.flatMap(classifyToolNoncomplianceCheck) == .schema, "\(String(describing: schema.error))")

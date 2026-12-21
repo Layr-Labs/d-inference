@@ -1,6 +1,6 @@
 # KV cache layouts and prefix caching
 
-> Last updated: 2026-12-16
+> Last updated: 2026-12-20
 
 How the provider lays out a request's KV cache, how it decides whether a
 previously computed prefix can be reused, and where reusable state lives:
@@ -178,8 +178,10 @@ The factory retains verified artifact/runtime identity, tenant, dtype, store,
 loaded-owner and memory-budget checks. Missing reusable state serves cold.
 The native connected loader and standalone load-hash policy use the same
 MiMo-specific activation decision, so an opt-out does not request fresh hash
-reads solely for cache construction. Independent attestation, artifact and
-fingerprint-change verification still apply.
+reads solely for cache construction. Independent attestation and artifact
+verification still apply, and the connected loader reads the full weight digest
+before every load and binds the load's reads to it
+([loaded weight digests](security/attestation.md#loaded-weight-digests)).
 
 A sampled MiMo request (temperature above 0, the catalog default) never
 speculates, because the MiMo head has no target-prefix acceptance. The head
@@ -286,6 +288,14 @@ The renderer version is one input to the artifact-specific contract ID.
 `Qwen4PromptContractIdentityTests` pins the new contracts and every other
 family's unchanged one.
 
+Gemma 4 (`gemma4`, `gemma4_text`) keeps the shared renderer while off or in
+`shadow`: its opt-in native chat encoder (`DARKBLOOM_GEMMA4_NATIVE_ENCODER`,
+default `off`; `shadow` compares off-path, `on` serves it; gated on the served
+template's sha256 `94899c0f…`) renders the same token IDs as the served
+template. Its prompt contract keeps the shared `rendererVersion` in every mode:
+the native render is byte-identical to the served template (same token IDs), so
+off, `shadow` and `on` keep the same contract identity and planning behavior.
+
 Each ordinary COMPLETE donation hashes only through its validated checkpoint
 position, bounded by the same backend lookup maximum. Earlier retained windows
 therefore avoid hashing the donor's unused suffix while preserving the exact
@@ -375,9 +385,9 @@ and continues it bit for bit (`NemotronSuperLocalPrefixCache`, see
 resumes at the restored boundary under ordinary chunking, out of packed
 prefill, exactly as a complete-checkpoint adopter does
 (`EngineV2.hybridPrefixLookup`). Completed `stop`/`length` donors publish after the
-checkpoint and KV have materialized. By default every donor's terminal follows
-that publication; an unseeded donor's precedes it when
-`DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION` is affirmative
+checkpoint and KV have materialized. By default an unseeded non-native-tracked
+donor's terminal precedes that publication (`DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION`,
+default on; `0`/`false`/`no`/`off` disables so every donor's terminal follows publication)
 ([early terminal](inference.md#prompt-completion-measurements-and-qualified-profiles)). The bank
 inherits the earliest checkpoint and the endpoint actually adopted, then rolls
 its newest checkpoint as the continuation advances. It never inherits a donor
@@ -572,12 +582,15 @@ flowchart LR
   expired and swept every 60 s, or every TTL when that is shorter. A donation of
   a prefix already held copies nothing (`duplicate`), so a fixed TTL counts from
   the first store. Least recently used entries make room for new ones.
-- **Not attached** to GLM-5.3-Flash, DiffusionGemma, native MiMo, Nemotron Super,
-  pairs, or a slot built with `DARKBLOOM_PREFIX_CACHE_MEMORY=1`
-  (`MemoryOnlyPrefixCachePolicy.attachesTier`). That opt-in's
-  resident tiers have no TTL, so a `memory_only` request runs there with its
-  prefix cache off. `memory_only` requests also skip the prompt-token piece
-  cache. Settings:
+- **Not attached** where a slot does not offer the tier: GLM-5.3-Flash and
+  Nemotron Super pass `excludedModel` and a slot built with
+  `DARKBLOOM_PREFIX_CACHE_MEMORY=1` is excluded by
+  `MemoryOnlyPrefixCachePolicy.attachesTier`; DiffusionGemma, native MiMo and
+  pairs do not build this complete-checkpoint RAM tier through their slot
+  paths, and `memoryOnlyTierAvailable` also requires a single-Mac
+  non-distributed EngineV2 text request. That opt-in's resident tiers have no
+  TTL, so a `memory_only` request runs there with its prefix cache off.
+  `memory_only` requests also skip the prompt-token piece cache. Settings:
   [configuration reference](../reference/configuration.md#ram-only-prefix-tier-for-memory_only-requests).
 
 ### Prompt-derived memory that is not a cache
@@ -613,7 +626,8 @@ never use them.
 Standalone loading retains the pre/post weight-load hash bracket for dense
 Qwen complete-checkpoint eligibility. Only a known configuration lacking both
 attention and complete-checkpoint reuse skips the SSD-only bracket. Unknown
-configurations retain it; connected attestation retains its existing bracket.
+configurations retain it; the connected provider verifies the bytes every load
+reads ([loaded weight digests](security/attestation.md#loaded-weight-digests)).
 The verified aggregate passes through slot construction without a new model
 hash (`PrefixCachePolicy+LoadHash.swift`, `StandaloneServer.swift`).
 
@@ -834,7 +848,7 @@ registers `sealed_cache_scope` so the coordinator sends it the sealed copy
 A coordinator request whose earlier tool call carries a JSON null in its
 arguments is served without that context. The shared chat-template path
 renders the null, while the prompt contract the coordinator plans and counts
-with (normalization v9) renders the call without it, so the provider's prompt
+with (normalization v10) renders the call without it, so the provider's prompt
 anchor would not match the plan. Once the slot's model type is known, the
 handler replaces the planned context with one without scope or receipt nonce:
 no lookup or ready receipt, no cached-token usage, no checkpoint write. The
@@ -851,7 +865,7 @@ A Gemma 4 request is served cold the same way when its declared tools carry a
 parameter whose `string`-first union of `string` and one other scalar type now
 renders as that other type, or a parameter declared without a type that now
 renders untyped (`Gemma4ToolSchemaEnforcement` invariants 7 and 8), while
-normalization v9 renders `STRING`. The check runs the shared tool path once
+normalization v10 renders `STRING`. The check runs the shared tool path once
 more on the declared tools, a superset of the rendered ones, and reports
 whether invariant 7 or 8 changed a render type
 (`ChatTemplateFixes.changesGemmaToolRenderType`,
@@ -859,7 +873,7 @@ whether invariant 7 or 8 changed a render type
 its counter is `promptCacheSkippedToolUnionType`.
 
 A GPT-OSS request is served cold the same way when one of its declared tools
-renders differently from the repaired declaration normalization v9 renders:
+renders differently from the repaired declaration normalization v10 renders:
 a `type` list, a union of several types or a node without a type, which
 GPT-OSS now renders as written (`GPTOSSToolSchemaRender.changesRender`,
 `provider-swift/Sources/ProviderCore/Inference/PrefixCache/GPTOSSToolSchemaCache.swift`);
@@ -1321,8 +1335,8 @@ reach both ranks in its reservation: `ClusterWorkerReservation.prefixCache`
 
 | Request | Reservation field | Both ranks |
 |---|---|---|
-| Cache on, no salt: the local API and the qualification tools | absent; the reservation's bytes are a worker's without it | the earlier scopes, which only such requests use |
-| Cache on, a salt: a coordinator request with its authenticated cache scope | `{"enabled":true,"tenantSHA256":<digest>}` | every key and SSD record scope carries `\|tenant=<digest>`; only requests with the same salt find them |
+| Cache on, no salt: the qualification tools | absent; the reservation's bytes are a worker's without it | the earlier scopes, which only such requests use |
+| Cache on, a salt: a coordinator request with its authenticated cache scope, or a local API request with its application's scope (`MultiModelBatchSchedulerEngine.nativeLocalCacheScope`) | `{"enabled":true,"tenantSHA256":<digest>}` | every key and SSD record scope carries `\|tenant=<digest>`; only requests with the same salt find them |
 | Cache off: a remote request without an authenticated scope, or one with GLM or Qwen media (`EngineV2Bridge.submitTokenized` turns the cache off for those) | `{"enabled":false}` | no offer, vote, restore, capture or SSD record |
 
 - The digest is the SHA-256 of `darkbloom-cluster-prefix-tenant-v1|` and the
@@ -1663,3 +1677,37 @@ state at and after the boundary, hits and misses on both ranks, the request
 loop and lanes, budget and eviction, the SSD round trip, refused records and
 the cache rules) and the paged oracle matrix's `--prefix repeat` runs
 ([focused checks](../developer/test.md#focused-gemma-4-tensor-parallel-checks)).
+
+## Exact prompt token carry from the coordinator sidecar (default off)
+
+The provider already caches rendered-prompt pieces per prefix-cache scope
+(`PromptTokenCache`), but every new prompt still tokenizes its unseen pieces on
+the serving Mac before engine submission. The coordinator's prompt sidecar has
+already tokenized the same rendered prompt with the contract tokenizer for exact
+cache planning; when both the coordinator (`DARKBLOOM_PROMPT_TOKEN_CARRY=1`)
+and this provider (`DARKBLOOM_PROMPT_TOKEN_CARRY`, default on; `0`/`false`/`no`/`off` disables) have the switch
+on, the coordinator seals the exact token IDs and the SHA-256 of the rendered
+prompt UTF-8 into the request body as `_darkbloom_prompt_tokens`, and the
+provider uses them after verifying the digest against its own render.
+
+The recorded inbound body member is
+`{"version":1,"count":N,"prompt_contract_id":"<64 lowercase hex>","prompt_token_sha256":"<64 lowercase hex>","token_ids":[...]}`.
+`SealedPromptTokenCarry.BodyProbe` rejects malformed members (wrong version,
+count/length mismatch, non-lowercase or malformed contract/digest, IDs outside
+`[0, 2^24)`, or an empty list) as if absent. The serving path passes the carry
+only when the provider switch is on, the request is not blind, the loaded model's
+`PromptWorkIdentity.promptContractID` equals the member's `prompt_contract_id`,
+any signed `prompt_work` contract agrees, and the request uses an active
+prompt-token cache with a scoped default cache policy (not `memory_only`, not
+Qwen4 native, Gemma 4 native renderer, managed super-owner). The provider switch
+is read once per process, so rollback on the provider restarts the provider job;
+the coordinator switch is read per call. `PromptTokenCache.applyChatTemplate(...,
+carried:, isKnownTokenID:)` renders the template exactly as before, verifies the
+SHA-256 of rendered UTF-8, requires every carried ID to resolve through the loaded
+tokenizer, and checks the first 4 carried prompts of each tokenizer/template
+against local tokenization before serving (a mismatch disables carried tokens for
+that tokenizer). A verified carry returns its token IDs with no tokenization;
+anything else encodes locally through the unchanged piece cache and schedules the
+same background verification. Unset or non-truthy values restore the parent path
+byte for byte; the sealed member is ignored by a disabled provider just as an
+older provider ignores it.

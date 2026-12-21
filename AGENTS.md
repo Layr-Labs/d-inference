@@ -6,30 +6,14 @@ Start with `docs/README.md`; documentation rules are in `docs/AGENTS.md`.
 
 ## Workspace And Ownership
 
-Use sibling checkouts under one workspace:
+Keep `d-inference` and `darkbloom-platform` in sibling checkouts. Never nest or relocate them.
+Centralized backend, Rust prompt sidecar and console code belong only in `darkbloom-platform`.
+Never commit or upload them here. Verify remotes, branch, status and diff before publishing.
 
-```text
-Darkbloom/d-inference
-Darkbloom/darkbloom-platform
-```
-
-Never nest the repositories or relocate an existing checkout incidentally.
-Centralized coordinator/backend, Rust prompt sidecar, consumer-console and
-admin development belongs exclusively in `darkbloom-platform`. Never implement,
-commit, push or upload new centralized/backend/console code to `d-inference`.
-Provider-local Swift services, HTTP APIs and native execution remain here. Verify `git remote -v`, branch,
-status and the full intended diff before publishing anything.
-
-The latest coordinator source is the default branch of
-https://github.com/Layr-Labs/darkbloom-platform. For coordinator diagnosis, agents
-must fetch that branch and read its `AGENTS.md` and the actual relevant code.
-Do not treat old d-inference copies or pinned documentation as the latest
-implementation; those are historical references, not current source authority.
-
-Source ownership does not grant deployment authority. Retained release/model
-publication scripts call external APIs; they do not authorize building, testing
-or deploying the backend here. Infrastructure and hosting changes require
-specific human approval.
+For coordinator diagnosis fetch the default branch of https://github.com/Layr-Labs/darkbloom-platform
+and read its `AGENTS.md` and current source. Historical copies here are not authoritative.
+Release and model scripts grant no authority to build, test or deploy the backend here.
+Tests must use isolated state without production services, accounts or credentials.
 
 ## Layout And Validation
 

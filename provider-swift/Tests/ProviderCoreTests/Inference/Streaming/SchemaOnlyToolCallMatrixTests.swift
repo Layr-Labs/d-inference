@@ -10,7 +10,9 @@ import Testing
 /// family's parser, router and withheld or streamed calls) returns the call
 /// as generated, never its markup as text or a failure. Pairs run the same
 /// router on their leader; GLM's pair flag is covered too.
-@Suite("Calls that break only their schema, every family")
+// Pins the pre-guard rules (`DARKBLOOM_TOOL_CALL_SCHEMA_GUARD=0`, the rollback);
+// `ToolCallSchemaGuardTests` covers the default (TC).
+@Suite("Calls that break only their schema, every family", .toolCallSchemaGuardOff)
 struct SchemaOnlyToolCallMatrixTests {
     enum Shape: String, CaseIterable, Sendable {
         case missingRequired, undeclaredWithoutAdditionalProperties

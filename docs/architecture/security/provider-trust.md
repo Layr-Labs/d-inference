@@ -1,6 +1,6 @@
 # Provider trust with App Attest
 
-> Last updated: 2026-12-16
+> Last updated: 2026-12-21
 
 Qualified App Attest is the only provider authorization path. This explanation separates App Attest authorization from the shared dispatch checks, from the legacy evidence fields that remain, and from claims App Attest does not prove. The [authorization reference](../../reference/provider-authorization.md) owns configuration, deadlines and migration procedures.
 
@@ -114,8 +114,9 @@ process's own pid and pid version. So a bootstrap port another program serves
 fails every lookup rather than answering it. libxpc skips that check in
 libsystem_kernel's build-chroot mode, which the starting environment
 (`XBS_IS_CHROOTED=1`) or a root-created `/AppleInternal/XBS/.isChrooted`
-selects at process start. A release build refuses to serve the network in that
-mode, after the launch check and without asking launchd to start it again
+selects at process start. The startup re-exec removes the environment switch.
+A release build refuses when the check still detects this mode, after the
+launch check and without asking launchd to start it again
 (`provider-swift/Sources/ProviderCore/Service/BootstrapLookupCheck.swift`,
 `Start.requireServiceLaunch`). The libxpc check is undocumented (read from its
 code on macOS 27.0), and it proves that launchd answered, not which job a name
@@ -208,11 +209,9 @@ APFS or HFS+ volume), `network`, `disk_image`, `removable`, `external` or
 `unknown` (`provider-swift/Sources/ProviderCore/Service/ServingVolumeCheck.swift`).
 The facts come from the file the kernel mapped for each image, not the path it was
 loaded by, then the mounted file system (`getfsstat`) and Disk Arbitration. A
-release build can also refuse to serve the network from anywhere but the internal
-disk: such a start says so and exits 1, without asking launchd to start it again
-(`Start.requireServiceLaunch`). Refusing is off unless
-`DARKBLOOM_SERVING_VOLUME_CHECK=refuse`, and the report is the same either way.
-Debug builds never refuse. The coordinator decides what the reported class means
+release build serves the network only from the internal disk. A refused start
+exits 1 without asking launchd to start it again (`Start.requireServiceLaunch`).
+The coordinator decides what the reported class means
 for routing: `internal` grants nothing, and another class can only narrow where the
 provider is eligible.
 
@@ -238,11 +237,11 @@ a Secure Boot policy that is not Reduced or Permissive, and authenticated root
 (the signed system volume check) not off
 (`provider-swift/Sources/ProviderCore/Security/BootSecurity.swift`,
 `BootSecuritySnapshot.servingRefusals`). A release build also refuses when the
-Secure Boot policy or authenticated root can't be read, for any reason
+Secure Boot policy, authenticated root or process sandbox status can't be read
 (`BootSecuritySnapshot.refusesUnread`, set from
 `ServiceLaunchCheck.enforcedInThisBuild`); a debug build only warns. The service
 then holds without connecting, as for a setting that is off, and publishes
-`secure_boot_unread` or `authenticated_root_unread` in its state
+`secure_boot_unread`, `authenticated_root_unread` or `process_sandbox_unread` in its state
 (`DaemonState.bootSecurityHold`); `status` and `doctor` name it, and the remedy is
 to run `darkbloom doctor` until it reads the setting, then `darkbloom restart`.
 The hold does not read again.
@@ -251,6 +250,7 @@ The hold does not read again.
 |---|---|---|
 | Secure Boot policy | `system_profiler -json SPiBridgeDataType`, a child process (`SecureBootPolicy.read`); the service reads again for up to a minute at startup (`SecureBootPolicy.readRetrying`). The tool prints the value in the Mac's primary language, so it names a policy only when it exactly matches Apple's English label or a translation in Apple's own table on the Mac or the provider's copy of it, and every match names the same policy (`SecureBootLabels`); any other value is unread | Release: hold `secure_boot_unread`. Debug: warn, register `secure_boot: unknown` |
 | Authenticated root | The kernel's SIP value, in process (`csr_get_active_config`, `CSR_ALLOW_UNAUTHENTICATED_ROOT`); `csrutil authenticated-root status` and `diskutil info /` cross-check it and can only turn it off (`BootSecuritySnapshot.authenticatedRoot(kernel:command:)`, `authenticatedRootPolicy`) | Only when neither the kernel's value nor the commands answer. Release: hold `authenticated_root_unread`. Debug: warn, leave `authenticated_root` out |
+| Process sandbox | `sandbox_check` through `provider_sandbox_check_self` (`ProcessSandbox.current`) | Release: hold `process_sandbox_unread`. Debug: warn |
 
 No public macOS interface reports the Secure Boot policy inside a process, so it
 keeps its child-process reading. Since `0.10.24` a held release build also looks
@@ -269,6 +269,72 @@ in [coordinator/api/provider/self_reported_values.go](https://github.com/Layr-La
 [coordinator/app/boot_security_eligibility.go](https://github.com/Layr-Labs/darkbloom-platform/blob/edaee9dbf8390bbf6f0984b43abf99833010b61c/coordinator/app/boot_security_eligibility.go#L36-L63)
 (`configureSecureBootUnknown`), makes such a registration ineligible and is
 off (observe-only) by default at that revision.
+
+### Startup environment and Metal capture
+
+The CLI checks the inherited environment immediately after
+`ProcessStartupHardening.applyAtLaunch` and its terminal startup self-report
+(`ProcessStartupHardening.reportIfRequested`). If it finds a forbidden capture,
+injection or debug setting, `PreDyldTrampoline.reexecIfNeeded` clears Mach
+exception ports, sets both core dump limits to zero and re-executes the same
+binary with a scrubbed environment. The loop guard permits one re-exec, and an
+exposing handler observed before it remains a serving refusal. The sanitized
+environment applies to dyld on the second exec.
+
+Then, before AppKit starts or any image exists, `darkbloom` and the cluster
+worker hold Core Image's and ImageIO's diagnostics off (`CoreImageDiagnostics`).
+Each setting that writes, prints, captures or changes what they decode or
+render (`CI_PRINT_TREE`, `IIO_SAVEINPUTDATA`, `CI_NO_RENDER` and others) is set
+to `0` and must read back; Core Image takes the environment's value over a
+stored preference. Every other `CI_*` and `IIO_*` variable is removed. A
+setting that cannot be held off, because `0` is no off value for it (a log
+file, or `CI_FILTERS_DIR`, a directory Core Image loads filters from), must
+not be stored in the `com.apple.coreimage` or `com.apple.ImageIO` preferences
+(the user's, the host's, a global or a configuration profile's). If any of
+this fails, `darkbloom` runs only its read-only diagnostics and the worker
+exits; both check again before each request image and refuse it if a setting
+has been stored since. Next, a serving start's environment is reduced to what
+serving uses (`ServingProcessEnvironment.scrubAtLaunch`), before the SDK
+defaults or MLX read it: MLX keeps some settings, such as its GPU
+architecture, from their first read. The forwarded-value check comes first: a
+key the LaunchAgent forwards stays only at a value the installed service would
+carry, so `MLX_ENABLE_TF32` stays only at exactly `0` or `1`. Only the MLX
+settings the provider documents (`ServingProcessEnvironment.honouredMLXKeys`)
+that the LaunchAgent does not forward stay at any value. A setting that writes request content
+(logits, token IDs or error text: `ServingProcessEnvironment.requestDataKeys`)
+is removed there by a release build, whether or not that build reads it; a
+debug build keeps it for diagnosis. For example, the scrub uses
+`DeveloperSwitch.debugLocalErrors.environmentKey` even though the local API's
+error logging in `CORSResponder` compiles only under `#if DEBUG`.
+A release build also removes an
+operator's Qwen4 n-gram residency (`DARKBLOOM_QWEN4_PLE_RESIDENCY`,
+`DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD`; `ServingProcessEnvironment.allowsQwen4SSDOffload`):
+network serving then pins the table in memory
+(`Qwen4NgramResidency.enforceMemoryResidencyForNetworkServing`), the scrub
+keeps only those pinned values, and its LaunchAgent forwards neither key. A
+cluster worker the provider starts gets
+only the environment its owner builds, which never holds one. When the serving
+process collects its posture, it checks again and computes `env_scrubbed`: true
+only when the launch scrub ran, every pinned setting held, none that cannot be
+pinned is stored and nothing disallowed or writing request content remains.
+
+Release network serving requires a verified app bundle and a native Metal
+device. `MetalCaptureGuard` checks the Objective-C class for wrapper names and
+an allowlisted driver prefix, checks whether Metal supports GPU trace capture,
+and checks loaded images for capture or debugging libraries. A refusal stops
+foreground startup or keeps the service in its `metal_capture` hold.
+
+The loaded-image rule is the same in every build environment
+(`MetalCaptureGuard.refusesLoadedImage`). It refuses an image that captures,
+transports or replays the process's Metal work, matched by file name in any
+casing: any name that starts with `GPUTools` (`GPUToolsCapture`,
+`GPUToolsCaptureODIE`, `GPUToolsCaptureCoreAI`, `GPUToolsTransport`,
+`GPUToolsCore`) and `libViewDebuggerSupport.dylib`. It does not refuse
+`MetalTools`: that library is in Foundation's own dependency tree (MPSCore links
+it), so it is loaded in every process with capture off (macOS 27.2.1), and
+refusing it would refuse every Mac. Capture turned on is still refused by the
+pre-dyld environment strip, the device-wrapper and GPU trace checks above and
+the absence of get-task-allow.
 
 ## Failure modes and limits
 

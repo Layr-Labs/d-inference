@@ -123,7 +123,8 @@ enum DoctorRunner {
                 let daemonBasis = ModelScanner.scanModels(hardwareInfo: hw)
                     .filter { EngineV2SupportedModels.isSupported(model: $0) }
                     .filter {
-                        ModelRuntimeRequirements.isEligible(modelID: $0.id, available: runtimeCapabilities)
+                        ModelRuntimeRequirements.isEligible(
+                            modelID: $0.id, modelType: $0.modelType, available: runtimeCapabilities)
                     }
                 let enabled = snapshot.config.backend.enabledModels
                 servingSetIDs =

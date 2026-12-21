@@ -1,5 +1,6 @@
 import CoreImage
 import Foundation
+import Jinja
 import MLXLMCommon
 import MLXLMServer
 import MLXVLM
@@ -30,6 +31,23 @@ struct MediaOnEveryRoleTests {
 
     private static func image(_ url: String) -> [String: Any] { ["type": "image_url", "image_url": ["url": url]] }
     private static func text(_ s: String) -> [String: Any] { ["type": "text", "text": s] }
+
+    private static func field(_ message: [String: any Sendable], _ key: String) -> String? {
+        if case .string(let text)? = message[key] as? Jinja.Value { return text }
+        return message[key] as? String
+    }
+
+    private static func contentText(_ message: [String: any Sendable]) -> String {
+        if let value = message["content"] as? Jinja.Value {
+            if case .string(let text) = value { return text }
+            return value.description
+        }
+        if let text = message["content"] as? String { return text }
+        if let parts = message["content"] as? [[String: String]] {
+            return parts.compactMap { $0["text"] }.joined(separator: "\n")
+        }
+        return String(describing: message["content"])
+    }
 
     /// A system image (red), an assistant image (green), a tool-result image
     /// (blue) after an assistant tool call, and a user image (white).
@@ -205,7 +223,9 @@ struct MediaOnEveryRoleTests {
         #expect(EngineV2VisionPrefill.isTemplatePlacementRefusal(
             TemplateRaise(description: "TemplateException: System message cannot contain videos.")))
         #expect(EngineV2VisionPrefill.isTemplatePlacementRefusal(
-            VLMError.processing(EngineV2VisionPrefill.qwenPlaceholderCountMismatch)))
+            VLMError.mediaPlaceholderMismatch("Number of placeholder tokens does not match number of frames")))
+        #expect(!EngineV2VisionPrefill.isTemplatePlacementRefusal(
+            VLMError.processing("Number of placeholder tokens does not match number of frames")))
         #expect(!EngineV2VisionPrefill.isTemplatePlacementRefusal(
             TemplateRaise(description: "TemplateException: System message must be at the beginning.")))
         #expect(!EngineV2VisionPrefill.isTemplatePlacementRefusal(
@@ -271,6 +291,52 @@ struct MediaOnEveryRoleTests {
         #expect(parts.prefix(2).map { $0["type"] } == ["text", "image"])
         #expect(parts.count == 3 && parts[2]["type"] == "text")
         #expect(parts.last?["text"] == "\n\nDo not call any tool. Answer the user directly without emitting a tool call.")
+    }
+
+    /// The GLM media entry drops a marker-only system turn before aligning the
+    /// returned reasoning capture, with and without a required tool choice.
+    @Test func glmMarkerOnlySystemKeepsReturnedReasoningWithMedia() async throws {
+        let thought = "The image is solid red; describe it."
+        let image = try Self.imageURL(.red)
+        for required in [false, true] {
+            var body: [String: Any] = [
+                "model": "vision-model",
+                "messages": [
+                    ["role": "system", "content": "\n\n<total_tokens>9 tokens left</total_tokens>"],
+                    ["role": "user", "content": [
+                        Self.text("What is this?"), Self.image(image),
+                    ]],
+                    ["role": "assistant", "content": "A red image.", "reasoning": thought],
+                    ["role": "user", "content": "Describe it again."],
+                ],
+            ]
+            if required {
+                body["tool_choice"] = "required"
+                body["tools"] = [["type": "function", "function": [
+                    "name": "probe", "parameters": ["type": "object", "properties": [:]],
+                ]]]
+            }
+            let data = try JSONSerialization.data(withJSONObject: body)
+            let request = try JSONDecoder().decode(OpenAIChatCompletionRequest.self, from: data)
+            let input = try await EngineV2VisionPrefill.glm5NextUserInput(
+                request: request,
+                controls: ProviderLoop.extractChatTemplateControls(from: data))
+            #expect(input.images.count == 1)
+            guard case .messages(let messages) = input.prompt else {
+                Issue.record("messages expected")
+                continue
+            }
+            let assistant = try #require(messages.first { Self.field($0, "role") == "assistant" })
+            #expect(Self.field(assistant, "reasoning_content") == thought)
+            #expect(messages.contains { Self.contentText($0).contains("What is this?") })
+            let hasMarker = messages.contains { Self.contentText($0).contains("<total_tokens>") }
+            #expect(!hasMarker)
+            let hasImage = messages.contains { message in
+                guard let parts = message["content"] as? [[String: String]] else { return false }
+                return parts.contains { $0["type"] == "image" }
+            }
+            #expect(hasImage)
+        }
     }
 
     /// `DARKBLOOM_MEDIA_ON_EVERY_ROLE` is this change's switch: an installed

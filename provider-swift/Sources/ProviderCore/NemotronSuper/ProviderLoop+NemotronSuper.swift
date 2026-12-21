@@ -36,10 +36,9 @@ extension ProviderLoop {
         let kvRate: Int
         do { kvRate = try nemotronSuperSlotLoader.kvBytesPerToken(directory) }
         catch { throw nemotronSuperLoadFailure(error, modelID: modelID) }
-        // The ordinary non-SSD artifact hash policy: publish the pre-load
-        // observation; recompute after loading if the snapshot changed.
-        let before = try await captureWeightHash(modelId: modelID, modelPath: directory)
-        await publishWeightHash(modelId: modelID, snapshot: before)
+        // The ordinary verification: the pre-load read must be accepted here,
+        // and the load reads only bytes that match it.
+        let verifiedDigest = try await readVerifiedWeights(modelId: modelID, modelPath: directory)
         if let beforeModelLoad { await beforeModelLoad(modelID) }
         try Task.checkCancellation()
         if isShuttingDown { throw CancellationError() }
@@ -50,7 +49,7 @@ extension ProviderLoop {
         await acquireResliceGate()
         do {
             try await installNemotronSuperSlot(modelID: modelID, directory: directory,
-                modelInfo: modelInfo, fp16KVBytesPerToken: kvRate, before: before, started: started)
+                modelInfo: modelInfo, fp16KVBytesPerToken: kvRate, verifiedDigest: verifiedDigest, started: started)
         } catch {
             releaseResliceGate()
             throw nemotronSuperLoadFailure(error, modelID: modelID)
@@ -67,7 +66,7 @@ extension ProviderLoop {
     /// Re-slice, load and publish. Caller holds the re-slice gate; a throw
     /// has released or retained everything this load took.
     private func installNemotronSuperSlot(modelID: String, directory: URL, modelInfo: ModelInfo,
-        fp16KVBytesPerToken: Int, before: WeightHashSnapshot, started: ContinuousClock.Instant
+        fp16KVBytesPerToken: Int, verifiedDigest: String?, started: ContinuousClock.Instant
     ) async throws {
         // Survivors shrink for the planned lane and round before anything is
         // reserved. The owner sizes its plan from its grant with them, the
@@ -88,7 +87,7 @@ extension ProviderLoop {
                 kvBytesCapacity: kvBytesCapacity, admissionKVBytes: plan.admissionKVBytes,
                 defaultMaxTokens: min(Self.schedulerDefaultMaxTokens, NemotronSuperServingPolicy.contextTokens),
                 environment: plan.environment, budget: kvBudget,
-                physicalBytes: nemotronSuperSlotLoader.physicalBytes, modelAggregateHash: before.hash,
+                physicalBytes: nemotronSuperSlotLoader.physicalBytes, modelAggregateHash: verifiedDigest,
                 checkpointQuantizationConfig: backend.engineV2KVCheckpointQuantization,
                 checkpointQuantizationConfigByModel: backend.engineV2KVCheckpointQuantizationByModel))
         } catch {
@@ -118,7 +117,7 @@ extension ProviderLoop {
         }
         do {
             try await publishNemotronSuperSlot(owner, modelID: modelID, directory: directory,
-                modelType: modelInfo.modelType, before: before, started: started)
+                modelType: modelInfo.modelType, verifiedDigest: verifiedDigest, started: started)
         } catch {
             if await retireUnpublishedNemotronSuper(owner) { await restoreNewcomerReslice(reslice) }
             throw error
@@ -128,7 +127,7 @@ extension ProviderLoop {
     /// Post-build checks and publication. Caller holds the re-slice gate; a
     /// throw leaves the owner unpublished, for the caller to retire.
     private func publishNemotronSuperSlot(_ owner: NemotronSuperSlotOwner, modelID: String,
-        directory: URL, modelType: String?, before: WeightHashSnapshot, started: ContinuousClock.Instant
+        directory: URL, modelType: String?, verifiedDigest: String?, started: ContinuousClock.Instant
     ) async throws {
         // The same measured post-build guard every engine passes.
         clearCacheAfterConfirmedNativeOwnership()
@@ -140,27 +139,7 @@ extension ProviderLoop {
             throw InferenceError.modelLoadFailed(
                 "Model '\(modelID)' loaded but left insufficient KV headroom under the memory cap — unloaded")
         }
-        var artifactHash = before.hash
-        let fingerprint = await Task.detached(priority: .utility) {
-            WeightHasher.snapshotFingerprint(snapshotDir: directory)
-        }.value
-        if before.fingerprint == nil || fingerprint != before.fingerprint {
-            let after = try await captureWeightHash(modelId: modelID, modelPath: directory,
-                                                    requireFreshCryptographicHash: true)
-            await publishWeightHash(modelId: modelID, snapshot: after)
-            artifactHash = after.hash
-        }
-        // The bank advertises the aggregate published before the load; once
-        // that is not the loaded artifact's, it serves local reuse only.
-        // Durable checkpoints bound to it would outlive this process, so an
-        // owner with an SSD store is refused instead.
-        if artifactHash != before.hash {
-            owner.bridge.residentPrefixCacheEvidence?.close()
-            if owner.bridge.ssdHybridCheckpointStore != nil {
-                throw InferenceError.modelLoadFailed(
-                    "Model '\(modelID)' changed on disk during its load; durable prefix checkpoints refused it")
-            }
-        }
+        let artifactHash = await publishLoadedWeights(modelId: modelID, digest: verifiedDigest)
         let status = nemotronSuperMTPStatus(speculates: owner.speculates)
         await owner.bridge.configureMTPStatus(status, metricsInterval: .seconds(60))
         await owner.bridge.recordModelLoadTime(ms: Self.milliseconds(started.duration(to: .now)))
@@ -246,6 +225,7 @@ extension ProviderLoop {
         let deviceActivity = kvBudget.serviceBudget.beginUnboundedActivity()
         defer { deviceActivity.finish() }
         modelsUnloading.insert(modelID)
+        publishLoadedPrefixCacheSnapshot()
         await engineV2Runtime.unregister(modelId: modelID)
         let retired: Bool
         do {
@@ -276,6 +256,7 @@ extension ProviderLoop {
             !modelsUnloading.contains(modelID) else { return }
         recordModelLoadError(model: modelID, message: "Nemotron Super slot wedged; retired without a warm rebuild")
         modelsUnloading.insert(modelID)
+        publishLoadedPrefixCacheSnapshot()
         engineV2LastRecoveryAt[modelID] = now
         let deviceActivity = kvBudget.serviceBudget.beginUnboundedActivity()
         await engineV2Runtime.unregister(modelId: modelID)
@@ -328,9 +309,13 @@ extension ProviderLoop {
                 + "its memory stays charged until it does or the provider restarts")
         }
         modelSlots.removeValue(forKey: modelID)
+        dropVerifiedWeights(modelID)
         modelsUnloading.remove(modelID)
         let regrowth = UUID()
         pendingSurvivorRegrowth[regrowth] = modelID
+        // Leaving residency ends any Autopilot placement now so the
+        // serving-set floor relaxes before survivors regrow.
+        reconcileAutopilotPlacements()
         if retired {
             clearCacheAfterConfirmedNativeOwnership()
             nemotronSuperMemoryRetirement = NativeMemoryRetirementWindow()

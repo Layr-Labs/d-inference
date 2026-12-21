@@ -27,6 +27,10 @@ extension ProviderLoop {
     /// `succeeded` -- the coordinator can use this as an idempotent
     /// "ensure warm" call.
     internal func handleLoadModelRequest(modelId: String, send: SendHandle) {
+        if FlashNextLoadRefusal.blocks(modelId, type: autopilotModelInfo(modelId)?.modelType) {
+            send.send(.loadModelStatus(modelId: modelId, status: .failed, error: FlashNextLoadRefusal.code))
+            return
+        }
         if isClusterMember { rejectClusterMemberLoad(modelId, send: send); return }
         if modelSlots[modelId] == nil, autopilotExcludes(modelId) {
             send.send(.loadModelStatus(modelId: modelId, status: .failed, error: "model_excluded"))
@@ -36,9 +40,24 @@ extension ProviderLoop {
             send.send(.loadModelStatus(modelId: modelId, status: .failed, error: "model_not_selected"))
             return
         }
+        // A process that applied a shipping profile at start loads no other model: refused before `started`,
+        // with the code the load guard's refusal reports.
+        if shippingProfileRefusal(loading: [modelId]) != nil {
+            send.send(.loadModelStatus(modelId: modelId, status: .failed, error: ShippingProfileLoadRefusal.code))
+            return
+        }
         if autopilotManagesResidency {
             send.send(.loadModelStatus(modelId: modelId, status: .failed,
                 error: "model_autopilot_requires_explicit_command"))
+            return
+        }
+        guard !ModelRuntimeRequirements.isLocalOnly(
+            modelID: modelId, localOnlyModelIDs: loopConfig.localOnlyModelIDs)
+        else {
+            preloadTasks.removeValue(forKey: modelId)?.cancel()
+            preloadTaskIds.removeValue(forKey: modelId)
+            preloadStatusSubscribers.removeValue(forKey: modelId)
+            send.send(.loadModelStatus(modelId: modelId, status: .failed, error: "model_local_only"))
             return
         }
         let eligibility = ModelRuntimeRequirements.evaluate(
@@ -106,22 +125,37 @@ extension ProviderLoop {
         preloadTaskIds[modelId] = taskId
         preloadTaskStarted?(modelId)
         preloadTasks[modelId] = Task {
-            defer { Task { await me.removePreloadTask(modelId: modelId, taskId: taskId) } }
             do {
                 try await me.ensureModelLoaded(modelId: modelId)
                 try Task.checkCancellation()
                 let shuttingDown = await me.isProviderShuttingDown()
-                guard !shuttingDown else { return }
+                guard !shuttingDown else {
+                    await me.removePreloadTask(modelId: modelId, taskId: taskId)
+                    return
+                }
                 await me.finishPreloadTask(modelId: modelId, taskId: taskId, status: .succeeded, error: nil)
             } catch is CancellationError {
+                let shuttingDown = await me.isProviderShuttingDown()
+                if shuttingDown {
+                    await me.removePreloadTask(modelId: modelId, taskId: taskId)
+                } else {
+                    await me.finishPreloadTask(modelId: modelId, taskId: taskId, status: .failed,
+                        error: ProviderLoop.preloadCancelledError)
+                }
                 return
             } catch {
-                let message = error.localizedDescription
+                let message = ProviderLoop.statusErrorCode(for: error)
                 await me.logPreloadFailure(modelId: modelId, error: message)
                 await me.finishPreloadTask(modelId: modelId, taskId: taskId, status: .failed, error: message)
             }
         }
     }
+
+    /// A preload cancelled without shutdown (an add-on hold, an operator
+    /// switch or a superseded request) still owes its coordinator a terminal
+    /// status, and must leave `preloadTasks` before any duplicate request can
+    /// coalesce onto the finished task.
+    static let preloadCancelledError = "preload_cancelled"
 
     func finishPreloadTask(
         modelId: String,

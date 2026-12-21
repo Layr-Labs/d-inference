@@ -12,7 +12,7 @@ extension DesktopBackend {
     async let insightsRead = cachedResource("insights-week", base: base, token: token)
     let (fleet, summary) = try await (fleetRead, summaryRead)
     let insights = try? await insightsRead
-    guard accountCredentialToken() == token else { throw URLError(.userAuthenticationRequired) }
+    guard accountReadStill(base: base, token: token) else { throw URLError(.userAuthenticationRequired) }
     return Self.projectAccountCloud(fleet: fleet, summary: summary, identity: DaemonStateFile.read()?.attestationPublicKey, insights: insights)
   }
 

@@ -1,0 +1,3 @@
+### Qwen4 6-row target-head tile one-chunk opt-in
+
+Adds the default-OFF `DARKBLOOM_QWEN4_HEAD_TILE_ROWS6` switch for the `qwen4_moe` 6-row target-head call (3 decode rows x verify width 2): `Qwen4ExpTileQMV` runs one `(2, 6)` window chunk instead of two `(4, 3)` chunks, reading the 381.5 MB 6-bit head bank once instead of twice. Same per-row bits; the tile self-check keeps the earlier route on a mismatch. Unset/off restores the parent table byte for byte. Forwarded by the LaunchAgent at any non-empty value; documented in `docs/reference/configuration.md` and `libs/mlx-swift-lm/docs/qwen4-kill-switches.md`.

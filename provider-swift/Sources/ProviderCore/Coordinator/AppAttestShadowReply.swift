@@ -6,8 +6,12 @@ import ProviderAppAttest
 /// not acknowledge delivery or grant local authorization.
 public struct AppAttestShadowReply: Sendable {
     private let deliver: @Sendable (AppAttestShadowPayload) async -> Void
+    /// The coordinator host that the request's own connection authenticated
+    /// over TLS, or nil when that connection has no accepted TLS handshake.
+    public let coordinatorPeer: String?
 
-    fileprivate init(deliver: @escaping @Sendable (AppAttestShadowPayload) async -> Void) {
+    fileprivate init(coordinatorPeer: String?, deliver: @escaping @Sendable (AppAttestShadowPayload) async -> Void) {
+        self.coordinatorPeer = coordinatorPeer
         self.deliver = deliver
     }
 
@@ -17,8 +21,10 @@ public struct AppAttestShadowReply: Sendable {
 }
 
 extension CoordinatorClient {
+    /// The caller has checked that `connection` is the current one, whose
+    /// handshake `coordinatorConnectionReport` records.
     func appAttestShadowReply(to request: AppAttestShadowPayload, on connection: NWConnection) -> AppAttestShadowReply {
-        AppAttestShadowReply { [weak self] response in
+        AppAttestShadowReply(coordinatorPeer: coordinatorConnectionReport.authenticatedHost) { [weak self] response in
             await self?.sendAppAttestShadow(response, inReplyTo: request, on: connection)
         }
     }

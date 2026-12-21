@@ -22,6 +22,17 @@ enum QwenJSONSchemaRewrite {
     static let environmentKey = "DARKBLOOM_QWEN_JSON_SCHEMA_REWRITE"
     static let enabled = isEnabled(ProcessInfo.processInfo.environment[environmentKey])
 
+    /// Default off: a widened Qwen answer is post-validated against the
+    /// caller's original schema when on (`1`, `on`, `true`, `yes`).
+    static let validateWidenedEnvironmentKey = "DARKBLOOM_QWEN_JSON_SCHEMA_REWRITE_VALIDATE_WIDENED"
+    static let validatesWidenedInProcess = validatesWidened(environment: ProcessInfo.processInfo.environment)
+
+    static func validatesWidened(environment: [String: String]) -> Bool {
+        let raw = environment[validateWidenedEnvironmentKey]?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return ["1", "on", "true", "yes"].contains(raw ?? "")
+    }
+
     /// How a constrained format departs from the request's schema.
     enum Widening: Equatable, Sendable {
         /// Rewritten exactly into the subset.
@@ -51,23 +62,41 @@ enum QwenJSONSchemaRewrite {
     }
 
     /// The format to constrain, and how it widens the request's, or nil.
-    static func answerFormat(_ format: OpenAIResponseFormat, profile: JSONAnswerProfile, widens: Bool)
-        -> (format: JSONAnswerFormat, widening: Widening?)? {
+    /// `validatesWidened` nil follows the process switch for the Qwen profile
+    /// only; GPT-OSS final answers keep their never-refused widening.
+    static func answerFormat(
+        _ format: OpenAIResponseFormat, profile: JSONAnswerProfile, widens: Bool,
+        validatesWidened: Bool? = nil,
+        inProcessValidatesWidened: Bool = validatesWidenedInProcess,
+        propertyNames: ToolConstraintSchemaCompiler.PropertyNames = .response
+    ) -> (format: JSONAnswerFormat, widening: Widening?)? {
         func compiled(_ candidate: OpenAIResponseFormat) -> JSONAnswerFormat? {
-            try? JSONAnswerFormat(candidate, forbidding: profile.contentMarkers, family: profile.family)
+            try? JSONAnswerFormat(candidate, forbidding: profile.contentMarkers, family: profile.family,
+                                  propertyNames: propertyNames)
         }
         if let exact = compiled(format) { return (exact, nil) }
         guard widens, widenedFamilies.contains(profile.family), format.type == .jsonSchema,
               var payload = format.jsonSchema else { return nil }
         let schema = payload.schema
+        let checkWidened = validatesWidened
+            ?? (inProcessValidatesWidened && profile.family == JSONAnswerProfile.qwen35.family)
         for (relaxing, widening) in [(false, Widening.rewritten), (true, .relaxed)] {
-            guard let rewritten = ResponseSchemaRewrite.subset(schema, relaxingAssertions: relaxing) else { continue }
+            guard let rewritten = ResponseSchemaRewrite.subset(schema, relaxingAssertions: relaxing,
+                                                                propertyNames: propertyNames) else { continue }
             payload.schema = rewritten
-            if let answer = compiled(.jsonSchema(payload)) { return (answer.unchecked(), widening) }
+            if let answer = compiled(.jsonSchema(payload)) {
+                return (
+                    answer.unchecked().retainingOriginalSchema(schema).validatingWidened(checkWidened),
+                    widening
+                )
+            }
         }
         // The fallback reads the request's own root.
         guard case .object(let root) = schema, root["type"] == .string("object"), root["$ref"] == nil,
               let object = compiled(.jsonObject()) else { return nil }
-        return (object.unchecked(), .object)
+        return (
+            object.unchecked().retainingOriginalSchema(schema).validatingWidened(checkWidened),
+            .object
+        )
     }
 }

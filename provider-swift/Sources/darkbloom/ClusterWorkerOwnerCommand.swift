@@ -13,7 +13,26 @@ extension Cluster {
             guard stdio else { throw ValidationError("Expected cluster worker-owner --stdio.") }
         }
 
+        static func applyServingHardening(
+            scrubEnvironment: () -> Void = scrubDangerousEnvironment,
+            disableDumps: () throws -> Void = disableCoreDumps,
+            denyDebugger: () throws -> Void = denyDebuggerAttachment,
+            hardening: () -> ServingHardening = { .live() }
+        ) throws {
+            guard ServiceLaunchCheck.enforcedInThisBuild || Start.serviceLaunchForTesting != nil else { return }
+            try Start.requireServiceLaunch(.part)
+            scrubEnvironment()
+            try disableDumps()
+            try denyDebugger()
+            let issues = hardening().issues
+            guard issues.isEmpty else {
+                for issue in issues { printError("Worker owner will not serve: \(issue.detail)") }
+                throw ExitCode.failure
+            }
+        }
+
         mutating func run() throws {
+            try Self.applyServingHardening()
             // The fixed installed command takes no model, environment, ready
             // template, lease path, config override or capacity from its caller.
             let reference = try ClusterConfigurationStore.installedReference(

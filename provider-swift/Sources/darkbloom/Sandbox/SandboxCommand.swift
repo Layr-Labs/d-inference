@@ -6,7 +6,7 @@ import ProviderCore
 /// `darkbloom sandbox`: set up and manage the Darkbloom Sandbox add-on, which
 /// runs CI jobs in VMs on this Mac. Every subcommand drives the add-on's own
 /// command (`SandboxAddon`); only `setup` talks to the sandbox service, to
-/// download the add-on's installer.
+/// download and verify the add-on release.
 struct Sandbox: AsyncParsableCommand {
     static let docsURL = "https://github.com/Layr-Labs/d-inference/blob/master/docs/provider/sandboxes.md"
     static let defaultServer = "https://api-sandbox.darkbloom.dev"
@@ -113,7 +113,9 @@ extension Sandbox {
             let exit = try await SandboxChildProcess.run(
                 URL(fileURLWithPath: "/usr/bin/tail"),
                 Self.tailArguments(path: addon.agentLog.path, lines: lines, follow: follow))
-            if !exit.succeeded, !exit.interrupted { throw ExitCode(exit.status) }
+            // 130, as a shell reports SIGINT, and as `darkbloom logs --follow`, which execs `tail`, ends.
+            if exit.interrupted { throw ExitCode(130) }
+            if !exit.succeeded { throw ExitCode(exit.status) }
         }
 
         /// `-F` keeps following when the agent's restart recreates the file.

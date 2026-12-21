@@ -16,6 +16,7 @@ extension EngineV2Bridge {
             state.firstTokenAt = now
             state.firstEmissionTokens = max(1, emissionTokens)
             active[id] = state
+            completeSchedulingFairnessPrefill(id: id)
             // A held head looks again at once (`LocalHeadHoldWake`); no-op otherwise.
             wakeHeadHold(id: id)
             if promptReportedAtFinish { state.prefillReceipt?.freezeAtFirstToken() }
@@ -39,10 +40,11 @@ extension EngineV2Bridge {
 
     /// The requests the engine is answering now, from the counters above:
     /// what `darkbloom status` lists while an answer runs.
-    func runningRequestSamples(model: String, now: ContinuousClock.Instant = .now)
+    func runningRequestSamples(model: String, now: ContinuousClock.Instant = .now, unifiedServing: Bool = false)
         -> [RunningRequestProgressTracker.Sample]
     {
-        Self.runningRequestSamples(active: active, probes: modelCalibration.requests.keys, model: model, now: now)
+        Self.runningRequestSamples(active: active, probes: modelCalibration.requests.keys,
+                                   model: model, now: now, unifiedServing: unifiedServing)
     }
 
     /// Request IDs of a pair's warmup canary (`ProviderLoop.runClusterPairWarmup`).
@@ -54,13 +56,14 @@ extension EngineV2Bridge {
     /// like requests while the Mac is otherwise idle.
     static func runningRequestSamples(
         active: [String: ActiveRequestState], probes: Dictionary<String, ModelCalibrationPolicy.Cell>.Keys,
-        model: String, now: ContinuousClock.Instant
+        model: String, now: ContinuousClock.Instant, unifiedServing: Bool = false
     ) -> [RunningRequestProgressTracker.Sample] {
         active.compactMap { id, state in
             guard !probes.contains(id), !id.hasPrefix(pairWarmupRequestPrefix) else { return nil }
             return RunningRequestProgressTracker.Sample(
                 id: id, model: model, sinceAdmission: now - state.submittedAt,
-                sinceFirstToken: state.firstTokenAt.map { now - $0 }, outputTokens: state.completionTokens)
+                sinceFirstToken: state.firstTokenAt.map { now - $0 }, outputTokens: state.completionTokens,
+                isRemoteConsumer: unifiedServing && !state.isLocalRequest)
         }
     }
 
@@ -72,6 +75,7 @@ extension EngineV2Bridge {
         lastDeltaAt: SuspendingClock.Instant? = nil,
         finishReason: CBv2FinishReason? = nil
     ) -> (prompt: Int, completion: Int, tps: Double) {
+        completeSchedulingFairnessPrefill(id: id)
         if let receipt = active[id]?.prefillReceipt {
             consumePrefillReceipt(id: id, receipt: receipt)
         }
@@ -134,6 +138,9 @@ extension EngineV2Bridge {
         let deliveredTps = deliveredSeconds > 0 ? Double(deliveredTokens) / deliveredSeconds : 0
         recordPerformanceFinish(id: id, state: state, usage: usage, completion: completion,
             deliveredTps: deliveredTps, now: now)
+        mtpRequestReceipts.record(
+            model: modelId, usage: usage, promptTokens: prompt, completionTokens: completion,
+            finishReason: finishReason)
         return (prompt, completion, tps)
     }
 
@@ -179,6 +186,7 @@ extension EngineV2Bridge {
 
     /// Stream torn down without a terminal event — drop local state.
     func dropRequest(id: String) {
+        completeSchedulingFairnessPrefill(id: id)
         if let receipt = active[id]?.prefillReceipt {
             consumePrefillReceipt(id: id, receipt: receipt)
             receipt.end()

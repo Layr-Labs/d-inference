@@ -49,6 +49,14 @@ enum ReportAppAttestEvidence {
                                            overridePath: LocationOverride.authTokenPath.value(environment: environment))
     }
 
+    static func authTokenIssuer(
+        for token: String, invokingHome: URL?, environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> String? {
+        guard let invokingHome else { return AuthTokenStore.issuer(for: token) }
+        return AuthTokenStore.issuerReadOnly(
+            for: token, home: invokingHome, overridePath: LocationOverride.authTokenPath.value(environment: environment))
+    }
+
     /// The provider config a report reads: an explicit `--config` wins; under
     /// sudo, the invoking user's config, so the report and that user's token
     /// go to their coordinator rather than root's default one.

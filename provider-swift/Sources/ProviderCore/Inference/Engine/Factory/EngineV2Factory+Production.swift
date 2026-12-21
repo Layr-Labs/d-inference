@@ -14,6 +14,8 @@ enum EngineV2ProductionError: Error, CustomStringConvertible {
     case pagedUnavailable(String)
     case invalidPagedPoolDType(String)
     case invalidDecodeStepsBetweenChunks(key: String, value: String, maximum: Int)
+    /// The model cuts prompts on a grid the paged pool's prompt write cannot hold.
+    case prefillGridUnfit(alignment: Int, pagedPrefillChunk: Int)
 
     var description: String {
         switch self {
@@ -30,6 +32,11 @@ enum EngineV2ProductionError: Error, CustomStringConvertible {
         case .invalidDecodeStepsBetweenChunks(let key, let value, let maximum):
             return "engine_v2: \(key)=\"\(value)\" is not a decode-step count "
                 + "(expected an integer from 0 to \(maximum))"
+        case .prefillGridUnfit(let alignment, let chunk):
+            return "engine_v2: the model cuts prompts into \(alignment)-token cells, and the paged "
+                + "pool's prompt write of \(chunk) tokens (the larger of "
+                + "\(EngineV2Factory.prefillChunkKey) and \(EngineV2Factory.soloPrefillStripeKey)) "
+                + "is not a positive multiple of one"
         }
     }
 }
@@ -92,6 +99,9 @@ extension EngineV2Factory {
         /// The protected model's enforced context. The bridge advertises it so
         /// over-length requests fail before native admission.
         var glm5NextMaximumContextTokens: Int? = nil
+        /// The canonical positions this engine's prefix tiers keep; nil without
+        /// the grid or without a tier a continuation can feed.
+        var turnContinuationCells: TurnContinuationCells? = nil
         public let engine: any CBv2Engine
         /// Concrete engine residency, including MTP expansion.
         public let fixedRequestBytes: Int
@@ -193,7 +203,8 @@ extension EngineV2Factory {
             kvBackend: kvBackend,
             maxContextLength: maxContextLength,
             environment: environment,
-            residentPrefixCache: residentPrefixCache,
+            residentPrefixCache: drafterBlocksAttentionPrefixReuse(
+                drafter: mtpDrafter, mtpConfig: mtpConfig, environment: environment) ? nil : residentPrefixCache,
             hybridPrefixCache: mtpDrafter == nil || mtpDrafter is any CBv2MTPPrefixCheckpointDrafter
                 ? hybridPrefixCache : nil,
             nativeKVLayerIndices: EngineV2KVQuantizationPolicy.nativeAssistantAccessLayers(
@@ -244,7 +255,8 @@ extension EngineV2Factory {
     }
 
     /// Consume the prepared resources exactly once. Preserve the scheduler config
-    /// used to size the pool; only cache enablement is decided during assembly.
+    /// used to size the pool; only cache enablement and the template's
+    /// message-boundary rule are decided during assembly.
     /// Test seam: `engineShutdownTimeout` replaces the engine loop's default
     /// shutdown bound (`CBv2EngineLoopConfig.shutdownTimeout`); nil keeps it.
     static func assembleProductionBuild(
@@ -260,6 +272,7 @@ extension EngineV2Factory {
         kvBudget: GlobalKVCacheBudget? = nil,
         constructionPurpose: ConstructionPurpose = .serving,
         checkpointPartition: EngineV2BenchmarkCheckpointPartition = .production,
+        templateBoundaryRule: CBv2CanonicalBoundaryRule? = nil,
         engineShutdownTimeout: TimeInterval? = nil,
         layerSubmissionStride: Int? = nil,
         environment: [String: String] = ProcessInfo.processInfo.environment
@@ -284,10 +297,16 @@ extension EngineV2Factory {
             // before its one-shot consumption check can obscure the mismatch.
             try preparedBackend.glm5NextNative?.validateBinding(completePrefixCache: completePrefixCache)
         }
+        // Read while the preparation still holds its backend: `consume` hands it over.
+        let glm5NextAdmittedCharge = try preparedBackend.glm5NextAdmittedBytesPerContextToken()
         let (backend, caches) = try preparedBackend.consume(
             model: model, maxConcurrentRequests: maxConcurrentRequests,
             completePrefixCache: completePrefixCache, kvBudget: kvBudget)
         let glmNative = preparedBackend.glm5NextNative
+        if environment[selectiveKVEnvKey] == "full",
+            mtpDrafter != nil || mtpConfig.effectiveEnabled || prefixCache != nil || completePrefixCache != nil {
+            throw CBv2KVError.backendIneligible(reason: "Selective KV requires MTP and prefix reuse off")
+        }
         try glmNative?.validateBinding(completePrefixCache: completePrefixCache)
         let modelCapabilities = glmNative?.resources.model.cbv2Capabilities ?? preparedBackend.modelCapabilities
         let boundCompletePrefixCache: (any CBv2CompletePrefixCache)?
@@ -298,8 +317,24 @@ extension EngineV2Factory {
             throw EngineV2ProductionError.pagedUnavailable(violation)
         }
         let effectivePrefixCache = modelCapabilities.supportsPrefixReuse
+            && !drafterBlocksAttentionPrefixReuse(drafter: mtpDrafter, mtpConfig: mtpConfig, environment: environment)
             ? prefixCache : nil
         var schedulerConfig = preparedBackend.schedulerConfig
+        // A rule only ends grid cells early, so the pool sizing still holds.
+        if schedulerConfig.canonicalPrefillGridTokens != nil {
+            let requested = schedulerConfig.canonicalBoundaryRule
+            if (templateBoundaryRule != nil || (requested == nil && environment[canonicalPrefillGridKey] != nil)),
+                requested == nil || requested == templateBoundaryRule,
+                !modelCapabilities.requiresFixedPrefillChunkGrid,
+                !modelCapabilities.prefillPartitionIgnoresCompany, modelCapabilities.prefillChunkAlignment == nil,
+                !((model as? any CBv2HistoricalAttentionCheckpointProviding)?.cbv2RequiresHistoricalPrefillGrid ?? false)
+            {
+                schedulerConfig.canonicalBoundaryRule = templateBoundaryRule
+            } else {
+                schedulerConfig.canonicalBoundaryRule = nil
+                schedulerConfig.canonicalPrefillGridTokens = nil
+            }
+        }
         schedulerConfig.enablePrefixCache =
             effectivePrefixCache != nil || preparedBackend.residentPrefixCacheEnabled
                 || preparedBackend.hybridPrefixCache != nil
@@ -365,7 +400,7 @@ extension EngineV2Factory {
                 cacheProvider = CBv2LayerCacheBank(caches: caches)
             }
         } else {
-            steppable = CBv2SteppableLanguageModelAdapter(model)
+            steppable = steppableModel(model)
             // Inkling 2's images are ordinary causal tokens at scalar
             // positions: its paged bank admits causal media spans, which
             // no other model's bank does.
@@ -380,7 +415,12 @@ extension EngineV2Factory {
             backend: backend,
             cacheProvider: cacheProvider,
             sampler: CBv2DefaultSampler(),
-            detokenizerFactory: CBv2TextDetokenizerFactory(tokenizer: tokenizer),
+            detokenizerFactory: IncrementalDetokenization.makeDetokenizerFactory(
+                tokenizer: tokenizer, nativeCompletionTracking: glmNative != nil,
+                environment: environment,
+                fallbackBatchPush: Qwen4DetokBatch.enabled(
+                    modelType: EngineV2Factory.qwen4ModelType(model),
+                    environment: environment)),
             schedulerConfig: schedulerConfig,
             loopConfig: loopConfig,
             admissionConfig: admissionConfig,
@@ -393,7 +433,11 @@ extension EngineV2Factory {
             mtpConfig: mtpConfig,
             processMemoryOwner: processOwner,
             nativeCompletionTracking: glmNative != nil,
-            nativeExecutionContract: glmNative?.resources.contract)
+            nativeExecutionContract: glmNative?.resources.contract,
+            glm5NextAdmittedBytesPerContextToken: glm5NextAdmittedCharge,
+            // The serving model's tables, which slot loading has checked
+            // against its tokenizer (`EngineV2TokenIDBounds`).
+            tokenTableRowCount: CBv2TokenTables.of(model)?.rowCount)
         let glmOwner: GLM5NextNativeOperationOwner?
         if let glmNative, let protected = model as? GLM5NextProtectedModel {
             glmOwner = GLM5NextNativeOperationOwner(model: protected, resources: glmNative, engine: engine)
@@ -437,7 +481,45 @@ extension EngineV2Factory {
         build.glm5NextNativeOwner = glmOwner
         if glmOwner != nil {
             build.glm5NextMaximumContextTokens = (model as? GLM5NextProtectedModel)?.maximumContextLength
+        } else if let grid = schedulerConfig.canonicalPrefillGridTokens,
+            engine.hybridPrefixCache != nil || engine.completePrefixCache != nil {
+            // A complete store answers the lookup first, so its positions decide.
+            build.turnContinuationCells = TurnContinuationCells(
+                gridTokens: grid, boundaryRule: schedulerConfig.canonicalBoundaryRule,
+                residentBank: engine.completePrefixCache == nil)
         }
         return build
+    }
+}
+
+extension EngineV2Factory {
+    /// Request-stateful drafters without prefix checkpoint restoration (e.g. DFlash)
+    /// must observe every prompt token from position 0, so attention-only prefix
+    /// reuse tiers stay off.
+    static func drafterBlocksAttentionPrefixReuse(
+        drafter: (any CBv2MTPDrafter)?,
+        mtpConfig: CBv2MTPConfig, environment: [String: String]
+    ) -> Bool {
+        blocksAttentionPrefixReuse(stateful: drafter is any CBv2MTPRequestStatefulDrafter,
+            restoresPrefix: drafter is any CBv2MTPPrefixCheckpointDrafter,
+            enabled: mtpConfig.effectiveEnabled, environment: environment)
+    }
+
+    static func blocksAttentionPrefixReuse(stateful: Bool, restoresPrefix: Bool,
+        enabled: Bool, environment: [String: String]) -> Bool {
+        enabled && stateful && !restoresPrefix && environment["DARKBLOOM_MTP_STATEFUL_PREFIX_GUARD"] != "0"
+    }
+}
+
+extension EngineV2Factory {
+    /// The engine's view of an ordinary (not GLM) target. Muse Glimmer takes
+    /// its own adapter: it is the one on which the round driver accepts a
+    /// request-stateful drafter for an attention-only target, and its prompt
+    /// forward keeps the drafter's hidden rows. It wraps the same model and
+    /// forwards plain decode and prefill to the same calls, so without a
+    /// drafter it serves the same tokens.
+    static func steppableModel(_ model: any LanguageModel) -> any CBv2SteppableModel {
+        if let glimmer = model as? MuseGlimmerTextModel { return MuseGlimmerCBv2Adapter(glimmer) }
+        return CBv2SteppableLanguageModelAdapter(model)
     }
 }

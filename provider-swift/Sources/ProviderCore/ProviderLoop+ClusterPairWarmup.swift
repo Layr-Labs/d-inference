@@ -58,8 +58,10 @@ extension ProviderLoop {
         // requests ("stop strings stay in the provider" refusal otherwise), as the
         // pair's own scheduler submits them. Its few tokens measure first use,
         // not the pair's speed: they never become the slot's rates.
-        let stream = await bridge.submit(request: request, requestId: requestID, cacheEnabled: false,
-                                         measurementPurpose: .startupWarmup)
+        let stream = await EngineV2Bridge.$pairWarmupSubmission.withValue(true) {
+            await bridge.submit(request: request, requestId: requestID, cacheEnabled: false,
+                                measurementPurpose: .startupWarmup)
+        }
         let outcome = ClusterWarmupOutcome()
         let consumer = Task {
             var chunks = 0

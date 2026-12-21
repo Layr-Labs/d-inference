@@ -58,15 +58,26 @@ extension EngineV2Bridge {
     func clearPumpTask(id: String, releaseNativeIdentity: Bool = false) {
         pumpTasks.removeValue(forKey: id)
         if releaseNativeIdentity {
-            pendingSubmissionIDs.remove(id)
+            let removed = pendingSubmissionIDs.remove(id) != nil
             pendingCancellationIDs.remove(id)
             pendingProfiles.removeValue(forKey: id)
+            // Native retirement holds `pendingSubmissionIDs` and service/KV
+            // reservations past client terminal delivery. Notify the capacity
+            // refresh monitor as soon as retirement clears so native slots
+            // report idle immediately instead of staying ghost-busy until the
+            // next periodic capacity tick (up to 2,000 ms).
+            if removed || pendingSubmissionIDs.isEmpty {
+                performanceUpdates?.notify()
+            }
         }
         resumeRequestReleaseWaitersIfReleased()
     }
 
     /// No request is admitted, pending or still being released by its pump.
-    var requestsReleased: Bool { active.isEmpty && pendingSubmissionIDs.isEmpty && pumpTasks.isEmpty }
+    var requestsReleased: Bool {
+        active.isEmpty && pendingSubmissionIDs.isEmpty && pumpTasks.isEmpty && schedulingFairnessWaitingIDs.isEmpty
+            && schedulingFairnessPromotedIDs.isEmpty
+    }
 
     /// Waits until no request holds this slot, at most `requestReleaseWaitBound`;
     /// true when it was released. A request's stream can end before its pump
@@ -166,7 +177,10 @@ extension EngineV2Bridge {
                 }
                 recordProgress(id: id, newTokens: tokens.count)
                 if reasoningSpan != nil, !tokens.isEmpty {
-                    reasoningSpan?.observe(tokens, stopTokenIds: stopTokenIds)
+                    reasoningSpan?.observe(tokens, stopTokenIds: stopTokenIds) { [inner = tokenizer.inner] token in
+                        ToolChoiceEnforcementPolicy.isFramingWhitespace(
+                            inner.decode(tokenIds: [token], skipSpecialTokens: false))
+                    }
                     if let count = reasoningSpan?.count { usageSignal?.record(reasoningSpanTokens: count) }
                 }
                 if trackStopTokens {
@@ -253,9 +267,13 @@ extension EngineV2Bridge {
                 usageSignal?.record(
                     usage: usage,
                     fallbackTier: prefixCacheFallbackTier)
-                ssdPrefixCache?.recordPrefillTokensSaved(
-                    usage.prefixCachePrefillTokensSaved)
-                emitPrefixReuseTelemetry(requestId: id, usage: usage)
+                // A turn continuation serves no client: what it reuses is
+                // counted when the follow-up it prepared arrives.
+                if modelCalibration.requests[id]?.continuation != true {
+                    ssdPrefixCache?.recordPrefillTokensSaved(
+                        usage.prefixCachePrefillTokensSaved)
+                    emitPrefixReuseTelemetry(requestId: id, usage: usage)
+                }
                 finishAndEmit(
                     id: id, reason: reason, usage: usage,
                     sawFirstToken: sawFirstToken, continuation: continuation,
@@ -275,7 +293,15 @@ extension EngineV2Bridge {
             }
             dropRequest(id: id)
         }
+        var holdsPendingPublicationRetirement = false
+        defer {
+            if holdsPendingPublicationRetirement {
+                pendingPublicationRetirements.end()
+            }
+        }
         if let nativeRetirement {
+            pendingPublicationRetirements.begin()
+            holdsPendingPublicationRetirement = true
             // Return the terminal to the client without claiming device cleanup.
             // This uncancellable retirement wait retains KV, staged imports and
             // receipt IDs until actual engine-queue release, even on a wedge.

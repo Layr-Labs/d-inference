@@ -87,44 +87,25 @@ final class WorkerTransportTests: XCTestCase {
         XCTAssertThrowsError(try exchange.require(WorkerFrame(generation: generation, sequence: 0, body: .assertionQualificationEvent(.callbackDiscarded))))
     }
 
-    func testConcurrentObservationAndReplyWritesCannotInterleaveFrames() throws {
-        struct Payload: Codable { let id: Int; let text: String }
-        let (input, output) = try pipePair()
-        let finished = DispatchGroup()
-        let text = String(repeating: "x", count: 24 * 1024)
-        for writer in 0..<2 {
-            finished.enter()
-            DispatchQueue.global().async {
-                defer { finished.leave() }
-                do {
-                    for index in 0..<8 {
-                        try WorkerFraming.send(Payload(id: writer * 8 + index, text: text), to: output,
-                                               deadline: WorkerDeadline(seconds: 5))
-                    }
-                } catch { XCTFail("frame write failed: \(error)") }
-            }
-        }
-        var identifiers = Set<Int>()
-        for _ in 0..<16 {
-            let frame = try WorkerFraming.read(Payload.self, from: input, deadline: WorkerDeadline(seconds: 5))
-            XCTAssertEqual(frame.text, text)
-            identifiers.insert(frame.id)
-        }
-        XCTAssertEqual(finished.wait(timeout: .now() + 6), .success)
-        XCTAssertEqual(identifiers, Set(0..<16))
-    }
-
-    func testBootstrapSchemaContainsNoProcessPrivateKey() throws {
-        let bootstrap = WorkerBootstrap(version: 1, generation: UUID(), secret: Data(repeating: 4, count: 32),
-                                        parentAuditToken: Data(repeating: 1, count: 32), socketPath: "/tmp/isolated/peer",
-                                        scope: "https://coordinator.invalid", endpointPublicKey: Data(repeating: 3, count: 32).base64EncodedString(),
-                                        qualificationFaultsAllowed: true)
+    /// The bootstrap pipe carries only what lets the parent recognise `hello`.
+    /// The values the worker acts on come in `bind`, from an authenticated sender.
+    func testBootstrapCarriesNoTrustedValueAndBindNoPrivateKey() throws {
+        let bootstrap = WorkerBootstrap(version: WorkerBootstrap.version, generation: UUID(), secret: Data(repeating: 4, count: 32))
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(bootstrap)) as? [String: Any])
-        XCTAssertEqual(Set(object.keys), ["version", "generation", "secret", "parentAuditToken", "socketPath", "scope", "endpointPublicKey", "qualificationFaultsAllowed"])
-        XCTAssertEqual(object["endpointPublicKey"] as? String, bootstrap.endpointPublicKey)
+        XCTAssertEqual(Set(object.keys), ["version", "generation", "secret"])
+        XCTAssertEqual(object["version"] as? Int, 2)
+        let binding = WorkerBinding(scope: "https://coordinator.invalid", endpointPublicKey: Data(repeating: 3, count: 32).base64EncodedString(),
+                                    qualificationFaultsAllowed: true)
+        let bound = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(binding)) as? [String: Any])
+        XCTAssertEqual(Set(bound.keys), ["scope", "endpointPublicKey", "qualificationFaultsAllowed"])
+        XCTAssertTrue(binding.isValid)
         // `secret` is the independent launch nonce, not endpoint key material.
-        XCTAssertEqual(object["secret"] as? String, bootstrap.secret.base64EncodedString())
-        XCTAssertNotEqual(bootstrap.secret.base64EncodedString(), bootstrap.endpointPublicKey)
+        XCTAssertNotEqual(bootstrap.secret.base64EncodedString(), binding.endpointPublicKey)
+        for invalid in [WorkerBinding(scope: "", endpointPublicKey: binding.endpointPublicKey, qualificationFaultsAllowed: false),
+                        WorkerBinding(scope: String(repeating: "s", count: 2049), endpointPublicKey: binding.endpointPublicKey, qualificationFaultsAllowed: false),
+                        WorkerBinding(scope: binding.scope, endpointPublicKey: "not-a-key", qualificationFaultsAllowed: false)] {
+            XCTAssertFalse(invalid.isValid)
+        }
     }
 
     func testQualificationRequiresExactExplicitOptIn() {
@@ -197,22 +178,6 @@ final class WorkerTransportTests: XCTestCase {
         XCTAssertFalse(WorkerRequestValidation.canonicalCustodyAnswer(prefix + canonical, generation: UUID()))
     }
 
-    func testPeerSocketPathRequiresPrivateOwnedDirectory() throws {
-        let listener = try WorkerListener()
-        XCTAssertNoThrow(try WorkerListener.validatePeerPath(listener.path))
-        XCTAssertEqual(chmod(listener.directory, 0o755), 0)
-        XCTAssertThrowsError(try WorkerListener.validatePeerPath(listener.path)) {
-            XCTAssertEqual($0 as? AppAttestWorkerError, .unauthenticatedPeer)
-        }
-        XCTAssertEqual(chmod(listener.directory, 0o700), 0)
-        let link = listener.directory + "/link"
-        XCTAssertEqual(symlink(listener.path, link), 0)
-        XCTAssertThrowsError(try WorkerListener.validatePeerPath(link)) {
-            XCTAssertEqual($0 as? AppAttestWorkerError, .unauthenticatedPeer)
-        }
-        XCTAssertEqual(unlink(link), 0)
-    }
-
     func testWorkerCodeIdentityRejectsDebuggingAndExecutableMemoryEntitlements() {
         let disallowed = ["get-task-allow", "com.apple.security.get-task-allow",
                           "com.apple.security.cs.disable-library-validation",
@@ -227,5 +192,25 @@ final class WorkerTransportTests: XCTestCase {
             XCTAssertTrue(WorkerCodeIdentity.allowsHardenedServingEntitlements([key: NSNumber(value: false)]), key)
         }
         XCTAssertTrue(WorkerCodeIdentity.allowsHardenedServingEntitlements(["com.apple.developer.devicecheck.app-attest-opt-in": "CDhash"]))
+    }
+
+    /// The worker serves the transcript versions the provider signs, 3 and 4,
+    /// and bounds the serving members as it bounds the other status values.
+    func testTypedExchangeAcceptsOnlySignedTranscriptVersions() throws {
+        var request = AppAttestShadowPayload(action: "prepare", session: Data(repeating: 1, count: 32).base64EncodedString())
+        request.environment = "production"; request.accountScope = String(repeating: "a", count: 64)
+        var status = AppAttestStatus(osVersion: "27.0.1", osBuild: "test", appVersion: "test", chip: "test", binaryHash: String(repeating: "a", count: 64),
+                                     servingMode: AppAttestServingMode.serve, coordinatorPeer: "coordinator.example")
+        for version in [3, 4] {
+            request.protocolVersion = version
+            XCTAssertNoThrow(try WorkerRequestValidation.validate(request, status: status), "version \(version)")
+        }
+        for version in [nil, 2, 5] as [Int?] {
+            request.protocolVersion = version
+            XCTAssertThrowsError(try WorkerRequestValidation.validate(request, status: status), "version \(String(describing: version))")
+        }
+        request.protocolVersion = 4
+        status.coordinatorPeer = String(repeating: "h", count: 257)
+        XCTAssertThrowsError(try WorkerRequestValidation.validate(request, status: status))
     }
 }

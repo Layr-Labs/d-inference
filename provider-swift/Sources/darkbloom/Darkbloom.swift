@@ -47,6 +47,7 @@ struct Darkbloom: AsyncParsableCommand {
             Restart.self,
             Status.self,
             Doctor.self,
+            SwitchMatrix.self,
             Models.self,
             Cache.self,
             Local.self,
@@ -62,6 +63,7 @@ struct Darkbloom: AsyncParsableCommand {
             Report.self,
             AutoUpdate.self,
             Beta.self,
+            ConfigSchema.self,
             Idle.self,
             AvailabilitySchedule.self,
             Autopilot.self,
@@ -71,7 +73,7 @@ struct Darkbloom: AsyncParsableCommand {
             Cluster.self,
             Waitlist.self,
             Desktop.self,
-        ]
+        ] + BenchmarkHarness.registeredSubcommands
     )
 
     mutating func run() async throws {
@@ -260,7 +262,10 @@ func advertisedModels(
     config: ProviderConfig,
     modelOverrides: [String] = [],
     includeDisabled: Bool = false,
-    runtimeCapabilities: Set<ProviderRuntimeCapability>? = nil
+    runtimeCapabilities: Set<ProviderRuntimeCapability>? = nil,
+    hardware: HardwareInfo? = nil,
+    networkOnly: Bool = false,
+    localOnlyModelIDs: Set<String> = []
 ) -> [ModelInfo] {
     let selected: [ModelInfo]
     if !modelOverrides.isEmpty {
@@ -274,8 +279,17 @@ func advertisedModels(
     }
     guard let runtimeCapabilities else { return selected }
     return selected.filter {
-        ModelRuntimeRequirements.isEligible(
-            modelID: $0.id, available: runtimeCapabilities)
+        if FlashNextLoadRefusal.blocks($0.id, type: $0.modelType) {
+            printError("Skipping \($0.id): \(FlashNextLoadRefusal.code): \(FlashNextLoadRefusal.message)")
+            return false
+        }
+        if networkOnly {
+            return ModelRuntimeRequirements.isNetworkEligible(
+                modelID: $0.id, modelType: $0.modelType,
+                localOnlyModelIDs: localOnlyModelIDs, available: runtimeCapabilities)
+        }
+        return ModelRuntimeRequirements.isLocalEligible(
+            modelID: $0.id, modelType: $0.modelType, hardware: hardware, available: runtimeCapabilities)
     }
 }
 
@@ -296,10 +310,7 @@ func attachWeightHashes(to models: [ModelInfo], verifiedWeightHashesFile: URL? =
         guard let snapshotDir = ModelScanner.resolveLocalPath(modelID: model.id) else {
             return updated
         }
-        // Fingerprint BEFORE hashing: if files change in between, the stale
-        // fingerprint forces a re-hash at first model load (safe direction).
-        // The reverse order could pair a fingerprint of newer bytes with a
-        // hash of older ones and silently skip that re-hash.
+        // Capture before hashing so a concurrent change invalidates the observation.
         let fingerprint = WeightHasher.snapshotFingerprint(snapshotDir: snapshotDir)
         if let hash = registrationWeightHash(
             for: model, snapshotDir: snapshotDir, verifiedWeightHashesFile: verifiedWeightHashesFile)

@@ -8,7 +8,7 @@ struct NativeServeRunLifetimeTests {
         let observing = QualificationSignal()
         let cancelled = QualificationSignal()
         let result = Task {
-            try await NativeServeRunLifetime.run(serve: { await observing.wait() }, observe: {
+            try await NativeServeRunLifetime.run(deadline: .seconds(60), serve: { await observing.wait() }, observe: {
                 await observing.signal()
                 do { try await Task.sleep(for: .seconds(60)) }
                 catch is CancellationError { await cancelled.signal() }
@@ -24,7 +24,7 @@ struct NativeServeRunLifetimeTests {
         let serving = QualificationSignal()
         let stop = QualificationSignal()
         let served = QualificationSignal()
-        try await NativeServeRunLifetime.run(serve: {
+        try await NativeServeRunLifetime.run(deadline: .seconds(60), serve: {
             await serving.signal()
             await stop.wait()
             await served.signal()
@@ -41,7 +41,7 @@ struct NativeServeRunLifetimeTests {
         let serving = QualificationSignal()
         let shutDown = QualificationSignal()
         let result = Task {
-            try await NativeServeRunLifetime.run(serve: {
+            try await NativeServeRunLifetime.run(deadline: .seconds(60), serve: {
                 await serving.signal()
                 await shutDown.wait()
                 #expect(!Task.isCancelled)
@@ -59,7 +59,7 @@ struct NativeServeRunLifetimeTests {
         let release = QualificationSignal()
         let exited = QualificationSignal()
         let result = Task {
-            try await NativeServeRunLifetime.run(serve: {
+            try await NativeServeRunLifetime.run(deadline: .seconds(60), serve: {
                 await serving.signal()
                 await release.wait()
                 await exited.signal()
@@ -79,7 +79,7 @@ struct NativeServeRunLifetimeTests {
         let release = QualificationSignal()
         let exited = QualificationSignal()
         let result = Task {
-            try await NativeServeRunLifetime.run(serve: {
+            try await NativeServeRunLifetime.run(deadline: .seconds(60), serve: {
                 await observing.wait()
                 throw QualificationFailure.serving
             }, observe: {
@@ -98,7 +98,7 @@ struct NativeServeRunLifetimeTests {
         let release = QualificationSignal()
         let exited = QualificationSignal()
         let result = Task {
-            try await NativeServeRunLifetime.run(serve: {
+            try await NativeServeRunLifetime.run(deadline: .seconds(60), serve: {
                 await draining.wait()
                 throw QualificationFailure.serving
             }, observe: {}, shutdown: {
@@ -118,7 +118,7 @@ struct NativeServeRunLifetimeTests {
         let stop = QualificationSignal()
         let served = QualificationSignal()
         let result = Task {
-            try await NativeServeRunLifetime.run(serve: {
+            try await NativeServeRunLifetime.run(deadline: .seconds(60), serve: {
                 await serving.signal()
                 await stop.wait()
                 await served.signal()
@@ -148,7 +148,7 @@ struct NativeServeRunLifetimeTests {
         let exited = QualificationSignal()
         let observerExited = QualificationSignal()
         let result = Task {
-            try await NativeServeRunLifetime.run(serve: {
+            try await NativeServeRunLifetime.run(deadline: .seconds(60), serve: {
                 await serving.signal()
                 await release.wait()
                 await exited.signal()
@@ -165,6 +165,31 @@ struct NativeServeRunLifetimeTests {
         await release.signal()
         await exited.wait()
         await observerExited.wait()
+    }
+
+    /// An observer blocked where cancellation cannot reach it, as in a
+    /// synchronous file open, still fails the run at its deadline, so the CLI
+    /// can end the process instead of serving on unobserved.
+    @Test(.timeLimit(.minutes(1))) func blockedObserverFailsAtTheRunDeadline() async throws {
+        let serving = QualificationSignal()
+        let blocked = QualificationSignal()
+        let release = QualificationSignal()
+        let exited = QualificationSignal()
+        let result = Task {
+            try await NativeServeRunLifetime.run(deadline: .milliseconds(200), serve: {
+                await serving.signal()
+                await release.wait()
+            }, observe: {
+                await serving.wait()
+                await blocked.signal()
+                await release.wait()
+                await exited.signal()
+            }, shutdown: { Issue.record("an unobserved run started shutdown") })
+        }
+        await blocked.wait()
+        await #expect(throws: NativeServeRunLifetime.Failure.deadlineExceeded) { try await result.value }
+        await release.signal()
+        await exited.wait()
     }
 }
 

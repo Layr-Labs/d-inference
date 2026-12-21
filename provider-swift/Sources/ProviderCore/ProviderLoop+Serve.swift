@@ -19,6 +19,7 @@ extension ProviderLoop {
     // MARK: - Main Run Loop
 
     public func run() async throws {
+        defer { sepKeyManager?.teardown() }
         // Before this process writes the daemon state: who owned each model.
         captureAutopilotPriorOwned()
         nativePairConfigurationClosed = true
@@ -30,7 +31,7 @@ extension ProviderLoop {
             }
         }
         startLifecycleMonitor()
-        defer { lifecycleMonitorTask?.cancel(); lifecycleMonitorTask = nil; cancelAppAttestShadow(stopWorker: true); cancelAppAttestStallMonitor() }
+        defer { lifecycleMonitorTask?.cancel(); lifecycleMonitorTask = nil; cancelAppAttestShadow(stopWorker: true); cancelAppAttestStallMonitor(); cancelLateAPNsTokenWatcher() }
         defer { refusalLiveness?.cancel() }
         // An add-on hold refuses inference but keeps this startup going; only
         // a stop, update or other service change ends it before registration.
@@ -109,7 +110,10 @@ extension ProviderLoop {
         // can perform the first normal cold target load. This never downloads
         // assistant bytes and fails open on timeout. A control-only member
         // serves no solo target, so it fetches no catalog and upgrades nothing.
-        if !isClusterMember { await prewarmSpecDecCatalog() }
+        if !isClusterMember {
+            warnAboutLocalOnlyMTPSettings()
+            await prewarmSpecDecCatalog()
+        }
         if Task.isCancelled || servingDrain.refusingForServiceChange {
             guard await shutdownBeforeRegistration() else {
                 throw InferenceError.modelLoadFailed("Native MiMo startup shutdown remains pending or requires process restart")
@@ -190,18 +194,14 @@ extension ProviderLoop {
         }
 
         // APNs code-identity (v0.6.0): wait briefly for the device token the app
-        // delegate captures after registerForRemoteNotifications. Present only on
-        // a logged-in macOS GUI session running under the AppKit host; a headless
-        // / no-GUI box gets nil and registers un-attested (fail-closed at routing).
-        var apnsDeviceToken: String?
-        #if os(macOS)
-        if usesHostServices {
-            apnsDeviceToken = await APNsBridge.shared.awaitDeviceToken(timeoutSeconds: 10)
-            if apnsDeviceToken == nil {
-                logger.warning("no APNs device token — legacy code verification unavailable; awaiting coordinator authorization")
-            }
-        }
-        #endif
+        // delegate captures after registerForRemoteNotifications. Only wait when
+        // this process has an APNs producer (`serveHasAPNsRelay`: the AppKit
+        // host's own registration); a headless / no-GUI box gets nil and
+        // registers un-attested (fail-closed at routing), and a process without
+        // the host registers immediately without a token.
+        let apnsDeviceToken = await startupAPNsDeviceToken(usesHostServices: usesHostServices)
+
+        registeredAPNsTokenPresent = apnsDeviceToken != nil
 
         // 4. Create coordinator client config. The model list is filtered
         // through the live advertised set: identical to loopConfig.models at
@@ -233,7 +233,9 @@ extension ProviderLoop {
             clusterMembership: try nativePairMemberControl?.installation.membership,
             pairServingGrantedModelIDs: loopConfig.pairServingGrantedModelIDs,
             memberNegotiationWindow: clusterMemberNegotiationWindow,
-            blindRequests: blindRequestRegistration()
+            blindRequests: blindRequestRegistration(),
+            localOnlyModelIDs: loopConfig.localOnlyModelIDs,
+            sepEphemeralKeyAgreement: { [sepKeyManager] in sepKeyManager?.currentAdvertisement() }
         )
 
         // A termination received during the APNs/startup awaits can already
@@ -288,6 +290,9 @@ extension ProviderLoop {
         // A registration wait that began before the client existed keeps
         // the client's first reconnects inside it as well.
         await coordinator.setMemberRegistrationDeadline(memberRegistrationWaitDeadline)
+        // Publish the pressure capability + first snapshot before the first
+        // registration so the coordinator sees pressure_protocol=1 at connect.
+        configurePressureSignals()
         let (events, sendFn) = await coordinator.start()
         if Task.isCancelled || servingDrain.refusingForServiceChange {
             guard await shutdownBeforeRegistration() else {
@@ -307,32 +312,24 @@ extension ProviderLoop {
         #if os(macOS)
         if usesHostServices {
             let pushHistory = apnsPushHistory
-            APNsBridge.shared.trackDeviceToken(in: pushHistory)
-            APNsBridge.shared.setPushHandler { [weak self] userInfo in
-                // Receipt is recorded before any parsing or validation so doctor
-                // and `push_history` can tell "never delivered" from "not answered".
-                pushHistory.recordReceipt()
-                // Extract the Sendable EncryptedPayload synchronously here so the
-                // non-Sendable [String: Any] never crosses into the actor Task.
-                guard let self, let challenge = ProviderLoop.extractCodeChallenge(userInfo) else { return }
-                // Only a push-delivered challenge counts as a push reply; resume
-                // challenges arrive over the WebSocket through the same handler.
-                Task { await self.handleCodeChallenge(challenge, send: send, onWritten: { pushHistory.recordReply() }) }
+            apnsBridge.trackDeviceToken(in: pushHistory)
+            if serveHasAPNsRelay {
+                apnsBridge.setPushHandler { [weak self] userInfo in
+                    // Receipt is recorded before any parsing or validation so doctor
+                    // and `push_history` can tell "never delivered" from "not answered".
+                    pushHistory.recordReceipt()
+                    // Extract the Sendable EncryptedPayload synchronously here so the
+                    // non-Sendable [String: Any] never crosses into the actor Task.
+                    guard let self, let challenge = ProviderLoop.extractCodeChallenge(userInfo) else { return }
+                    // Count a push reply only once its frame is written.
+                    Task { await self.handleCodeChallenge(challenge, send: send, onWritten: { pushHistory.recordReply() }) }
+                }
             }
 
             // If the device token wasn't ready at registration (APNs slow / GUI
-            // session still coming up), keep watching: when it arrives, reconnect so
-            // registration re-runs WITH the token. Otherwise the provider would stay
-            // un-attested (and unroutable under enforcement) until the process restarts.
-            if apnsDeviceToken == nil {
-                let log = logger
-                Task {
-                    if let late = await APNsBridge.shared.awaitDeviceToken(timeoutSeconds: 60) {
-                        log.info("APNs device token arrived after registration — reconnecting to re-register with token")
-                        await self.refreshAPNsAfterDrain(late)
-                    }
-                }
-            }
+            // session still coming up), keep watching while an APNs producer runs:
+            // when it arrives, reconnect so registration re-runs WITH the token.
+            startLateAPNsTokenWatcher(usesHostServices: usesHostServices, currentToken: apnsDeviceToken)
         }
         #endif
 
@@ -375,7 +372,9 @@ extension ProviderLoop {
                 case .drainAck(let id):
                     await coordinator.completeDrainAcknowledgement(id)
                 case .connected:
-                    clearAutopilotControl()
+                    if clearAutopilotControl(relaxReserveAsync: false) {
+                        await relaxAutopilotReserveAfterWithdrawal()
+                    }
                     logger.info(.coordinatorConnected)
                     // The post-retirement reconnect's admission barrier
                     // (see `requestPlannedReconnect`) lifts with the new
@@ -388,24 +387,31 @@ extension ProviderLoop {
 
                 case .inferenceRequest(
                     let requestId, let ciphertext, let senderPublicKey,
-                    let cacheReceiptNonce, let cacheScope, let prefixCacheProtocol,
+                    let cacheReceiptNonce, let cacheScope, let visionCacheScope, let prefixCacheProtocol,
                     let cacheReceiptBoundaryMode, let cacheRepeatedPrefixTokens,
+                    let cacheFirstSightTokens,
                     let toolSchemaMetadataProtocol, let firstContentDeadline,
                     let receivedAt,
                     let profile, let serviceReservationID, let promptWork,
                     let gemmaPromptContract, let responsePadding, let frameCachePolicy, let answerPrefill,
-                    let blind
+                    let blind, let wireV2, let coordinatorSignature
                 ):
                     await admitInWorkFIFO(requestId: requestId, queuedBytes: ciphertext.count) { gate in
+                        if self.settleAdmissionControlBeforeHandler(
+                            requestId: requestId,
+                            serviceReservationID: serviceReservationID,
+                            send: send) { return }
                         await self.handleInferenceRequest(
                             requestId: requestId,
                             ciphertext: ciphertext,
                             senderPublicKey: senderPublicKey,
                             cacheReceiptNonce: cacheReceiptNonce,
                             authenticatedCacheScope: cacheScope,
+                            authenticatedVisionCacheScope: visionCacheScope,
                             prefixCacheProtocol: prefixCacheProtocol,
                             cacheReceiptBoundaryMode: cacheReceiptBoundaryMode,
                             cacheRepeatedPrefixTokens: cacheRepeatedPrefixTokens,
+                            cacheFirstSightTokens: cacheFirstSightTokens,
                             toolSchemaMetadataProtocol: toolSchemaMetadataProtocol,
                             firstContentDeadline: firstContentDeadline,
                             receivedAt: receivedAt,
@@ -417,9 +423,12 @@ extension ProviderLoop {
                             frameCachePolicy: frameCachePolicy,
                             answerPrefill: answerPrefill,
                             blind: blind,
+                            wireV2Response: wireV2,
+                            coordinatorSignature: coordinatorSignature,
                             send: send,
                             workFIFOGate: gate
                         )
+                        self.finishAdmissionControlTicket(requestId: requestId)
                     }
 
                 case .cancel, .attestationChallenge, .codeAttestationResumeChallenge,
@@ -432,6 +441,7 @@ extension ProviderLoop {
                     for m in mismatches {
                         logger.warning("  \(m.component): expected=\(m.expected), got=\(m.got)")
                     }
+                    handleRuntimeOutdatedEvent(mismatches: mismatches)
 
                 case .modelAutopilotControl(let control):
                     await handleAutopilotControl(control)
@@ -484,23 +494,33 @@ extension ProviderLoop {
                         nonce: nonce, timestamp: timestamp, signingProtocol: signingProtocol, send: send)
                     continue
                 case .codeAttestationResumeChallenge(let challenge):
-                    handleCodeChallenge(challenge, send: send)
+                    handleCodeResumeChallenge(challenge, send: send)
                     continue
                 case .cancel(let requestId, let reason):
                     routeCoordinatorCancel(requestId, reason: reason)
                     continue
                 case .connected, .disconnected:
+                    if case .disconnected = event { cancelAllWaitingAdmissionControl() }
+                    if case .disconnected = event { noteCoordinatorDisconnect() }
+                    codeAttestationResumePending = event.isConnected && registeredAPNsTokenPresent
                     noteCoordinatorConnection(connected: event.isConnected)
                     clearConnectionAuthorization()
                     cancelAppAttestShadow()
                 case .inferenceRequest(
-                    let requestId, let ciphertext, _, _, _, _, _, _, _, _, _, let profile, let serviceReservationID, _, _, _, _, _, _
+                    let requestId, let ciphertext, _, _, _, _, _, _, _, _, _, _, _, let profile, let serviceReservationID, _, _, _, _, _, _, _, _
                 ):
                     // Here, not in the work reader: on arrival, in order with
                     // the trust statuses `ServingReadiness` compares it to.
                     // A request refused below was routed here all the same.
                     noteCoordinatorRequest()
+                    if rejectCoordinatorRequestIfAdmissionControlRefuses(
+                        requestId: requestId, bytes: ciphertext.count,
+                        profile: profile, serviceReservationID: serviceReservationID, send: send)
+                    {
+                        continue
+                    }
                     guard queueCoordinatorAdmission(requestId, bytes: ciphertext.count) else {
+                        abandonAdmissionControlTicketIfParentRefuses(requestId: requestId)
                         refuseCoordinatorRequestPastQueueBudget(
                             requestId, profile: profile, serviceReservationID: serviceReservationID, send: send)
                         continue
@@ -512,6 +532,7 @@ extension ProviderLoop {
                 // disconnect cleanup before the next connection's work.
                 workContinuation.yield(event)
             }
+            codeAttestationResumePending = false
             noteCoordinatorConnection(connected: false)
             clearConnectionAuthorization()
             cancelAppAttestShadow()
@@ -544,7 +565,7 @@ extension ProviderLoop {
             finishMemberRegistrationWait(roleRefused ? roleError : ClusterMemberControlError.connectionEnded)
             // The pair slot's engine shuts its owner down, so both ranks end
             // their work and each member's owner can release its device.
-            await retireClusterPairSlot(reason: "member stopping")
+            await retireClusterPairSlot(cause: .memberStopping)
             await coordinator.shutdown()
             if await coordinator.memberRoleFailure {
                 throw await coordinator.memberRoleUnsupported ? ClusterMemberControlError.roleUnsupported
@@ -561,6 +582,7 @@ extension ProviderLoop {
         // A pending post-retirement reconnect must not re-register a
         // session shutdown is closing (its shutdown check has a hop).
         pendingRetirementReconnect?.cancel()
+        cancelLateAPNsTokenWatcher()
         idleMonitorTask = nil
         cancelMeFirstResumeTimer()
         capacityRefreshTask?.cancel()
@@ -569,6 +591,8 @@ extension ProviderLoop {
         capacityRefreshTask = nil
         autoUpdateTask?.cancel()
         autoUpdateTask = nil
+        runtimeOutdatedUpdateTask?.cancel()
+        runtimeOutdatedUpdateTask = nil
         // Cancel any scheduled desired-build prefetch retries before tearing
         // the prefetch subsystem down.
         for task in desiredPrefetchRetryTasks.values { task.cancel() }
@@ -618,6 +642,7 @@ extension ProviderLoop {
             await cancelAllInflight(cause: .stoppedOnThisMac)
         }
         await coordinator.shutdown()
+        sepKeyManager?.teardown()
         let nativeOwnersDrained = await nativeOwnersRetired()
         // A boot-settings refusal found before a connection ended the client, and serving ended above as at a stop;
         // the service then holds as one refused at startup does. Native owners still pending stay retained and
@@ -649,6 +674,66 @@ extension ProviderLoop {
                 await unloadAllModelsForShutdown()
             }
         }
+    }
+
+    // MARK: - APNs Token Lifecycle
+
+    internal static let apnsStartupTokenWaitSeconds: Double = 10
+    internal static let apnsLateTokenWaitSeconds: Double = 60
+
+    internal func startupAPNsDeviceToken(
+        usesHostServices: Bool,
+        now: @escaping @Sendable () -> Date = Date.init,
+        sleep: @escaping @Sendable (UInt64) async throws -> Void = { try await Task.sleep(nanoseconds: $0) }
+    ) async -> String? {
+        #if os(macOS)
+        guard usesHostServices, serveHasAPNsRelay, !apnsBridge.isRelayUnavailable else { return nil }
+        let token = await apnsBridge.awaitDeviceToken(
+            timeoutSeconds: Self.apnsStartupTokenWaitSeconds,
+            now: now,
+            sleep: sleep
+        )
+        if token == nil {
+            logger.warning("no APNs device token — legacy code verification unavailable; awaiting coordinator authorization")
+        }
+        return token
+        #else
+        return nil
+        #endif
+    }
+
+    internal func startLateAPNsTokenWatcher(
+        usesHostServices: Bool,
+        currentToken: String?,
+        now: @escaping @Sendable () -> Date = Date.init,
+        sleep: @escaping @Sendable (UInt64) async throws -> Void = { try await Task.sleep(nanoseconds: $0) },
+        onLateToken: (@Sendable (String) async -> Void)? = nil
+    ) {
+        cancelLateAPNsTokenWatcher()
+        #if os(macOS)
+        guard usesHostServices, serveHasAPNsRelay, currentToken == nil, !apnsBridge.isRelayUnavailable else { return }
+        let bridge = apnsBridge
+        let log = logger
+        apnsLateTokenTask = Task { [weak self] in
+            guard let late = await bridge.awaitDeviceToken(
+                timeoutSeconds: Self.apnsLateTokenWaitSeconds,
+                now: now,
+                sleep: sleep
+            ), !Task.isCancelled else { return }
+            if let onLateToken {
+                await onLateToken(late)
+                return
+            }
+            guard let self else { return }
+            log.info("APNs device token arrived after registration — reconnecting to re-register with token")
+            await self.refreshAPNsAfterDrain(late)
+        }
+        #endif
+    }
+
+    internal func cancelLateAPNsTokenWatcher() {
+        apnsLateTokenTask?.cancel()
+        apnsLateTokenTask = nil
     }
 
     // MARK: - Security Hardening
@@ -695,7 +780,8 @@ extension ProviderLoop {
 
     /// The gate before any preload or coordinator connection: the refusals this
     /// posture holds for (empty: serve), its boot settings' and, in a release
-    /// build, a failed app bundle signature (`SecurityPosture.servingRefusals`).
+    /// build, a failed app bundle signature or a Metal capture violation
+    /// (`SecurityPosture.servingRefusals`).
     /// Shared with the collector fixture, so its test exercises the loop's own
     /// decision.
     public static func bootSecurityHold(

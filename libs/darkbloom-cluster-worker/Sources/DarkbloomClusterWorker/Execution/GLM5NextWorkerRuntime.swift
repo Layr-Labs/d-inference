@@ -12,7 +12,8 @@ final class GLM5NextWorkerRuntime: WorkerRuntime, @unchecked Sendable {
     init(configuration: WorkerConfiguration, document: String,
          credential: ClusterDataPlaneCredential, attachment: WorkerOwnerAttachment?) throws {
         let prepared = try GLM5NextWorkerQualification.prepare(path: document,
-            configuration: configuration, credential: credential)
+            configuration: configuration, credential: credential,
+            boundMetallibSHA256: WorkerMetallibBinding.process.sha256)
         self.attachment = attachment
         owner = try .init(configuration: configuration.load, descriptor: prepared.descriptor,
             resources: prepared.resources)

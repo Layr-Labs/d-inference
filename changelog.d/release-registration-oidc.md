@@ -1,0 +1,4 @@
+### Release registration OIDC token
+
+- The release workflow's registration job (`publish-release`) now mints a GitHub Actions OIDC token for each release and sends it to the coordinator in the `X-GitHub-OIDC-Token` header of `POST /v1/releases`. Its audience is the lane's audience variable (`DEV_RELEASE_OIDC_AUDIENCE`, `STAGING_RELEASE_OIDC_AUDIENCE` or `PROD_RELEASE_OIDC_AUDIENCE`) followed by a SHA-256 binding of the exact release (version, platform, backend, the binary, bundle, metallib and CodeDirectory hashes, source commit, run and URL). The coordinator qualifies the build only with that token. The token is masked in the job log and never printed.
+- The job gains `id-token: write`. With the lane's variable unset, or for a resumed signing whose commit is not the release's source commit, the registration carries no token, and the coordinator publishes the release only after an administrator approved the build.

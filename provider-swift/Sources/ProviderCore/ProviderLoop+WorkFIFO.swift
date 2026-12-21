@@ -96,6 +96,31 @@ extension CoordinatorEvent {
 }
 
 extension ProviderLoop {
+    /// True when the admission queue is empty (at most this request in flight),
+    /// no cold load/unload or released admission is active, and every advertised
+    /// model is already resident in `modelSlots`. In this steady-state warm case
+    /// `releaseWorkFIFO` cannot fire, so `admitInWorkFIFO` runs inline without
+    /// spawning an extra `Task` or suspending on `WorkFIFOGate.wait()`.
+    internal var canAdmitInWorkFIFOWarmDirect: Bool {
+        guard releasedAdmissions.isEmpty,
+            modelsLoading.isEmpty,
+            modelsUnloading.isEmpty,
+            !isLoadingAny,
+            autopilotCommand == nil,
+            !state.refusingNewWork,
+            modelSwitchTask == nil,
+            mtpAdmissionDrains.isEmpty,
+            retiringModels.isEmpty,
+            regrowPendingUnload.isEmpty,
+            !isReslicing,
+            !modelSlots.isEmpty,
+            !advertisedModels.isEmpty
+        else { return false }
+        let queued = unreturnedCoordinatorAdmissions.values.reduce(0, +)
+        guard queued <= 1 else { return false }
+        return advertisedModels.keys.allSatisfy { modelSlots[$0] != nil }
+    }
+
     /// Runs one inference admission and returns when it finished or released
     /// the FIFO at a model-load wait. Its `queuedBytes`, charged by the
     /// connection reader (`queueCoordinatorAdmission`), are released when the
@@ -105,7 +130,7 @@ extension ProviderLoop {
     ) async {
         // A duplicate id waits for its released namesake, as the serial FIFO did.
         await awaitReleasedAdmission(requestId)
-        guard coldLoadReleasesWorkFIFO else {
+        guard coldLoadReleasesWorkFIFO, !canAdmitInWorkFIFOWarmDirect else {
             await admit(nil)
             coordinatorAdmissionReturned(requestId, queuedBytes: queuedBytes)
             return
@@ -206,6 +231,7 @@ extension ProviderLoop {
     /// waits for `handleCancellation`, which takes it on every path.
     func routeCoordinatorCancel(_ requestId: String, reason: CoordinatorCancelReason? = nil) {
         if let reason { coordinatorCancelReasons[requestId] = reason }
+        _ = cancelWaitingAdmissionControl(requestId: requestId)
         if deferCancelForReleasedAdmission(requestId) { return }
         if unreturnedCoordinatorAdmissions[requestId] != nil {
             cancelsAwaitingAdmission.insert(requestId)
@@ -232,7 +258,17 @@ extension ProviderLoop {
     /// Cancels beside the work FIFO: neither the connection reader nor the
     /// FIFO waits for it to reach the engine.
     private func startCoordinatorCancellation(_ requestId: String) {
-        Task { await handleCancellation(requestId: requestId) }
+        // Request resume v1: a cancel for an attached dispatch stops the
+        // generation it took; one that names a held request's own id names a
+        // dispatch no coordinator holds, and stops nothing.
+        guard let target = coordinatorCancelTarget(requestId) else {
+            coordinatorCancelReasons.removeValue(forKey: requestId)
+            return
+        }
+        if target != requestId, let reason = coordinatorCancelReasons.removeValue(forKey: requestId) {
+            coordinatorCancelReasons[target] = reason
+        }
+        Task { await handleCancellation(requestId: target) }
     }
 
     /// Waits until every released admission has returned.

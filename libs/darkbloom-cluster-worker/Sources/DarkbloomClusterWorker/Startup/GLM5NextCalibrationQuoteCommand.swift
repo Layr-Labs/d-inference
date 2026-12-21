@@ -88,7 +88,8 @@ enum GLM5NextCalibrationQuoteCommand {
               options.deadline - uptime <= UInt64(p.expiresUnixSeconds - now) * 1_000_000_000 else {
             throw GLM5NextCalibrationQuoteWire.invalid("Quotation outlives authorization")
         }
-        let environment = try GLM5NextWorkerQualification.LiveEnvironment(expected: p.environment, deadline: options.deadline)
+        let environment = try GLM5NextWorkerQualification.LiveEnvironment(expected: p.environment,
+            boundMetallibSHA256: WorkerMetallibBinding.process.sha256, deadline: options.deadline)
         let digest = try GLM5NextWorkerQualification.hash(p.environment)
         let config = try WorkerCapabilityInput.read(options.directory.appendingPathComponent("config.json").path,
             maximumBytes: 32 << 20, deadline: options.deadline)

@@ -125,7 +125,9 @@ struct StopInsideToolFrameTests {
         #expect(throws: NemotronSuperLocalOutput.Failure.malformedToolFrame) { try output.finish() }
     }
 
-    /// A Super prompt with thinking off starts in the answer; one without tools parses no frame.
+    /// A Super prompt with thinking off starts in the answer, where Super's
+    /// channel never opens a thought, so its think span opens only before
+    /// answer text (`ThinkTagStopScopeTests`); one without tools parses no frame.
     @Test func theSuperScopeFollowsThePromptAndTheTools() {
         let off = SuperStopScope.$override.withValue(true) {
             ReasoningStopScope.nemotronSuper(
@@ -133,7 +135,7 @@ struct StopInsideToolFrameTests {
         }
         #expect(off == ReasoningStopScope.scope(
             reasoningParser: .qwen3, reasoningPrefix: ReasoningPromptProbe.thinkOpen + ReasoningPromptProbe.thinkClose,
-            parsesToolCalls: true))
+            parsesToolCalls: true, thoughtOpensOnlyBeforeAnswer: true))
         let noTools = SuperStopScope.$override.withValue(true) {
             ReasoningStopScope.nemotronSuper(
                 promptTokens: Self.superPrompt(thinking: true), declaresTools: false, tokenizer: QwenByteTestTokenizer())

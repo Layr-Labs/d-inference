@@ -19,6 +19,7 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
         let identity: CBv2CompleteCheckpointIdentity
         var backendLayout = CBv2CompleteCheckpointManifest.layout
         var nativePrefillChunkSize: Int? = nil
+        var losslessCompression = false
         let root: URL
         let dedicatedRoot: URL
         let epochStore: SSDCacheEpochStore?
@@ -34,6 +35,9 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
         var incrementalCheckpoints = false
         /// Reads and authenticates chunks ahead of the stage's copy; see `streamChain`.
         var parallelStage = true
+        /// Byte-identical bounded checkpoint prefix digest and token-tensor range paths
+        /// (default on; `DARKBLOOM_PREFIX_CACHE_SSD_FAST_CHECKPOINT_CODEC=0` disables).
+        var fastCheckpointCodec = true
         // Monotonic, stage-local deadline clock. Default preserves first-attempt
         // timing; injected clocks keep retry boundary tests deterministic.
         var stageNow: @Sendable () -> ContinuousClock.Instant = { .now }
@@ -45,6 +49,16 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
         /// `DARKBLOOM_PREFIX_CHECKPOINT_GENERATED`: extend a ready receipt's
         /// proof chain to a terminal donation's extended token vector.
         var terminalGeneratedCheckpoint = false
+        /// Reserve serialized on-disk bytes at advisory admission (default off;
+        /// `DARKBLOOM_PREFIX_CACHE_SSD_EXACT_BUDGET_ADMISSION` opts in).
+        var exactBudgetAdmission = false
+        /// Announce the full fresh durable anchor set on `publishReady` (default
+        /// off; `DARKBLOOM_PREFIX_CACHE_READY_FULL_ANCHORS` opts in).
+        var fullReadyAnchors = false
+        /// Use the pinned descriptor recovery scanner for `scanOnDisk` (default
+        /// on; `DARKBLOOM_PREFIX_CACHE_SSD_PINNED_RECOVERY_SCAN=0` disables).
+        var pinnedRecoveryScan = true
+        var utilityRetentionEnabled = false
     }
 
     public let identity: CBv2CompleteCheckpointIdentity
@@ -71,6 +85,9 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
     /// Test-only: runs after a fresh checkpoint file is published and before
     /// it is indexed, to reproduce a maintenance removal in that window.
     var afterPublishBeforeIndexForTesting: (@Sendable () -> Void)?
+    /// Test-only: runs before each streamed chunk of a fresh write, to hold
+    /// a writer mid-file while another donation arrives.
+    var beforeWriteChunkForTesting: (@Sendable (Int) -> Void)?
     #endif
     let statsBox = SSDHybridCheckpointStatsBox()
     let stageCost: SSDCheckpointStageCost
@@ -79,16 +96,31 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
     let namespace = UUID().uuidString
     var closed = false
     var scanReady = false
+    var scanFailed = false
+    var pinnedRecoveryScanStats: SSDRecoveryPinnedScanStats?
     var stages: [CBv2RequestID: SSDCheckpointStage] = [:]
     var stageReservations: [CBv2RequestID: SSDCheckpointStageReservation] = [:]
     var reading: [CBv2RequestID: SSDCheckpointFileCoordinator.Access] = [:]
     var writing: Set<Data> = []
+    /// Speculative first-sight jobs queued or in flight on their own lane
+    /// (`SSDHybridCheckpointStore+Write`); never counted in `writing`.
+    var speculativeWriting: Set<Data> = []
+    /// Speculative jobs that a proven donation of the same checkpoint found
+    /// queued, with that donation's repeat flag: they are written as proven.
+    var promotedSpeculative: [Data: Bool] = [:]
     var readyReceipts: [CBv2RequestID: ReadyReceipt] = [:]
-    var authenticatedReceipts: [CBv2RequestID: (epoch: String?, files: [Data: SSDAuthenticatedFileIdentity])] = [:]
+    var authenticatedReceipts: [CBv2RequestID: (
+        epoch: String?, files: [Data: SSDAuthenticatedFileIdentity], retentionID: UUID, generation: UUID
+    )] = [:]
     var validatedDurableFiles: [Data: ValidatedDurableFile] = [:]
     /// What each stage restored (leaf, root); deltas need the engine to consume it.
     var restoredCheckpoints: [CBv2RequestID: (files: [SSDHybridCheckpointEnvelope.Parent], consumed: Bool)] = [:]
     var pipeline: BoundedSingleConsumerPipeline<WriteJob>!
+    /// The speculative lane, with the same no-drop gate: a proven or novel
+    /// write never queues behind a speculative one. Its `.background` task
+    /// priority is the only throttle; a thread `setiopolicy_np` is refused on
+    /// the dispatch workqueue threads that run it.
+    var speculativePipeline: BoundedSingleConsumerPipeline<WriteJob>!
 
     // Pauses the real durable writer at the rename/duplicate-validation boundary.
     // Invoked outside store.lock, while the exact-file commit lease is held.
@@ -100,6 +132,9 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
         var tags: [Data]
         let epoch: String?
         var anchors: [PrefixCacheAnchor] = []
+        /// The bounded anchor set last sent for this request; repeated
+        /// publications of an unchanged set are suppressed within the request.
+        var announcedAnchors: [PrefixCacheAnchor] = []
         init(hashes: [Data], tags: [Data], epoch: String?,
              callback: @escaping @Sendable (PrefixCacheReadyResult) -> Void) {
             self.hashes = hashes
@@ -111,20 +146,25 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
 
     init(config: Config, kekKey: SymmetricKey, kvBudget: GlobalKVCacheBudget?,
          diskBudget: SSDDiskBudget = .shared, maxWriteBytesPerDay: Int, usesEphemeralKey: Bool = true,
-         writeBudget: SSDWriteBudget? = nil,
+         writeBudget: SSDWriteBudget? = nil, speculativeWriteBudget: SSDWriteBudget? = nil,
+         requiresSpeculativeLedger: Bool = false,
+         sharedWriteBudgetAccount: SSDWriteRootBudget? = nil,
          donationRecorder: any PrefixCacheDonationRecording = PrefixCacheDonationTelemetry.shared,
          writeNowSeconds: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 }) {
         self.config = config
         self.identity = config.identity
         self.usesEphemeralKey = usesEphemeralKey
         self.kekKey = kekKey
-        self.lookupKeys = SSDLookupKeys(kek: kekKey)
+        self.lookupKeys = SSDLookupKeys(kek: kekKey, fastCheckpointCodec: config.fastCheckpointCodec)
         self.kvBudget = kvBudget
         self.diskBudget = diskBudget
         self.donationRecorder = donationRecorder
         self.rateLimiter = SSDWriteRateLimiter(capBytesPerDay: maxWriteBytesPerDay,
             repeatReserveFraction: SSDCheckpointDemand.repeatReserveFraction,
-            writeBudget: writeBudget, nowSeconds: writeNowSeconds)
+            speculativeHeadroomFraction: requiresSpeculativeLedger && speculativeWriteBudget == nil
+                ? 0 : SSDPrefixCachePolicy.speculativeHeadroomFraction(ttlSeconds: config.ttlSeconds),
+            writeBudget: writeBudget, speculativeBudget: speculativeWriteBudget,
+            sharedAccount: sharedWriteBudgetAccount, nowSeconds: writeNowSeconds)
         self.writeDemand = SSDCheckpointDemand(ttlSeconds: config.ttlSeconds)
         self.stageCost = SSDCheckpointStageCost(
             priorOverheadMilliseconds: SSDCheckpointStageCost.priorOverheadMilliseconds(
@@ -135,6 +175,14 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
         // next. The gate alone bounds the queue.
         self.pipeline = BoundedSingleConsumerPipeline(
             capacity: SSDPrefixCachePolicy.writeQueueMaxJobs,
+            onDropped: { [weak self] job in self?.settle(job, positions: []) ?? job.finish([]) },
+            consume: { [weak self] job in
+                guard let self else { job.finish([]); return }
+                await self.write(job)
+            })
+        self.speculativePipeline = BoundedSingleConsumerPipeline(
+            capacity: SSDPrefixCachePolicy.speculativeWriteQueueMaxJobs,
+            priority: .background,
             onDropped: { [weak self] job in self?.settle(job, positions: []) ?? job.finish([]) },
             consume: { [weak self] job in
                 guard let self else { job.finish([]); return }
@@ -270,6 +318,7 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
         donationDemandHints.removeAll()
         for access in retiring.reads { access.cancel() }
         pipeline.shutdown()
+        speculativePipeline.shutdown()
         for stage in retiring.stages { stage.close() }
         diskBudget.deregister(self)
     }
@@ -278,10 +327,14 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
         close()
         await memoryOnlyTier?.closeAndWait()
         await pipeline.waitUntilDrained()
+        await speculativePipeline.waitUntilDrained()
         await activity.waitUntilDrained()
     }
 
-    func waitForWritesForTesting() async { await pipeline.waitUntilDrained() }
+    func waitForWritesForTesting() async {
+        await pipeline.waitUntilDrained()
+        await speculativePipeline.waitUntilDrained()
+    }
 
     public func stats() -> SSDHybridCheckpointStats {
         var result = statsBox.snapshot()

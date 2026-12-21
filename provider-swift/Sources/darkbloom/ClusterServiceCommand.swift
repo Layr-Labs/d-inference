@@ -243,8 +243,8 @@ extension Cluster {
         ///
         /// It returns only after `turnServiceOff`'s last step, `ClusterService.removeFromLogin`, stopped this Mac's
         /// cluster service: it waits for launchd's job to exit, and for a service started outside launchd that its pid
-        /// file names, and throws when one doesn't end. So a caller that unpairs after it doesn't unpair a Mac whose part
-        /// still runs; the one service it can't wait for is one started outside launchd without a readable pid file.
+        /// file names, and throws when one doesn't end or no pid file names one that holds the service's lock. So a caller
+        /// that unpairs after it doesn't unpair a Mac whose part still runs.
         /// These are the steps `darkbloom uninstall` took before they were shared (`cluster stop --service`, then
         /// `--local-only`); `leaving` only leaves out the lines that say how to serve the pair again or stop the other
         /// Mac's service, whose place the caller's last lines take.

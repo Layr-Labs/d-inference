@@ -305,6 +305,11 @@ struct QwenVLMTargetExtractionTests {
             model: moe,
             environment: [:])
 
+        #expect(denseScheduler.decodeStepsBetweenPrefillChunks == 4)
+        #expect(moeScheduler.decodeStepsBetweenPrefillChunks == 4)
+        let rollback = EngineV2Factory.productionSchedulerConfig(
+            maxConcurrentRequests: 2, model: dense, environment: ["DARKBLOOM_QWEN35_DECODE_INTERLEAVE": "0"])
+        #expect(rollback.decodeStepsBetweenPrefillChunks == 0)
         #expect(
             denseScheduler.soloPrefillStripeTokens
                 == EngineV2Factory.defaultDenseQwenSoloPrefillStripeTokens)

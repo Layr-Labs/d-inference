@@ -44,12 +44,23 @@ enum ReasoningTokensFromIDs {
 
 /// Counts the generated tokens inside a thought: the ids after `<think>` (or
 /// from the start, when the prompt leaves a thought open) up to `</think>`,
-/// both markers excluded, and no stop token.
+/// both markers excluded, and no stop token. As the native channel splitter
+/// reads the text (`NativeChannelSplitter`), a `<think>` opens a thought only
+/// before any answer token (framing whitespace and a stray `</think>` aside)
+/// or after a thought that opened; one that follows answer text with no
+/// thought opened is answer text, and so is every later marker.
 struct ReasoningSpanCounter: Sendable, Equatable {
     let open: Int
     let close: Int
     private(set) var inside: Bool
     private(set) var count = 0
+    /// The prompt left a thought open, or the output opened one.
+    private var thoughtOpened: Bool
+    /// An answer token other than framing whitespace came before any thought.
+    private var answerStarted = false
+    /// A `<think>` came after answer text with no thought opened: no marker
+    /// opens or closes a thought for the rest of the output.
+    private var markersAreText = false
 
     /// Nil when the vocabulary has no atomic `<think>` and `</think>`.
     init?(tokenizer: any MLXLMCommon.Tokenizer, promptTokens: [Int]) {
@@ -65,9 +76,12 @@ struct ReasoningSpanCounter: Sendable, Equatable {
         self.open = open
         self.close = close
         inside = promptTokens.last { $0 == open || $0 == close } == open
+        thoughtOpened = inside
     }
 
-    mutating func observe(_ tokens: [Int], stopTokenIds: Set<Int>) {
+    /// `isFraming`: whether a token's text is framing whitespace alone; asked
+    /// only until a thought opens or an answer token comes.
+    mutating func observe(_ tokens: [Int], stopTokenIds: Set<Int>, isFraming: (Int) -> Bool) {
         for token in tokens {
             if inside {
                 if token == close {
@@ -75,8 +89,16 @@ struct ReasoningSpanCounter: Sendable, Equatable {
                 } else if !stopTokenIds.contains(token) {
                     count += 1
                 }
-            } else if token == open {
-                inside = true
+            } else if token == open, !markersAreText {
+                if answerStarted, !thoughtOpened {
+                    markersAreText = true
+                } else {
+                    inside = true
+                    thoughtOpened = true
+                }
+            } else if !thoughtOpened, !answerStarted, token != close, !stopTokenIds.contains(token),
+                !isFraming(token) {
+                answerStarted = true
             }
         }
     }

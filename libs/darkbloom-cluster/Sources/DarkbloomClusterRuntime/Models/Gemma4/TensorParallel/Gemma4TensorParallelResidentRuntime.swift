@@ -41,6 +41,9 @@ import MLXLMCommon
 /// keep-warm answer carry the longest context the gate admits now.
 ///
 /// Not yet: speculative decoding and media.
+/// Speculative rounds (`Gemma4TensorParallelRounds`) when launched with the
+/// pinned assistant (`Gemma4TensorParallelAssistantLaunch`), one lane only:
+/// each verified token is the plain loop's. Not yet: media.
 public final class Gemma4TensorParallelResidentRuntime {
     static let planName = Gemma4TensorParallelPlan.name
     /// Bytes the worker keeps for MLX's freed-buffer cache once ready under
@@ -86,6 +89,8 @@ public final class Gemma4TensorParallelResidentRuntime {
     /// keep-warm answer: `refreshServingContext`); nil while the profile is
     /// the memory plan.
     private(set) var servingContextTokens: Int?
+    /// The assistant a request decodes in rounds with; nil decodes plain.
+    let assistant: Gemma4TensorParallelAssistant?
 
     struct Reserved {
         let request: QwenLayerStageGenerationRequest
@@ -107,7 +112,8 @@ public final class Gemma4TensorParallelResidentRuntime {
     public static func load(_ configuration: QwenResidentLoadConfiguration,
                             qualification: QwenResidentQualificationSwitches = .refused,
                             dataPlane credential: ClusterDataPlaneCredential,
-                            prefixSSDKey: Data? = nil) throws -> Gemma4TensorParallelResidentRuntime {
+                            prefixSSDKey: Data? = nil,
+                            assistant launch: Gemma4TensorParallelAssistantLaunch? = nil) throws -> Gemma4TensorParallelResidentRuntime {
         let environment = ProcessInfo.processInfo.environment
         try qualification.admit(environment: environment)
         let kvQuantization = try PagedKVQuantizationSelection.clusterLive(environment)
@@ -133,10 +139,15 @@ public final class Gemma4TensorParallelResidentRuntime {
         guard configuration.prefillSchedule == .serial else {
             throw ProbeError("Gemma tensor parallel prefills every chunk together: the serial schedule only")
         }
+        guard launch == nil || (lanes == 1 && ClusterGemmaTensorAssistant.runtimeModelIDs.contains(admission.runtimeModelID)
+                                && ClusterGemmaTensorAssistant.depths.contains(launch!.depth)) else {
+            throw ProbeError("Gemma tensor-parallel speculative rounds serve one lane of the registered QAT row, depth 1...4")
+        }
         let control = QwenResidentControl(deadline: configuration.deadlineUptimeNanoseconds, lease: configuration.lease)
         try QwenResidentProcessLease.shared.acquire()
         var loadedModel: Gemma4TensorParallelModel?
         var loadedHost: CBv2StageKVHost?
+        var loadedAssistant: Gemma4TensorParallelAssistant?
         weak var retired: Gemma4TensorParallelModel?
         do {
             try control.check(); try QwenResidentResourceEnvironment.require()
@@ -147,7 +158,7 @@ public final class Gemma4TensorParallelResidentRuntime {
             try admission.jaccl.requireInitialized(rank: collective.rank, worldSize: collective.size,
                 transport: collective.transport)
             let terms = Gemma4TensorParallelLoadAgreement(lanes: lanes, kv: kv, kvQuantization: kvQuantization,
-                prefixCache: keepsPrefixes)
+                prefixCache: keepsPrefixes, assistant: launch?.agreementFields ?? [])
             let loadAgreement = try terms.fingerprint(admission: try admission.loadAgreementFingerprint())
             try ClusterDataPlaneAgreement.establish(collective: collective, credential: credential,
                 loadAgreement: loadAgreement, tamper: nil, tensorParallelSeal: true, check: { try control.check() })
@@ -162,7 +173,8 @@ public final class Gemma4TensorParallelResidentRuntime {
             let reduction = QwenTensorParallelSwitchableReduction(group)
             let profile = admission.profile
             let charge = try Gemma4TensorParallelRequestCharge(profile: profile, memory: admission.memoryProfile,
-                keepsPrefixes: keepsPrefixes, allocationBound: QwenResidentResourceEnvironment.allocationBound)
+                keepsPrefixes: keepsPrefixes, speculativeDepth: launch?.depth ?? 0,
+                allocationBound: QwenResidentResourceEnvironment.allocationBound)
             var probe: ClusterWorkerLinkProbe?
             var receipt: Gemma4TensorParallelShardReceipt?
             var prefixCharges = (capture: 0, room: 0)
@@ -183,12 +195,20 @@ public final class Gemma4TensorParallelResidentRuntime {
                 // cache, sealed frames) once beside it: the planner's quote of this width. A longer request is
                 // charged at its own context when it is reserved.
                 let budget = try charge.memoryPlan
-                let reserved = try budget.reservedBytes(lanes: lanes)
+                let drafter = try launch.map { try Gemma4AssistantCheckpoint.loadVerified($0, check: checked) }
+                let reserved = try QwenLongPrefillCheckedBytes.sum([
+                    budget.reservedBytes(lanes: lanes), drafter?.payloadBytes ?? 0])
                 let value = try autoreleasepool {
                     try Gemma4TensorParallelVerifiedLoad.load(admission, rank: collective.rank, reduction: reduction,
                         additionalResidentBytes: reserved, check: checked)
                 }
+                if let drafter, let launch {
+                    loadedAssistant = try Gemma4TensorParallelAssistant(assistant: drafter.model, model: value.model,
+                                                                        depth: launch.depth)
+                }
                 loadedModel = value.model; retired = value.model; receipt = value.receipt
+                try LayerStageTokenTables.require(model: value.model.model, vocabularySize: admission.profile.vocabularySize,
+                                                  rank: collective.rank)
                 value.model.model.freeze()
                 // Every request's keys and values live in this rank's paged
                 // host, bounded by the profile's longest request (`hostBound`).
@@ -226,7 +246,7 @@ public final class Gemma4TensorParallelResidentRuntime {
                 log("darkbloom-tensor-parallel-load-v1 rank=\(collective.rank) plan=\(planName) shares=1-1"
                     + " shard_bytes=\(value.receipt.shardBytes) source_bytes=\(value.receipt.sourceBytes)"
                     + " tensors=\(value.receipt.sourceTensors) load_ns=\(value.receipt.loadNanoseconds) sealed=1"
-                    + " buffer_cache=\(bufferCacheBytes) lanes=\(lanes) reserved=\(reserved) paged_kv=\(CBv2PagedDefaults.pageSize)"
+                    + " buffer_cache=\(bufferCacheBytes) lanes=\(lanes) reserved=\(reserved) assistant_depth=\(launch?.depth ?? 0) paged_kv=\(CBv2PagedDefaults.pageSize)"
                     + " kv_heads=\(value.model.plan.kvHeadsPerRank.map(String.init).joined(separator: "-"))")
                 // A ceiling on additional owner bytes, never a memory grant: LOAD's quote, or one
                 // request at the profile's longest context when that is more.
@@ -271,10 +291,10 @@ public final class Gemma4TensorParallelResidentRuntime {
             return Gemma4TensorParallelResidentRuntime(admission: admission, control: control, collective: collective,
                 group: group, codec: codec, model: model, host: host, loadAgreement: loadAgreement, capacity: capacity,
                 linkProbe: probe, shareProbe: shareProbe, lanes: lanes, prefix: prefix, requestCharge: charge,
-                servingContextTokens: serving)
+                servingContextTokens: serving, assistant: loadedAssistant)
         } catch {
             let primary = error
-            control.fail(); loadedHost = nil; loadedModel = nil
+            control.fail(); loadedHost = nil; loadedModel = nil; loadedAssistant = nil
             do {
                 try MLX.withError { nativeError in
                     Stream.gpu.synchronize(); Stream.cpu.synchronize(); Memory.clearCache(); try nativeError.check()
@@ -307,6 +327,19 @@ public final class Gemma4TensorParallelResidentRuntime {
         return (budget.requestBytes, limit, max(0, limit - budget.prefixCaptureBytes))
     }
 
+    /// The request log's speculation fields; none for a plain request.
+    static func roundsFields(_ rounds: Gemma4TensorParallelRounds?) -> String {
+        guard let rounds else { return "" }
+        let s = rounds.statistics, depth = rounds.assistant.depth
+        let examined = s.proposedByPosition.prefix(depth).map(String.init).joined(separator: ",")
+        let accepted = s.acceptedByPosition.prefix(depth).map(String.init).joined(separator: ",")
+        var line = " mtp_depth=\(depth) mtp_rounds=\(s.rounds) mtp_plain_rounds=\(s.plainRounds)"
+        line += " mtp_proposed=\(s.proposed) mtp_accepted=\(s.accepted)"
+        line += " mtp_examined_by_position=\(examined) mtp_accepted_by_position=\(accepted)"
+        return line
+    }
+
+    /// The host memory gate's decision for `bytes` more, as the resident families take it.
     /// The host memory gate's decision for `bytes` more, as the resident
     /// families take it; a memory refusal is typed (`ClusterLiveMemory`).
     static func requireLiveMemory(bytes: Int) throws {
@@ -317,11 +350,13 @@ public final class Gemma4TensorParallelResidentRuntime {
                  group: QwenTensorParallelGroup, codec: QwenTensorParallelSealCodec, model: Gemma4TensorParallelModel,
                  host: CBv2StageKVHost, loadAgreement: String, capacity: Int, linkProbe: ClusterWorkerLinkProbe?,
                  shareProbe: ClusterWorkerShareProbe?, lanes: Int, prefix: Gemma4TensorParallelPrefix,
-                 requestCharge: Gemma4TensorParallelRequestCharge, servingContextTokens: Int?) {
+                 requestCharge: Gemma4TensorParallelRequestCharge, servingContextTokens: Int?,
+                 assistant: Gemma4TensorParallelAssistant?) {
         self.admission = admission; self.control = control; self.collective = collective; self.group = group
         self.codec = codec; self.model = model; self.host = host; self.loadAgreement = loadAgreement
         self.linkProbe = linkProbe; self.shareProbe = shareProbe; self.lanes = lanes; self.prefix = prefix
         self.requestCharge = requestCharge; self.servingContextTokens = servingContextTokens
+        self.assistant = assistant
         baseReady = .init(identity: admission.configuration.identity, rank: collective.rank,
             profile: admission.wireProfile, executionPlanSHA256: admission.plan.fingerprint,
             requestCapacityBytes: capacity, dataPlane: collective.workerDataPlane,
@@ -589,7 +624,9 @@ public final class Gemma4TensorParallelResidentRuntime {
                 return false
             })
         loop.stoppedForMemory = { stoppedForMemory }
-        let ended = try loop.run(channel: channel, check: checked)
+        let rounds = try assistant.map { try Gemma4TensorParallelRounds(session: session, assistant: $0, choice: choice) }
+        let ended = try rounds.map { try loop.runRounds($0, channel: channel, check: checked) }
+            ?? loop.run(channel: channel, check: checked)
         if let abort = ended.abort {
             return .aborted(requestID: request.requestID, abort: abort,
                 message: "Gemma tensor parallel: rank \(abort.rank)'s memory refused the request while it ran", rank: rank)
@@ -603,7 +640,8 @@ public final class Gemma4TensorParallelResidentRuntime {
             + " prompt=\(prompt.count) output=\(tokens.count) finish=\(finish.rawValue) sampled=\(choice.gathersRow ? 1 : 0)"
             + " logprobs=\(request.sampler?.wire.capturedLogprobs ?? 0) frames=\(codec.sealedFrames)"
             + " key_generation=\(codec.keyGeneration) kv_tokens=\(session.state.reservedTokens)"
-            + " kv_refused=\(ended.pagesRefused ? 1 : 0) reused=\(session.reusedPrefixTokens)")
+            + " kv_refused=\(ended.pagesRefused ? 1 : 0) reused=\(session.reusedPrefixTokens)"
+            + Self.roundsFields(rounds))
         return QwenResidentGenerationCompletion(requestID: request.requestID, finishReason: finish,
             selectedTokenIDs: tokens, completedFrames: tokens.count, committedTokens: prompt.count + tokens.count,
             tokenChainSHA256: sha256(try canonicalJSONData(tokens.map { String($0) })), bothRequestStatesRetired: true)

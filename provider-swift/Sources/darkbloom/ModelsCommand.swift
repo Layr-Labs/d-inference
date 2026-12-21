@@ -38,12 +38,21 @@ extension Models {
         @Flag(help: "Show every discovered local model, ignoring the config enabled_models filter.")
         var all = false
 
+        @Flag(help: "List loaded LM Studio models on 127.0.0.1:1234 only.")
+        var lmStudio = false
+
         @Option(help: "Compute an on-demand integrity hash for one model ID.")
         var hash: String?
 
         mutating func run() async throws {
             await runUpdateBannerIfEnabled()
 
+            if lmStudio {
+                guard hash == nil, !all else { throw ValidationError("Use --lm-studio alone or with --json") }
+                let models = try await LMStudioClient.discoverLocalModels()
+                if json { try printJSON(models) } else { for model in models { print(model.id) } }
+                return
+            }
             if let hash {
                 try loadModelCacheConfiguration(configOptions: configOptions)
                 let digest = WeightHasher.computeHash(for: hash)
@@ -165,16 +174,14 @@ extension Models {
                 print("  (none)")
             } else {
                 for entry in entries {
-                    let mark = downloadedIDs.contains(entry.id) ? "✓" : " "
-                    let mem = entry.minRamGb.map { " (≥ \($0) GB RAM)" } ?? ""
-                    // An inactive entry is listed but gets no work: say so rather than show it like the others.
-                    let inactive = entry.active == false ? "  (inactive: not served now)" : ""
-                    print("  \(mark) \(entry.displayName)  [\(entry.id)]  ~\(String(format: "%.1f", entry.sizeGb)) GB\(mem)\(inactive)")
+                    print(Self.catalogEntryLine(entry: entry, downloaded: downloadedIDs.contains(entry.id)))
                     // Same gate `start` applies silently; here it is explained.
                     for line in ModelRequirementLine.lines(
                         modelID: entry.id,
                         catalogRequirements: entry.requiredProviderCapabilities,
-                        available: runtimeCapabilities
+                        available: runtimeCapabilities,
+                        isLocalOnly: entry.isLocalOnly,
+                        hardware: snapshot.hardware
                     ) {
                         print("      \(line)")
                     }
@@ -185,7 +192,7 @@ extension Models {
             let localOnly = localModels.filter { !catalogIDs.contains($0.id) }
             if !localOnly.isEmpty {
                 print()
-                print("Local only (not in current catalog)")
+                print("Other local models (not in displayed catalog)")
                 print()
                 for m in localOnly {
                     print("  \(m.id)  \(String(format: "%.1f", m.estimatedMemoryGb)) GB")
@@ -198,7 +205,7 @@ extension Models {
                     }
                 }
                 print()
-                print("  These models are no longer served by the network.")
+                print("  These IDs are absent from the displayed catalog. Filters can hide other supported models.")
                 print("  Remove with: \(BuildEnvironment.current.cliName) models remove <id>")
             }
 
@@ -215,6 +222,15 @@ extension Models {
                     print(line)
                 }
             }
+        }
+
+        static func catalogEntryLine(entry: CatalogModel, downloaded: Bool) -> String {
+            let mark = downloaded ? "✓" : " "
+            let mem = entry.minRamGb.map { " (≥ \($0) GB RAM)" } ?? ""
+            let localOnly = entry.isLocalOnly ? "  (local only)" : ""
+            // An inactive entry is listed but gets no work: say so rather than show it like the others.
+            let inactive = entry.active == false ? "  (inactive: not served now)" : ""
+            return "  \(mark) \(entry.displayName)  [\(entry.id)]  ~\(String(format: "%.1f", entry.sizeGb)) GB\(mem)\(localOnly)\(inactive)"
         }
     }
 }
@@ -253,6 +269,9 @@ extension Models {
                 printError("could not fetch catalog: \(error)")
                 throw ExitCode.failure
             }
+            LocalOnlyCatalogStore.write(
+                LocalOnlyCatalogStore.localOnlyModelIDs(from: catalog),
+                to: snapshot.configPath.deletingLastPathComponent())
 
             guard let entry = catalog.first(where: { $0.id == modelID || $0.s3Name == modelID }) else {
                 printError("model '\(modelID)' is not in the coordinator catalog")
@@ -260,11 +279,19 @@ extension Models {
                 throw ExitCode.failure
             }
 
+            if let refusal = Self.refusalReason(
+                entry: entry, hardware: snapshot.hardware, runtimeCapabilities: runtimeCapabilities) {
+                printError(refusal)
+                printError("hint: choose a model this Mac can run with `\(BuildEnvironment.current.cliName) models catalog`")
+                throw ExitCode.failure
+            }
+
             print("Downloading \(entry.displayName) (\(entry.id))…")
             let downloader = ModelDownloader(
                 r2CDNURL: r2CDN,
                 catalogClient: client,
-                runtimeCapabilities: runtimeCapabilities)
+                runtimeCapabilities: runtimeCapabilities,
+                hardware: snapshot.hardware)
             do {
                 try await downloader.download(model: entry)
             } catch let error as ModelCatalogError {
@@ -273,6 +300,24 @@ extension Models {
             }
 
             print("Cached at \(ModelDownloader.cacheModelDirectory(for: entry.id).path)")
+        }
+
+        static func refusalReason(
+            entry: CatalogModel,
+            hardware: HardwareInfo?,
+            runtimeCapabilities: Set<ProviderRuntimeCapability>
+        ) -> String? {
+            if let hardware, let minRam = entry.minRamGb, minRam > 0, Double(minRam) > Double(hardware.memoryGb) {
+                return "model '\(entry.id)' needs at least \(minRam) GB RAM; this Mac has \(hardware.memoryGb) GB"
+            }
+            let eligibility = ModelRuntimeRequirements.evaluate(
+                modelID: entry.id,
+                catalogRequirements: entry.requiredProviderCapabilities,
+                available: runtimeCapabilities)
+            if !eligibility.isEligible, let verdict = ModelRequirementLine.ineligible(missing: eligibility.missing) {
+                return "model '\(entry.id)' is \(verdict)"
+            }
+            return nil
         }
     }
 }

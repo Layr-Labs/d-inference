@@ -9,7 +9,9 @@ import Testing
 /// completion, as generated (`TokenLimitCutPolicy`). A streamed response that
 /// has started returns a `strict` call that fails its check as generated
 /// (`StrictToolCallPolicy`). Each has a kill switch that reaches launchd.
-@Suite("Answers cut at the token limit and strict calls after the response started")
+// Pins the pre-guard rules (`DARKBLOOM_TOOL_CALL_SCHEMA_GUARD=0`, the rollback);
+// `ToolCallSchemaGuardTests` covers the default (TC).
+@Suite("Answers cut at the token limit and strict calls after the response started", .toolCallSchemaGuardOff)
 struct ToolOutputLeniencyTests {
     private typealias Value = MLXLMCommon.JSONValue
 

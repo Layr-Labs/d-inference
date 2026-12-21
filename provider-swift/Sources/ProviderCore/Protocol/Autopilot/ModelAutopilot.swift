@@ -50,6 +50,11 @@ public struct ModelAutopilotSnapshot: Codable, Sendable, Equatable {
     public var transitionStalls: [ModelAutopilotTransitionStall]?
     /// Room for Autopilot downloads; only with `inventory_downloads`.
     public var downloadStorage: ModelAutopilotDownloadStorage?
+    /// `false` while a controller must place no other model on this Mac; it still plans for the models resident
+    /// here. Reported only with consent, never `true`: absent is plannable, as from every older provider.
+    public var plannable: Bool?
+    /// Why `plannable` is `false` (`ModelAutopilotUnplannableReason` raw value); absent otherwise.
+    public var unplannableReason: String?
 
     public init(enabled: Bool, consentEnabled: Bool? = nil, minDwellSeconds: Int = 1_800, pinnedModels: [String] = [],
                 maxModelSlots: Int = 1, residentModels: [ModelAutopilotResident] = [],
@@ -85,7 +90,15 @@ public struct ModelAutopilotSnapshot: Codable, Sendable, Equatable {
         case busyReasons = "busy_reasons", busyReason = "busy_reason", busySinceMs = "busy_since_ms"
         case transitionStalls = "transition_stalls"
         case downloadStorage = "download_storage"
+        case plannable, unplannableReason = "unplannable_reason"
     }
+}
+
+/// Closed vocabulary of `ModelAutopilotSnapshot.unplannableReason`.
+public enum ModelAutopilotUnplannableReason: String, CaseIterable, Sendable {
+    /// This process applied a shipping profile at start and loads no model but the one it was decided for
+    /// (`SDKFeatureDefaults.shippingProfileRefusal`).
+    case shippingProfile = "shipping_profile"
 }
 
 /// Closed vocabulary of `ModelAutopilotSnapshot.capabilities`.

@@ -51,6 +51,12 @@ indirect enum ToolValueSchema: Sendable {
     case object(properties: [Property], allowsAdditional: Bool, nullable: Bool)
     case array(items: ToolValueSchema, minItems: Int, maxItems: Int?, nullable: Bool)
     case string(values: [String]?, nullable: Bool)
+    /// Any string of `format`'s spelled language (`ToolStringFormat`); only
+    /// compiled while `ToolConstraintSchemaCompiler.spellsFormats` is set.
+    case formatted(ToolStringFormat, nullable: Bool)
+    /// Any integer from `minimum` to `maximum` (nil: open); only compiled
+    /// while `ToolConstraintSchemaCompiler.spellsFormats` is set.
+    case boundedInteger(minimum: Int?, maximum: Int?, nullable: Bool)
     case boolean(values: [Bool]?, nullable: Bool)
     case integer(values: [Int]?, nullable: Bool)
     case number(values: [Double]?, nullable: Bool)
@@ -61,6 +67,8 @@ indirect enum ToolValueSchema: Sendable {
         case .object(_, _, let nullable),
             .array(_, _, _, let nullable),
             .string(_, let nullable),
+            .formatted(_, let nullable),
+            .boundedInteger(_, _, let nullable),
             .boolean(_, let nullable),
             .integer(_, let nullable),
             .number(_, let nullable):
@@ -86,6 +94,20 @@ enum ToolConstraintSchemaError: LocalizedError, Equatable {
 }
 
 enum ToolConstraintSchemaCompiler {
+    enum PropertyNames {
+        case identifiers, json
+
+        static let environmentKey = "DARKBLOOM_JSON_RESPONSE_PROPERTY_NAMES"
+        static let response = PropertyNames(environmentValue: ProcessInfo.processInfo.environment[environmentKey])
+
+        init(environmentValue: String?) {
+            let value = environmentValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            self = environmentValue == nil || ["1", "on", "true", "yes"].contains(value) ? .json : .identifiers
+        }
+
+        var maxBytes: Int { self == .json ? 256 : 64 }
+    }
+
     static let maxTools = 64
     static let maxProperties = 128
     static let maxDepth = 16
@@ -97,6 +119,29 @@ enum ToolConstraintSchemaCompiler {
     /// limit still bounds the whole list.
     static let maxEnumValues = 128
     @TaskLocal static var enumValuesLimit = maxEnumValues
+    /// OpenRouter's tool-call validator reads Draft 7, where `nullable` is
+    /// no keyword: `{"type":"string","nullable":true}` does not admit null.
+    /// While this is set (`ToolCallSchemaGuard` compiles the Gemma 4 call
+    /// grammar under it), `nullable` admits null only beside
+    /// `nullUnionMarker`, which a union rewrite (`ResponseSchemaRewrite`)
+    /// writes where the declaration itself admits null; a `type` list with
+    /// `null` and a finite set holding null admit it as before.
+    @TaskLocal static var draft7Nullable = false
+    /// Internal: a rewritten `anyOf` of a schema and `{"type":"null"}`
+    /// (`ResponseSchemaRewrite`). Never rendered; only ever compiled.
+    static let nullUnionMarker = "x-db-null-union"
+    /// Set while `ToolCallSchemaGuard`'s call grammars compile (Gemma 4's,
+    /// the Qwen strict grammar): a string's `format` compiles to
+    /// `ToolValueSchema.formatted` where the grammars spell it
+    /// (`ToolStringFormat`), asserts nothing where OpenRouter's validator does
+    /// not know it, and stays unsupported for `regex`; an integer's
+    /// `minimum`, `maximum`, `exclusiveMinimum` and `exclusiveMaximum`
+    /// compile to `ToolValueSchema.boundedInteger`. Each asserts nothing on
+    /// another type, as in Draft 7. Unset, they are unsupported, as before.
+    @TaskLocal static var spellsFormats = false
+    /// Use the same integer DFA for complexity accounting and emission,
+    /// including each intermediate compilation during widening.
+    @TaskLocal static var gemmaIntegerCost = false
 
     static func compile(
         tools: [OpenAITool]?,
@@ -163,9 +208,11 @@ enum ToolConstraintSchemaCompiler {
     /// type. Without the normalizer's render metadata an allow-all `{}` stays
     /// unsupported instead of compiling to a forced argument's free string,
     /// and every node must declare what it accepts.
-    static func compileResponseSchema(_ raw: MLXLMCommon.JSONValue) throws -> ToolValueSchema {
+    static func compileResponseSchema(
+        _ raw: MLXLMCommon.JSONValue, propertyNames: PropertyNames = .response
+    ) throws -> ToolValueSchema {
         let schema = try compileSchema(
-            raw, depth: 0, path: "json_schema.schema", allowRenderMetadata: false)
+            raw, depth: 0, path: "json_schema.schema", allowRenderMetadata: false, propertyNames: propertyNames)
         guard grammarCost(schema) <= maxGrammarComplexity else {
             throw ToolConstraintSchemaError.unsupported(
                 "json_schema grammar exceeds the \(maxGrammarComplexity)-unit safety limit")
@@ -190,10 +237,16 @@ enum ToolConstraintSchemaCompiler {
         }
         if case .object(let properties)? = object["properties"] {
             for (name, child) in properties.sorted(by: { $0.key < $1.key }) {
-                try requireExplicitResponseTypes(child, path: "\(path).properties.\(name)")
+                try requireExplicitResponseTypes(child, path: propertyPath(path, name))
             }
         }
         if let items = object["items"] { try requireExplicitResponseTypes(items, path: "\(path).items") }
+    }
+
+    /// Preserve identifier diagnostics; never place arbitrary response-key
+    /// text (possibly multiline) in a diagnostic.
+    private static func propertyPath(_ path: String, _ name: String) -> String {
+        ToolChoicePromptPolicy.isValidFunctionName(name) ? "\(path).properties.\(name)" : "\(path).properties[]"
     }
 
     private static func grammarCost(_ schema: ToolValueSchema) -> Int {
@@ -212,7 +265,7 @@ enum ToolConstraintSchemaCompiler {
                 boundedGrammarAdd(
                     $0,
                     boundedGrammarAdd(
-                        $1.name.utf8.count + 2,
+                        $1.name.utf8.reduce(2) { $0 + ($1 < 32 ? 6 : ($1 == 34 || $1 == 92 ? 2 : 1)) },
                         grammarCost($1.schema)))
             }
         case .array(let items, _, let maxItems, _):
@@ -227,6 +280,13 @@ enum ToolConstraintSchemaCompiler {
                 values?.reduce(0) {
                     boundedGrammarAdd($0, $1.utf8.count + 10)
                 } ?? 16
+        case .formatted(let format, _):
+            payloadCost = format.automaton.stateCount
+        case .boundedInteger(let minimum, let maximum, _):
+            let integers = gemmaIntegerCost
+                ? ToolStringFormatAutomaton.gemmaIntegers(minimum: minimum, maximum: maximum)
+                : ToolStringFormatAutomaton.integers(minimum: minimum, maximum: maximum)
+            payloadCost = integers.stateCount
         case .boolean(let values, _):
             payloadCost = boundedGrammarMultiply(values?.count ?? 2, 5)
         case .integer(let values, _):
@@ -261,7 +321,8 @@ enum ToolConstraintSchemaCompiler {
         _ raw: SchemaJSONValue,
         depth: Int,
         path: String,
-        allowRenderMetadata: Bool
+        allowRenderMetadata: Bool,
+        propertyNames: PropertyNames = .identifiers
     ) throws -> ToolValueSchema {
         guard depth <= maxDepth else {
             throw ToolConstraintSchemaError.unsupported(
@@ -304,18 +365,26 @@ enum ToolConstraintSchemaCompiler {
                 "\(path) empty schemas accept any value")
         }
 
-        let supported: Set<String> = [
+        var supported: Set<String> = [
             "type", "properties", "required", "additionalProperties", "items",
             "minItems", "maxItems", "nullable", "enum", "const", "description",
             "title", "default", "examples", "deprecated", "readOnly", "writeOnly",
+            nullUnionMarker,
         ]
+        if spellsFormats {
+            if case .string? = object["format"] { supported.insert("format") }
+            supported.formUnion(integerBoundKeywords)
+        }
         if let keyword = object.keys.first(where: { !supported.contains($0) }) {
             throw ToolConstraintSchemaError.unsupported(
                 "\(path) uses \(keyword)")
         }
 
-        let explicitNullable = try bool(
+        let declaredNullable = try bool(
             object["nullable"], default: false, path: "\(path).nullable")
+        let nullUnion = try bool(
+            object[nullUnionMarker], default: false, path: "\(path).\(nullUnionMarker)")
+        let explicitNullable = draft7Nullable ? nullUnion : (declaredNullable || nullUnion)
         let (declaredKind, typeNullable) = try schemaType(
             object, path: "\(path).type")
         let enumValues = try finiteValues(object: object, path: path)
@@ -340,7 +409,7 @@ enum ToolConstraintSchemaCompiler {
             return try compileObject(
                 object, finiteValues: enumValues, nullable: nullable,
                 depth: depth, path: path,
-                allowRenderMetadata: allowRenderMetadata)
+                allowRenderMetadata: allowRenderMetadata, propertyNames: propertyNames)
         case "array":
             guard enumValues == nil else {
                 throw ToolConstraintSchemaError.unsupported(
@@ -363,14 +432,20 @@ enum ToolConstraintSchemaCompiler {
             return .array(
                 items: try compileSchema(
                     items, depth: depth + 1, path: "\(path).items",
-                    allowRenderMetadata: allowRenderMetadata),
+                    allowRenderMetadata: allowRenderMetadata, propertyNames: propertyNames),
                 minItems: minItems,
                 maxItems: maxItems,
                 nullable: nullable)
         case "string":
-            try rejectKeywords(
-                object, ["pattern", "format", "minLength", "maxLength"],
-                path: path)
+            var format: ToolStringFormat?
+            if spellsFormats, case .string(let name)? = object["format"] {
+                format = try ToolStringFormat.spelled(name)
+                try rejectKeywords(object, ["pattern", "minLength", "maxLength"], path: path)
+            } else {
+                try rejectKeywords(
+                    object, ["pattern", "format", "minLength", "maxLength"],
+                    path: path)
+            }
             let values = try enumValues.map { values in
                 try values.compactMap { value -> String? in
                     if value == .null, nullable { return nil }
@@ -380,6 +455,15 @@ enum ToolConstraintSchemaCompiler {
                     }
                     return string
                 }
+            }
+            if let format {
+                guard let values else { return .formatted(format, nullable: nullable) }
+                // Finite choices keep those OpenRouter's validator accepts.
+                let valid = values.filter { CfworkerFormat.satisfied($0, format: format.rawValue) != false }
+                guard !valid.isEmpty || nullable else {
+                    throw ToolConstraintSchemaError.invalid("\(path) enum/const admits no \(format.rawValue) value")
+                }
+                return .string(values: valid, nullable: nullable)
             }
             return .string(values: values, nullable: nullable)
         case "boolean":
@@ -395,7 +479,8 @@ enum ToolConstraintSchemaCompiler {
             }
             return .boolean(values: values, nullable: nullable)
         case "integer":
-            try rejectNumericAssertions(object, path: path)
+            let bounds = spellsFormats ? try integerBounds(object, path: path) : nil
+            if !spellsFormats { try rejectNumericAssertions(object, path: path) }
             let values = try enumValues.map { values in
                 try values.compactMap { value -> Int? in
                     if value == .null, nullable { return nil }
@@ -417,6 +502,18 @@ enum ToolConstraintSchemaCompiler {
                     }
                     return integer
                 }
+            }
+            if let bounds {
+                guard let values else {
+                    return .boundedInteger(minimum: bounds.minimum, maximum: bounds.maximum, nullable: nullable)
+                }
+                let valid = values.filter { value in
+                    (bounds.minimum.map { value >= $0 } ?? true) && (bounds.maximum.map { value <= $0 } ?? true)
+                }
+                guard !valid.isEmpty || nullable else {
+                    throw ToolConstraintSchemaError.invalid("\(path) enum/const admits no value within its bounds")
+                }
+                return .integer(values: valid, nullable: nullable)
             }
             return .integer(values: values, nullable: nullable)
         case "number":
@@ -444,7 +541,8 @@ enum ToolConstraintSchemaCompiler {
         nullable: Bool,
         depth: Int,
         path: String,
-        allowRenderMetadata: Bool
+        allowRenderMetadata: Bool,
+        propertyNames: PropertyNames
     ) throws -> ToolValueSchema {
         guard finiteValues == nil else {
             throw ToolConstraintSchemaError.unsupported(
@@ -464,6 +562,9 @@ enum ToolConstraintSchemaCompiler {
             throw ToolConstraintSchemaError.invalid(
                 "\(path) has more than \(maxProperties) properties")
         }
+        if propertyNames == .json, !rawProperties.keys.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 256 }) {
+            throw ToolConstraintSchemaError.unsupported("response property names must be 1–256 UTF-8 bytes")
+        }
         let required: Set<String>
         if let value = object["required"] {
             guard case .array(let values) = value else {
@@ -472,7 +573,9 @@ enum ToolConstraintSchemaCompiler {
             }
             var names = Set<String>()
             for value in values {
-                guard case .string(let name) = value, rawProperties[name] != nil else {
+                guard case .string(let name) = value, propertyNames != .json || name.utf8.count <= propertyNames.maxBytes,
+                      let index = rawProperties.index(forKey: name),
+                      propertyNames != .json || rawProperties[index].key.utf8.elementsEqual(name.utf8) else {
                     throw ToolConstraintSchemaError.invalid(
                         "\(path).required contains an undeclared property")
                 }
@@ -500,15 +603,15 @@ enum ToolConstraintSchemaCompiler {
         var properties: [ToolValueSchema.Property] = []
         properties.reserveCapacity(rawProperties.count)
         for (name, raw) in rawProperties.sorted(by: { $0.key < $1.key }) {
-            guard ToolChoicePromptPolicy.isValidFunctionName(name) else {
+            if propertyNames == .identifiers, !ToolChoicePromptPolicy.isValidFunctionName(name) {
                 throw ToolConstraintSchemaError.unsupported(
                     "\(path) property names must match ^[a-zA-Z0-9_-]{1,64}$")
             }
             properties.append(.init(
                 name: name,
                 schema: try compileSchema(
-                    raw, depth: depth + 1, path: "\(path).properties.\(name)",
-                    allowRenderMetadata: allowRenderMetadata),
+                    raw, depth: depth + 1, path: propertyPath(path, name),
+                    allowRenderMetadata: allowRenderMetadata, propertyNames: propertyNames),
                 required: required.contains(name)))
         }
         return .object(
@@ -575,6 +678,42 @@ enum ToolConstraintSchemaCompiler {
         if let key = keys.first(where: { object[$0] != nil }) {
             throw ToolConstraintSchemaError.unsupported("\(path) uses \(key)")
         }
+    }
+
+    private static let integerBoundKeywords: Set<String> = [
+        "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum",
+    ]
+
+    /// An integer's bounds as the integers they admit, nil without any;
+    /// `multipleOf` stays unsupported. Draft 7 reads `exclusiveMinimum` and
+    /// `exclusiveMaximum` as numbers (Draft 4's booleans are unsupported).
+    private static func integerBounds(
+        _ object: [String: SchemaJSONValue],
+        path: String
+    ) throws -> (minimum: Int?, maximum: Int?)? {
+        try rejectKeywords(object, ["multipleOf"], path: path)
+        func number(_ key: String) throws -> Double? {
+            switch object[key] {
+            case nil: return nil
+            case .int(let value)?: return Double(value)
+            case .double(let value)? where value.isFinite: return value
+            default: throw ToolConstraintSchemaError.unsupported("\(path).\(key) must be a number")
+            }
+        }
+        let limit = Double(ToolStringFormatAutomaton.integerMagnitudeLimit)
+        var lows: [Double] = []
+        var highs: [Double] = []
+        if let value = try number("minimum") { lows.append(value.rounded(.up)) }
+        if let value = try number("exclusiveMinimum") { lows.append(value.rounded(.down) + 1) }
+        if let value = try number("maximum") { highs.append(value.rounded(.down)) }
+        if let value = try number("exclusiveMaximum") { highs.append(value.rounded(.up) - 1) }
+        guard !lows.isEmpty || !highs.isEmpty else { return nil }
+        let minimum = lows.max().map { Int(min(max($0, -limit), limit)) }
+        let maximum = highs.min().map { Int(min(max($0, -limit), limit)) }
+        if let minimum, let maximum, minimum > maximum {
+            throw ToolConstraintSchemaError.invalid("\(path) bounds admit no integer")
+        }
+        return (minimum, maximum)
     }
 
     private static func rejectNumericAssertions(

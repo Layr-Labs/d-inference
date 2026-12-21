@@ -20,11 +20,14 @@ import Foundation
 /// a value holding one stays unwritable under the grammar. The grammar still
 /// only narrows what the model writes; nothing is filled in.
 ///
-/// `DARKBLOOM_GEMMA_GRAMMAR_TEXT`: off unless `1`, `on`, `true` or `yes`
-/// (trimmed, any letter case). Read once per process; tests set `override`.
+/// `DARKBLOOM_GEMMA_GRAMMAR_TEXT`: on unless `0`, `off`, `false` or `no`
+/// (trimmed, any letter case) since 0.11.0 (TC): the `auto` call grammar is on
+/// by default (`GemmaAutoToolGrammar`), and without this a grammar-held call
+/// could not write a multi-line string (a file edit, an email body). Read once
+/// per process; tests set `override`.
 enum GemmaGrammarText {
     static let environmentKey = "DARKBLOOM_GEMMA_GRAMMAR_TEXT"
-    static let enabledInProcess = InklingAutoCallRetry.isEnabled(ProcessInfo.processInfo.environment[environmentKey])
+    static let enabledInProcess = !ToolOutputLeniencySwitch.isOff(ProcessInfo.processInfo.environment[environmentKey])
     /// Tests only (nil: the process's setting).
     @TaskLocal static var override: Bool?
     static var enabled: Bool { override ?? enabledInProcess }

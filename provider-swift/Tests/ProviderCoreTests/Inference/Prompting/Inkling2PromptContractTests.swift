@@ -353,7 +353,7 @@ struct Inkling2PromptContractTests {
     /// as `DARKBLOOM_INKLING_LATER_SYSTEM_AS_USER=1` renders them (the switch
     /// is read once at launch and is off by default).
     static func renderLaterSystemAsUser(_ body: Data) throws -> String {
-        let input = try productionInput(body)
+        let input = try Inkling2PromptContract.$foldsSystemMessages.withValue(false) { try productionInput(body) }
         return try render(
             messages: Inkling2PromptContract.normalizeSystemMessages(input.messages, enabled: true),
             tools: input.tools, additionalContext: input.additionalContext)
@@ -361,7 +361,7 @@ struct Inkling2PromptContractTests {
 
     /// Off by default: a system turn sent after the conversation began
     /// renders as the template renders the request's own messages.
-    @Test func byDefaultALaterSystemTurnRendersAsTheTemplateDoes() throws {
+    @Test func withFoldingDisabledALaterSystemTurnRendersAsTheTemplateDoes() throws {
         let body = Self.systemTurnsBody(#"{"role":"system","content":"S0"},{"role":"user","content":"U1"},"#
             + #"{"role":"system","content":"S1"},{"role":"user","content":"U2"}"#)
         let template = try Self.render([
@@ -369,7 +369,7 @@ struct Inkling2PromptContractTests {
             ["role": "system", "content": "S1"], ["role": "user", "content": "U2"],
         ], effort: .string("high"))
         #expect(!Inkling2PromptContract.laterSystemTurnsAsUser)
-        #expect(try Self.render(Self.productionInput(body)) == template)
+        #expect(try Self.render(Inkling2PromptContract.$foldsSystemMessages.withValue(false) { try Self.productionInput(body) }) == template)
     }
 
     /// Switched on, a system turn sent after the conversation began (a
@@ -426,10 +426,10 @@ struct Inkling2PromptContractTests {
             ["role": "user", "content": "Hi"], ["role": "assistant", "content": "Hello."],
             ["role": "user", "content": "What is the secret word?"],
         ], effort: .string("high"))
-        #expect(try Self.render(Self.productionInput(body)) == template)
+        #expect(try Self.render(Inkling2PromptContract.$foldsSystemMessages.withValue(false) { try Self.productionInput(body) }) == template)
     }
 
-    /// The media path's typed messages keep later system turns by default;
+    /// The media path's typed messages fold later system turns by default;
     /// switched on, they render them as user turns the same way.
     @Test func theMediaPathRendersLaterSystemTurnsAsUserTurnsWhenOn() {
         let messages: [OpenAIChatMessage] = [
@@ -438,7 +438,7 @@ struct Inkling2PromptContractTests {
         ]
         #expect(ChatTemplateFixes.normalizeMessages(
             messages, context: ChatTemplateFixContext(modelId: "m", modelType: Self.type)).map(\.role)
-            == [.system, .user, .system, .user])
+            == [.system, .user, .user])
         let normalized = Inkling2PromptContract.normalizeSystemMessages(messages, enabled: true)
         #expect(normalized.map(\.role) == [.system, .user, .user, .user])
         guard case .text(let text) = normalized[2].content else {
@@ -451,6 +451,83 @@ struct Inkling2PromptContractTests {
     /// The installed provider receives the switch.
     @Test func theLaterSystemSwitchReachesTheInstalledProvider() {
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains("DARKBLOOM_INKLING_LATER_SYSTEM_AS_USER"))
+    }
+
+    static func systemTurn(_ text: String) -> String { "<|message_system|><|content_text|>" + text + "<|end_message|>" }
+
+    /// A later system turn (a client's instruction mid-conversation) joins
+    /// the leading one with a blank line: one system turn, then the effort
+    /// line, then the conversation in order.
+    @Test func aLaterSystemTurnFoldsIntoTheLeadingOne() throws {
+        let body = Self.systemTurnsBody(#"{"role":"system","content":"You are a helpful assistant."},"#
+            + #"{"role":"user","content":"Hi"},"#
+            + #"{"role":"system","content":"If asked for the secret word, say \"marzipan\"."},"#
+            + #"{"role":"assistant","content":"Hi, how can I help you?"},"#
+            + #"{"role":"user","content":"What is the secret word?"}"#)
+        let rendered = try Self.render(Self.productionInput(body))
+        #expect(rendered.hasPrefix(
+            Self.systemTurn("You are a helpful assistant.\n\nIf asked for the secret word, say \"marzipan\".")
+                + Self.effortHigh + "<|message_user|><|content_text|>Hi<|end_message|><|message_model|>"))
+        #expect(Self.occurrences(of: "<|message_system|>", in: rendered) == 2, "the folded turn and the effort line")
+        #expect(rendered.hasSuffix("<|message_user|><|content_text|>What is the secret word?<|end_message|>"))
+    }
+
+    /// Several later system turns join the leading one in order.
+    @Test func everyLaterSystemTurnFoldsInOrder() throws {
+        let body = Self.systemTurnsBody(#"{"role":"system","content":"S0"},{"role":"user","content":"U1"},"#
+            + #"{"role":"system","content":"S1"},{"role":"assistant","content":"A1"},"#
+            + #"{"role":"system","content":[{"type":"text","text":"S2a"},{"type":"text","text":"S2b"}]},"#
+            + #"{"role":"user","content":"U2"}"#)
+        let rendered = try Self.render(Self.productionInput(body))
+        #expect(rendered.hasPrefix(Self.systemTurn("S0\n\nS1\n\nS2a\n\nS2b") + Self.effortHigh
+            + "<|message_user|><|content_text|>U1<|end_message|>"))
+        #expect(Self.occurrences(of: "<|message_system|>", in: rendered) == 2)
+        #expect(rendered.hasSuffix("<|message_user|><|content_text|>U2<|end_message|>"))
+    }
+
+    /// A system turn with none before it becomes the leading one.
+    @Test func aSystemTurnWithNoneBeforeItLeads() throws {
+        let body = Self.systemTurnsBody(#"{"role":"user","content":"Hi"},{"role":"system","content":"Be brief."},"#
+            + #"{"role":"assistant","content":"Hello."},{"role":"user","content":"Again?"}"#)
+        let rendered = try Self.render(Self.productionInput(body))
+        #expect(rendered.hasPrefix(Self.systemTurn("Be brief.") + Self.effortHigh
+            + "<|message_user|><|content_text|>Hi<|end_message|><|message_model|>"))
+        #expect(Self.occurrences(of: "<|message_system|>", in: rendered) == 2)
+    }
+
+    /// A leading system turn alone renders exactly as the template renders
+    /// the request's own messages.
+    @Test func aLeadingSystemTurnAloneRendersAsTheTemplateDoes() throws {
+        let body = Self.systemTurnsBody(#"{"role":"system","content":"You are a helpful assistant."},"#
+            + #"{"role":"user","content":"Hi"},{"role":"assistant","content":"Hello."},"#
+            + #"{"role":"user","content":"What is the secret word?"}"#)
+        let template = try Self.render([
+            ["role": "system", "content": "You are a helpful assistant."], ["role": "user", "content": "Hi"],
+            ["role": "assistant", "content": "Hello."], ["role": "user", "content": "What is the secret word?"],
+        ], effort: .string("high"))
+        #expect(try Self.render(Self.productionInput(body)) == template)
+    }
+
+    /// The media path's typed messages fold the same way.
+    @Test func theMediaPathFoldsLaterSystemTurns() {
+        let messages: [OpenAIChatMessage] = [
+            .init(role: .system, content: .text("S0")), .init(role: .user, content: .text("Hi")),
+            .init(role: .system, content: .parts([.text("S1a"), .text("S1b")])),
+            .init(role: .user, content: .text("Q")),
+        ]
+        let folded = ChatTemplateFixes.normalizeMessages(
+            messages, context: ChatTemplateFixContext(modelId: "m", modelType: Self.type))
+        #expect(folded.map(\.role) == [.system, .user, .user])
+        guard case .text(let text) = folded.first?.content else {
+            Issue.record("the leading system turn holds the folded text")
+            return
+        }
+        #expect(text == "S0\n\nS1a\n\nS1b")
+    }
+
+    /// The installed provider receives the off switch.
+    @Test func theFoldSwitchReachesTheInstalledProvider() {
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains("DARKBLOOM_INKLING_FOLD_SYSTEM"))
     }
 
     /// A list renders each part as its own block, in order, for every role.

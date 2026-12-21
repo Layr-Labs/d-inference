@@ -5,8 +5,10 @@ import Foundation
 /// directory's owner-only `runtime` directory (`~/.darkbloom/runtime` for
 /// production builds; dev and staging installs use their own directory).
 public struct AddonHoldPaths: Sendable, Equatable {
-    /// Test-only override of the socket path.
-    public static let socketOverrideVariable = "DARKBLOOM_ADDON_SOCKET"
+    /// Test-only override of the socket path, honoured by debug builds only
+    /// (`DeveloperSwitch.addonSocket`): a release build always serves the
+    /// install directory's socket and observes its real machine lock.
+    public static let socketOverrideVariable = DeveloperSwitch.addonSocket.environmentKey
 
     /// Newline-delimited JSON control socket (`addon.sock`).
     public var socket: URL
@@ -24,12 +26,15 @@ public struct AddonHoldPaths: Sendable, Equatable {
 
     /// The override moves the whole runtime directory to the socket's
     /// directory: add-ons keep `ownership.lock` beside the socket, so a test
-    /// setup never observes the real machine lock or hold record.
+    /// setup never observes the real machine lock or hold record. `posture`
+    /// is this build unless a test names another.
     public static func production(
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        home: URL = FileManager.default.homeDirectoryForCurrentUser
+        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        posture: BuildPosture = .current
     ) -> AddonHoldPaths {
-        if let override = environment[socketOverrideVariable], !override.isEmpty {
+        if let override = DeveloperSwitch.addonSocket.value(environment: environment, posture: posture),
+           !override.isEmpty {
             let socket = URL(fileURLWithPath: override)
             return AddonHoldPaths(runtimeDirectory: socket.deletingLastPathComponent(), socket: socket)
         }

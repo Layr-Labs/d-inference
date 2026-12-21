@@ -106,13 +106,14 @@ public actor AppAttestWorkerClient: AppAttestWorkerExchangeClient {
                 let frame = WorkerFrame(generation: current.order.generation, sequence: sequence, body: .exchange(message, status))
                 let transport = current
                 let session = message.session
+                let version = message.protocolVersion
                 let eventQueue = assertionEventQueue
                 let reply = try await Task.detached(priority: .utility) {
                     try transport.authenticate()
-                    try WorkerFraming.send(frame, to: transport.socket, deadline: deadline)
+                    try transport.link.send(frame, deadline: deadline)
                     var eventOrder = WorkerAssertionEventOrder()
                     while true {
-                        let response = try WorkerFraming.read(WorkerFrame.self, from: transport.socket, deadline: deadline)
+                        let response = try transport.link.receive(deadline: deadline)
                         try transport.authenticate()
                         try transport.order.require(response)
                         switch response.body {
@@ -125,7 +126,7 @@ public actor AppAttestWorkerClient: AppAttestWorkerExchangeClient {
                             // A serial queue preserves the two bounded event phases.
                             eventQueue.async { fault.onEvent(event) }
                         case .reply(let reply):
-                            guard reply.payload.session == session, reply.payload.protocolVersion == 3 else {
+                            guard reply.payload.session == session, reply.payload.protocolVersion == version else {
                                 throw AppAttestWorkerError.invalidMessage
                             }
                             return reply
@@ -185,9 +186,9 @@ public actor AppAttestWorkerClient: AppAttestWorkerExchangeClient {
                 try Task.checkCancellation()
                 try await Task.detached(priority: .utility) {
                     try transport.authenticate()
-                    try WorkerFraming.send(WorkerFrame(generation: transport.order.generation, sequence: sequence,
-                        body: .armAssertionCallbackDiscard), to: transport.socket, deadline: deadline)
-                    let response = try WorkerFraming.read(WorkerFrame.self, from: transport.socket, deadline: deadline)
+                    try transport.link.send(WorkerFrame(generation: transport.order.generation, sequence: sequence,
+                        body: .armAssertionCallbackDiscard), deadline: deadline)
+                    let response = try transport.link.receive(deadline: deadline)
                     try transport.authenticate()
                     try transport.order.require(response)
                     guard case .assertionCallbackDiscardArmed = response.body else { throw AppAttestWorkerError.invalidMessage }
@@ -222,7 +223,7 @@ public actor AppAttestWorkerClient: AppAttestWorkerExchangeClient {
         guard !stopped, let latest = connection, latest.process === current.process,
               try processes.currentEpoch() == epoch else { throw AppAttestWorkerError.staleExchange }
         return QualificationSuspension(processID: current.process.pid, workerGeneration: current.order.generation,
-                                       auditToken: current.peer.bytes)
+                                       auditToken: current.link.sender.bytes)
     }
 
     private func retireWorker(permanently: Bool) async throws {
@@ -254,35 +255,39 @@ public actor AppAttestWorkerClient: AppAttestWorkerExchangeClient {
         let (connection, challenge) = try await Task.detached(priority: .utility) {
             guard Bundle.main.bundleURL.pathExtension == "app" else { throw AppAttestWorkerError.unauthenticatedPeer }
             let identity = try WorkerCodeIdentity.current()
-            let listener = try WorkerListener()
+            let inbox = try WorkerPort()
             let bootstrap = WorkerBootstrap(version: WorkerBootstrap.version, generation: generation,
-                                            secret: AppAttestWorkerHost.randomBytes(), parentAuditToken: try WorkerAuditIdentity.current().bytes,
-                                            socketPath: listener.path, scope: scope, endpointPublicKey: endpoint,
-                                            qualificationFaultsAllowed: qualificationFaultsAllowed)
+                                            secret: AppAttestWorkerHost.randomBytes())
             // The child's code is checked while it is suspended, before its secret is written.
             let child = try processes.launch(executable: identity.executable, arguments: [AppAttestWorkerHost.argument],
-                                            bootstrap: WorkerFraming.encode(bootstrap, limit: 4092), epoch: epoch,
+                                            bootstrap: WorkerFraming.encode(bootstrap, limit: 4092), inbox: inbox, epoch: epoch,
                                             verifyLaunched: identity.authenticateLaunched(pid:))
             let authenticationDeadline = WorkerDeadline(seconds: min(10, deadline.remaining))
-            let socket = try listener.accept(deadline: authenticationDeadline)
-            try processes.attach(socket, epoch: epoch)
-            let peer = try WorkerAuditIdentity.peer(socket)
+            // The worker is the task the kernel names as the sender of `hello`:
+            // it must be this child, running this exact code.
+            let hello = try inbox.receive(deadline: authenticationDeadline)
             try child.requireAlive()
-            try identity.authenticate(peer, expectedPID: child.pid)
+            try identity.authenticate(hello.sender, expectedPID: child.pid)
+            guard let worker = hello.attached else { throw AppAttestWorkerError.unauthenticatedPeer }
+            let link = WorkerLink(inbox: inbox, peer: worker, sender: hello.sender)
             let order = WorkerExchangeOrder(generation: generation)
-            let hello = try WorkerFraming.read(WorkerFrame.self, from: socket, deadline: authenticationDeadline)
-            try order.require(hello)
-            guard case .hello(let secret) = hello.body, secret == bootstrap.secret else {
+            let greeting = try WorkerFraming.decode(WorkerFrame.self, from: hello.body)
+            try order.require(greeting)
+            guard case .hello(let secret) = greeting.body, secret == bootstrap.secret else {
                 throw AppAttestWorkerError.unauthenticatedPeer
             }
-            let challenge = try WorkerFraming.read(WorkerFrame.self, from: socket, deadline: authenticationDeadline)
+            let binding = WorkerBinding(scope: scope, endpointPublicKey: endpoint,
+                                        qualificationFaultsAllowed: qualificationFaultsAllowed)
+            try link.send(WorkerFrame(generation: generation, sequence: 0, body: .bind(binding)),
+                          attaching: inbox.makeSendRight(), deadline: authenticationDeadline)
+            let challenge = try link.receive(deadline: authenticationDeadline)
             try order.require(challenge)
             guard case .custodyChallenge(let encrypted) = challenge.body,
                   WorkerRequestValidation.canonical32(encrypted.ephemeralPublicKey),
                   WorkerRequestValidation.canonicalCiphertext(encrypted.ciphertext) else {
                 throw AppAttestWorkerError.invalidMessage
             }
-            return (Connection(process: child, socket: socket, identity: identity, peer: peer, order: order), encrypted)
+            return (Connection(process: child, link: link, identity: identity, order: order), encrypted)
         }.value
         let handshakeDeadline = WorkerDeadline(seconds: min(5, deadline.remaining))
         let answer = try await proveCustody(AppAttestWorkerCustodyRequest(purpose: .workerBinding, generation: generation,
@@ -292,9 +297,9 @@ public actor AppAttestWorkerClient: AppAttestWorkerExchangeClient {
         }
         try await Task.detached(priority: .utility) {
             try connection.authenticate()
-            try WorkerFraming.send(WorkerFrame(generation: generation, sequence: 0, body: .custodyAnswer(answer)),
-                                   to: connection.socket, deadline: handshakeDeadline)
-            let response = try WorkerFraming.read(WorkerFrame.self, from: connection.socket, deadline: handshakeDeadline)
+            try connection.link.send(WorkerFrame(generation: generation, sequence: 0, body: .custodyAnswer(answer)),
+                                     deadline: handshakeDeadline)
+            let response = try connection.link.receive(deadline: handshakeDeadline)
             try connection.order.require(response)
             guard case .authenticated = response.body else { throw AppAttestWorkerError.unauthenticatedPeer }
         }.value
@@ -319,16 +324,16 @@ public actor AppAttestWorkerClient: AppAttestWorkerExchangeClient {
         let onEvent: @Sendable (QualificationAssertionEvent) -> Void
     }
 
+    /// `link` accepts a frame only from the worker task that sent `hello`;
+    /// `authenticate` also requires that task to be alive with valid code.
     private struct Connection: Sendable {
         let process: WorkerProcess
-        let socket: WorkerDescriptor
+        let link: WorkerLink
         let identity: WorkerCodeIdentity
-        let peer: WorkerAuditIdentity
         var order: WorkerExchangeOrder
         func authenticate() throws {
             try process.requireAlive()
-            guard try WorkerAuditIdentity.peer(socket) == peer else { throw AppAttestWorkerError.unauthenticatedPeer }
-            try identity.authenticate(peer, expectedPID: process.pid, expectedAudit: peer.bytes, fullMeasurement: false)
+            try identity.authenticate(link.sender, expectedPID: process.pid, fullMeasurement: false)
         }
     }
 }

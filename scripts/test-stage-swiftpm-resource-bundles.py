@@ -29,7 +29,8 @@ class SwiftPMResourceBundleTests(unittest.TestCase):
         (resources / "pagedattention.metal").write_bytes(b"exact packed and native source\n")
         preambles = resources / "Qwen4Metal"
         preambles.mkdir()
-        (preambles / "gemm.metal").write_bytes(b"exact preamble\n")
+        for name in ("gemm", "quantized_utils", "quantized"):
+            (preambles / f"{name}.metal").write_bytes(b"exact preamble\n")
         if nested:
             (bundle / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundlePackageType": "BNDL"}))
         return bundle
@@ -57,6 +58,23 @@ class SwiftPMResourceBundleTests(unittest.TestCase):
 
     def test_nested_swift_build_layout_becomes_one_sealed_source(self):
         self.check_layout(True)
+
+    def test_incomplete_metal_sources_block_staging(self):
+        source = self.bundle("mlx-swift-lm_MLXLMCommon.bundle", False)
+        for name in ("gemm", "quantized_utils", "quantized"):
+            with self.subTest(name=name):
+                path = source / "Qwen4Metal" / f"{name}.metal"
+                path.unlink()
+                if name == "quantized_utils":
+                    path.touch()
+                elif name == "quantized":
+                    path.symlink_to(source / "pagedattention.metal")
+                result = self.stage()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(path.name, result.stderr)
+                self.assertFalse((self.app / "Contents/Resources/darkbloom-runtime-capabilities/paged-kernel-v1").exists())
+                path.unlink(missing_ok=True)
+                path.write_bytes(b"exact preamble\n")
 
     def test_executable_bundle_is_not_flattened_as_resources(self):
         source = self.bundle("mlx-swift-lm_MLXLMCommon.bundle", True)

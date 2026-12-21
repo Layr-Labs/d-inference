@@ -35,12 +35,15 @@ extension ProviderLoop {
     /// after the start leaves the recovery even though the running daemon
     /// still advertises it.
     private func selectedModelRecoveryApplies(_ id: String) -> Bool {
+        guard !FlashNextLoadRefusal.blocks(id, type: advertisedModels[id]?.modelType) else { return false }
         let saved = savedEnabledModels
         if !saved.isEmpty, saved != loopConfig.config.backend.enabledModels, !saved.contains(id) { return false }
         return explicitlySelectedModelIDs.contains(id) && !autopilotExcludes(id)
             && ordinaryServingModelIDs.contains(id) && advertisedModels[id] != nil
             && failedSelfTestHashes[id] == nil && !isRefusedByRetirement(id)
-            && ModelRuntimeRequirements.isEligible(modelID: id, available: loopConfig.runtimeCapabilities)
+            && ModelRuntimeRequirements.isNetworkEligible(
+                modelID: id, localOnlyModelIDs: loopConfig.localOnlyModelIDs,
+                available: loopConfig.runtimeCapabilities)
     }
 
     /// The operator's explicit choices at start: `enabled_models`,
@@ -269,7 +272,8 @@ extension ProviderLoop {
     /// loading make it wait for an unload or a configuration change; any
     /// other failure ends its recovery (the request path still loads it on
     /// demand). The load's own checks run after the evictions, so such a
-    /// failure has still evicted this attempt's victims.
+    /// failure has still evicted this attempt's victims; only a shipping
+    /// profile's refusal is checked before them.
     private func attemptSelectedModelRecovery(_ target: String, evicting victims: [String],
                                               plannedAt: ContinuousClock.Instant) async {
         defer {
@@ -277,6 +281,14 @@ extension ProviderLoop {
             writeDaemonState()
         }
         writeDaemonState()
+        // A process that applied a shipping profile at start loads no other model: its load would be refused after
+        // the evictions below, so nothing is evicted for it and it loads on request instead, refused there too.
+        if shippingProfileRefuses(target) {
+            selectedModelRecovery.remove(target)
+            logger.warning("Selected-model recovery: \(target) does not load under this process's shipping profile; "
+                + "nothing is evicted for it")
+            return
+        }
         for victim in victims {
             guard !Task.isCancelled, !isShuttingDown else { return }
             if let reason = selectedModelRecoveryPauseReason() {

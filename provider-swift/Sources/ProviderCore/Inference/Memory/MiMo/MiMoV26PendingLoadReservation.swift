@@ -56,7 +56,7 @@ final class MiMoV26PendingLoadReservation: MiMoV26SerialLoadReservation, @unchec
         guard !overflow else { throw MiMoV26PendingLoadError.arithmeticOverflow }
         ledger.prepareUsageReader()
         let claim = try MiMoV26LoadClaims.acquire(ledger: ledger, sessionID: request.sessionID)
-        let empty = ledger.createOwner()
+        let empty = ledger.createOwner(category: .weights)
         MiMoV26LoadClaims.attach(owner: empty.owner, to: claim)
         let accepted: ProcessMemoryLedger.OwnerState
         do {

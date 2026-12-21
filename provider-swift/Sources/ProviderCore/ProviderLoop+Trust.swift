@@ -24,9 +24,16 @@ extension ProviderLoop {
     /// Best-effort and cheap; safe to call from the trust handler and the
     /// periodic capacity loop.
     internal func writeDaemonState() {
-        DaemonStateFile.write(
-            currentDaemonState(),
-            to: daemonStateFileOverride ?? DaemonStateFile.path())
+        let state = currentDaemonState()
+        let url = daemonStateFileOverride ?? DaemonStateFile.path()
+        guard providerTelemetryDaemonStateGate.enabled else {
+            DaemonStateFile.write(state, to: url)
+            return
+        }
+        guard providerTelemetryDaemonStateGate.shouldWrite(state) else { return }
+        if !DaemonStateFile.write(state, to: url) {
+            providerTelemetryDaemonStateGate.writeFailed()
+        }
     }
 
     /// The snapshot `writeDaemonState` persists. Split out so a test can
@@ -42,6 +49,7 @@ extension ProviderLoop {
             startedAt: startedAtEpoch,
             attestationPublicKey: signer?.publicKeyBase64,
             trust: lastTrustStatus,
+            runtimeIntegrity: lastRuntimeIntegrity,
             coordinatorURL: loopConfig.coordinatorURL,
             currentModel: state.currentModel,
             warmModels: state.warmModels,
@@ -91,10 +99,8 @@ extension ProviderLoop {
                         || !startupPreloadPendingModels.isEmpty
                         || mtpStagingReservations.hasRetainedTargets
                         || $0.slots.contains { $0.state == "reloading" },
-                    modelActivity: $0.slots.map {
-                        .init(model: $0.model, state: $0.state, running: $0.numRunning, waiting: $0.numWaiting)
-                    },
-                    activityObservedAt: desktopActivityObservedAt)
+                    modelActivity: nil,
+                    activityObservedAt: nil)
             },
             lastModelLoadError: lastModelLoadError,
             // Joined at WRITE time, not at sample time: a refused explicit
@@ -118,11 +124,13 @@ extension ProviderLoop {
             autopilotPhase: autopilotPhase,
             autopilotOperation: autopilotOperationView,
             addonHold: addonHoldSnapshot,
-            meFirst: meFirstSnapshot,
+            meFirst: meFirst?.snapshot(darkbloomRequestsFinishing: 0),
             localAPIFailure: localEndpointFailure,
             bootSecurityHold: bootSecurityHoldKinds,
             // This process's own reading: the one the coordinator's serving-volume rule judges.
-            servingVolumeRefusal: ServingVolumeCheck.redactedRefusal(ServingVolumeCheck.liveAtStart)
+            servingVolumeRefusal: ServingVolumeCheck.redactedRefusal(ServingVolumeCheck.liveAtStart),
+            pressure: state.pressure,
+            pressureShedRefusals: pressureShedRefusals == 0 ? nil : pressureShedRefusals
         )
         snapshot.recentUnloads = recentUnloads.isEmpty ? nil : recentUnloads
         return snapshot
@@ -166,6 +174,21 @@ extension ProviderLoop {
         // Clear even the legacy diagnostic so a fresh snapshot cannot make a
         // previous connection's readiness look current.
         lastTrustStatus = nil
+        lastRuntimeIntegrity = nil
+        writeDaemonState()
+    }
+
+    /// Records a coordinator `runtime_status{verified:false}` mismatch for
+    /// `status`/`doctor`, mirroring `handleTrustStatus`'s cache + persist
+    /// pattern. The coordinator never sends `verified:true`; a recorded
+    /// mismatch is cleared only by `clearConnectionAuthorization()` or by
+    /// aging out (`StatusCommand.runtimeIntegrityStatusLine`).
+    internal func recordRuntimeOutdated(mismatches: [RuntimeMismatch]) {
+        lastRuntimeIntegrity = DaemonState.RuntimeIntegrity(
+            status: "outdated",
+            mismatchCount: mismatches.count,
+            mismatches: mismatches,
+            receivedAt: Date().timeIntervalSince1970)
         writeDaemonState()
     }
 

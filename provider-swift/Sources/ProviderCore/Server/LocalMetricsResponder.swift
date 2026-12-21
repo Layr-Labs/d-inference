@@ -84,6 +84,18 @@ enum MTPPrometheusRenderer {
         family("mtp_tokens_accepted_total", "counter") {
             "mtp_tokens_accepted_total{\(label($0))} \($0.snapshot.acceptedDraftTokens)"
         }
+        // Exact accounting, only where the SDK counts the plain loop
+        // (`DARKBLOOM_CBV2_MTP_ACCOUNTING`): every token the slot emitted while
+        // its drafter was attached, verify rounds plus the plain loop
+        // (`CBv2MTPMetrics.totalEmittedTokens`), and the plain share alone.
+        family("mtp_tokens_emitted_total", "counter") { sample in
+            guard let plain = sample.snapshot.plainEmittedTokens else { return nil }
+            return "mtp_tokens_emitted_total{\(label(sample))} \(sample.snapshot.committedEmittedTokens + plain)"
+        }
+        family("mtp_tokens_plain_emitted_total", "counter") { sample in
+            guard let plain = sample.snapshot.plainEmittedTokens else { return nil }
+            return "mtp_tokens_plain_emitted_total{\(label(sample))} \(plain)"
+        }
         // The depth controller's reasons as the SDK counts them
         // (`CBv2MTPMetrics.controllerFallbacks`): every planned round with
         // decode rows under its decision reason, plus skipped rows and
@@ -106,6 +118,23 @@ enum MTPPrometheusRenderer {
         family("mtp_prefold_windows_total", "counter") { sample in
             guard sample.snapshot.prefoldWindows > 0 else { return nil }
             return "mtp_prefold_windows_total{\(label(sample))} \(sample.snapshot.prefoldWindows)"
+        }
+        // The controller's chosen depth: planned decode steps by final draft
+        // depth, depth zero (ordinary decode) included. Each plan is counted
+        // once after its last clamp, so the counter never decreases.
+        family("mtp_depth_steps_total", "counter") { sample in
+            let depths = sample.snapshot.plannedDepthSteps.sorted { $0.key < $1.key }
+            guard !depths.isEmpty else { return nil }
+            return depths.map { "mtp_depth_steps_total{\(label(sample)),depth=\"\($0.key)\"} \($0.value)" }
+                .joined(separator: "\n")
+        }
+        // Request-probe mode only: completed probe windows by outcome.
+        family("mtp_probe_windows_total", "counter") { sample in
+            let outcomes = sample.snapshot.probeOutcomes.sorted { $0.key < $1.key }
+            guard !outcomes.isEmpty else { return nil }
+            return outcomes.map {
+                "mtp_probe_windows_total{\(label(sample)),outcome=\"\(escapeLabel($0.key))\"} \($0.value)"
+            }.joined(separator: "\n")
         }
         // Present whenever MTP is not PRODUCTIVELY running — the same
         // omitted-when-healthy contract as the telemetry field, and the line
@@ -151,6 +180,40 @@ enum MTPPrometheusRenderer {
     }
 }
 
+/// Low-cardinality pressure/drain metrics for operator routing visibility.
+/// Labels are closed enum raw values, never provider or model IDs.
+public struct PressureMetricsSample: Sendable {
+    public var pressure: ProviderPressureSignal?
+    public var shedRefusals: UInt64
+
+    public init(pressure: ProviderPressureSignal?, shedRefusals: UInt64) {
+        self.pressure = pressure
+        self.shedRefusals = shedRefusals
+    }
+}
+
+public enum PressurePrometheusRenderer {
+    public static func render(_ sample: PressureMetricsSample?) -> String {
+        guard let sample else { return "" }
+        let signal = sample.pressure
+        let state = (signal?.state ?? .nominal).rawValue
+        let accepting = (signal?.acceptingNewWork ?? true) ? 1 : 0
+        var out = "# TYPE provider_pressure_state gauge\n"
+        out += "provider_pressure_state{state=\"\(escapeLabel(state))\"} 1\n"
+        out += "# TYPE provider_pressure_accepting_new_work gauge\n"
+        out += "provider_pressure_accepting_new_work \(accepting)\n"
+        out += "# TYPE provider_pressure_shed_refusals_total counter\n"
+        out += "provider_pressure_shed_refusals_total \(sample.shedRefusals)\n"
+        return out
+    }
+
+    private static func escapeLabel(_ value: String) -> String {
+        value.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\n", with: "\\n")
+    }
+}
+
 /// Serves GET `/metrics` itself (upstream body + MTP posture lines) and
 /// forwards every other request to the wrapped upstream router. Sits INSIDE
 /// `CORSResponder` so its response carries the CORS header, exactly like
@@ -162,26 +225,41 @@ where Inner.Context == BasicRequestContext {
     public let inner: Inner
     let service: MLXOpenAIService
     let mtpSlots: @Sendable () async -> [MTPSlotMetricsSample]
+    let pressureSample: @Sendable () async -> PressureMetricsSample?
+    let admissionMetricsSample: @Sendable () async -> ProviderAdmissionMetricsSnapshot?
+    let hardwareMetrics: (@Sendable () async -> String)?
 
     init(
         inner: Inner,
         service: MLXOpenAIService,
-        mtpSlots: @escaping @Sendable () async -> [MTPSlotMetricsSample]
+        mtpSlots: @escaping @Sendable () async -> [MTPSlotMetricsSample],
+        pressureSample: @escaping @Sendable () async -> PressureMetricsSample? = { nil },
+        admissionMetricsSample: @escaping @Sendable () async -> ProviderAdmissionMetricsSnapshot? = { nil },
+        hardwareMetrics: (@Sendable () async -> String)? = nil
     ) {
         self.inner = inner
         self.service = service
         self.mtpSlots = mtpSlots
+        self.pressureSample = pressureSample
+        self.admissionMetricsSample = admissionMetricsSample
+        self.hardwareMetrics = hardwareMetrics
     }
 
     public func respond(to request: Request, context: Context) async throws -> Response {
         guard request.method == .get, request.uri.path == "/metrics" else {
             return try await inner.respond(to: request, context: context)
         }
+        var extra = MTPPrometheusRenderer.render(await mtpSlots()) + GLM5NextLoadFaultState.diagnosticMetrics
+            + RequestCachePolicyCounters.shared.prometheusMetrics
+            + ToolCallSchemaCounters.shared.prometheusMetrics
+            + MemoryOnlyCheckpointPool.shared.prometheusMetrics
+            + SSDWriteAdmissionMetrics.shared.prometheusMetrics
+            + PressurePrometheusRenderer.render(await pressureSample())
+            + ProviderAdmissionPrometheusRenderer.render(await admissionMetricsSample())
+        if let hardwareMetrics { extra += await hardwareMetrics() }
         let body = MTPPrometheusRenderer.joinedBody(
             upstream: await service.prometheusMetrics(),
-            mtp: MTPPrometheusRenderer.render(await mtpSlots()) + GLM5NextLoadFaultState.diagnosticMetrics
-                + RequestCachePolicyCounters.shared.prometheusMetrics
-                + MemoryOnlyCheckpointPool.shared.prometheusMetrics)
+            mtp: extra)
         return Response(
             status: .ok,
             headers: [.contentType: "text/plain; charset=utf-8"],

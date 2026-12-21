@@ -106,16 +106,23 @@ extension Start {
         }
     }
 
-    /// Each model must fit under the complete selection's reserve. Summed
-    /// weights need not fit: runtime admission may load the models in turns.
+    /// Each model must meet its catalog `min_ram_gb` and fit under the
+    /// complete selection's reserve. Summed weights need not fit: runtime
+    /// admission may load the models in turns.
     static func pickerSelectionFitsBudget(
         _ entries: [PickerEntry], memoryGb: Double,
         reserveMode: PickerReserveMode = .selectedModels
     ) -> Bool {
         let modelIDs = reserveMode.modelIDs(for: entries)
         return entries.allSatisfy {
-            modelFitsBudget(sizeGb: $0.sizeGb, memoryGb: memoryGb, modelIDs: modelIDs)
+            entryMeetsMinRam($0, memoryGb: memoryGb)
+                && modelFitsBudget(sizeGb: $0.sizeGb, memoryGb: memoryGb, modelIDs: modelIDs)
         }
+    }
+
+    static func entryMeetsMinRam(_ entry: PickerEntry, memoryGb: Double) -> Bool {
+        guard let minRam = entry.minRamGb else { return true }
+        return Double(minRam) <= memoryGb
     }
 
     /// Outcome of resolving a non-TTY fallback-picker input line.
@@ -170,6 +177,11 @@ extension Start {
         let modelIDs = reserveMode.modelIDs(for: picked)
         let budget = pickerLoadBudgetGiB(memoryGb: memoryGb, modelIDs: modelIDs)
         for entry in picked {
+            guard entryMeetsMinRam(entry, memoryGb: memoryGb) else {
+                return .rejected(
+                    "\(entry.displayName) needs at least \(entry.minRamGb ?? 0) GB RAM; this Mac has "
+                        + "\(Int(memoryGb)) GB. Choose a smaller model.")
+            }
             guard modelFitsBudget(sizeGb: entry.sizeGb, memoryGb: memoryGb, modelIDs: modelIDs) else {
                 return .rejected(
                     "\(entry.displayName) (\(String(format: "%.1f", entry.sizeGb)) GB) needs more memory than this Mac has "
@@ -189,12 +201,21 @@ extension Start {
     static func evaluateEligiblePickerCatalog(
         models: [CatalogModel],
         aliases: [CatalogAlias],
-        runtimeCapabilities: Set<ProviderRuntimeCapability>
+        runtimeCapabilities: Set<ProviderRuntimeCapability>,
+        hardware: HardwareInfo? = nil,
+        includeLocalOnly: Bool = false
     ) -> EligiblePickerCatalog {
         let eligibleModels = models.filter {
-            ModelRuntimeRequirements.isEligible(
+            if includeLocalOnly {
+                return ModelRuntimeRequirements.isLocalEligible(
+                    modelID: $0.id,
+                    catalogRequirements: $0.requiredProviderCapabilities,
+                    hardware: hardware,
+                    available: runtimeCapabilities)
+            }
+            return ModelRuntimeRequirements.isNetworkEligible(
                 modelID: $0.id,
-                catalogRequirements: $0.requiredProviderCapabilities,
+                catalogEntry: $0,
                 available: runtimeCapabilities)
         }
         let eligibleConcreteIDs = Set(eligibleModels.map(\.id))
@@ -226,12 +247,15 @@ extension Start {
             sourceHasAliases: !aliases.isEmpty)
     }
 
-    static func pickerCatalogRows(catalog: EligiblePickerCatalog) -> [PickerCatalogRow] {
+    static func pickerCatalogRows(
+        catalog: EligiblePickerCatalog,
+        includeLocalOnly: Bool = false
+    ) -> [PickerCatalogRow] {
         if !catalog.sourceHasAliases {
             let gemmaQATAvailable = catalog.models.contains { $0.id == Self.gemmaQATID }
             return catalog.models.compactMap { model in
                 if shouldHideGemmaRolloutModel(model, qatAvailable: gemmaQATAvailable)
-                    || isHiddenPickerModel(model)
+                    || isHiddenPickerModel(model, includeLocalOnly: includeLocalOnly)
                 {
                     return nil
                 }
@@ -243,22 +267,32 @@ extension Start {
 
         let aliasDisplayByBuild = catalog.aliasDisplayByBuildID
         return catalog.models.compactMap { model in
+            if !includeLocalOnly, ModelRuntimeRequirements.isLocalOnly(modelID: model.id, catalogEntry: model) {
+                return nil
+            }
             if let displayName = aliasDisplayByBuild[model.id] {
                 return PickerCatalogRow(model: model, displayName: displayName)
             }
-            if catalog.hiddenBuildIDs.contains(model.id) || isHiddenPickerModel(model) {
+            if catalog.hiddenBuildIDs.contains(model.id)
+                || isHiddenPickerModel(model, includeLocalOnly: includeLocalOnly)
+            {
                 return nil
             }
             return PickerCatalogRow(model: model, displayName: model.displayName)
         }
     }
 
-    private static func isHiddenPickerModel(_ model: CatalogModel) -> Bool {
+    private static func isHiddenPickerModel(_ model: CatalogModel, includeLocalOnly: Bool) -> Bool {
+        if model.displayName.localizedCaseInsensitiveContains("rollback") { return true }
+        if ModelRuntimeRequirements.isLocalOnly(modelID: model.id, catalogEntry: model) {
+            if !includeLocalOnly { return true }
+            return model.metadata?["hide_standalone"] == .bool(true)
+        }
         if let metadata = model.metadata {
             if metadata["hidden_from_picker"] == .bool(true) { return true }
             if metadata["hide_standalone"] == .bool(true) { return true }
         }
-        return model.displayName.localizedCaseInsensitiveContains("rollback")
+        return false
     }
 
     private static func gemmaRolloutDisplayName(for model: CatalogModel) -> String? {
@@ -284,6 +318,7 @@ extension Start {
         coordinatorURL: String,
         runtimeCapabilities: Set<ProviderRuntimeCapability>,
         reserveMode: PickerReserveMode = .selectedModels,
+        includeLocalOnly: Bool = false,
         whenCatalogUnreachable: (() -> [String])? = nil,
         urlSession: URLSession = CoordinatorURLSession.shared,
         isInteractive: Bool? = nil,
@@ -304,11 +339,17 @@ extension Start {
             throw ExitCode.failure
         }
 
+        LocalOnlyCatalogStore.write(
+            LocalOnlyCatalogStore.localOnlyModelIDs(from: catalogSnapshot.models),
+            to: snapshot.configPath.deletingLastPathComponent())
+
         let eligibleCatalog = Self.evaluateEligiblePickerCatalog(
             models: catalogSnapshot.models,
             aliases: catalogSnapshot.aliases,
-            runtimeCapabilities: runtimeCapabilities)
-        let catalog = Self.pickerCatalogRows(catalog: eligibleCatalog)
+            runtimeCapabilities: runtimeCapabilities,
+            hardware: snapshot.hardware,
+            includeLocalOnly: includeLocalOnly)
+        let catalog = Self.pickerCatalogRows(catalog: eligibleCatalog, includeLocalOnly: includeLocalOnly)
 
         guard !catalog.isEmpty else {
             printError("No models in the coordinator catalog.")
@@ -352,17 +393,25 @@ extension Start {
                 memoryGb: memoryGb,
                 client: client,
                 runtimeCapabilities: runtimeCapabilities,
+                hardware: snapshot.hardware,
                 reserveMode: reserveMode,
                 readInput: readInput)
         }
 
-        // Run the interactive TUI picker.
-        let selectedIndices = try runModelPicker(entries: entries, memoryGb: memoryGb, reserveMode: reserveMode,
-                                                 lastUsed: config.backend.enabledModels)
-
-        guard !selectedIndices.isEmpty else {
-            return []
+        let review = ModelSlotPolicy.enabled(ProcessInfo.processInfo.environment)
+        var selectedIndices: [Int] = []
+        while true {
+            let lastUsed = selectedIndices.isEmpty ? config.backend.enabledModels : selectedIndices.map { entries[$0].id }
+            selectedIndices = try runModelPicker(entries: entries, memoryGb: memoryGb, reserveMode: reserveMode,
+                                                 lastUsed: lastUsed, initialSelection: selectedIndices,
+                                                 configuredLimit: review ? config.backend.maxModelSlots : nil)
+            guard review, !selectedIndices.isEmpty else { break }
+            if try Self.reviewModelSlots(selectedCount: selectedIndices.count, current: config.backend.maxModelSlots,
+                readInput: readInput, saveLimit: { try setModelSlotLimit($0, configPath: configOptions.config) }) {
+                break
+            }
         }
+        guard !selectedIndices.isEmpty else { return [] }
 
         // Download any selected models that aren't local yet.
         let missing = selectedIndices
@@ -373,7 +422,8 @@ extension Start {
             print()
             let downloader = ModelDownloader(
                 catalogClient: client,
-                runtimeCapabilities: runtimeCapabilities)
+                runtimeCapabilities: runtimeCapabilities,
+                hardware: snapshot.hardware)
             let plan = try await downloader.selectedDownloadPlan(models: missing.map(\.catalogModel))
             print("  Download remaining: \(String(format: "%.1f GB", Double(plan.remainingBytes)/1e9))")
             if let available = plan.availableBytes { print("  Disk available: \(String(format: "%.1f GB", Double(available)/1e9))") }
@@ -428,6 +478,7 @@ extension Start {
         memoryGb: Double,
         client: ModelCatalogClient,
         runtimeCapabilities: Set<ProviderRuntimeCapability>,
+        hardware: HardwareInfo? = nil,
         reserveMode: PickerReserveMode,
         readInput: () -> String?
     ) async throws -> [String] {
@@ -477,7 +528,8 @@ extension Start {
             print()
             let downloader = ModelDownloader(
                 catalogClient: client,
-                runtimeCapabilities: runtimeCapabilities)
+                runtimeCapabilities: runtimeCapabilities,
+                hardware: hardware)
             for entry in missing {
                 print("  Downloading \(entry.displayName) (\(String(format: "%.1f GB", entry.catalogModel.sizeGb)))...")
                 do {

@@ -1,6 +1,6 @@
 # Provider process
 
-> Last updated: 2026-11-26
+> Last updated: 2026-12-21
 
 The provider is the Apple Silicon Mac that decrypts prompts and runs inference.
 It ships as one Swift package (`provider-swift/`) producing the `darkbloom` CLI,
@@ -26,7 +26,8 @@ lives inside this one hardened process. The authoritative provider version is
 
 | Product | Kind | Role |
 |---|---|---|
-| `darkbloom` | executable | CLI: `start`, `status`, `doctor`, `logs`, `benchmark`, `models`, `fan`, `watchdog`; long-running serve modes host an `NSApplication(.accessory)` run loop for APNs pushes (`provider-swift/Sources/darkbloom/main.swift`, `provider-swift/Sources/darkbloom/Darkbloom.swift`) |
+| `darkbloom` | executable | CLI: `start`, `status`, `doctor`, `logs`, `benchmark`, `models`, `fan`, `watchdog`; long-running serve modes host an `NSApplication(.accessory)` run loop that registers for [legacy APNs](../security/encryption.md#legacy-apns-registration) in process and owns their drain signals (`ProviderAppKitHost.shouldHost`, `provider-swift/Sources/darkbloom/ProviderAppKitHost.swift`) |
+| `darkbloom-apns-relay` | executable, not shipped | Would own AppKit and the APNs callbacks outside the serving process; no release stages or launches it ([legacy APNs](../security/encryption.md#legacy-apns-registration)) |
 | `darkbloom-enclave` | executable | Secure Enclave helper used by [coordinator/api/install.sh](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/api/install.sh) before the daemon runs: `attest`, `sign`, `info` (`provider-swift/Sources/darkbloom-enclave-cli/`) |
 | `darkbloom-fan-helper` | executable | Opt-in root LaunchDaemon for fan control; never installed by default (`provider-swift/Sources/DarkbloomFanHelper/`) |
 | `ProviderCore` | library | Everything below; shared by the CLI and helpers |
@@ -42,10 +43,13 @@ lives inside this one hardened process. The authoritative provider version is
 | Inference | `MultiModelBatchSchedulerEngine` → one `EngineV2Bridge` per model → CBv2; slot construction, memory model, deadlines, MTP, vision | `provider-swift/Sources/ProviderCore/Inference/` — [`../inference.md`](../inference.md), [`../hardware-support.md`](../hardware-support.md) |
 | KV cache tiers | Encrypted SSD attention snapshots and complete checkpoints (`KVCacheSSD/`); resident paged blocks and recurrent checkpoints require explicit memory opt-in. `KVCache/` retains the legacy cache API and the shared key-wrapping service | `provider-swift/Sources/ProviderCore/KVCacheSSD/`, `provider-swift/Sources/ProviderCore/KVCache/` — [`../prefix-cache.md`](../prefix-cache.md) |
 | Model discovery and download | Scan of the Hugging Face cache, quantization detection, padded memory estimate, catalog client, prefetch and hot-swap | `provider-swift/Sources/ProviderCore/Models/`, `provider-swift/Sources/ProviderCore/Server/ModelPrefetchCoordinator.swift` |
+| Model residency hot-swap | Optional default-off pure planner and deterministic simulator for selection retirement, LRU load admission and single-model swap, plus the gated transactional selection path; [model-hot-swap.md](../model-hot-swap.md) | `provider-swift/Sources/ProviderCore/Inference/Memory/ModelHotSwapPlanner.swift`, `ModelHotSwapSimulation.swift`, `provider-swift/Sources/ProviderCore/ProviderLoop+ModelHotSwap.swift` |
 | The local API (Only me or Both, me first) | OpenAI-compatible HTTP on loopback or tailnet (Only me: `start --local`, in `StandaloneServer`; Both, me first: `--me-first`/`--local-endpoint`, in the `ProviderLoop`) using the upstream `MLXLMServer` router over the same engine | `provider-swift/Sources/ProviderCore/Server/StandaloneServer.swift`, `provider-swift/Sources/ProviderCore/Server/LocalInferenceHTTP.swift` |
 | Security and identity | Secure Enclave P-256 identity, attestation blob, APNs code-identity, anti-debug, environment scrub, SIP/boot checks | `provider-swift/Sources/ProviderCore/Security/`, `provider-swift/Sources/ProviderCore/Apns/APNsBridge.swift` — [`../security/attestation.md`](../security/attestation.md) |
 | Crypto | X25519 node keypair; NaCl Box via `swift-sodium` for the coordinator wire | `provider-swift/Sources/ProviderCore/Crypto/NodeKeyPair.swift` |
 | Service management | launchd agents for the provider and the crash-recovery watchdog (`io.darkbloom.watchdog`), env allowlist (`passthroughEnvKeys`), daemon state file, sleep prevention | `provider-swift/Sources/ProviderCore/Service/LaunchAgent.swift`, `provider-swift/Sources/ProviderCore/Service/WatchdogAgent.swift`, `provider-swift/Sources/ProviderCore/Service/DaemonStateFile.swift`, `provider-swift/Sources/ProviderCore/Service/ProcessLifecycle.swift` |
+| Pressure and drain signals | Optional `pressure-signals` beta samples thermal, memory and queue pressure into `ProviderPressureSignal`; publishes `pressure_protocol: 1` and `pressure` on `register`/`heartbeat`, extends `provider_drain` with reason/deadline, and sheds new coordinator work early (503 draining + `retry_after_ms`) without cancelling active requests. Off by default; config-backed with optional process env override / rollback | `provider-swift/Sources/ProviderCore/Protocol/ProviderPressureSignal.swift`, `provider-swift/Sources/ProviderCore/ProviderLoop+PressureSignals.swift`, `provider-swift/Sources/ProviderCore/Config/BetaFeatures.swift` |
+| Admission/backpressure/cancellation control | Default-on bounded waiting ledger for coordinator requests (`DARKBLOOM_PROVIDER_ADMISSION_CONTROL`, `0`/`false`/`no`/`off` disables): high/low watermarks (24/12 requests, 192/96 MiB under 32-request/256 MiB caps) shed arrivals with retryable 429 `queue_full` + `retry_after_ms`; a 15 s queue timeout refuses a still-waiting request and releases its reservation; cancels settle waiting tickets at once and skip their admission handler; low-cardinality `/metrics`. Off creates no controller and keeps the parent path byte-identical | `provider-swift/Sources/ProviderCore/ProviderAdmissionControl.swift`, `provider-swift/Sources/ProviderCore/ProviderLoop+AdmissionControl.swift` |
 | Hardware and telemetry | Chip identity, memory, thermal state; request profiles and telemetry allowlists | `provider-swift/Sources/ProviderCore/Hardware/`, `provider-swift/Sources/ProviderCore/Telemetry/` — [`../telemetry.md`](../telemetry.md) |
 
 ```mermaid
@@ -114,6 +118,21 @@ spends a capacity retry on it and counts it against this Mac's capacity for
 the model. The reader never waits for room, so cancels, challenges and trust
 updates keep flowing.
 
+With `DARKBLOOM_PROVIDER_ADMISSION_CONTROL` (default on; `0`/`false`/`no`/`off` disables), arrivals also pass
+through `ProviderAdmissionController` (`ProviderAdmissionControl.swift`,
+`ProviderLoop+AdmissionControl.swift`): a bounded waiting ledger with 24/12
+request and 192/96 MiB high/low hysteresis watermarks under 32-request/256 MiB
+caps sheds new work on arrival with retryable capacity 429 `queue_full` +
+`retry_after_ms`; a request still waiting for its FIFO turn after 15 s is
+refused with the same 429 and releases its service reservation; a coordinator
+cancel settles a waiting ticket immediately (freeing its controller capacity)
+and skips its admission handler at its turn; the connection reader's
+`.disconnected` event settles all still-waiting tickets the same way before
+their queued FIFO turns run. The parent `CoordinatorQueueBudget` ciphertext
+charge remains held until a settled ticket's FIFO turn returns. Off creates no
+controller, so the parent path, cancellation timing and `/metrics` body are
+byte-for-byte unchanged.
+
 - **In-process inference.** The MLX stack is linked into the `darkbloom`
   binary; there is no Python interpreter and no inference subprocess. Runtime verification can launch a child for paged-kernel preflight
   (`PagedKernelPreflight`, `runtime-smoke`); platform checks and service
@@ -139,8 +158,12 @@ the [protocol-1 resumption responder](../../reference/protocol-messages.md#app-a
 without requiring the worker flag. It is synchronous, with no Apple operation,
 model-state change or key persistence. It proves custody only; the platform decides
 whether the new connection may serve. Unexpected disconnect still cancels that
-connection's inference requests; this does not resume interrupted completions
-or prove two-minute engine continuity.
+connection's inference requests, except the ones a coordinator marked
+resumable ([request resume v1](../../reference/protocol-messages.md#request-resume-v1)):
+those keep running for up to 15 s, and a matching dispatch from a surviving
+coordinator, on the new connection, takes their whole answer. Endpoint
+resumption itself does not resume interrupted completions or prove two-minute
+engine continuity.
 
 A link can die with no TCP reset and no close frame, for example when the
 coordinator node is hard-reset. `sessionLoop` pings every `pingInterval` (2 s)
@@ -185,7 +208,11 @@ attempt ended, and `runLoop` draws the wait at random from that range.
 `register` frame. It also records the code of a close frame from the coordinator
 side. A session that stayed open for `stableSessionDuration` or more resets the
 backoff. A drop after a long session then does not pay the waits that earlier
-drops grew. A close frame with code `1001` (going away) or `1012` (service
+drops grew. A close frame with code `1012` and the reason `planned move` gives
+`plannedCloseRange`, no wait, and the backoff does not grow: only the
+coordinator's close pacer sends it, at a bounded rate, the members of a pair
+first, so the provider reconnects at once. Any other close frame with code
+`1001` (going away) or `1012` (service
 restart) gives `fleetCloseDelayRange`, and the backoff does not grow: the server
 side sends these codes to every provider at once, for example when a proxy
 reloads or a coordinator stops, and the spread keeps the reconnects of a fleet
@@ -199,7 +226,8 @@ records the close code on the connection queue, because the transport state
 change that follows the frame can end the session first. Network.framework
 reports a code that it does not name, such as `1012`, as `noStatusReceived`;
 the callback then reads the code from the first two bytes of the frame's
-payload (`sentCloseCode`). The
+payload (`sentCloseCode`) and the reason from the bytes after them
+(`sentCloseReason`). The
 [close codes](../../reference/protocol-messages.md#close-codes-and-the-reconnect-wait)
 and the [runtime constants](../../provider/cli-reference.md#runtime-constants)
 give the codes and the values. Sources:

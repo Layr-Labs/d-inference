@@ -9,8 +9,21 @@ import Testing
 /// not the scheduler's router: its tool calls must reach a client that
 /// streams while they are generated too, under the same rules as the other
 /// streamed families.
-@Suite("Streamed Nemotron Super tool calls")
+@Suite("Streamed Nemotron Super tool calls", .toolCallSchemaGuardOff)
 struct NemotronSuperStreamedToolCallTests {
+    @Test("The guard holds auto calls whole and preserves forced streaming")
+    func guardedDelivery() throws {
+        try ToolCallSchemaGuard.$enabled.withValue(true) {
+            let text = "Done.</think>" + Self.frame("get_weather", [("city", "Paris")])
+            let auto = try Self.serve(text)
+            #expect(auto.error == nil)
+            #expect(auto.deltas.isEmpty)
+            #expect(auto.calls.map(\.name) == ["get_weather"])
+            let forced = try Self.serve(text, Self.required)
+            #expect(forced.error == nil)
+            #expect(forced.deltas.contains { $0.completed != nil })
+        }
+    }
     static let tools = #""tools":[{"type":"function","function":{"name":"write_file","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}},{"type":"function","function":{"name":"get_weather","parameters":{"type":"object","properties":{"city":{"type":"string"},"days":{"type":"integer"}},"required":["city"]}}}]"#
 
     /// The plan as the chat route makes it: the body is the client's own,
@@ -179,7 +192,7 @@ struct NemotronSuperStreamedToolCallTests {
         let second = Self.frame("write_file", [("path", "a"), ("content", "x")])
         let reasoned = try Self.serve("Checking.</think>" + call)
         #expect(reasoned.reasoning == "Checking." && reasoned.calls.map(\.name) == ["get_weather"])
-        let firstDelta = reasoned.events.firstIndex { if case .toolCallDelta = $0 { true } else { false } }!
+        let firstDelta = try #require(reasoned.events.firstIndex { if case .toolCallDelta = $0 { true } else { false } })
         #expect(reasoned.events[..<firstDelta].contains { if case .parsed(let p) = $0 { p.reasoningContent != nil } else { false } })
         let texted = try Self.serve("Looking it up.\n" + call + "\nDone.", Self.off)
         let textedWhole = try Self.serve("Looking it up.\n" + call + "\nDone.", Self.off, clientStreams: false)
@@ -214,7 +227,23 @@ struct NemotronSuperStreamedToolCallTests {
             Unparsed(testDescription: "bare function frame left open", text: "Hi.\n<function=get_wea",
                 refused: true),
             Unparsed(testDescription: "a held tag prefix", text: "Hi. 1 <", refused: false),
+            Unparsed(testDescription: "a held tag prefix at a cut", text: "Hi. 1 <", cutAtLimit: true, refused: false),
+            Unparsed(testDescription: "a held start-tag prefix at a cut", text: "Hi. 1 <tool_c", cutAtLimit: true,
+                refused: false),
         ]
+    }
+
+    /// A tag prefix held at the end of the answer is its last text, at a cut
+    /// or a stop, streamed or withheld: it never became a frame.
+    @Test(arguments: [false, true])
+    func aHeldTagPrefixEndsTheAnswer(cutAtLimit: Bool) throws {
+        for text in ["Hi. 1 <", "Hi. 1 <tool_c", "Hi. 1 </"] {
+            for clientStreams in [true, false] {
+                let served = try Self.serve(text, Self.off, clientStreams: clientStreams, cutAtLimit: cutAtLimit)
+                #expect(served.error == nil, "\(text): \(String(describing: served.error))")
+                #expect(served.content == text, "\(text) streams \(clientStreams) cut \(cutAtLimit)")
+            }
+        }
     }
 
     @Test(arguments: Unparsed.all)

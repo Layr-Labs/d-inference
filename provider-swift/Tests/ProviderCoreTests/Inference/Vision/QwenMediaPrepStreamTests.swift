@@ -67,7 +67,7 @@ private let mediaPrepStreamConfigJSON = Data(
     }
     """.utf8)
 
-private func mediaPrepStreamConfiguration() throws -> MLXVLM.Qwen35Configuration {
+func mediaPrepStreamConfiguration() throws -> MLXVLM.Qwen35Configuration {
     try JSONDecoder().decode(MLXVLM.Qwen35Configuration.self, from: mediaPrepStreamConfigJSON)
 }
 

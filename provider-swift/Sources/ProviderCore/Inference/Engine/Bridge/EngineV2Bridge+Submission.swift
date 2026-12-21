@@ -37,7 +37,8 @@ extension EngineV2Bridge {
         }
         return await submitTokenized(
             promptTokens: promptTokens, request: request, requestId: requestId,
-            cacheScope: "", cacheEnabled: cacheEnabled, measurementPurpose: measurementPurpose
+            cacheScope: "", cacheEnabled: cacheEnabled, measurementPurpose: measurementPurpose,
+            loopGuard: GenerationLoopGuardPolicy.exempt(.directSubmit)
         )
     }
 
@@ -136,12 +137,13 @@ extension EngineV2Bridge {
     /// monotonic duration only at atomic engine admission. Existing local/test
     /// callers use the non-throwing overload.
     ///
-    /// The owner's request on the local API (`OwnerMemoryWait.current`, no
-    /// coordinator deadline, not a loop exit's continuation) waits for the
-    /// memory requests already running hold instead of a refusal at once
-    /// (`submittingOwnerRequest`), and on a pair for its first token, with no
-    /// first-token allowance (`OwnerMemoryWait.waitsForFirstToken`); every
-    /// other request is submitted once, with the pair's allowance.
+    /// Whose request this is is resolved here, once (`ServingRoute.current`),
+    /// and every limit that depends on it reads `RoutePolicy`. The owner's
+    /// request on the local API waits for the memory requests already running
+    /// hold instead of a refusal at once (`submittingOwnerRequest`), and on a
+    /// pair for its first token, with no first-token allowance
+    /// (`OwnerMemoryWait.waitsForFirstToken`); every other request is
+    /// submitted once, with the pair's allowance.
     public func submitTokenized(
         promptTokens: [Int],
         request: ChatCompletionRequest,
@@ -172,11 +174,7 @@ extension EngineV2Bridge {
         measurementPurpose: EngineMeasurementPurpose = .serving,
         loopGuard: GenerationLoopGuard? = nil
     ) async throws -> AsyncStream<GenerationEvent> {
-        // The owner's request on the local API, its continuations included; only a first submission waits.
-        let ownerRequest = OwnerMemoryWait.servesOwnerRequest(firstContentDeadline: firstContentDeadline)
-        let ownerWait = OwnerMemoryWait.current.flatMap { wait in
-            ownerRequest && EngineAdmissionPriority.current == 0 ? wait : nil
-        }
+        let route = ServingRoute.current(firstContentDeadline: firstContentDeadline)
         var earlierAttempt = false
         func attempt(_ origin: ContinuousClock.Instant?, _ waitEnd: ContinuousClock.Instant?) async throws
             -> AsyncStream<GenerationEvent> {
@@ -195,17 +193,17 @@ extension EngineV2Bridge {
                 qwenMediaLifetime: qwenMediaLifetime, positionState: positionState,
                 hybridPrefixIdentity: hybridPrefixIdentity, mediaKind: mediaKind, tokenConstraint: tokenConstraint,
                 stopStringScope: stopStringScope, donationDemand: donationDemand,
-                firstContentDeadline: firstContentDeadline, profile: profile,
+                route: route, profile: profile,
                 serviceReservationID: serviceReservationID, serviceReservation: serviceReservation,
                 promptWork: promptWork, distributedDeadlineContext: distributedDeadlineContext,
-                distributedRequestOrigin: origin,
-                appliesDistributedFirstTokenBudget: ownerWait?.waitsForFirstToken != true,
-                ownerRequest: ownerRequest, holdsOwnerHead: ownerWait != nil, ownerWaitEnd: waitEnd,
+                distributedRequestOrigin: origin, ownerWaitEnd: waitEnd,
                 measurementPurpose: measurementPurpose, loopGuard: loopGuard)
         }
-        guard let wait = ownerWait else { return try await attempt(distributedRequestOrigin, nil) }
+        // Only the owner's request has a wait to wait with; every other route is submitted once.
+        guard case .waitsWithinOwnersBound = RoutePolicy.limits(for: route, at: servingFrontEnd).memory,
+              case .owner(let wait) = route else { return try await attempt(distributedRequestOrigin, nil) }
         let (worstCaseTokens, overflow) = promptTokens.count.addingReportingOverflow(
-            outputTokens(requested: request.max_tokens, promptTokens: promptTokens.count, ownerRequest: ownerRequest))
+            outputTokens(requested: request.max_tokens, promptTokens: promptTokens.count, route: route))
         return try await submittingOwnerRequest(
             wait, model: request.model, worstCaseTokens: overflow ? Int.max : worstCaseTokens,
             origin: distributedRequestOrigin, attempt: attempt)
@@ -236,30 +234,32 @@ extension EngineV2Bridge {
         /// Coordinator repeat-demand hint for the complete-checkpoint write
         /// gate; nil keeps the legacy write-every-checkpoint behaviour.
         donationDemand: SSDCheckpointDonationDemand? = nil,
-        firstContentDeadline: FirstContentDeadline?,
+        /// Whose request this is, with a coordinator's first-content budget: what every limit below that differs
+        /// by route reads, through `RoutePolicy`. No default: a caller that omits it cannot compile.
+        route: ServingRoute,
         profile: RequestProfileBuilder? = nil,
         serviceReservationID: String? = nil,
         serviceReservation: ServiceReservationLifetime? = nil,
         promptWork: PromptWork? = nil,
         distributedDeadlineContext: DistributedRequestDeadlineContext? = nil,
         distributedRequestOrigin: ContinuousClock.Instant? = nil,
-        appliesDistributedFirstTokenBudget: Bool = true,
-        /// The owner's request (`OwnerMemoryWait`), a loop exit's continuation included: on a pair, the
-        /// protocol's hour.
-        ownerRequest: Bool = false,
-        /// The owner's first submission, which may wait: held until admission, streamed or not.
-        holdsOwnerHead: Bool = false,
         /// The owner's wait's end (`submittingOwnerRequest`): still queued then, it leaves as busy; nil, no end.
-        ownerWaitEnd: ContinuousClock.Instant? = nil,
+        ownerWaitEnd: ContinuousClock.Instant?,
         measurementPurpose: EngineMeasurementPurpose = .serving,
         /// Stops the row as `length` once its answer repeats verbatim
         /// (`GenerationLoopGuardPolicy`); nil leaves it unguarded.
-        loopGuard: GenerationLoopGuard? = nil
+        loopGuard: GenerationLoopGuard?
     ) async throws -> AsyncStream<GenerationEvent> {
+        // Before anything narrows an id or builds an index array from it.
+        do { try CBv2TokenIDBounds.validate(promptTokens, limit: tokenIDLimit) } catch {
+            usageSignal?.finalizeLookup(failure: .policy, fallbackTier: prefixCacheFallbackTier)
+            throw error
+        }
         if let bounds = BlindRequestBounds.current, !bounds.admit(promptTokens: promptTokens.count) {
             usageSignal?.finalizeLookup(failure: .policy, fallbackTier: prefixCacheFallbackTier)
             throw BlindRequestBounds.PromptBoundExceeded()
         }
+        let firstContentDeadline = route.firstContentDeadline
         let reasoningBudget: CBv2ReasoningBudget?
         do {
             if let budget = request.nativeReasoningBudget {
@@ -364,13 +364,44 @@ extension EngineV2Bridge {
         // the same id would overwrite the first request's bookkeeping and
         // the two pumps would corrupt each other's teardown. Same canonical
         // message → `.requestRejected` (a deterministic client fault).
-        guard active[id] == nil, !pendingSubmissionIDs.contains(id) else {
+        guard active[id] == nil, !pendingSubmissionIDs.contains(id),
+              !schedulingFairnessWaitingIDs.contains(id),
+              !schedulingFairnessPromotedIDs.contains(id) else {
             usageSignal?.finalizeLookup(
                 failure: .policy,
                 fallbackTier: prefixCacheFallbackTier)
             continuation.yield(.error("token_budget_exhausted: duplicate request ID"))
             continuation.finish()
             return stream
+        }
+        var fairnessPermitHeld = false
+        var fairnessStagedPendingProfile = false
+        defer {
+            if fairnessPermitHeld {
+                schedulingFairnessPromotedIDs.remove(id)
+                completeSchedulingFairnessPrefill(id: id)
+            }
+            if fairnessStagedPendingProfile {
+                pendingProfiles.removeValue(forKey: id)
+                if !pendingSubmissionIDs.contains(id) { pendingCancellationIDs.remove(id) }
+            }
+        }
+        if schedulingFairnessApplies(ownerRequest: route.isOwnerRequest, id: id) {
+            let acquisition = try await acquireSchedulingFairnessAdmission(
+                id: id, promptTokens: promptTokens.count, profile: profile,
+                deadline: firstContentDeadline, usageSignal: usageSignal)
+            fairnessPermitHeld = acquisition.holdsLongPrefillPermit
+            fairnessStagedPendingProfile = acquisition.stagedPendingProfile
+        }
+        #if DEBUG
+        if let gate = _testAfterSchedulingFairnessAdmission {
+            _testAfterSchedulingFairnessAdmission = nil
+            await gate()
+        }
+        #endif
+        if fairnessPermitHeld || schedulingFairnessPromotedIDs.contains(id) {
+            try consumeSchedulingFairnessLateCancellation(
+                id: id, deadline: firstContentDeadline, profile: profile, usageSignal: usageSignal)
         }
         // Foreground work on any model preempts the shared idle calibration.
         // The original deadline keeps running while native retirement completes.
@@ -396,6 +427,10 @@ extension EngineV2Bridge {
             }
         }
         defer { foreground?.finish() }
+        if fairnessPermitHeld || schedulingFairnessPromotedIDs.contains(id) {
+            try consumeSchedulingFairnessLateCancellation(
+                id: id, deadline: firstContentDeadline, profile: profile, usageSignal: usageSignal)
+        }
         // Waiting for a probe is an actor suspension: revalidate request and
         // engine ownership before creating any service/KV reservations.
         guard canSubmitWithNativeOwner(), active[id] == nil, !pendingSubmissionIDs.contains(id) else {
@@ -406,16 +441,36 @@ extension EngineV2Bridge {
         try checkBeforeServiceAdmission(firstContentDeadline, profile: profile, usageSignal: usageSignal)
         let retirementTransfer = EngineV2RetirementTransfer()
         let maxOutputTokens = outputTokens(requested: request.max_tokens, promptTokens: promptTokens.count,
-                                           ownerRequest: ownerRequest)
-        guard acquireServiceAllowance(requestID: id, serviceReservationID: serviceReservationID,
-            serviceReservation: serviceReservation, promptTokens: promptTokens.count,
-            maxOutputTokens: max(0, maxOutputTokens),
-            qualifiedTextWork: multimodal == nil && mediaKind == nil,
-            recoverPrefillEvidence: canRecoverPrefillEvidence(
-                promptTokens: promptTokens.count, maxOutputTokens: maxOutputTokens,
-                deadline: firstContentDeadline,
-                isMultimodal: multimodal != nil || mediaKind != nil),
-            takesStoppedRowPlace: EngineAdmissionPriority.current > 0) else {
+                                           route: route)
+        func acquireAllowance() -> Bool {
+            acquireServiceAllowance(requestID: id, serviceReservationID: serviceReservationID,
+                serviceReservation: serviceReservation, promptTokens: promptTokens.count,
+                maxOutputTokens: max(0, maxOutputTokens),
+                qualifiedTextWork: multimodal == nil && mediaKind == nil,
+                recoverPrefillEvidence: canRecoverPrefillEvidence(
+                    promptTokens: promptTokens.count, maxOutputTokens: maxOutputTokens,
+                    deadline: firstContentDeadline,
+                    isMultimodal: multimodal != nil || mediaKind != nil),
+                takesStoppedRowPlace: EngineAdmissionPriority.current > 0)
+        }
+        var allowed = acquireAllowance()
+        // A cancelled row still holds the slot this request needs until the
+        // engine's next step: wait for its release, then ask once more.
+        if !allowed, await waitForCancelledRowRelease() {
+            // The wait is an actor suspension: revalidate as after the calibration wait.
+            guard canSubmitWithNativeOwner(), active[id] == nil, !pendingSubmissionIDs.contains(id) else {
+                continuation.yield(.error("token_budget_exhausted: request ownership changed while a cancelled row retired"))
+                continuation.finish()
+                return stream
+            }
+            try checkBeforeServiceAdmission(firstContentDeadline, profile: profile, usageSignal: usageSignal)
+            if fairnessPermitHeld || schedulingFairnessPromotedIDs.contains(id) {
+                try consumeSchedulingFairnessLateCancellation(
+                    id: id, deadline: firstContentDeadline, profile: profile, usageSignal: usageSignal)
+            }
+            allowed = acquireAllowance()
+        }
+        guard allowed else {
             // A full Mac refuses as capacity before any stream exists, so
             // routing moves on and a local client gets 503, not a 200 stream
             // that fails at once.
@@ -434,6 +489,7 @@ extension EngineV2Bridge {
             qwenMediaHostResources[id] = (lifetime, key)
         }
         pendingSubmissionIDs.insert(id)
+        if fairnessPermitHeld { schedulingFairnessPromotedIDs.remove(id) }
         if let profile { pendingProfiles[id] = profile }
         // Profiler: this prompt is "queued for prefill" for exactly the span
         // of this call (every exit path, admitted or rejected).
@@ -473,6 +529,7 @@ extension EngineV2Bridge {
             stopTokenIds: stopTokenIds,
             cacheScope: imageBoundCacheScope,
             cacheEnabled: imageCacheEnabled,
+            memoryOnly: submissionPolicy.memoryOnly,
             multimodal: multimodal,
             tokenConstraint: tokenConstraint,
             samplingDefaults: samplingDefaults,
@@ -501,6 +558,15 @@ extension EngineV2Bridge {
         cbv2Request.hybridPrefixIdentity = hybridPrefixIdentity
         cbv2Request.reasoningBudget = reasoningBudget
         if let minP = request.min_p { cbv2Request.sampling.minP = minP }
+        // A seeded request keeps the ordinary terminal order (below), so a
+        // speculative write would extend its response: it gets none.
+        let eligibleFirstSight = cbv2Request.sampling.seed == nil && multimodal == nil
+            && (ownedEngine as? EngineV2)?.nativeShutdownExecutionContractID == nil
+            && !(ownedEngine is CBv2NativeBlockEngine)
+            && ProcessInfo.processInfo.environment["DARKBLOOM_SSD_FIRST_SIGHT"] != "0"
+        let writeDemand = eligibleFirstSight ? donationDemand : donationDemand.map {
+            SSDCheckpointDonationDemand(repeatedPrefixTokens: $0.repeatedPrefixTokens, expectsFollowUp: $0.expectsFollowUp)
+        }
         let checkpointScope = cbv2Request.checkpointCacheSalt ?? ""
         try await checkFirstContentDeadline(
             firstContentDeadline,
@@ -580,7 +646,8 @@ extension EngineV2Bridge {
             throw MultiModelBatchSchedulerEngineError.generationFailed("Native block engine configuration is invalid")
         }
         let residentPrefixCandidate: CBv2ResidentPrefixCandidate? =
-            imageCacheEnabled && multimodal == nil && (ssdHybridCheckpointStore == nil || residentPrefixCacheEvidence != nil)
+            imageCacheEnabled && submissionPolicy.usesSSDTier && multimodal == nil
+            && (ssdHybridCheckpointStore == nil || residentPrefixCacheEvidence != nil)
             ? ownedEngine?.residentPrefixCandidate(for: cbv2Request) : nil
         if residentPrefixCandidate != nil {
             usageSignal?.recordResidentPrefixCandidate()
@@ -628,10 +695,10 @@ extension EngineV2Bridge {
             // demand hint rides the receipt ID. It survives an abandoned stage
             // (the same receipt retries cold) and clears at retirement or when
             // the request ends in error below.
-            if submissionPolicy.usesSSDTier, let donationDemand, let store = ssdHybridCheckpointStore {
-                store.registerDonationDemand(donationDemand, requestID: receiptID)
+            if submissionPolicy.usesSSDTier, let writeDemand, let store = ssdHybridCheckpointStore {
+                store.registerDonationDemand(writeDemand, requestID: receiptID)
             }
-            if multimodal == nil, let evidence = residentPrefixCacheEvidence, let usageSignal {
+            if submissionPolicy.usesSSDTier, multimodal == nil, let evidence = residentPrefixCacheEvidence, let usageSignal {
                 let reusableChain: [Data]? = if let chain = precomputedHybridChainHashes,
                     let store = ssdHybridCheckpointStore,
                     store.config.backendLayout != CBv2CompleteCheckpointManifest.diffusionBlockLayout,
@@ -672,7 +739,9 @@ extension EngineV2Bridge {
         // backstop. Media stages only with a trusted feature identity and a
         // model-native planner; the AR media and native block layouts stay distinct.
         var ssdStaged = false
+        var ssdStagedTokens = 0
         var ssdReuseAttempted = false
+        var completeCheckpointStageMillis: Double?
         cbv2Request.prefixCacheReceiptID = prefixCacheReceiptID
         if !imageCacheEnabled {
             usageSignal?.recordCacheDisabled(tier: prefixCacheFallbackTier)
@@ -713,7 +782,9 @@ extension EngineV2Bridge {
             }
             profile?.markDuration(.ssdStage, start: stageStart)
             ssdStaged = stageResult.staged
+            ssdStagedTokens = stageResult.stagedTokens
             ssdReuseAttempted = stageResult.staged
+            completeCheckpointStageMillis = stageResult.stageMs
             usageSignal?.record(stageResult: stageResult)
             if case .skippedCapacity = stageResult.disposition {
                 emitPrefixCacheColdFallback(requestId: id, reason: "stage_capacity", capacityRefusal: true)
@@ -729,7 +800,9 @@ extension EngineV2Bridge {
             }
             profile?.markDuration(.ssdStage, start: stageStart)
             ssdStaged = stageResult.staged
+            ssdStagedTokens = stageResult.stagedTokens
             ssdReuseAttempted = stageResult.staged
+            completeCheckpointStageMillis = stageResult.stageMs
             usageSignal?.record(stageResult: stageResult)
             if case .skippedCapacity = stageResult.disposition {
                 emitPrefixCacheColdFallback(requestId: id, reason: "stage_capacity", capacityRefusal: true)
@@ -747,6 +820,7 @@ extension EngineV2Bridge {
                 cacheScope: imageBoundCacheScope)
             profile?.markDuration(.ssdStage, start: stageStart)
             ssdStaged = stageResult.staged
+            ssdStagedTokens = stageResult.stagedTokens
             ssdReuseAttempted = stageResult.staged
             usageSignal?.record(stageResult: stageResult)
             if case .skippedCapacity = stageResult.disposition {
@@ -764,6 +838,27 @@ extension EngineV2Bridge {
             ssdStaged: ssdStaged,
             readyReceiptRegistered: readyReceiptRegistered,
             usageSignal: usageSignal)
+
+        // A turn continuation extends what its turn left in the complete-
+        // checkpoint store. One whose tiers restore less would prefill that
+        // turn's own prompt again and write it, and the next request waits
+        // for that write. It is refused here the way a request cancelled
+        // before submission is: nothing reaches the engine.
+        if let cell = modelCalibration.requests[id], cell.continuation {
+            let restored = max(ssdStagedTokens, residentPrefixCandidate?.matchedTokens ?? 0)
+            if restored < cell.restoreFloor {
+                modelCalibration.unrestoredContinuations[id] = restored
+                await releasePreSubmitResources(
+                    requestID: id,
+                    sharedKVReserved: false,
+                    prefixCacheReceiptID: prefixCacheReceiptID,
+                    ssdStaged: ssdStaged,
+                    readyReceiptRegistered: readyReceiptRegistered,
+                    usageSignal: usageSignal,
+                    failure: .policy)
+                throw CancellationError()
+            }
+        }
 
         // Reserve worst-case contiguous request memory atomically across all
         // resident models. Release on rejection, retirement, or pump terminal.
@@ -919,9 +1014,24 @@ extension EngineV2Bridge {
             calibrationCell: modelCalibration.requests[id],
             nativeCausalMedia: nativeCausalMedia,
             nativeRateEvidence: nativeMediaEvidence)
-        cbv2Request.onPrefillCompleted = { [weak self, prefillReceipt] usage in
+        let lookupFallbackTier = prefixCacheFallbackTier
+        // A fresh cold cell in the same prompt domain supplies the counterfactual
+        // cost. The synchronous engine callback proves real adoption, before a
+        // terminal/cancellation actor hop can retire the authenticated receipt.
+        let retentionReceipt: SSDCheckpointRetentionReceipt?
+        if ssdStaged, let store = ssdHybridCheckpointStore, store.utilityRetentionEnabled,
+            let receiptID = prefixCacheReceiptID, let stageMillis = completeCheckpointStageMillis,
+            let rate = performanceMeasurements.freshIsolatedPrefillRate(promptTokens: promptTokens.count) {
+            retentionReceipt = store.makeRetentionReceipt(
+                requestID: receiptID, stageMillis: stageMillis, prefillTokensPerSecond: rate)
+        } else {
+            retentionReceipt = nil
+        }
+        cbv2Request.onPrefillCompleted = { [weak self, prefillReceipt, usageSignal, retentionReceipt] usage in
+            retentionReceipt?.complete(usage)
             prefillReceipt.complete(usage)
             prefillProgress?.advance(to: usage.promptTokens)
+            usageSignal?.recordPrefillCompletion(usage: usage, fallbackTier: lookupFallbackTier)
             Task { await self?.consumePrefillReceipt(id: id, receipt: prefillReceipt) }
         }
         // Accepted requests transfer interval ownership to active state or its
@@ -931,9 +1041,15 @@ extension EngineV2Bridge {
             if active[id]?.prefillReceipt !== prefillReceipt { prefillReceipt.end() }
         }
         // Seeded sampling reuses a stable engine ID, which stays fenced until
-        // publication, so only unseeded requests take the early terminal.
+        // publication, and native-tracked engines enforce their own retirement
+        // fencing, so only unseeded non-native-tracked requests take the early terminal.
+        let isNativeTrackedEngine =
+            (ownedEngine as? EngineV2)?.nativeShutdownExecutionContractID != nil
+            || ownedEngine is CBv2NativeBlockEngine
         cbv2Request.terminalPrecedesCheckpointPublication =
-            terminalBeforeCheckpointPublication && cbv2Request.sampling.seed == nil
+            (terminalBeforeCheckpointPublication || (writeDemand?.firstSightTokens ?? 0) > 0)
+            && !isNativeTrackedEngine
+            && cbv2Request.sampling.seed == nil
         let engineRequest = cbv2Request
         pendingEngineIDs.insert(cbv2Id)
         idMap[id] = cbv2Id
@@ -1007,7 +1123,7 @@ extension EngineV2Bridge {
         var engineAdmittedAt = ContinuousClock.now
         // A pair's first-token allowance as its engine arms it, also for a
         // request without a coordinator budget (the wedge monitor's backstop).
-        // The owner's local request has none (`appliesDistributedFirstTokenBudget`):
+        // The owner's local request has none (`RouteLimits.FirstToken`):
         // its request deadline bounds it, and the pair's collective progress
         // limit still ends a stalled rank.
         var distributedFirstTokenAllowance: ContinuousClock.Instant?
@@ -1032,13 +1148,21 @@ extension EngineV2Bridge {
                 : nil,
             prefillRateSource: deadlinePrefillRateSource)
         let distributed = engine as? DistributedCBv2Engine
+        // What this route gets from the engine the request is submitted to, decided in one place.
+        let limits = RoutePolicy.limits(for: route, at: distributed == nil ? .oneMac : .pair)
         // The owner's request on a pair runs for the worker protocol's hour, not the setup's request timeout.
-        let distributedRequestTimeout = ownerRequest ? DistributedCBv2Engine.ownerRequestTimeout : nil
+        let distributedRequestTimeout: Duration? = switch limits.requestDeadline {
+        case .protocolHour: DistributedCBv2Engine.ownerRequestTimeout
+        case .setupRequestTimeout, .enginesOwn: nil
+        }
         let originContext = distributed?.deadlineContext(receivedAt: distributedOrigin,
                                                          firstTokenDeadline: firstContentDeadline?.instant,
                                                          requestTimeout: distributedRequestTimeout,
-                                                         ownerRequest: ownerRequest)
-        let firstTokenPolicy = appliesDistributedFirstTokenBudget ? distributedFirstTokenBudgetPolicy : nil
+                                                         ownerRequest: limits.context.servesOwner)
+        let firstTokenPolicy: DistributedFirstTokenBudgetPolicy? = switch limits.firstToken {
+        case .pairAllowance: distributedFirstTokenBudgetPolicy
+        case .noAllowance: nil
+        }
         do {
             let selectedContext = try originContext.map { original in
                 let bounded = distributedDeadlineContext.map { original.restricted(to: $0) } ?? original
@@ -1183,6 +1307,15 @@ extension EngineV2Bridge {
                     let submitted = try native.submitWithRetirement(engineRequest)
                     events = submitted.events
                     nativeRetirement = submitted.retirement
+                } else if modelCalibration.requests[id]?.continuation == true {
+                    // Prefill only, at the lowest priority. The engine admits it
+                    // only while it holds no other stream and cancels it on any
+                    // arrival; a refusal here unwinds like a cancelled submit.
+                    guard distributed == nil, let autoregressive = engine as? EngineV2,
+                        autoregressive.nativeShutdownExecutionContractID == nil,
+                        let submitted = try autoregressive.submitContinuation(engineRequest)
+                    else { throw CancellationError() }
+                    events = submitted
                 } else if let autoregressive = engine as? EngineV2,
                     autoregressive.nativeShutdownExecutionContractID != nil || modelCalibration.requests[id] != nil
                         || engineRequest.terminalPrecedesCheckpointPublication {
@@ -1290,7 +1423,7 @@ extension EngineV2Bridge {
             // `fromSchedulerMessage` classifies it as a retryable capacity
             // error (429/503) exactly as the legacy engine's rejections.
             let message = EngineV2Translation.admissionErrorMessage(for: error, distributedProfile: distributed?.profile,
-                                                                    ownerRequest: ownerRequest)
+                                                                    route: route)
             let typed = MultiModelBatchSchedulerEngineError.fromSchedulerMessage(message)
             // Refusals are typed, as on one Mac: thrown before any stream
             // exists, so a streamed request gets its status rather than a 200
@@ -1324,8 +1457,11 @@ extension EngineV2Bridge {
             profile: profile,
             prefillReceipt: prefillReceipt,
             darkbloomRequestId: MeFirstDarkbloomRequest.id,
+            isLocalRequest: EngineV2RequestUsageSignal.localRequest != nil && MeFirstDarkbloomRequest.id == nil,
             priority: cbv2Request.priority
         )
+        if fairnessPermitHeld { schedulingFairnessPromotedIDs.remove(id) }
+        fairnessPermitHeld = false
         consumePrefillReceipt(id: id, receipt: prefillReceipt)
         // Me first: while the owner's request waits in the queue, Darkbloom work still queued gives way.
         if let makeRoom = MeFirstOwnerRequest.makeRoom { watchOwnerWait(id: id, makeRoom: makeRoom) }
@@ -1344,6 +1480,10 @@ extension EngineV2Bridge {
         // `submittingOwnerRequest`). Its prompt progress starts there too. A pair's API, whose queue is before its
         // engine, says its prompt now.
         // Held before the pump starts, so the pump's terminal finds it (`recordHeadHoldRefusal`).
+        let holdsOwnerHead = switch limits.engineQueue {
+        case .heldAndSubmittedAgain: true
+        case .endsWithTheEnginesLease, .noQueue: false
+        }
         let holdsHead = (prefillProgress != nil || holdsOwnerHead) && distributed == nil && LocalHeadHold.enabled
         if holdsHead {
             heldHeads[id] = .waiting

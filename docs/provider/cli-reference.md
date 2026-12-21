@@ -1,6 +1,6 @@
 # Provider CLI reference
 
-> Last updated: 2026-12-16
+> Last updated: 2026-12-21
 
 Reference for the `darkbloom` command-line tool: every subcommand and flag, the
 files and identifiers it creates, the `provider.toml` keys it reads with their
@@ -129,14 +129,19 @@ The hidden `--native-serve-qualification-v1 <ws-url> <private-directory>` entry
 is an explicitly enabled physical diagnostic, not an installed-service command.
 `NativeServeQualificationCommand` in
 `provider-swift/Sources/darkbloom/NativeServeQualificationCommand.swift` runs a
-separate AppKit host without `Start`, APNs registration or daemon replacement.
+separate diagnostic task without `Start`, APNs registration or daemon replacement.
 It requires `DARKBLOOM_NATIVE_SERVE_QUALIFICATION=1`, a signed release app,
-literal `127.0.0.1` WebSocket transport and owner-only inputs. See
+literal `127.0.0.1` WebSocket transport and owner-only inputs. It registers as
+a private-only machine and signs App Attest with serving mode `diagnostic`. The
+App Attest qualification diagnostic (`DARKBLOOM_NATIVE_APP_ATTEST_QUALIFICATION`,
+[configuration](../reference/configuration.md)) signs `diagnostic` too, so
+neither is authorized for public serving. A run that is not complete within
+its deadline fails. See
 [native serving qualification](../developer/test.md#native-serving-qualification)
 for isolation, evidence and untested-scope limits.
 
 Every `darkbloom` invocation on macOS below 27 prints an informational upgrade
-warning to stderr before command parsing or AppKit hosting, including help,
+warning to stderr before command parsing or serving, including help,
 version and background commands. `MacOSUpgradeNotice.emit` in
 `provider-swift/Sources/darkbloom/MacOSUpgradeNotice.swift` names the local OS,
 says that this Mac cannot serve because Darkbloom verifies Macs with App Attest
@@ -215,6 +220,7 @@ Subcommands declared by `Darkbloom.configuration.subcommands`:
 | `restart` | Drain, restart with recorded configuration, and confirm fresh authorization | ✓ | `RestartCommand.swift` (`Restart`) |
 | `status` | Config, hardware, schedule, live daemon state (including the coordinator's last `Trust: <level> / <status>` message and the answers in progress), per-slot KV/MTP posture; `--json` prints the answers in progress only | ✓ | `StatusCommand.swift` (`Status`) |
 | `doctor` | Diagnostics (see [troubleshooting](./troubleshooting.md#doctor-checks)) | ✓ | `DoctorCommand.swift` (`Doctor`) |
+| `switch-matrix` | Read-only LaunchAgent switch forwarding activation matrix ([reference](../reference/provider-switch-activation-matrix.md)); `--key`, `--json`, `--markdown`, `--environment` | | `SwitchMatrixCommand.swift` (`SwitchMatrix`) |
 | `models` | `list`, `catalog`, `download`, `remove` | ✓ | `ModelsCommand.swift` (`Models`) |
 | `local` | Serve only you: start Only me where nothing serves, then print the local API's address and key; where Darkbloom serves, ask in a terminal before switching ([below](#darkbloom-local)) | | `LocalCommand.swift` (`Local`) |
 | `route` | Where your requests go when this Mac's local API can't take them: `this-mac`, `my-macs` or `my-macs-first` saves `[local] route` ([below](#darkbloom-route-this-mac-my-macs-my-macs-first)); `key` saves the account API key | ✓ | `RouteCommand.swift` (`Route`), `RouteChoiceCommand.swift` (`RouteChoiceFlow`) |
@@ -234,7 +240,7 @@ Subcommands declared by `Darkbloom.configuration.subcommands`:
 | `idle` | Configure the saved idle-memory policy | ✓ | `IdleCommand.swift` (`Idle`) |
 | `autopilot` | Experimental enrollment/status and residency policy; shadow by default | ✓ | `AutopilotCommand.swift` (`Autopilot`) |
 | `fan` | Experimental fan control (`status`, `diagnose`, `enable`, `configure`, `disable`, `uninstall`) | | `Fan/FanCommand.swift` (`Fan`) |
-| `watchdog` | Internal, hidden: crash-recovery watchdog process | ✓ | `WatchdogCommand.swift` (`Watchdog`) |
+| `watchdog` | Internal, hidden: crash-recovery watchdog process; binds candidate health and liveness checks to the launchd job's kernel PID and start time (`proc_pidinfo`), rejects excessive future clock skew, and requires advancing heartbeats before promotion | ✓ | `WatchdogCommand.swift` (`Watchdog`) |
 | `runtime-smoke` | Internal, hidden: load packaged Metal runtime and exit | | `RuntimeSmokeCommand.swift` (`RuntimeSmoke`) |
 
 ### `darkbloom start`
@@ -248,7 +254,7 @@ Subcommands declared by `Darkbloom.configuration.subcommands`:
 | `--schedule` | flag | `false` | Open the interactive availability/loading wizard before background startup; rejects `--foreground` and Only me (`--local`) (`Start.run`, `StartCommand.swift`) |
 | `--autopilot` | flag | `false` | Keep the normal startup selector, verify cached network inventory and save experimental enrollment; verification adds no downloads and the default rollout is shadow. Once enrolled, Autopilot downloads catalog models on the operator's behalf unless `autopilot downloads disable` turns that off; the interactive start prompt says so |
 | `--no-autopilot` | flag | `false` | Save opt-out and retain ordinary idle-policy mode |
-| `--foreground` / `--no-foreground` | flag, **hidden** | `false` | Serve in this process instead of installing the LaunchAgent; launchd passes it. A release build serves the network this way only in a process Darkbloom's launchd service started: the provider's job itself, or a part that a darkbloom launchd started runs (the always-on member's supervisor, a pair's cluster service). Any other start (`--foreground`, `--cluster-member`, `--supervise`), for example one typed into a terminal, says so, asks launchd to start the service when it is the refused kind (`launchctl kickstart`, which leaves a running one alone and a stopped one stopped; never for a pair's member, which its service starts) and exits 1; `start --local --here` is unchanged (`Start.requireServiceLaunch`, `ServiceLaunchCheck`). A network-serving start in which macOS does not check who answers its service lookups (libsystem_kernel's build-chroot mode, selected by `XBS_IS_CHROOTED=1` in its environment or by `/AppleInternal/XBS/.isChrooted`) says so and exits 1 without asking launchd (`BootstrapLookupCheck`). When refusing off the internal disk is on (`DARKBLOOM_SERVING_VOLUME_CHECK=refuse`; off by default), a copy on a network volume, removable media, an external disk or a mounted disk image says so and exits 1 (`ServingVolumeCheck`). A pair's cluster service kept only for the setup window's session (no login agent) does not serve Darkbloom traffic. A release build also requires macOS to report each process's original parent (`ServiceLaunchCheck.requiresOriginalParentInThisBuild`, on in current builds): it refuses every network-serving start before macOS 15.4, says to update macOS, and asks launchd for nothing. Debug builds serve from a terminal as before |
+| `--foreground` / `--no-foreground` | flag, **hidden** | `false` | Serve in this process instead of installing the LaunchAgent; launchd passes it. A release build serves the network this way only in a process Darkbloom's launchd service started: the provider's job itself, or a part that a darkbloom launchd started runs (the always-on member's supervisor, a pair's cluster service). Any other start (`--foreground`, `--cluster-member`, `--supervise`), for example one typed into a terminal, says so, asks launchd to start the service when it is the refused kind (`launchctl kickstart`, which leaves a running one alone and a stopped one stopped; never for a pair's member, which its service starts) and exits 1; `start --local --here` is unchanged (`Start.requireServiceLaunch`, `ServiceLaunchCheck`). A network-serving start in which macOS does not check who answers its service lookups says so and exits 1 without asking launchd (`BootstrapLookupCheck`). Release network serving requires the internal disk (`ServingVolumeCheck`). A pair's cluster service kept only for the setup window's session (no login agent) does not serve Darkbloom traffic. A release build also requires macOS to report each process's original parent (`ServiceLaunchCheck.requiresOriginalParentInThisBuild`, on in current builds): it refuses every network-serving start before macOS 15.4, says to update macOS, and asks launchd for nothing. Debug builds serve from a terminal as before |
 | `--local` | flag | `false` | Only me: [the local API](./direct-mode.md) with no coordinator, in the background (the provider LaunchAgent: at login, with the watchdog and updates); saved in `[local] mode` |
 | `--here` | flag | `false` | With `--local`: serve Only me in this terminal for this session (Ctrl-C, or closing it, stops it) instead of the background service; saves no mode |
 | `--network` | flag | `false` | Darkbloom network: no local API (a plain `start` without a terminal or a saved choice before 0.10.12); saved in `[local] mode` |
@@ -363,8 +369,10 @@ picker (downloads included) and memory question:
   saved: <choice>.``
 - **AppKit** hosts only a start that serves in its own process (`--foreground`,
   `--local --here`, `--local --distributed`, or a service's `start --local`;
-  `ProviderAppKitHost.shouldHost`), so Ctrl-C still ends Only me's background
-  setup at the picker or a download.
+  `ProviderAppKitHost.shouldHost`). That process turns Ctrl-C into a drain and
+  registers for [APNs](../architecture/security/encryption.md#legacy-apns-registration)
+  itself; no start launches the APNs relay helper. Ctrl-C still ends Only me's
+  background setup at the picker or a download.
 
 - **One port per Mac** (`LocalAPIPort.choose`,
   `provider-swift/Sources/ProviderCore/Config/LocalAPIPort.swift`): every local
@@ -686,7 +694,13 @@ answered for 15 min; …", or, when it answers but the pair never served, "The
 pair hasn't served for 15 min since it started …". While the two Macs are known
 to run different Darkbloom versions, `status` and `cluster status` keep naming
 the versions and the Mac to update instead of either line, since that never
-clears by itself. `start --solo` serves this Mac alone (`Start.PairStart.serveAlone`). How this Mac
+clears by itself. The same holds for every other reason that only a person
+mends (`ClusterPairSummary.isFinalReason`): a Mac that isn't logged in, a Mac's
+clock, a model the coordinator doesn't let a Mac serve in a pair, different
+builds, a pair not offered to Darkbloom, and single-Mac serving on a Mac. A
+reason the pair is waited through (memory that may free, a part that starts
+again) still gives way to the 15-minute line.
+`start --solo` serves this Mac alone (`Start.PairStart.serveAlone`). How this Mac
 would serve alone is checked first: with **Only me** saved (by `darkbloom
 start`, or by `darkbloom cluster` for the pair) and no mode flag, a start
 without a terminal is refused in one line, as on one Mac (exit 64), before
@@ -721,7 +735,10 @@ and a replacement drains only the provider service's process, never the
 cluster's part (`ServiceDrain.soloProviderState`).
 
 On a paired Mac, `darkbloom start` says first when it replaces a cluster service
-running from a terminal session with the login agent. When macOS's Local Network
+running from a terminal session with the login agent. A service that holds its
+lock while no pid file names its process is not replaced: the start fails with
+``this Mac's cluster service is running, but no pid file names its process, so
+it was not stopped; …`` (`ClusterService.stopDetached`). When macOS's Local Network
 setting keeps this Mac's link follower off the cable, it ends its wait at once
 with where to turn it on (System Settings → Privacy & Security → Local Network →
 "Darkbloom", the row macOS lists for the DevNet app too; with no such row, Allow
@@ -774,7 +791,10 @@ that reserve: the TUI refuses a toggle that would invalidate an existing choice,
 and numbered input validates the complete requested set. `all` first excludes
 models that cannot fit alone, then filters the remaining rows under their shared
 reserve. Total selected weights may exceed the budget because models can take
-turns. These are nominal estimates; [live admission](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/docs/architecture/scheduling.md#shared-host-memory-admission)
+turns. Each row must also meet the catalog's `min_ram_gb`: an already-downloaded
+model above this Mac's memory stays visible but reads `⚠ needs at least N GB
+RAM` and cannot be selected or preselected (`Start.entryMeetsMinRam`); numbered
+input rejects it naming the catalog minimum. These are nominal estimates; [live admission](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/docs/architecture/scheduling.md#shared-host-memory-admission)
 still applies the configured reserve and current available memory. A resolved
 Autopilot opt-in retains the conservative flat picker reserve used by its separate
 inventory check (`Start.PickerReserveMode`, `Start.resolveFallbackSelection` in
@@ -826,7 +846,9 @@ the process-lifetime kernel lock never silently sends SIGKILL after a short grac
 On ordinary non-enrolled launchd-managed foreground starts (including restart and watchdog recovery),
 an explicitly pinned `enabled_models` takes precedence over old `--model` plist
 arguments. A directly invoked foreground `--model` still overrides config
-(`Start.usesPinnedModelSelection`, `Start.launchDaemon`).
+(`LaunchAgent.usesPinnedModelSelection`, `Start.launchDaemon`). Whether launchd
+runs the process is asked once per process (`LaunchAgent.isCurrentProcessJobOnce`),
+so this selection and the shipping-profile decision made at process start agree.
 
 The config sidecar lock spans persistence and synchronous drain setup. If
 disabling recovery or publishing the request fails, the exact previous TOML
@@ -849,6 +871,13 @@ can exceed that wall time. Bootstrap error 37 (operation in progress) is a
 failure, not confirmation that the replacement started.
 Source: `provider-swift/Sources/ProviderCore/Service/LaunchAgent.swift`
 (`unloadService`, `waitForServiceRemoval`, `loadService`).
+
+When that relaunch fails after the old instance is gone, for example when
+`loadService` throws, `restart` and a `darkbloom update` restart re-arm crash
+recovery before reporting the error, so the watchdog can recover the provider
+(`provider-swift/Sources/darkbloom/ServiceDrain+Recovery.swift`
+(`ServiceDrain.relaunchDrainedProvider`)). A drain timeout is the exception and
+still leaves recovery disabled pending a retry or `--force`.
 
 `start --schedule` requires interactive stdin and stdout. Its confirmed draft
 stays in memory until model selection succeeds; cancellation or an empty/failed
@@ -934,10 +963,11 @@ Sources: `provider-swift/Sources/ProviderCore/ProviderLoop+ModelSwitch.swift`
 (`drainForModelSwitch`, `cancelModelSwitchAndWait`),
 `provider-swift/Sources/ProviderCore/Service/LifecycleMailbox.swift` (`claimSwitchRequest`).
 
-Validation carries each snapshot's pre-hash fingerprint into the live model
-state. Where load policy permits hash reuse, unchanged snapshots avoid a second
-full weight read; metadata changes and mandatory fresh/SSD checks still rehash.
-Rollback restores the previous hash/fingerprint pair
+Validation registers each snapshot's full weight digest as its live hash. A
+later load still reads the weights in full before loading them, and loads only
+bytes that match that read; file metadata never stands in for it
+([loaded weight digests](../architecture/security/attestation.md#loaded-weight-digests)).
+Rollback restores the previous hash
 (`ProviderModelSwitchValidation`,
 `provider-swift/Sources/ProviderCore/Service/ProviderModelSwitchValidation.swift`).
 
@@ -951,7 +981,12 @@ just mailbox publication. The provider requires a matching
 `models_replace_resumed` receipt from the coordinator before writing that
 completion receipt. A successful selection is persisted for later restart,
 watchdog recovery and scheduled serving windows. Stale/missing/older daemons and
-Only me (`--local`) servers fail without launching anything. A drain timeout returns failure and
+Only me (`--local`) servers fail without launching anything. A provider that
+applied the Qwen4-35B-A3B shipping profile at start refuses a selection with any
+other model before validation, the old selection serving on; `darkbloom start`
+naming the models decides the profile again
+([configuration reference](../reference/configuration.md#qwen4-35b-a3b-shipping-profile)).
+A drain timeout returns failure and
 leaves admission closed while accepted work continues; retry `switch` after
 the outstanding work finishes. Rejected selections are not partially applied.
 Live rollback restores an originally absent model key/file when no other edit
@@ -1002,6 +1037,16 @@ another loop in that process
 
 
 ### Graceful stop and restart
+
+Foreground start checks the PID and kernel start timestamp against the saved
+provider identity. After a reboot, a reused PID with a different timestamp
+is not signalled. Startup still has to acquire the provider instance lock.
+An unreadable live identity is refused; do not delete the lock file.
+
+While draining, the provider refuses new requests and cannot earn from new
+work. Accepted requests can still finish. A timeout with none left can also
+mean the coordinator, App Attest worker or native engine has not finished
+shutdown. Wait for the old process to exit before starting a replacement.
 
 ```bash
 darkbloom stop --timeout 600
@@ -1089,7 +1134,12 @@ this Mac serves, read from its state and `local.json` (`Status.servingLines`,
 With a local API it adds where your requests go and whether an account key is
 saved, never the key: `Your requests: this Mac first, then your other Macs
 (free) · account key saved`, or ``Your requests: this Mac only · no account key
-(`darkbloom route key` saves one)``. Only then is the Keychain asked. A local
+(`darkbloom route key` saves one)``. A key `route key` saved for another
+coordinator counts as none, since the local API never sends it to this one:
+``Your requests: this Mac only · the saved account key is for another
+coordinator, so it isn't sent to this one (`darkbloom route key` saves one for
+it)``; `local` and `start`'s summary say the same (`AccountKeyState`). Only then
+is the Keychain asked. A local
 API without a key (`--no-auth`) passes nothing on: `Your requests: this Mac
 only · no local key (--no-auth), so nothing is passed on`, without asking the
 Keychain.
@@ -1129,7 +1179,8 @@ warning in a debug build; `authenticated root` fails when the kernel's SIP value
 or `csrutil authenticated-root status` says it is disabled; when neither can be
 read it fails in a release build and warns in a debug build;
 `process sandbox` fails when the doctor process itself runs inside a macOS
-sandbox Darkbloom didn't set up, where it can't verify the boot settings. On a
+sandbox Darkbloom didn't set up. An unread sandbox check fails in a release
+build and warns in a debug build. On a
 Mac set to Only me they are warnings (unless `--coordinator` is given). Each
 serving process checks its own boot settings:
 its refusal keeps that process from serving Darkbloom, and a sandboxed `doctor`
@@ -1137,8 +1188,8 @@ run says nothing about a clean service. A running service that holds Darkbloom
 serving off reports the reasons from its own checks
 (`DaemonState.bootSecurityHold`): `doctor` shows them as `service boot security`
 with the remedy, and `status` names them. A release service that couldn't read
-Secure Boot or authenticated root holds for `Secure Boot (unread)` or
-`Authenticated root (unread)`; the remedy is to run `darkbloom doctor` until it
+Secure Boot, authenticated root or sandbox status holds for `Secure Boot (unread)`,
+`Authenticated root (unread)` or `Process sandbox (unread)`. Run `darkbloom doctor` until it
 reads the setting, then `darkbloom restart`.
 
 Every Darkbloom executable (`darkbloom`, `darkbloom-enclave`, the fan helper,
@@ -1147,7 +1198,9 @@ key, request or model exists in the process. The release build links each with
 a fixed 8 MiB main-thread stack, independent of the limit it is started with
 (`-Xlinker -stack_size`, checked by `scripts/check-fixed-stack.sh`). The
 `startup hardening` check
-reports it for the `doctor` process itself. The `provider log` check warns when
+reports it for the `doctor` process itself. When that check fails, `doctor`
+uses metadata-only diagnostics and skips the account token, local API key and
+cluster link secret. The `provider log` check warns when
 `~/.darkbloom/provider.log` is readable by other users; the service makes it
 owner-only at its next start (`providerLogCheck`). If it cannot be applied, `darkbloom`
 runs only `doctor`, `verify`, `status`, `logs`, help and `--version`, and every
@@ -1158,6 +1211,21 @@ cluster worker exit 1 too
 the kernel reported: platform restrictions on (with its level and raw policy),
 relaxed, off (the copy is not signed with them, or the macOS does not apply
 them), or not reported (before macOS 26.4).
+
+Right after it, `darkbloom` and the cluster worker (the two executables that
+decode and render request images) hold Core Image's and ImageIO's diagnostics
+off: each setting that writes, prints, captures or changes what they decode or
+render (`CI_PRINT_TREE`, `IIO_SAVEINPUTDATA` and others) is set to `0` in
+their own environment, which takes precedence over a stored preference, and
+every other `CI_*` and `IIO_*` variable is removed
+(`libs/darkbloom-process-hardening/Sources/DarkbloomProcessHardening/CoreImageDiagnostics.swift`).
+If that does not read back, or a setting that cannot be held at `0` (such as
+`CI_LOG_FILE` or `CI_FILTERS_DIR`) is stored in the `com.apple.coreimage` or
+`com.apple.ImageIO` preferences, `darkbloom` runs only the same diagnostics and
+the cluster worker exits 1. Both check again before each request image and
+refuse it if one has been stored since. The `Core Image diagnostics` check
+reports it for the `doctor` process, names any stored setting, and notes a
+stored `CI_PRINT_TREE` that turns the diagnostic on for other apps.
 
 `<executable> --report-startup-hardening` (that argument alone) makes any of
 them print its startup record as one JSON line with sorted keys and exit 0
@@ -1201,9 +1269,9 @@ install's executables that ended with `EXC_GUARD`, the kernel's response to a
 misuse of Mach ports or messages (fatal under Apple's platform restrictions,
 whether in our code, MLX, Metal or another dependency). It names each
 executable and its count, warns, and gives the remedy; `status` prints the same
-counts only when there are any. `/Library/Logs/DiagnosticReports`, where a
-provider's crash reports land once start-up hardening has cleared its inherited
-exception handlers, can be read only by root, `_analyticsusers` and
+counts only when there are any. Release network serving exits directly on
+the fatal signals handled by `PanicHook`. `/Library/Logs/DiagnosticReports` can
+be read only by root, `_analyticsusers` and
 administrators. When it can't be read, or a report named for an install
 executable can't be opened, `doctor` (INFO) and `status` say the crashes can't
 be counted on this account rather than showing none, and point to `doctor` from
@@ -1316,7 +1384,9 @@ The same choice again writes nothing (`✓ Already saved. …`).
 
 - **Without a saved account key,** `my-macs` and `my-macs-first` save nothing
   and exit 1: ``✗ Not saved: `darkbloom route my-macs` passes your requests on
-  with your account API key, and this Mac has none saved.``, then the command
+  with your account API key, and this Mac has none saved.`` (with a key saved
+  for another coordinator: ``… and the one saved on this Mac is for another
+  coordinator, so it isn't sent to this one.``), then the command
   that saves one (`darkbloom route key`) and the one to run again. It only asks
   whether a key is saved, and never prints one.
 - **A local API running now uses it from its next request,** with no restart
@@ -1362,7 +1432,17 @@ and exits 1; an unreachable coordinator saves it with a note. It is kept in the
 Keychain (service `<keychain prefix>.route`, account `account-api-key`; the
 data-protection Keychain in signed builds, the login keychain otherwise) and
 never printed (`RouteKeyFlow`, `provider-swift/Sources/darkbloom/RouteCommand.swift`;
-`KeychainLocalRouterAccountKeyStore`). After it saves or removes the key, it
+`KeychainLocalRouterAccountKeyStore`). Beside the key it saves, in a second
+item (account `account-api-key-issuer`, data-protection Keychain only), the
+origin of the `[coordinator] url` it checked the key with, bound to a hash of
+the key; the local API sends the key to that origin only, so after changing
+coordinators run `route key` again. The success line names it: ``✓ Account key
+saved in this Mac's Keychain. It goes to https://<host>:<port> only. …``. A
+coordinator URL with user info gets no key (`✗ Not saved: the configured
+coordinator URL can't be used with an account key.`, exit 1, nothing checked),
+and neither does a provider configuration that can't be read (`✗ Not saved: the
+provider configuration can't be read, …`, exit 1).
+After it saves or removes the key, it
 posts the Darwin notification `<keychain prefix>.route-key-changed`: a running
 local API keeps the key in memory and reads it again on its next request that
 needs it, so it says `Your local API uses it now.` (or, with none running, `It
@@ -1500,10 +1580,16 @@ part has run 2 minutes without one, or its key-generation safeguard holds it bac
 says `… is not serving yet: checking both Macs with Apple.` (or names the one Mac), which reads `loading` (exit 3)
 on both Macs, and a scripted `darkbloom start` waits through it.
 
-A start the coordinator committed but a Mac's part ended says that part's reason: `✗ Not serving: The other Mac
-doesn't have enough free memory for its share (needs 73.6 GiB, has 68.2 GiB).` when its load gate refused, or
-`✗ Not serving: The pair stopped (<guidance>).` otherwise. The coordinator retries the pair by itself; quit apps on
-the Mac named, or choose a smaller model.
+A start the coordinator committed but a Mac's part ended says that part's reason (`ClusterPairStopCause`,
+`ClusterOnboardingNotServing.words`), and `next` names what to run where a person can mend it:
+
+| Reason | `✗ Not serving: …` | `Next:` |
+|---|---|---|
+| A Mac's load gate refused its share | `The other Mac doesn't have enough free memory for its share (needs 73.6 GiB, has 68.2 GiB).` | Quit apps on that Mac, or choose a smaller model |
+| An earlier session's device journal is unresolved (`device_busy`) | `An earlier session still holds the cluster device of one of the Macs.` | ``Run `darkbloom cluster recover` on each Mac; the cluster starts again by itself.`` |
+| The two ranks' workers speak different versions (`version_mismatch`) | `The two Macs run different Darkbloom versions.` | ``Run `darkbloom update` on both Macs; then check that `darkbloom --version` shows the same version on both.`` A start's wait ends on it, and it is kept over the 15-minute line |
+| The leading Mac's session with the coordinator ended | `The pair stopped (committed start ended: the coordinator's grant expired).`, or another of its ends | The coordinator retries the pair by itself |
+| Any other recorded cause | `The pair stopped (<guidance>).` | The coordinator retries the pair by itself |
 
 | Exit status | `state` | Meaning |
 |---|---|---|
@@ -1677,7 +1763,7 @@ resident assistant, GLM-5.3-Flash in tensor parallel), otherwise
 
 | Command | On a Mac in a cluster |
 |---|---|
-| `darkbloom cluster stop` | The same as `darkbloom stop` on a paired Mac: stops the pair on both Macs, which stay stopped after a restart while both cluster services stay up, idle (`Cluster.Stop.mode`). `--service` also stops this Mac's cluster service and keeps it from starting at login, the earlier `cluster stop`: on the Mac that follows a started cluster it asks the leading Mac to stop both Macs first (`This Mac follows the other Mac (…), which leads: \`darkbloom cluster stop\` stops the cluster on both Macs.`, `Cluster.Stop.pairStop`). `--local-only` stops only this Mac's service, without asking the other Mac |
+| `darkbloom cluster stop` | The same as `darkbloom stop` on a paired Mac: stops the pair on both Macs, which stay stopped after a restart while both cluster services stay up, idle (`Cluster.Stop.mode`). `--service` also stops this Mac's cluster service and keeps it from starting at login, the earlier `cluster stop`: on the Mac that follows a started cluster it asks the leading Mac to stop both Macs first (`This Mac follows the other Mac (…), which leads: \`darkbloom cluster stop\` stops the cluster on both Macs.`, `Cluster.Stop.pairStop`). `--local-only` stops only this Mac's service, without asking the other Mac. A service that holds its lock while no pid file names its process within 2 s is not taken for stopped: `--service` and `--local-only` fail with ``this Mac's cluster service is running, but no pid file names its process, so it was not stopped; …`` (`ClusterService.stopDetached`), and `cluster leave` and `uninstall` then keep the pairing |
 | `darkbloom cluster link --remove` | Says first that it undoes the cable port setup that works now and that the cluster stops serving on both Macs until `darkbloom cluster` (or `link --fix`) sets it up again, then asks `Remove it? [y/N]`. `--yes` (`-y`) removes without asking; without a terminal, or with `--json`, it needs `--yes` (exit 1, nothing changed). When the other app on this Mac (the production Darkbloom or Darkbloom Dev) still holds the port in its link record (`ClusterLinkRepair.otherInstallsUsingCable`, read only), it also says `<app> on this Mac also uses this cable port for its own pair: …` and asks at a terminal even with `--yes`; without a terminal, or with `--json`, it refuses (exit 1, nothing changed): `--yes` doesn't answer for the other app. `--dry-run` never asks (`Cluster.Link.removalGate`). Without `--device` it undoes every port Darkbloom set up under one macOS approval, naming them (`Thunderbolt ports en2, en1 and en6`); `--device` undoes that one (`ClusterLinkRepair.removeIsolation`). Each port's service goes before the port goes back in its bridge (a port's only service through `scutil --prefs`, which `networksetup` refuses to remove), and the approval stops at the first command that fails: the message then says the commands after it did not run and which ports are still to undo (`--json`: `remaining`), exit 4 |
 
 `darkbloom cluster --help` ends with these commands and what each is for
@@ -1740,8 +1826,22 @@ SDK validation does not change coordinator normalization or model numerics
 `login` takes `--config` only and runs `performDeviceCodeLogin`
 (`provider-swift/Sources/ProviderCore/Auth/DeviceAuth.swift`): `POST
 /v1/device/code`, print URL and code, poll `POST /v1/device/token`, write
-`~/.darkbloom/auth_token`. It also records the successful token response's issuer
-in owner-only `auth_token.issuer.json`, bound to a hash of that token. The provider
+`~/.darkbloom/auth_token`. Neither device call follows a redirect, so the token
+response's URL, recorded in owner-only `auth_token.issuer.json` and bound to a hash
+of the token as saved (without surrounding whitespace), is the configured
+coordinator's. Everything that sends the saved token (`darkbloom start`'s
+registration, the desktop app's account fallback, `darkbloom waitlist`) sends it only
+to that issuer's origin (`AuthTokenStore.load(forOrigin:)`). A token with no record
+file at all, saved before records were kept, counts as the build's own
+coordinator's; a record that can't be read or names another token sends it nowhere.
+`logout` and `report` use the token only with a matching record. With another coordinator
+configured, `start` registers without the token and prints ``The saved login is for
+another coordinator, so this Mac registers without it. …`` (`Start.providerToken`).
+`login` opens the coordinator's sign-in link in the browser only when it is an
+`https` link, without user info, on the coordinator's host, or, when the coordinator
+is the build's own `https` origin, on its domain; any other link is only printed.
+The printed link and code show anything outside printable ASCII as `?`
+(`DeviceLoginBrowserLink`). The provider
 token is not a consumer API key. A failed save removes newly written credential
 files so login can be retried instead of leaving a partial local login.
 
@@ -2252,6 +2352,23 @@ See [architecture](../architecture/model-autopilot.md) and
 
 Feature ids and semantics: [beta features](./beta-features.md).
 
+## `darkbloom config-schema`
+
+Read-only schema introspection for the three reviewed provider switch
+registries: `Qwen4KillSwitches.all`, `Gemma4KillSwitches.all` and
+`BetaFeatures.all`. It projects them into one versioned catalog
+(`darkbloom_provider_switch_schema_v1`) and changes no setting; the matrix in
+[provider switch schema](../reference/provider-switch-schema.md) is generated
+from it. LaunchAgent passthrough-only switches (for example
+`DARKBLOOM_PREFIX_CACHE`, `DARKBLOOM_CBV2_MTP`),
+`Gemma4KillSwitches.ignoredServingProfileKeys` and beta environment
+alternatives are outside this schema.
+
+| Flag | Type | Default | Effect |
+|---|---|---|---|
+| `--format <markdown\|json>` | enumeration | `markdown` | Print the switch matrix or the versioned JSON document |
+| `--validate` | flag | `false` | Check schema invariants; exit non-zero and list every violation |
+
 ### `darkbloom fan`
 
 | Subcommand | Flag | Type | Default | Effect | Needs `sudo` |
@@ -2317,7 +2434,17 @@ Without `--force`, `release` refuses while the machine lock is held. A provider
 without add-on support (older, or an Only me `--local` server) is refused
 before anything is sent. The command waits up to 10 seconds for the provider's
 answer. `darkbloom status` prints `Not serving: held by add-on …` while held.
-Code: `provider-swift/Sources/darkbloom/AddonCommand.swift` (`Addon`),
+
+`hold` and `release` can also be scripted as a pause and resume (for example from
+a macOS Shortcut) that keeps the provider connected instead of using `stop` and
+`start`. `hold` closes admission and starts an asynchronous drain. After
+120 seconds the provider cancels remaining network requests. It tries to
+unload every model; a faulted model can stay resident. Check
+`darkbloom addon status` rather than treating a successful command as proof of free memory.
+Rerun `hold` before expiry for a longer pause. `release` ends **all** active holds,
+including other add-ons’ holds, subject to the machine-lock check above.
+When serving resumes, models can load again on the same connection. Code:
+`provider-swift/Sources/darkbloom/AddonCommand.swift` (`Addon`),
 `provider-swift/Sources/ProviderCore/Addon/ProviderLoop+AddonHold.swift`
 (`handleAddonControl`).
 
@@ -2327,7 +2454,8 @@ Set up and manage [Darkbloom Sandbox](./sandboxes.md) on this Mac: approved
 GitHub Actions jobs in Linux and macOS VMs, run by the separately installed,
 closed-source add-on `DarkbloomSandbox.app` in `~/DarkbloomSandbox`. Every
 subcommand runs the add-on's own command; only `setup` contacts the sandbox
-service, to download the add-on's installer. Code:
+service, to download the add-on release, which it verifies before it runs
+anything from it. Code:
 `provider-swift/Sources/darkbloom/Sandbox/SandboxCommand.swift` (`Sandbox`).
 
 ```bash
@@ -2346,13 +2474,27 @@ darkbloom sandbox uninstall [--yes]
 | `setup --yes`, `-y` | `false` | Skip the confirmation |
 | `setup --no-browser` | `false` | The installer does not open the approval page; open the printed link |
 | `setup --linux-slots <n>`, `--macos-slots <n>` | what fits the Mac | Jobs at a time: Linux `0`–`16`, macOS `0`–`2`; both `0` is refused. The plan and the install take a chosen count as it is; setup shows it as `(your choice)` |
-| `setup --disk <volume>` | none: the internal disk | Repeatable. A work disk for the VM images and jobs, such as `/Volumes/FastSSD`; `~` keeps the internal disk as well. Setup makes each path absolute, checks it (see [Setup](#setup)) and passes it on in order. Needs an add-on release with work disks (1.2.0 or later). The add-on, its settings and logs stay in `~/DarkbloomSandbox` |
+| `setup --disk <volume>` | none: the internal disk | Repeatable. A work disk for the VM images and jobs, such as `/Volumes/FastSSD`; `~` keeps the internal disk as well. Setup makes each path absolute, checks it (see [Setup](#setup)) and passes it on in order. Every release setup installs takes it. The add-on, its settings and logs stay in `~/DarkbloomSandbox` |
 | `setup --wait-ready` | `false` | The installer waits until the images are downloaded and the Mac takes jobs |
-| `setup --server <url>` | `https://api-sandbox.darkbloom.dev` | Where `install.sh` comes from: an `https` URL without credentials, query or fragment |
+| `setup --server <url>` | `https://api-sandbox.darkbloom.dev` | Where the add-on release comes from: an `https` URL without credentials, query or fragment. Its releases must still verify under the release keys the CLI pins |
 | `pause` | — | `darkbloom-sandbox pause`: running jobs finish, no new jobs; then prints how many still run |
 | `resume` | — | `darkbloom-sandbox resume` |
 | `logs` | `-n 50` | `tail` of `~/DarkbloomSandbox/agent/agent.log`; `-f`/`--follow` runs `tail -F`; `-l` is the same as `-n`/`--lines` |
 | `uninstall` | — | Says what stops (running jobs end unpaid), asks, then runs `darkbloom-sandbox uninstall --yes` with the terminal. `--yes`/`-y` skips the question; without a terminal it is required |
+
+### Ctrl-C
+
+`logs`, `uninstall`, the plan and install steps of `setup`, and `status` for an
+add-on older than `status --json` run a command and wait for it. Foundation
+starts that command in a process group of its own, which the terminal's Ctrl-C
+does not reach, so the CLI passes Ctrl-C on: SIGINT goes to the command's
+process group, as the terminal would send it, and the CLI reports how the
+command ended (`logs -f` and `setup` exit `130`). A second Ctrl-C while
+the command still runs sends SIGKILL to that group, so a command that ignores
+Ctrl-C cannot hold the terminal; the CLI reports that as a stop by Ctrl-C too.
+SIGTERM sent to the CLI goes to the command
+(`provider-swift/Sources/darkbloom/Sandbox/SandboxChildProcess.swift`,
+`SandboxChildProcess`).
 
 ### Setup
 
@@ -2400,40 +2542,74 @@ darkbloom sandbox uninstall [--yes]
    not a disk image)
    (`provider-swift/Sources/darkbloom/Sandbox/SandboxWorkDisk.swift`,
    `SandboxWorkDisk`).
-3. **Download.** Downloads `<server>/install.sh` over HTTPS: a redirect is
-   followed only to another `https` URL, and the response must be HTTP 200 over
-   `https`, at most 1 MiB, with a `#!` first line naming a shell. The script is
-   written as a `0600` file in a new `0700` directory, run with `/bin/sh` for
-   the plan and the install, and removed afterwards. The installer verifies the
-   add-on release before it installs it; the CLI does not verify the script
-   beyond TLS (`provider-swift/Sources/darkbloom/Sandbox/SandboxInstaller.swift`,
-   `SandboxInstaller`). With `--disk`, a script that does not name `--disk`
-   comes from a release without work disks: setup says that work disks need
-   add-on 1.2.0 or later and stops, changing nothing.
+3. **Download and verify.** Setup runs nothing from the service until the
+   release passes every check below
+   (`provider-swift/Sources/darkbloom/Sandbox/SandboxBootstrap.swift`,
+   `SandboxBootstrap`). A failed check prints why and that nothing changed,
+   and exits `1` (`2` for macOS).
+   - **Manifest.** `GET <server>/v1/addon/install`, the release the service
+     names for new Macs; on `404`, `GET <server>/v1/addon/release`, the newest.
+     `409` (releases held) stops setup. A response must be HTTP 200 over
+     `https`, after redirects only to `https`, and at most 48 KiB. The
+     manifest is a signed `addon_release` document: its Ed25519 signature over
+     `darkbloom.sandbox.v1`, `addon_release`, its key ID and the payload bytes,
+     separated by NUL bytes, must verify under a release key the CLI pins, and
+     its payload, decoded strictly, must name the bundle `io.darkbloom.sandbox`
+     and the team `SLDQ2GJ6TL`
+     (`provider-swift/Sources/darkbloom/Sandbox/SandboxRelease.swift`,
+     `SandboxRelease`). The keys are a rotation list in the add-on's
+     `release-keys.json` format, by key-ID prefix: production's
+     (`prod-addon-release-<n>`, `prod-k8s-addon-release-<n>`) in every build,
+     development's as well in dev and staging builds
+     (`provider-swift/Sources/darkbloom/Sandbox/SandboxReleaseKeys.swift`,
+     `SandboxReleaseKeys`). A build that pins no key refuses setup.
+   - **Version.** The release must be 1.3.8 or later, the oldest the sandbox
+     service places jobs on, and not older than the add-on app installed in
+     `~/DarkbloomSandbox/app`. When it is older, setup takes the newest
+     release only if that is the installed version, and otherwise stops. This
+     Mac's macOS must be at least the release's `minimum_macos`.
+   - **Archive.** `GET <server>/v1/addon/releases/<version>/DarkbloomSandbox.zip`,
+     redirects only to `https`, is streamed into a `0600` file in a new `0700`
+     directory. A byte past the manifest's size stops the download, and the
+     size and SHA-256 must equal the manifest's before `ditto` unpacks it.
+   - **App.** `DarkbloomSandbox.app` must pass a strict check of its code
+     signature and nested code against the add-on's designated requirement
+     (Developer ID, identifier `io.darkbloom.sandbox`, team `SLDQ2GJ6TL`;
+     `provider-swift/Sources/ProviderCore/Addon/AddonPeerPolicy.swift`,
+     `AddonPeerPolicy.sandbox`), its main executable must be
+     `Contents/MacOS/darkbloom-sandbox`, and its SHA-256 code directory hash
+     must be the manifest's agent build (`SandboxAppSignature`).
+
+   The plan and the install then run the app's own installer,
+   `DarkbloomSandbox.app/Contents/MacOS/darkbloom-sandbox install --manifest
+   <the verified manifest> --server <server>`, which verifies the manifest
+   again under the keys the app pins
+   (`provider-swift/Sources/darkbloom/Sandbox/SandboxInstaller.swift`,
+   `SandboxInstaller`). The directory is removed when setup ends.
+
    **Drive choice.** On a first setup without `--disk`, at a prompt and
-   without `--yes`, a script that names `--disk` makes setup list the drives
-   that can take the VM images and jobs, under `Where the VM images and jobs
-   go`: `1) This Mac's internal disk`, then one line per drive with its free
-   space, and a note when its ownership is off. A drive is listed when it is
-   mounted at its own `/Volumes/<name>`, shows in Finder, is local, writable
-   and APFS, and has room for its floor (a tenth of the drive, 50 to 100 GiB)
-   plus a Linux job and its images (34 GiB). Setup asks `Choose 1-N [1]:`;
+   without `--yes`, setup lists the drives that can take the VM images and
+   jobs, under `Where the VM images and jobs go`:
+   `1) This Mac's internal disk`, then one line per drive with its free space,
+   and a note when its ownership is off. A drive is listed when it is mounted
+   at its own `/Volumes/<name>`, shows in Finder, is local, writable and APFS,
+   and has room for its floor (a tenth of the drive, 50 to 100 GiB) plus a
+   Linux job and its images (34 GiB). Setup asks `Choose 1-N [1]:`;
    Enter or the end of input keeps the internal disk, and any other answer
    that is not a listed number asks again. A chosen drive gets the `Work disk`
    check above (with the ownership offer) and goes to the plan and the install
    as one `--disk`. The plan's lines then follow under `The add-on's plan for
    this Mac`.
-4. **Plan.** A script that names `--plan` (add-on 1.1.1 and later) runs with
-   `--plan --json-progress` and the owner's slot options, without `--yes` and
-   with stdin closed. It verifies the release, runs the add-on's own checks and
-   sizing, installs nothing and prints one
-   [`plan` event](#installer-progress-events). The CLI prints the plan's CPU,
-   memory and disk lines, such as `Disk: 157 GiB free; 100 GiB stays free for
-   you; Linux images 4 GiB + 30 GiB per Linux job; macOS images 46 GiB + 40 GiB
-   per macOS job`, then a verdict and the jobs this Mac can run at a time
-   (`SandboxSizingPlan`). Ctrl-C or a signal during the plan stops setup. An
-   installer without plan mode, a failed plan or a run without a `plan` event
-   gets the CLI's fallback estimate instead, after an `[INFO] Sizing` line
+4. **Plan.** The app's installer runs with `--plan --json-progress` and the
+   owner's slot options, without `--yes` and with stdin closed. It checks the
+   release again, runs the add-on's own checks and sizing, installs nothing
+   and prints one [`plan` event](#installer-progress-events). The CLI prints
+   the plan's CPU, memory and disk lines, such as `Disk: 157 GiB free; 100 GiB
+   stays free for you; Linux images 4 GiB + 30 GiB per Linux job; macOS images
+   46 GiB + 40 GiB per macOS job`, then a verdict and the jobs this Mac can run
+   at a time (`SandboxSizingPlan`). Ctrl-C or a signal during the plan stops
+   setup. A failed plan or a run without a `plan` event gets the CLI's
+   fallback estimate instead, after an `[INFO] Sizing` line
    (`SandboxEligibility.estimatedPlan`). The add-on's rules as of 1.1.1, which
    the fallback repeats:
 
@@ -2475,16 +2651,15 @@ darkbloom sandbox uninstall [--yes]
    pays its price minus a 10% fee into the Darkbloom balance, the VM images and
    the one browser approval, then asks `[y/N]`. `--yes` skips it; without a
    terminal and without `--yes`, setup stops before installing.
-6. **Install.** A script that names `--json-progress` runs with
-   `--json-progress --yes` and the owner's `--no-browser`, `--wait-ready` and
-   slot options and each `--disk <path>`, with stdin closed, and its stages render as
-   [progress events](#installer-progress-events). Any other script is an older
-   installer: it runs with the terminal and only the slot options, and the CLI
-   says so.
+6. **Install.** The app's installer runs with `--json-progress --yes` and the
+   owner's `--no-browser`, `--wait-ready` and slot options and each
+   `--disk <path>`, with stdin closed. Setup renders its own lines for the
+   first two stages (this Mac, and the release it verified), then the
+   installer's stages as [progress events](#installer-progress-events).
 7. **Summarize.** Reads `status --json` again: the state, the jobs at a time and
    the next commands.
 
-While the installer runs, Ctrl-C reaches the installer, not the CLI, and setup
+While the installer runs, Ctrl-C goes to the installer, not the CLI, and setup
 exits `130`; an enrollment waiting for approval goes on. With add-on 1.1.2 and
 later, whose approval and waitlist events say `background: true`, the wait
 also survives a restart and the Mac enrolls by itself, so the window can close:
@@ -2505,14 +2680,14 @@ Rerunning `setup` decides from the add-on's answer
 | `stopped`, `error`, no answer within 10 s, a failed status, an add-on older than `status --json` | Runs the installer again to repair or update the add-on |
 | `ready`, `running`, `paused`, `downloading_images`, `updating`, an unknown state | Reports the state, then checks the plan again (below); with `--linux-slots`, `--macos-slots` or `--disk` it runs the installer to apply them, without the plan, after the `Work disk` lines. The report offers `--disk` only when the add-on's `status --json` has a `disks` member |
 
-On a Mac that is set up, after the report, setup downloads the installer and
-runs its plan as for a first setup, which changes nothing, and compares the
-plan's `linux_slots` and `macos_slots` with the installed `slots.linux.total`
-and `slots.macos.total` (`SandboxSlotChange`):
+On a Mac that is set up, after the report, setup downloads and verifies the
+release and runs its installer's plan as for a first setup, which changes
+nothing, and compares the plan's `linux_slots` and `macos_slots` with the
+installed `slots.linux.total` and `slots.macos.total` (`SandboxSlotChange`):
 
 | Case | `setup` |
 |---|---|
-| Same counts, no plan (an installer without `--plan`, a failed plan), a plan without a job, no `slots` in the status, or a failed download | Today's report exactly: the state, then `To change how many jobs run at a time: darkbloom sandbox setup --linux-slots <n> --macos-slots <n>`, without the free-space line; a failed download adds why it could not check |
+| Same counts, no plan (a failed plan, or a run without a `plan` event), a plan without a job, no `slots` in the status, or a release that could not be downloaded or failed a check | Today's report exactly: the state, then `To change how many jobs run at a time: darkbloom sandbox setup --linux-slots <n> --macos-slots <n>`, without the free-space line; a release that could not be used adds why it could not check |
 | `jobs_running` above `0` | No plan: the add-on's installer refuses a slot change while jobs run (exit `4`; the CLI never passes `--force`), and their disk would shrink the plan. Setup says to run it again once they finish |
 | Different counts, at a terminal | The plan's CPU, memory and disk lines and the free-space line when it applies, then `This Mac now fits <L> Linux + <M> macOS (installed: <l> Linux + <m> macOS). If a job is running, the installer refuses and changes nothing. Apply? [Y/n]`. Yes or an empty answer runs the installer with the plan's counts as `--linux-slots` and `--macos-slots`; no prints the command that applies it |
 | Different counts, `--yes` or no terminal | The same lines, then `This Mac now fits …` without the question. Applies the plan only when it adds slots and removes none; otherwise prints `Not applied` and the command that applies it, and exits `0` |
@@ -2891,7 +3066,7 @@ A failed step does not stop the safe steps after it.
 | # | Step | Through | Skipped when |
 |---|---|---|---|
 | 1 | Stop serving on this Mac | the [stop](#darkbloom-stop) drain (`ServiceDrain`) | the provider service was not running. When a cluster service serves here instead, the step says whose (step 2 handles it) |
-| 2 | Stop this Mac's cluster part and remove its service | `darkbloom cluster stop --service`; when the other Mac does not answer, `cluster stop --local-only` (`Cluster.Stop.beforeUnpairing`, as [`darkbloom cluster leave`](#darkbloom-cluster-leave) takes it: its lines say only what stopped, not the pair stop's ``Run `darkbloom cluster` to serve again.``, and the summary says what to do on the other Mac). When the leading Mac's other Mac doesn't answer, the summary's step line ends `: the other Mac did not answer, so it was not asked to stop`; when the pair can't stop together, `: the other Mac was not asked to stop (…)`, as before (`BeforeUnpairing.outcome`). It stops a running cluster service whose command is `darkbloom cluster service`, launchd's or one a session started, wherever it runs from, even outside this install's app (`ClusterService.stopDetached`), and removes this install's own login agents only (`ClusterServiceAgent.installedLabels`, `ClusterServiceAgentPlan.isOwnAgent`). Each install has its own pair, service lock and agent, so another install's pair and agent are never touched. A service under another command name is not stopped: this step fails with that stop's own message, and nothing is deleted. Anything else holding the lock is refused, and nothing is deleted: a service from neither app, a pid that is no cluster service, or a lock or pid file that can't be read. Whose a service is follows its executable with links resolved (`ProviderUninstall.owner`) | no cluster service on this Mac. The dry run says what this step does to a cluster service running here (`ClusterService.running`) |
+| 2 | Stop this Mac's cluster part and remove its service | `darkbloom cluster stop --service`; when the other Mac does not answer, `cluster stop --local-only` (`Cluster.Stop.beforeUnpairing`, as [`darkbloom cluster leave`](#darkbloom-cluster-leave) takes it: its lines say only what stopped, not the pair stop's ``Run `darkbloom cluster` to serve again.``, and the summary says what to do on the other Mac). When the leading Mac's other Mac doesn't answer, the summary's step line ends `: the other Mac did not answer, so it was not asked to stop`; when the pair can't stop together, `: the other Mac was not asked to stop (…)`, as before (`BeforeUnpairing.outcome`). It stops a running cluster service whose command is `darkbloom cluster service`, launchd's or one a session started, wherever it runs from, even outside this install's app (`ClusterService.stopDetached`), and removes this install's own login agents only (`ClusterServiceAgent.installedLabels`, `ClusterServiceAgentPlan.isOwnAgent`). Each install has its own pair, service lock and agent, so another install's pair and agent are never touched. A service under another command name is not stopped: this step fails with that stop's own message, and nothing is deleted. Anything else holding the lock is refused, and nothing is deleted: a service from neither app, a pid that is no cluster service, or a lock or pid file that can't be read. So is a service that holds its lock while no pid file names its process (`ClusterService.stopDetached`): the pairing is kept. Whose a service is follows its executable with links resolved (`ProviderUninstall.owner`) | no cluster service on this Mac. The dry run says what this step does to a cluster service running here (`ClusterService.running`) |
 | 3–5 | Remove the provider, watchdog and desktop API launch agents | what `stop --uninstall` runs (`LaunchAgent.uninstall`, `WatchdogAgent.uninstall`, `DesktopService.uninstall`) | not installed, or serving did not stop in step 1 |
 | 6 | Revoke this Mac's account token, best effort | what `darkbloom logout` does (`Logout.revokeSavedToken`) | no saved token, the coordinator did not confirm it, or serving did not stop. It never fails the uninstall; the token file goes with `~/.darkbloom` |
 | 7 | Forget the pairing with the other Mac | `darkbloom cluster pair --forget <pin>`, once per pairing of this install | this Mac is not paired |
@@ -3251,6 +3426,12 @@ Output includes:
   query starts with the command and gives up after 2 seconds, so the add-on
   never fails `status` (`provider-swift/Sources/darkbloom/Sandbox/SandboxStatusView.swift`,
   `SandboxStatusView.statusLine`).
+- Runtime-integrity line, when the coordinator's most recent `runtime_status`
+  marked this provider's runtime hashes outdated: the mismatch count, that
+  the provider is excluded from routing, and the fix, `darkbloom update`.
+  The coordinator only ever re-sends `verified:false` while the mismatch
+  lasts, so the line clears itself once the record is more than 15 minutes
+  old rather than waiting on an explicit `verified:true`.
 - `Memory when idle`: the idle-memory policy in force (`always ready` or
   `free after N idle`). Advertised models without a resident engine are
   separated into `Startup preload pending`, `Not loaded (loads on request)`,
@@ -3605,6 +3786,12 @@ Download a model from the coordinator catalog.
 darkbloom models download <id> [--coordinator <url>] [--r2-cdn <url>]
 ```
 
+Before fetching any bytes, the command refuses a catalog model whose
+`min_ram_gb` exceeds this Mac's unified memory or whose
+`required_provider_capabilities` are missing, naming the requirement it misses
+and exiting with failure (`Models.Download.refusalReason`); for example,
+Qwen4-35B-A3B (`min_ram_gb` 96) is refused on an M5 Pro with 64 GB.
+
 The download shows one progress line for the whole model, not one per file.
 Downloads chosen in the `darkbloom start` picker print the same lines. In a
 120-column window:
@@ -3851,6 +4038,128 @@ invalid/unreadable report. The thresholds, metric definitions and GPU
 qualification procedure are in
 [KV execution and checkpoint quantization](../architecture/kv-cache-quantization.md#live-kv-precision-quality-gate).
 The gate is evaluation-only and changes no serving default.
+
+## `darkbloom benchmark-harness`
+
+For Gemma qualification, pin each executable with `expectedExecutableSHA256`.
+Set each arm's `workload` to `gemma4FullProjection` for the baseline or
+`gemma4CertifiedHead` for certification. An omitted workload means `generic`.
+The receipt records the policy and executable for each arm. Verification uses
+only these recorded inputs and the measured evidence. For certified-head
+qualification, set `DARKBLOOM_GEMMA4_CBV2_BATCH_DECODE_SCOPE=0`
+and set `DARKBLOOM_BENCHMARK_CERTIFIED_HEAD_ROWS` in the candidate environment
+to the required shape (`1` or `3`), including when testing an implicit default.
+The child must report measured counter deltas in its stdout JSON, for example
+`"certifiedHead":[{"rows":3,"offers":4,"successes":4,"fallbacks":0}]`.
+Declare the expected row count on every qualification arm, even when the
+binary enables certification by default. Every `gemma4FullProjection` arm
+requires exact `DARKBLOOM_GEMMA4_CERTIFIED_HEAD=0` after merging the plan and
+arm environments. The arm value wins, including an empty value, which fails
+validation. A generic receipt
+cannot establish certified-head activation. Explicit multi-row enablement
+requires three-row successes. Each reported shape must certify every offer and
+have zero fallbacks. Run framed decode separately.
+
+Run reproducible, paired provider benchmark plans with pinned artifacts and a
+verifiable JSON receipt. The command is **off by default**: it is registered only
+when `DARKBLOOM_BENCHMARK_HARNESS=1` exactly. With the variable unset or any
+other value, the root command list, help output and behavior are the parent CLI
+unchanged; the switch is CLI-only and is not forwarded to the daemon or
+LaunchAgent. Hardware runs require an assigned GPU lane; the plan/verify paths
+and synthetic-command tests are CPU-only.
+
+```bash
+DARKBLOOM_BENCHMARK_HARNESS=1 darkbloom benchmark-harness plan --plan plan.json
+DARKBLOOM_BENCHMARK_HARNESS=1 darkbloom benchmark-harness run --plan plan.json --out receipt.json
+DARKBLOOM_BENCHMARK_HARNESS=1 darkbloom benchmark-harness verify --receipt receipt.json
+```
+
+| Subcommand | Behavior |
+|---|---|
+| `plan --plan <path>` | Validate the plan, print its canonical JSON, `planSHA256`, `expectedRuns` and fixed ABBA `executionOrder`; launches nothing. Exit 0 on a valid plan. |
+| `run --plan <path> --out <path>` | Re-validate the plan, check artifact/executable pins fail-closed before any launch, execute the ABBA blocks with isolated child environments, write the pretty canonical receipt atomically, print `{verdict, receiptSHA256, out}`. Exit 0 only for `PASS`; exit 2 for a `FAIL` receipt; validation errors exit non-zero. |
+| `verify --receipt <path>` | Decode a receipt offline, recompute `planSHA256`, `receiptSHA256`, blocks, summary, gates and verdict from the recorded plan and runs, and print `{valid, verdict, issues, receiptSHA256}`. Exit 0 only when `valid` is true and the recomputed verdict is `PASS`; exit 1 otherwise. |
+
+The plan schema is version 1 (`provider-swift/Sources/ProviderBenchmarkHarness/BenchmarkHarnessPlan.swift`,
+`BenchmarkHarnessPlan`). Required fields are `name`, `baseline`, `candidate` and
+`metric`; omitted fields take their defaults. Each arm is `{executable,
+arguments?, environment?, expectedExecutableSHA256?}`; `executable` is an
+absolute path and is launched directly without a shell. `metric` is
+`{name, path, unit?, higherIsBetter?}` where `path` is a dotted/indexed JSON path
+into the command's stdout object (for example `totalMilliseconds` or
+`decode[0].perSequenceTokensPerSecond`) and the value must be a finite positive
+number. `parity` is `{name?, path?}` defaulting to `{name: "parity"}` and points
+to a JSON value in stdout whose canonical JSON SHA-256 must match across every
+run; `requireTokenParity` defaults to `true`, so a parity path is required by
+default. `blocks` defaults to 2 (1-64), `timeoutSeconds` to 300, `minSpeedup` to
+1.0, `minPairedBlocks` to 2, `artifacts` to empty, `environment` to empty and
+`sourceSHA` is an optional 40- or 64-character lowercase hex commit id.
+`artifacts` entries are `{name, path, sha256}` (absolute path, 64-character
+lowercase hex SHA-256).
+
+```json
+{
+  "schemaVersion": 1,
+  "name": "qwen4-runtime-generation-abba",
+  "baseline": {
+    "executable": "/Applications/Darkbloom.app/Contents/MacOS/darkbloom",
+    "arguments": ["benchmark", "--model", "<model-id>", "--runtime-generation",
+                  "--max-tokens", "64", "--kv-backend", "paged"],
+    "environment": {"DARKBLOOM_EXAMPLE_SWITCH": "0"}
+  },
+  "candidate": {
+    "executable": "/Applications/Darkbloom.app/Contents/MacOS/darkbloom",
+    "arguments": ["benchmark", "--model", "<model-id>", "--runtime-generation",
+                  "--max-tokens", "64", "--kv-backend", "paged"],
+    "environment": {"DARKBLOOM_EXAMPLE_SWITCH": "1"}
+  },
+  "metric": {"name": "totalMilliseconds", "path": "totalMilliseconds",
+             "unit": "ms", "higherIsBetter": false},
+  "parity": {"name": "generatedTokens", "path": "generatedTokens"},
+  "blocks": 2,
+  "timeoutSeconds": 900,
+  "minSpeedup": 1.02,
+  "minPairedBlocks": 2,
+  "requireTokenParity": true,
+  "artifacts": [
+    {"name": "model-manifest", "path": "/absolute/path/manifest.json",
+     "sha256": "<64 lowercase hex characters>"}
+  ],
+  "environment": {},
+  "sourceSHA": "<40 or 64 lowercase hex characters>"
+}
+```
+
+Each block executes `baseline, candidate, candidate, baseline` (ABBA). Before any
+launch the harness hashes every artifact pin and both arm executables; a missing
+or mismatched path fails closed with no runs and a `FAIL` receipt. Children get
+an isolated environment containing `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, the
+invoking `HOME` and `TMPDIR`, then plan `environment`, then arm `environment`
+overrides; other host environment values are not inherited. Each run records its
+executable SHA-256, exit code, timeout state, duration, stdout/stderr byte counts
+and SHA-256 digests, extracted metric and parity digest, not raw stdout/stderr.
+`blocks` uses the two run means per arm in each block; its improvement is
+`candidate/baseline` for `higherIsBetter` or `baseline/candidate` otherwise. The
+summary reports per-arm medians and median/min/max block improvement. Four gates
+must all pass for `PASS`: `execution` (all `blocks * 4` runs succeeded without
+timeout or non-zero exit, stopping at the first failure), `artifacts` (all
+preflight checks matched and run executable identities match), `tokenParity`
+(complete runs all share one parity digest), and `speed` (paired blocks meet
+`minPairedBlocks` and both median and minimum block improvement are at least
+`minSpeedup`).
+
+Receipts record schema version, UTC generation time, host facts (OS version/build,
+architecture, chip, physical memory, logical CPUs, load average), the normalized
+plan, `planSHA256`, preflight checks, runs, blocks, summary, gates, verdict and
+`receiptSHA256` computed over the canonical sorted-key JSON with that field
+omitted (`provider-swift/Sources/ProviderBenchmarkHarness/BenchmarkHarnessReceipt.swift`,
+`BenchmarkHarnessReceipt`; `BenchmarkHarnessRunner` and
+`provider-swift/Sources/ProviderBenchmarkHarness/BenchmarkHarnessRunner.swift`).
+`verify` rejects inconsistent preflight flags, altered run/block/summary/gate or
+verdict contents, a mismatched plan hash and any receipt digest mismatch. The CLI
+wrapper is `provider-swift/Sources/darkbloom/BenchmarkHarnessCommand.swift`
+(`BenchmarkHarness`, `BenchmarkHarnessCLI`). The command is unrelated to the
+ordinary `darkbloom benchmark` modes above, which keep their behavior unchanged.
 
 ## `darkbloom update`
 
@@ -4270,6 +4579,17 @@ path. See `ReportAppAttestEvidence` in
 `provider-swift/Sources/darkbloom/Diagnostics/`. `--dry-run` prints every appended
 line before anything is uploaded.
 
+In release builds (`ServiceLaunchCheck.enforcedInThisBuild`), authenticated report
+uploads require an `https://` coordinator URL, attach `Authorization: Bearer` only
+when the upload URL's normalized `(scheme, host, port)` matches the token's recorded
+issuer origin (`Report.buildUploadRequest`, `ReportAppAttestEvidence.authTokenIssuer`),
+and refuse cross-origin or HTTPS-downgrade redirects (`ReportRedirectDelegate`).
+
+The internal `darkbloom cluster worker-owner --stdio` subcommand (`ClusterWorkerOwnerCommand.swift`)
+applies the same release serving hardening (`Start.requireServiceLaunch(.part)`,
+environment scrubbing, core-dump disabling, `PT_DENY_ATTACH`, and `ServingHardening.live().issues`)
+before launching a rank worker.
+
 ## `darkbloom watchdog`
 
 Internal command used by the launchd crash-recovery watchdog. Not intended for
@@ -4437,6 +4757,7 @@ override `provider.toml` for one process, are in
 | `[provider] memory_reserve_gb | 4 | GiB withheld from the selected OS-available/MLX load budget; the larger unified-cap reserve still applies. By default OS availability includes inactive pages or, when larger, the reclaimable file page cache, so this is not a free-page floor. Set process-start DARKBLOOM_MEMORY_AVAILABILITY=free-only for shared hosts; see [memory admission](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/docs/architecture/scheduling.md#shared-host-memory-admission). |
 | `[provider] auto_update` | `true` | Startup + periodic self-update; on a `darkbloom cluster` Mac, the pair's coordinated update at its update slot ([cluster service](cluster-always-on.md#the-pairs-coordinated-update)) |
 | `[provider] auto_restart` | `true` | Arm the watchdog LaunchAgent |
+| `[provider] pressure_signals` | `false` | Config-backed beta `pressure-signals` (`provider-swift/Sources/ProviderCore/Config/BetaFeatures.swift`; `ProviderSettings.pressureSignals`). `DARKBLOOM_PROVIDER_PRESSURE_PROTOCOL` (primary) or `DARKBLOOM_PROVIDER_PRESSURE_SIGNALS` (alias) explicitly overrides it for one process: `1`/`true`/`on`/`yes` enable, `0`/`false`/`no`/`off` disable, unset or unknown defers to config; both are on the LaunchAgent passthrough list. When `true` the provider publishes `pressure_protocol: 1` and the optional `pressure` snapshot on `register`/`heartbeat`, sheds new coordinator work early under thermal/memory/queue pressure with `retry_after_ms` (never cancelling active work), and may carry `drain_reason`/`drain_deadline_ms` on `provider_drain`. Off (default) keeps the parent wire and admission behavior byte-for-byte. Restart after changing; see [beta features](./beta-features.md) and [protocol messages](../reference/protocol-messages.md#pressure-and-drain-signals) |
 | `[provider] update_jitter_seconds` | `300` | Max random delay before an automatic install or a network provider drains a model for a prepared MTP replacement; serving continues during the delay. `0` disables jitter; capped at `3600`. Only me's (`--local`) MTP upgrades skip this delay. Random staggering provides no fleet availability guarantee (`provider-swift/Sources/ProviderCore/Config/ProviderConfig.swift`, `updateJitterSeconds`; `provider-swift/Sources/ProviderCore/Update/UpdateJitter.swift`, `delay`; `provider-swift/Sources/ProviderCore/ProviderLoop+MTPDrain.swift`, `waitBeforeMTPUpgradeDrain`) |
 | `[backend] enabled_models` | `[]` | Advertise only these ids; empty = all serveable. When set, it also bounds coordinator model commands and rollouts ([operator filter](../reference/configuration.md#provider-model-selection)) |
 | `[backend] model_cache_directory` | unset | Explicit saved hub directory; set or import once with `models location`, clear with `--reset`. Ambient cache variables never override it; hand-written relative paths are anchored to the config file (`provider-swift/Sources/ProviderCore/Config/ModelCacheConfiguration.swift`, `ConfigManager.modelCacheDirectory`) |
@@ -4451,9 +4772,10 @@ override `provider.toml` for one process, are in
 | `[backend] engine_v2_kv_checkpoint_quantization_by_model` | `{}` | Exact model-ID checkpoint request overrides the global setting; `DARKBLOOM_CBV2_CHECKPOINT_QUANTIZATION` overrides both. MiMo remains native before parsing. |
 | `[backend] engine_v2_kv_checkpoint_quantization_by_model."nvidia-nemotron-3.5-super"` | absent: `native` | Nemotron Super's managed slot gives its own entry a built-in `native` default, so a cache hit restores exactly what a cold prefill computes; the global `engine_v2_kv_checkpoint_quantization` does not apply to Super. An explicit entry or `DARKBLOOM_CBV2_CHECKPOINT_QUANTIZATION` selects a profile ([Super's durable checkpoints](../reference/ssd-kv-cache.md#complete-checkpoint-payload)). |
 | `[backend] mtp_mode` | `auto` | Written by `darkbloom beta enable|disable mtp` |
-| `[backend] mtp_acceptance` | unset (resolves to `exact` for every model since 0.10.18) | `exact` / `typical` draft acceptance for eligible sampled target-prefix requests. `typical` keeps a draft when the target's filtered probability for it is above `min(1, 0.2 * exp(-H))` (`H` = the target row's entropy in nats); sampled output is approximate, not distribution-exact. Greedy requests never change. Native MiMo remains exact and does not apply this preference. This setting does not enable disabled MTP or widen eligibility. Parsing ignores case and surrounding whitespace; unknown values warn and resolve to `exact` (`provider-swift/Sources/ProviderCore/Inference/MTP/MTPAcceptancePolicy.swift`, `resolve`) |
-| `[backend] qwen4_ngram_residency_by_model` | `{}` (written only when set) | Qualified native Qwen4 model ID to `memory` or `ssd`: where its n-gram table lives. Projected into `DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD` before models are scanned, so quotes and loads agree; an operator's value of that variable wins, and a map one value cannot honour keeps every default (`provider-swift/Sources/ProviderCore/Config/Qwen4NgramResidency.swift`, `projection`; [configuration](../reference/configuration.md#native-qwen4-n-gram-residency)) |
-| `[backend] mtp_acceptance_by_model` | `{}` | Exact model ID to acceptance string; overrides `mtp_acceptance` for that model. An unknown override resolves to `exact`, not the global value. Same eligibility and native MiMo exclusion as above (`MTPAcceptancePolicy.resolve`) |
+| `[backend] mtp_drafter_path` | unset | Local server (`darkbloom start --local`) only: a directory holding an external assistant's `config.json` and `.safetensors` files, used instead of the catalog assistant. Coordinator serving ignores it, drafting with the catalog assistant (verified against its catalog manifest) or the model's embedded head, and logs one startup warning when it is set (`provider-swift/Sources/ProviderCore/Inference/MTP/MTPServingPolicy.swift`) |
+| `[backend] mtp_acceptance` | unset (resolves to `exact` for every model since 0.10.18) | Local server only; coordinator serving ignores it, accepts exactly and logs one startup warning for a `typical` value (`MTPServingPolicy`). `exact` / `typical` draft acceptance for eligible sampled target-prefix requests. `typical` keeps a draft when the target's filtered probability for it is above `min(1, 0.2 * exp(-H))` (`H` = the target row's entropy in nats); sampled output is approximate, not distribution-exact. Greedy requests never change. Native MiMo remains exact and does not apply this preference. This setting does not enable disabled MTP or widen eligibility. Parsing ignores case and surrounding whitespace; unknown values warn and resolve to `exact` (`provider-swift/Sources/ProviderCore/Inference/MTP/MTPAcceptancePolicy.swift`, `resolve`) |
+| `[backend] qwen4_ngram_residency_by_model` | `{}` (written only when set) | Qualified native Qwen4 model ID to `memory` or `ssd`: where its n-gram table lives. Projected into `DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD` before models are scanned, so quotes and loads agree; an operator's value of that variable wins, and a map one value cannot honour keeps every default. A release build ignores `ssd` and keeps every table in memory (`provider-swift/Sources/ProviderCore/Config/Qwen4NgramResidency.swift`, `projection`; [configuration](../reference/configuration.md#native-qwen4-n-gram-residency)) |
+| `[backend] mtp_acceptance_by_model` | `{}` | Local server only, like `mtp_acceptance`. Exact model ID to acceptance string; overrides `mtp_acceptance` for that model. An unknown override resolves to `exact`, not the global value. Same eligibility and native MiMo exclusion as above (`MTPAcceptancePolicy.resolve`) |
 | `[backend.model_autopilot] enabled` | `false` | Experimental cached-inventory enrollment/consent, not activation; nonempty verified inventory is required, and only a live lease enables residency control (`provider-swift/Sources/ProviderCore/Autopilot/ModelAutopilotSettings.swift`) |
 | `[backend.model_autopilot] min_dwell_seconds` | `1800` | Minimum residence before Autopilot replacement; runtime clamps to `60...86400` (`ModelAutopilotSettings.effectiveMinDwellSeconds`) |
 | `[backend.model_autopilot] pinned_models` | `[]` | Models autopilot must retain; configured `[backend] model` is additionally pinned (`provider-swift/Sources/ProviderCore/Autopilot/ProviderLoop+Autopilot.swift`, `autopilotPinnedModels`) |
@@ -4472,10 +4794,11 @@ parsing except on the early-excluded MiMo path. Native live execution does not
 make a lossy checkpoint exact; choose native checkpoint storage as well when
 an exact-native replay control is required.
 
-Exact acceptance is the default for every model. To use typical acceptance,
-set `mtp_acceptance = "typical"` under `[backend]` in `provider.toml`, or set one
-model's exact ID to `"typical"` in `[backend.mtp_acceptance_by_model]`, and
-restart the provider. Per-model entries take precedence over the global value.
+Exact acceptance is the default for every model, and coordinator serving
+always accepts exactly. To use typical acceptance on the local server
+(`darkbloom start --local`), set `mtp_acceptance = "typical"` under `[backend]`
+in `provider.toml`, or set one model's exact ID to `"typical"` in
+`[backend.mtp_acceptance_by_model]`, and restart it. Per-model entries take precedence over the global value.
 Removing both settings restores exact acceptance. The benchmark default `--mtp-acceptance exact`
 is unchanged; see the [benchmark-only environment rule](../reference/configuration.md#engine-and-scheduler).
 
@@ -4516,9 +4839,19 @@ see the [scheduler environment reference](../reference/configuration.md#engine-a
 
 ## LaunchAgent environment passthrough
 
+`LaunchAgentForwardingRegistry` forwards `DARKBLOOM_GEMMA_TOOL_FAST_PATH`;
+see [Gemma tool configuration](../reference/configuration.md#engine-and-scheduler)
+for its default and rollback values.
+
 `DARKBLOOM_NATIVE_REASONING_BUDGET` is forwarded to the service when the operator
 sets it (`0` turns budgets off for every family, `1` on); see [native reasoning budgets](../reference/configuration.md#native-reasoning-budgets)
 for its default, values and supported request behavior.
+
+The default-off [model hot-swap planner](../reference/configuration.md#model-loadunloadhot-swap-planner)
+switch `DARKBLOOM_MODEL_HOTSWAP_ARCH` is forwarded verbatim when non-empty by
+`LaunchAgent.inferencePassthroughEnvKeys`; an explicit empty value is dropped and
+still means off. Unset or an off word restores the parent selection path in
+foreground and launchd jobs.
 
 The SDK's [Gemma row-mapped NAX route](../reference/configuration.md#gemma-4-row-mapped-nax)
 is enabled by default within its hardware and model guards. The provider forwards
@@ -4527,10 +4860,9 @@ creating the LaunchAgent environment. Its exact `0` rollback reaches background
 jobs as well as foreground/local serving. It is a process-environment setting,
 not a new CLI flag.
 
-For sandboxed foreground/local startup, `TMPDIR` selects the anonymous runtime
-metallib snapshot directory. It is not forwarded to the background provider;
-see [runtime metallib snapshots](../reference/configuration.md#runtime-metallib-snapshots)
-for accepted paths, failure behavior, and serving-process scope.
+The runtime metallib is read into memory at startup, not copied to a
+temporary directory, so `TMPDIR` does not affect it; see
+[runtime metallib binding](../reference/configuration.md#runtime-metallib-binding).
 
 The [MiMo candidate controls](../reference/configuration.md#native-mimo-v26-candidate)
 are process-scoped settings, not new CLI subcommands or release switches. Native
@@ -4576,7 +4908,12 @@ no release or catalog command.
 provider plist's `EnvironmentVariables`
 (`provider-swift/Sources/ProviderCore/Service/LaunchAgent.swift`,
 `passthroughEnvKeys` + `inferencePassthroughEnvKeys`,
-`passthroughEnvironment`). Every other variable — including `PATH` and all the
+`passthroughEnvironment`). Their allowlists, per-switch value rules and the
+watchdog mirror live in
+`provider-swift/Sources/ProviderCore/Service/LaunchAgentForwardingRegistry.swift`
+(`LaunchAgentForwardingRegistry`); see the
+[forwarding registry reference](../reference/configuration.md#launchagent-forwarding-registry).
+Every other variable — including `PATH` and all the
 media, remaining SSD-prefix and memory-cap tunables — reaches the engine only under
 `darkbloom start --local` (`--here`) or, in a debug build, `darkbloom start --foreground`. The `DARKBLOOM_PREFIX_CACHE` switch
 defaults to enabled for the exact Qwen, Nemotron Lightning and Bonsai 2 artifacts,
@@ -4618,7 +4955,8 @@ must support the checkpoint contract described in
 | `DARKBLOOM_MIMO_COMPLETE_PREFIX` | `provider-swift/Sources/ProviderCore/Inference/PrefixCache/PrefixCachePolicy+Activation.swift` (`isMiMoCompletePrefixEnabled`); unset/empty uses the model default; `0` disables native MiMo text-prefix caching |
 | `DARKBLOOM_PREFIX_CACHE_SSD_INCREMENTAL_CHECKPOINTS` | `provider-swift/Sources/ProviderCore/KVCacheSSD/SSDPrefixCachePolicy.swift` (`incrementalCheckpoints`); a negative value writes complete checkpoints instead of deltas |
 | `DARKBLOOM_PREFIX_CACHE_PARALLEL_STAGE` | `provider-swift/Sources/ProviderCore/KVCacheSSD/SSDPrefixCachePolicy.swift` (`parallelStage`); on by default, `0`/`false`/`no`/`off` restores the sequential checkpoint stage and the one-thread row decode (SDK `CBv2NativeCheckpointRowDecoder`); forwarded to the daemon |
-| `DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION` | `provider-swift/Sources/ProviderCore/KVCacheSSD/SSDPrefixCachePolicy.swift` (`terminalBeforePublication`); an affirmative value answers an unseeded donor before its complete-checkpoint write settles (default off; not on Nemotron Super, GLM-5.3-Flash or MiMo V2.6) |
+| `DARKBLOOM_PREFIX_CACHE_SSD_PINNED_RECOVERY_SCAN` | `provider-swift/Sources/ProviderCore/KVCacheSSD/SSDPrefixCachePolicy.swift` (`pinnedRecoveryScan`); on by default, runs the startup SSD recovery scan and orphan-temp sweep through pinned no-follow directory descriptors (`0`/`false`/`no`/`off` restores the Foundation scan; forwarded to the daemon) |
+| `DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION` | `provider-swift/Sources/ProviderCore/KVCacheSSD/SSDPrefixCachePolicy.swift` (`terminalBeforePublication`); on by default for unseeded non-native-tracked donors, answers before the complete-checkpoint write settles (`0`/`false`/`no`/`off` disables; not on Nemotron Super, GLM-5.3-Flash or MiMo V2.6; forwarded to the daemon) |
 | `DARKBLOOM_MIMO_PERSISTENT_WIRED_RESIDENCY` | `provider-swift/Sources/ProviderCore/Inference/Engine/Factory/MiMo/MiMoV26WiredResidency.swift` (`isEnabled`) |
 | `DARKBLOOM_GLM_PERSISTENT_WIRED_RESIDENCY` | `provider-swift/Sources/ProviderCore/Inference/Models/GLM5Next/GLM5NextWiredResidency.swift` (`isEnabled`); on by default, `0`/`false`/`no`/`off` rolls back to per-command-buffer residency |
 | `DARKBLOOM_GLM_MEDIA_GEOMETRY_RESERVATION` | `provider-swift/Sources/ProviderCore/Inference/Models/GLM5Next/GLM5NextVisionBudget.swift` (`pricesGeometry`); on by default, `0`/`false`/`no`/`off` restores the ceiling-priced GLM media reservation |
@@ -4659,6 +4997,7 @@ must support the checkpoint contract described in
 | `DARKBLOOM_DECODE_RATE_IDLE_MAX_AGE_SECONDS` | `provider-swift/Sources/ProviderCore/Inference/Performance/DecodeRateIdleAge.swift` (`DecodeRateIdleAge.environmentKey`); `1800` by default, `0` publishes an idle slot's last decode rate however old |
 | `DARKBLOOM_TTFT_REFUSAL_PROBE` | `provider-swift/Sources/ProviderCore/Inference/Performance/Deadline/AdmissionRateEstimators.swift` (`DeadlineRefusalProbe.environmentKey`); `0` turns the refusal streak's idle probe off |
 | `DARKBLOOM_TTFT_NATIVE_PREFILL_EVIDENCE` | `provider-swift/Sources/ProviderCore/Inference/Performance/Deadline/AdmissionRateEstimators.swift` (`NativePrefillEvidence.environmentKey`); `0` restores GLM's and MiMo's previous prefill estimate |
+| `DARKBLOOM_TTFT_SHORT_PREFILL_FILTER` | `provider-swift/Sources/ProviderCore/Inference/Performance/Deadline/AdmissionRateEstimators.swift` (`ShortColdPrefillFilter.environmentKey`); `0` restores ordinary engines' previous `< 512`-token prefill EWMA updates |
 | `DARKBLOOM_TTFT_IDLE_CACHE_SWEEP` | `provider-swift/Sources/ProviderCore/Inference/Memory/GlobalKVCacheBudget.swift` (`idleCacheSweepEnvironmentKey`) |
 | `DARKBLOOM_TTFT_SEGMENT_RETENTION` | `provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2Factory+SegmentedBackend.swift` (`segmentRetentionEnvironmentKey`) |
 | `DARKBLOOM_TTFT_SEGMENT_HOST_ZEROS` | `provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2Factory+SegmentedBackend.swift` (`segmentHostZerosEnvironmentKey`) |
@@ -4691,7 +5030,8 @@ Set `DARKBLOOM_GEMMA_REOPENED_THOUGHTS` before `darkbloom start`, or before inst
 |---|---|---|
 | Coordinator reconnect backoff | `ExponentialBackoff(base: 1.0, max: 30.0)` s | `provider-swift/Sources/ProviderCore/Coordinator/CoordinatorReconnectPolicy.swift` (`CoordinatorReconnectPolicy`) |
 | Backoff reset after a stable session | `stableSessionDuration = .seconds(60)`, counted from the `register` frame | same |
-| Reconnect wait after close code `1001` (going away) or `1012` (service restart) | `fleetCloseDelayRange = 0...15` s, drawn at random; the backoff does not grow. The server side sends these codes to every provider at once, so the wait spreads the fleet's reconnects | same |
+| Reconnect wait after the coordinator's planned close (code `1012`, reason `planned move`) | `plannedCloseRange = 0...0` s: none; the backoff does not grow. The coordinator paces these closes itself | same |
+| Reconnect wait after any other close code `1001` (going away) or `1012` (service restart) | `fleetCloseDelayRange = 0...15` s, drawn at random; the backoff does not grow. The server side sends these codes to every provider at once, so the wait spreads the fleet's reconnects | same |
 | First reconnect wait after a stable session (any other end) | `stableSessionRetryRange = 0...0.25` s, drawn at random; the backoff does not grow | same |
 | WebSocket ping interval / dead-link bound | `pingInterval = .seconds(2)` / `deadAfter = .seconds(20)` (6 s in 0.10.13 to 0.10.19): no inbound frame (pong, ping or message) for more than 20 s declares the link dead, checked at each ping; the connection is read while a message is being handled (`CoordinatorFrameReader`) | `provider-swift/Sources/ProviderCore/Coordinator/CoordinatorLinkLiveness.swift` (`CoordinatorLinkLiveness`) |
 | Close code before dropping a link the provider judged dead | `CoordinatorLinkCloseCode`: 4001 after the dead-link bound, 4002 after a suspension, 4003 past the inbound backlog limits; sent with at most 0.5 s wait before the socket is closed | same |
@@ -4910,3 +5250,29 @@ The daemon allow-list forwards `DARKBLOOM_QWEN_ABSORB_STRAY_THINK_CLOSE`; see it
 [values, default and behavior](../reference/configuration.md#qwen-stray-thinking-close-markers).
 Set it before starting or restarting the daemon. An environment change does
 not alter an already-running daemon.
+
+
+## `darkbloom switch-matrix`
+
+Prints the provider switch forwarding activation matrix: for every LaunchAgent
+allowlist key, reviewed Qwen4/Gemma 4 switch catalog entry and special
+forwarding path, it shows the value a foreground process sees, the value
+`LaunchAgent.passthroughEnvironment` returns, the value the single-Mac service
+plist writes, and whether reviewed serving profiles survive for non-Qwen4 model
+types (`keepsReviewedProfile`) and for Qwen4-35B-A3B model types
+(`keepsReviewedProfileForQwen4ModelTypes`; `profileModelTypeDependentValues`
+names values such as the reviewed `DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE` widths
+that differ between the scopes). `--key <KEY>` selects one key, `--json`
+emits the summary and rows, `--markdown` emits the Markdown table and
+`--environment` reports only operator-set known keys in the current
+environment, excluding release defaults injected by `SDKFeatureDefaults` and
+Qwen4 residency projected from `provider.toml` (`forwarded`, `canonicalized`,
+`foreground-only` or `empty-dropped`). An unknown `--key` and the
+`--json --markdown` or `--environment --markdown` combinations are rejected
+with exit 64.
+
+The command is read-only: it does not read or rewrite the installed plist, call
+`launchctl` or touch a running service. A restart reuses the saved plist; stop
+and start with the intended environment to regenerate it. See the
+[activation matrix reference](../reference/provider-switch-activation-matrix.md)
+and `provider-swift/Sources/ProviderCore/Config/ProviderSwitchActivationMatrix.swift`.

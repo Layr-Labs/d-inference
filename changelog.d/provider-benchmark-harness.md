@@ -1,0 +1,3 @@
+### Provider reproducible benchmark harness CLI
+
+Add an opt-in `darkbloom benchmark-harness` command (`DARKBLOOM_BENCHMARK_HARNESS=1`, off by default and absent from the command tree otherwise) with `plan`, `run` and `verify` subcommands. Plans pin arm executables and artifact SHA-256 hashes, execute fixed ABBA blocks in isolated child environments, enforce token-parity and speed gates, and write canonical verifiable receipts with host facts, stdout/stderr digests and aggregate statistics. Synthetic-command CPU tests cover validation, ABBA order, timeouts, parity/regression failures, pin mismatches, digest round trips and tamper rejection; no hardware benchmark run is claimed.

@@ -50,6 +50,7 @@ actor PrefixCacheEvidenceSequencer {
     private let sequenceProvider: (@Sendable (String) -> UInt64?)?
     private nonisolated let enqueueGate = PrefixCacheEvidenceEnqueueGate()
     private var activeCapability: PrefixCacheV2Capability?
+    private var sequenceEpoch: String?
     private var nextSequence: UInt64 = 1
     private var nextCommandID: UInt64 = 1
     private var pendingCommands: [UInt64: Command] = [:]
@@ -189,16 +190,29 @@ actor PrefixCacheEvidenceSequencer {
     private func current(_ context: Context) -> Bool {
         guard let live = capabilityProvider() else {
             activeCapability = nil
-            nextSequence = 1
             requests.removeAll(keepingCapacity: false)
             return false
         }
         if live != activeCapability {
             activeCapability = live
-            nextSequence = 1
             requests.removeAll(keepingCapacity: false)
         }
+        // The coordinator watermark is keyed by (provider, model, epoch, tier)
+        // and must strictly increase. Only a new epoch restarts the in-memory
+        // sequence; a same-epoch capability change (or a transient nil blip)
+        // keeps advancing so a late receipt cannot duplicate or regress.
+        if live.cacheEpoch != sequenceEpoch {
+            sequenceEpoch = live.cacheEpoch
+            nextSequence = 1
+        }
         return live == context.capability
+    }
+
+    /// Keep dropping unmeasured (`nil`) or recomputed SSD checkpoint timings
+    /// while flooring measured sub-ms (`0 <= stageMs < 1.0`) values to >= 1 ms.
+    private func checkpointSSDStageMs(requiredRecomputeTokens: Int, stageMs: Double?) -> Double? {
+        guard requiredRecomputeTokens == 0, let rawStageMs = stageMs else { return nil }
+        return max(1.0, rawStageMs)
     }
 
     private func handleLookup(
@@ -220,10 +234,11 @@ actor PrefixCacheEvidenceSequencer {
         var emittedStageMs = result.stageMs
         if result.outcome == .hit {
             if checkpointSSD {
-                // Keep dropping unmeasured (`nil`) SSD checkpoint hits while
-                // flooring measured sub-ms (`0 <= stageMs < 1.0`) restores to >= 1 ms.
-                guard result.requiredRecomputeTokens == 0, let rawStageMs = result.stageMs else { return }
-                emittedStageMs = max(1.0, rawStageMs)
+                guard let floored = checkpointSSDStageMs(
+                    requiredRecomputeTokens: result.requiredRecomputeTokens,
+                    stageMs: result.stageMs)
+                else { return }
+                emittedStageMs = floored
             }
             guard let matched = result.matchedAnchor,
                 valid(anchor: matched, capability: context.capability),
@@ -244,6 +259,10 @@ actor PrefixCacheEvidenceSequencer {
         guard let sequence = takeSequence(expectedEpoch: context.capability.cacheEpoch) else {
             return
         }
+        // Allocation can await durable epoch state; revalidate before wire
+        // emission so a rotation/close in that window never sends a stale
+        // receipt under the advertised maker epoch.
+        guard current(context) else { return }
         send.send(.prefixCacheLookupV2(ProviderMessage.PrefixCacheLookupV2(
             requestId: context.requestID,
             cacheReceiptNonce: context.nonce,
@@ -313,10 +332,11 @@ actor PrefixCacheEvidenceSequencer {
             || context.capability.readyBoundaryMode == PrefixCacheV2Capability.checkpointBoundaryMode
         var emittedStageMs = result.stageMs
         if receiptTier == .ssd && explicitCheckpoints {
-            // Keep dropping unmeasured (`nil`) SSD checkpoint ready receipts
-            // while flooring measured sub-ms (`0 <= stageMs < 1.0`) estimates to >= 1 ms.
-            guard result.requiredRecomputeTokens == 0, let rawStageMs = result.stageMs else { return }
-            emittedStageMs = max(1.0, rawStageMs)
+            guard let floored = checkpointSSDStageMs(
+                requiredRecomputeTokens: result.requiredRecomputeTokens,
+                stageMs: result.stageMs)
+            else { return }
+            emittedStageMs = floored
         }
         guard (explicitCheckpoints || finalAnchor.tokenCount >= state.promptAnchor.tokenCount),
             finalAnchor.tokenCount > UInt64(state.highestReadyTokens)
@@ -358,6 +378,7 @@ actor PrefixCacheEvidenceSequencer {
             result.requiredRecomputeTokens <= readyTokens
         else { return }
         guard let sequence = takeSequence(expectedEpoch: context.capability.cacheEpoch) else { return }
+        guard current(context) else { return }
         send.send(.prefixCacheReadyV2(ProviderMessage.PrefixCacheReadyV2(
             requestId: context.requestID,
             cacheReceiptNonce: context.nonce,

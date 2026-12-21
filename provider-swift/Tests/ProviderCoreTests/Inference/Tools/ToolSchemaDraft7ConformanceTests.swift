@@ -277,6 +277,12 @@ struct ToolSchemaDraft7ConformanceTests {
         #expect(try Self.broad(testCase, formats: true) == testCase.openRouter)
     }
 
+    @Test func compiledPropertyNamesRequireExactSpelling() throws {
+        let testCase = try #require(Self.agreeBroad.first { $0.id == "E12" })
+        let verdict = try #require(try Self.compiled(testCase))
+        #expect(!verdict)
+    }
+
     // MARK: - Out of reach under the grammar (defence in depth)
 
     /// The compiled subset compares strings with `==` (canonical
@@ -433,8 +439,6 @@ struct ToolSchemaDraft7ConformanceTests {
              "\"cafe\u{301}\"", openRouter: false), // code-point equality
         Case(#"E02"#, #"{"type": "string", "const": "K"}"#,
              "\"\u{212A}\"", openRouter: false), // Kelvin sign is not K
-        Case(#"E12"#, #"{"type": "object", "properties": {"Key": {"type": "string"}}, "required": ["Key"], "additionalProperties": false}"#,
-             "{\"\u{212A}ey\": \"v\"}", openRouter: false), // Kelvin-sign key
         Case(#"E13"#, #"{"type": "object", "properties": {"unit": {"type": "string", "enum": ["K", "C"]}}, "required": ["unit"], "additionalProperties": false}"#,
              "{\"unit\": \"\u{212A}\"}", openRouter: false), // Kelvin sign in a compiled enum
     ]

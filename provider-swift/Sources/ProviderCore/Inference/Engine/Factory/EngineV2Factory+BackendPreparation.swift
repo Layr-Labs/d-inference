@@ -2,11 +2,10 @@
 // Resolve backend policy and prepare KV resources before engine/cache assembly.
 
 import Foundation
-import MLXLLM
-import MLXVLM
 import MLX
 import MLXLLM
 import MLXLMCommon
+import MLXVLM
 
 extension EngineV2Factory {
     /// Resolved resources with a one-time transfer to the same model/concurrency.
@@ -37,6 +36,9 @@ extension EngineV2Factory {
         // the existing SSD factory has constructed the exact store to bind.
         let glm5NextModel: GLM5NextProtectedModel?
         private let glm5NextBudget: GlobalKVCacheBudget?
+        /// The GLM engine's step envelope is sized by the tokens its gate admits
+        /// (`EngineV2Factory.glm5NextAdmittedBytesPerContextToken`).
+        let glm5NextBoundsEnvelopeByAdmission: Bool
         private(set) var glm5NextNative: GLM5NextProtectedResources?
 
         private let lock = NSLock()
@@ -63,7 +65,8 @@ extension EngineV2Factory {
             residentPrefixCacheEnabled: Bool = false,
             hybridPrefixCache: CBv2HybridPrefixCacheConfig? = nil,
             glm5NextModel: GLM5NextProtectedModel? = nil,
-            glm5NextBudget: GlobalKVCacheBudget? = nil
+            glm5NextBudget: GlobalKVCacheBudget? = nil,
+            glm5NextBoundsEnvelopeByAdmission: Bool = false
         ) {
             self.modelIdentity = ObjectIdentifier(model)
             self.requestedMaxConcurrentRequests = max(1, maxConcurrentRequests)
@@ -86,6 +89,7 @@ extension EngineV2Factory {
             self.kvQuantization = kvQuantization
             self.glm5NextModel = glm5NextModel
             self.glm5NextBudget = glm5NextBudget
+            self.glm5NextBoundsEnvelopeByAdmission = glm5NextBoundsEnvelopeByAdmission
         }
 
         /// The GLM step price for the geometry the engine prices at activation,
@@ -98,6 +102,13 @@ extension EngineV2Factory {
                     paged, scheduler: schedulerConfig,
                     maximumDraftTokens: EngineV2Factory.glm5NextDraftTokens(glm5NextModel))
             }
+        }
+
+        /// The charge the GLM engine's step envelope is sized by; nil keeps its
+        /// row-and-context bound.
+        func glm5NextAdmittedBytesPerContextToken() throws -> Int? {
+            guard glm5NextBoundsEnvelopeByAdmission, let scratch = try glm5NextStepScratch() else { return nil }
+            return EngineV2Factory.glm5NextAdmittedBytesPerContextToken(layerKinds: layerKinds, scratch: scratch)
         }
 
         func consume(
@@ -153,6 +164,8 @@ extension EngineV2Factory {
 
     /// Resolve the backend before constructing a reusable prefix cache. Policy
     /// vetoes may override explicit paged intent; construction failures may not.
+    /// `pagedHybridPrefixCache`, when set, is the bank a paged backend hosts in
+    /// place of `hybridPrefixCache`; contiguous storage never reads it.
     static func prepareProductionBackend(
         model: any LanguageModel,
         modelID: String? = nil,
@@ -163,6 +176,7 @@ extension EngineV2Factory {
         mtpPerformanceConfiguration: ServingMTPConfiguration? = nil,
         kvBudget: GlobalKVCacheBudget? = nil,
         kvBytesCapacity: Int,
+        glm5NextRowsReferenceBytes: Int? = nil,
         maxConcurrentRequests: Int,
         kvBackend: EngineV2KVBackendSelection = .auto,
         maxContextLength: Int? = nil,
@@ -170,6 +184,7 @@ extension EngineV2Factory {
         physicalBytes: UInt64 = ProcessInfo.processInfo.physicalMemory,
         residentPrefixCache: CBv2PagedPrefixCacheConfig? = nil,
         hybridPrefixCache: CBv2HybridPrefixCacheConfig? = nil,
+        pagedHybridPrefixCache: CBv2HybridPrefixCacheConfig? = nil,
         nativeKVLayerIndices: Set<Int> = [],
         pagedPreflightOverride: (([CBv2LayerKind]) throws -> Void)? = nil,
         schedulerPolicy: ((inout CBv2SchedulerConfig) -> Void)? = nil
@@ -177,21 +192,28 @@ extension EngineV2Factory {
         guard kvBytesCapacity > 0 else {
             throw EngineV2ProductionError.noKVHeadroom
         }
+        let retention = try selectiveKVPolicy(model: model, purpose: constructionPurpose,
+            backend: kvBackend, environment: environment)
+        if retention != nil && (maxConcurrentRequests != 1 || automaticallySelectConcurrency
+            || residentPrefixCache != nil || hybridPrefixCache != nil || pagedHybridPrefixCache != nil) {
+            throw CBv2KVError.backendIneligible(reason: "Selective KV requires one uncached row")
+        }
         let cappedCapacity = clampKVBytesCapacity(kvBytesCapacity, physicalBytes: physicalBytes)
         try configureNativeQwen4Batching(model: model, environment: environment)
-        // Flint is qualified only on paged attention, and Inkling 2 has no
-        // contiguous cache at all (owner rule: paged KV only). Automatic
-        // selection is an explicit paged request: no crash-guard or failure
-        // fallback, and any resolution other than paged refuses the load below.
-        let pagedOnly = model is FlintModel || model is Inkling2Model || model is MLXVLM.Inkling2VLM
-        let kvBackend: EngineV2KVBackendSelection = pagedOnly && kvBackend == .auto ? .paged : kvBackend
-
         guard let adapter = ProductionModelAdapter(model: model) else {
             throw EngineV2ProductionError.unsupportedModel(
                 String(describing: type(of: model)))
         }
         let layerKinds = adapter.layerKinds
         let modelCapabilities = adapter.modelCapabilities
+        // Flint is qualified only on paged attention, Inkling 2 has no
+        // contiguous cache at all, and any model whose capabilities require
+        // paged KV has no contiguous form. Automatic selection is an explicit
+        // paged request for all of them: no crash-guard or failure fallback,
+        // and any resolution other than paged refuses the load below.
+        let pagedOnly = model is FlintModel || model is Inkling2Model
+            || model is MLXVLM.Inkling2VLM || modelCapabilities.requiresPagedKV
+        let kvBackend: EngineV2KVBackendSelection = pagedOnly && kvBackend == .auto ? .paged : kvBackend
         let precision = try EngineV2KVQuantizationPolicy.resolve(
             modelType: model is FlintModel ? "flint" : nil, modelID: modelID ?? "", environment: environment)
         let glm5Next = glm5NextTarget(model: model)
@@ -226,9 +248,17 @@ extension EngineV2Factory {
         }
 
         if pagedOnly, resolvedKind != .paged {
+            let modelName: String
+            if model is FlintModel {
+                modelName = "Flint"
+            } else if model is Inkling2Model || model is MLXVLM.Inkling2VLM {
+                modelName = "Inkling 2"
+            } else {
+                modelName = "this model"
+            }
             throw EngineV2ProductionError.pagedUnavailable(
-                "\(model is FlintModel ? "Flint" : "Inkling 2") requires the paged KV backend; resolved "
-                    + resolvedKind.rawValue + (fallbackReason.map { " (\($0))" } ?? ""))
+                "\(modelName) requires the paged KV backend; resolved \(resolvedKind.rawValue)"
+                    + (fallbackReason.map { " (\($0))" } ?? ""))
         }
 
         if let glm = glm5Next {
@@ -285,10 +315,21 @@ extension EngineV2Factory {
                 maximumScratchBytes: min(cappedCapacity, maximumBuffer),
                 segmentBytes: 64 << 20, maximumBufferBytes: maximumBuffer)
             if let protected = model as? GLM5NextProtectedModel {
-                scheduler.maxConcurrentRequests = try glm5NextActivatableRows(
-                    paged, scheduler: scheduler, layerKinds: layerKinds, context: context,
-                    capacityBytes: cappedCapacity, maximumScratchBytes: min(cappedCapacity, maximumBuffer),
-                    maximumDraftTokens: glm5NextDraftTokens(protected))
+                let boundedByAdmission = GLM5NextGPULimitKVBudget.enabled(environment: environment)
+                let base = scheduler
+                scheduler.maxConcurrentRequests = try glm5NextServingRows(
+                    maximumRows: scheduler.maxConcurrentRequests,
+                    scratch: { rows in
+                        var candidate = base
+                        candidate.maxConcurrentRequests = rows
+                        return try glm5NextStepScratch(
+                            paged, scheduler: candidate, maximumDraftTokens: glm5NextDraftTokens(protected))
+                    },
+                    tokenBytes: glm5NextKVBytesPerToken(layerKinds), context: context,
+                    capacityBytes: cappedCapacity,
+                    referenceBytes: clampKVBytesCapacity(
+                        glm5NextRowsReferenceBytes ?? cappedCapacity, physicalBytes: physicalBytes),
+                    maximumBufferBytes: maximumBuffer, boundedByAdmission: boundedByAdmission)
                 guard let kvBudget, residentPrefixCache == nil, hybridPrefixCache == nil else {
                     throw EngineV2ProductionError.pagedUnavailable(
                         "GLM protected MTP requires the actual process budget; resident and hybrid prefixes are unsupported")
@@ -298,7 +339,8 @@ extension EngineV2Factory {
                     backend: paged, caches: [], kind: .paged, fallbackReason: nil,
                     schedulerConfig: scheduler, pagedPoolDType: "float32",
                     nativeLayerDTypes: Array(repeating: .float32, count: layerKinds.count),
-                    glm5NextModel: protected, glm5NextBudget: kvBudget)
+                    glm5NextModel: protected, glm5NextBudget: kvBudget,
+                    glm5NextBoundsEnvelopeByAdmission: boundedByAdmission)
             }
             let pagedCaches = paged.makeLayerCaches()
             var mapping: [Int: Int] = [:]
@@ -379,15 +421,15 @@ extension EngineV2Factory {
         /// grant. Paged storage hosts one only when the config opts in.
         func hostedHybridCache(paged: Bool) throws -> CBv2HybridPrefixCacheConfig? {
             guard modelCapabilities.supportsRecurrentCheckpointReuse,
-                let hybridPrefixCache, hybridPrefixCache.maximumBytes > 0,
-                !hybridPrefixCache.modelID.isEmpty, !hybridPrefixCache.promptContractID.isEmpty,
-                !hybridPrefixCache.buildID.isEmpty,
-                !paged || hybridPrefixCache.permitsPagedStorage
+                let config = paged ? (pagedHybridPrefixCache ?? hybridPrefixCache) : hybridPrefixCache,
+                config.maximumBytes > 0,
+                !config.modelID.isEmpty, !config.promptContractID.isEmpty, !config.buildID.isEmpty,
+                !paged || config.permitsPagedStorage
             else { return nil }
-            guard hybridPrefixCache.maximumBytes < cappedCapacity else {
+            guard config.maximumBytes < cappedCapacity else {
                 throw EngineV2ProductionError.noKVHeadroom
             }
-            return hybridPrefixCache
+            return config
         }
         func contiguousPreparation() throws -> ProductionBackendPreparation {
             try EngineV2KVQuantizationPolicy.requireResolvedBackend(
@@ -397,8 +439,14 @@ extension EngineV2Factory {
             let (schedulerConfig, performanceProfile) = servingPolicy(for: .contiguous)
             let configuredHybridCache = try hostedHybridCache(paged: false)
             let contiguousCapacity = cappedCapacity - (configuredHybridCache?.maximumBytes ?? 0)
-            let backend = CBv2ContiguousKVBackend(
-                config: CBv2ContiguousBackendConfig(bytesCapacity: contiguousCapacity))
+            if retention != nil && precision != .native {
+                throw CBv2KVError.backendIneligible(reason: "Selective KV requires native precision")
+            }
+            var contiguous = CBv2ContiguousBackendConfig(bytesCapacity: contiguousCapacity,
+                elasticWindowStorage: environment["DARKBLOOM_CBV2_ELASTIC_WINDOW"] != "0"
+                    && (isGemma4(model) || isGPTOSS(model)))
+            contiguous.selectiveRetention = retention
+            let backend = CBv2ContiguousKVBackend(config: contiguous)
             let caches = try adapter.newCaches { index, kind in
                 CBv2LayerCache(layerIndex: index, kind: kind)
             }
@@ -455,6 +503,7 @@ extension EngineV2Factory {
 
         if resolvedKind == .paged, let nativeKVTypes {
             let (schedulerConfig, performanceProfile) = servingPolicy(for: .paged)
+            try validatePrefillGrid(capabilities: modelCapabilities, scheduler: schedulerConfig)
             // Quantized reuse requires the typed complete packed checkpoint.
             // Legacy resident blocks have no native-tail/format identity.
             let resolvedResidentPrefix =
@@ -549,48 +598,89 @@ extension EngineV2Factory {
                 1 + max(0, maximumDraftTokens)))
     }
 
+    /// What the GLM gate reserves for each request token at least: target KV
+    /// and step scratch (`GLM5NextCoordinatorServing.requestBytesPerToken`; the
+    /// bridge also charges MTP state beside it). The engine's step envelope is
+    /// then priced for the tokens that charge admits within its admissible
+    /// bytes, not for every row at the context limit
+    /// (`GLM5NextPagedModelBinding.validateStepEnvelope`), so a grant held to the
+    /// GPU limit keeps its rows. The gate is what holds the tokens to it.
+    static func glm5NextAdmittedBytesPerContextToken(layerKinds: [CBv2LayerKind], scratch: GLM5NextStepScratch) -> Int {
+        glm5NextKVBytesPerToken(layerKinds) + scratch.bytesPerContextToken
+    }
+
+    static func glm5NextKVBytesPerToken(_ layerKinds: [CBv2LayerKind]) -> Int {
+        layerKinds.reduce(0) { $0 + ($1.headDim + $1.valueHeadDim) * DType.float32.size }
+    }
+
+    /// The GLM engine's running-row cap. `boundedByAdmission`: the rows its
+    /// activation admits at the grant with the step envelope sized by the
+    /// tokens the gate admits, but never more than the row bound gives at
+    /// `referenceBytes`, the grant the same set gets without the GPU-limit hold.
+    /// So a grant held to the limit keeps the rows it had before the hold, and
+    /// no grant gets more. Otherwise (`DARKBLOOM_GLM_GPU_LIMIT_KV=0`), the row
+    /// bound at the grant, as in 0.10.17. `scratch` prices a step for a row
+    /// count; nil (no GLM binding) keeps the requested rows.
+    static func glm5NextServingRows(
+        maximumRows: Int, scratch: (Int) throws -> GLM5NextStepScratch?, tokenBytes: Int, context: Int,
+        capacityBytes: Int, referenceBytes: Int, maximumBufferBytes: Int, boundedByAdmission: Bool
+    ) rethrows -> Int {
+        let held = try glm5NextActivatableRows(
+            maximumRows: maximumRows, scratch: scratch, tokenBytes: tokenBytes, context: context,
+            capacityBytes: capacityBytes, maximumScratchBytes: min(capacityBytes, maximumBufferBytes),
+            boundedByAdmission: boundedByAdmission)
+        guard boundedByAdmission else { return held }
+        let reference = max(capacityBytes, referenceBytes)
+        return min(held, try glm5NextActivatableRows(
+            maximumRows: maximumRows, scratch: scratch, tokenBytes: tokenBytes, context: context,
+            capacityBytes: reference, maximumScratchBytes: min(reference, maximumBufferBytes),
+            boundedByAdmission: false))
+    }
+
     /// The largest running-row cap the engine's activation check admits
     /// (`GLM5NextPagedModelBinding.validateStepEnvelope`), using its split
     /// bound: step setup plus the per-context-token price of min(pool tokens,
-    /// rows × context) within the admissible capacity. The native check also
-    /// accepts a smaller exact all-rows price it does not expose, so this cap
-    /// never exceeds what activation accepts. Below one row the engine reports
-    /// its own refusal.
+    /// rows × context) within the admissible capacity, and, `boundedByAdmission`,
+    /// of the tokens the gate admits there. With that bound the price never
+    /// exceeds the admissible bytes on either side, so only the shared scratch
+    /// ceiling decides; the native check also accepts a smaller exact all-rows
+    /// price it does not expose. Below one row the engine reports its own refusal.
     static func glm5NextActivatableRows(
-        _ paged: PagedKVBackend, scheduler: CBv2SchedulerConfig, layerKinds: [CBv2LayerKind],
-        context: Int, capacityBytes: Int, maximumScratchBytes: Int, maximumDraftTokens: Int
-    ) throws -> Int {
-        let tokenBytes = layerKinds.reduce(0) {
-            $0 + ($1.headDim + $1.valueHeadDim) * DType.float32.size
-        }
-        var rows = scheduler.maxConcurrentRequests
+        maximumRows: Int, scratch: (Int) throws -> GLM5NextStepScratch?, tokenBytes: Int, context: Int,
+        capacityBytes: Int, maximumScratchBytes: Int, boundedByAdmission: Bool
+    ) rethrows -> Int {
+        var rows = maximumRows
         while rows > 1 {
-            var candidate = scheduler
-            candidate.maxConcurrentRequests = rows
-            guard let scratch = try glm5NextStepScratch(
-                paged, scheduler: candidate, maximumDraftTokens: maximumDraftTokens)
-            else { return rows }
-            if glm5NextActivationAdmits(scratch, rows: rows, context: context,
+            guard let price = try scratch(rows) else { return rows }
+            if glm5NextActivationAdmits(price, rows: rows, context: context,
                 capacityBytes: capacityBytes, tokenBytes: tokenBytes,
                 maximumScratchBytes: maximumScratchBytes,
-                watermarkFraction: glm5NextAdmissionWatermarkFraction)
+                watermarkFraction: glm5NextAdmissionWatermarkFraction,
+                admittedBytesPerContextToken: boundedByAdmission ? tokenBytes + price.bytesPerContextToken : nil)
             { break }
             rows -= 1
         }
         return rows
     }
 
-    /// The split-bound arithmetic of the native activation check.
+    /// The split-bound arithmetic of the native activation check, with the
+    /// admitted-token bound when `admittedBytesPerContextToken` is given.
     static func glm5NextActivationAdmits(
         _ scratch: GLM5NextStepScratch, rows: Int, context: Int, capacityBytes: Int,
-        tokenBytes: Int, maximumScratchBytes: Int, watermarkFraction: Double
+        tokenBytes: Int, maximumScratchBytes: Int, watermarkFraction: Double,
+        admittedBytesPerContextToken: Int? = nil
     ) -> Bool {
         guard rows > 0, context > 0, tokenBytes > 0, capacityBytes > 0 else { return false }
-        let ceiling = min(
-            maximumScratchBytes, capacityBytes - Int(Double(capacityBytes) * watermarkFraction))
+        let admissible = capacityBytes - Int(Double(capacityBytes) * watermarkFraction)
+        let ceiling = min(maximumScratchBytes, admissible)
         let (history, historyOverflow) = rows.multipliedReportingOverflow(by: context)
+        var tokens = min(capacityBytes / tokenBytes, history)
+        if let charge = admittedBytesPerContextToken {
+            let perToken = max(charge, tokenBytes + scratch.bytesPerContextToken)
+            tokens = min(tokens, max(0, admissible - scratch.setupBytes) / max(1, perToken))
+        }
         let (variable, variableOverflow) = scratch.bytesPerContextToken
-            .multipliedReportingOverflow(by: min(capacityBytes / tokenBytes, history))
+            .multipliedReportingOverflow(by: tokens)
         let (required, requiredOverflow) = variable.addingReportingOverflow(scratch.setupBytes)
         return !historyOverflow && !variableOverflow && !requiredOverflow && required <= ceiling
     }

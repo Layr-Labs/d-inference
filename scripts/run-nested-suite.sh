@@ -97,11 +97,17 @@ cases = list(root.iter("testcase"))
 swift_testing_skipped = max(declared_skips, sum(case.find("skipped") is not None for case in cases))
 swift_testing = len(cases) - sum(case.find("skipped") is not None for case in cases)
 
-# XCTest's outermost suite reports last, and its count includes the skipped
-# cases: `Executed 2 tests, with 1 test skipped and 0 failures`.
+# SwiftPM can run multiple targets. Each outermost suite includes skipped
+# cases and may be followed by a target with zero selected tests.
 console = Path(stdout_log).read_text(errors="replace")
-summaries = re.findall(r"Executed (\d+) tests?, with (?:(\d+) tests? skipped and )?\d+ failures?", console)
-xctest_run, xctest_skipped = (int(summaries[-1][0]), int(summaries[-1][1] or 0)) if summaries else (0, 0)
+summary = re.compile(r"Executed (\d+) tests?, with (?:(\d+) tests? skipped and )?\d+ failures?")
+targets = re.split(r"Test Suite '(?:All|Selected) tests' (?:passed|failed) at", console)[1:]
+if targets:
+    summaries = [match.groups() for target in targets if (match := summary.search(target))]
+else:
+    summaries = summary.findall(console)[-1:]
+xctest_run = sum(int(count) for count, _ in summaries)
+xctest_skipped = sum(int(skips or 0) for _, skips in summaries)
 xctest_skipped = max(xctest_skipped, len(re.findall(r"Test Case '-\[.+?\]' skipped \(", console)))
 xctest = xctest_run - xctest_skipped
 

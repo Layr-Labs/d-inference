@@ -23,10 +23,6 @@ extension Cluster {
 
                 Run it again on any Mac to see the cluster, change the model or stop it.
 
-                A new pair that serves through Darkbloom needs an account Darkbloom approved from the clusters \
-                waitlist: join it with `darkbloom waitlist cluster`. Macs already paired, and `darkbloom cluster local`, \
-                are never asked.
-
                 \(Cluster.commandList)
                 """)
         @OptionGroup var configOptions: ConfigOptions
@@ -55,10 +51,21 @@ extension Cluster {
         var worker: String?
         @Flag(help: ArgumentHelp("Developer: open the earlier six-step setup wizard instead of the onboarding.", visibility: .hidden))
         var wizard = false
+        @Flag(name: .customLong("app-console"), help: Cluster.Setup.appConsoleHelp)
+        var appConsole = false
 
-        func validate() throws { try validateWizardOptions() }
+        func validate() throws {
+            try validateWizardOptions()
+            if appConsole, json || yes || temporary || dryRun || linkOnly || plain || wizard {
+                throw ValidationError("--app-console runs the onboarding: it takes none of the link setup's or the wizard's options.")
+            }
+        }
 
         mutating func run() async throws {
+            if appConsole {
+                return try await Self.runAppOnboarding(config: configOptions.config, modelDir: modelDir, worker: worker, request: .init(),
+                                                       needsTerminal: Self.needsTerminalLine)
+            }
             if plain { return try await printWizardPlain() }
             switch Self.entry(json: json, yes: yes, temporary: temporary, dryRun: dryRun, linkOnly: linkOnly, wizard: wizard,
                 inputIsTerminal: isatty(STDIN_FILENO) == 1, outputIsTerminal: isatty(STDOUT_FILENO) == 1,

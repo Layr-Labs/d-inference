@@ -21,6 +21,7 @@ final class ResponseFrameSealer: Sendable {
     private let sharedKey: Data
     let prefix: [UInt8]
     private let padsFrames: Bool
+    private let fast: FastSealBuffers?
 
     private struct Sealed {
         /// Frames sealed so far, which is also the next frame's number.
@@ -35,35 +36,126 @@ final class ResponseFrameSealer: Sendable {
 
     /// `digestsFrames`: keep `framesSHA256`, which a blind request's signed
     /// usage names. `padsFrames`: pad each frame before it is sealed.
+    /// `fastPath`: opt-in (`DARKBLOOM_PROVIDER_WIRE_FAST_PATH=1`) allocation-
+    /// reduced seal that produces byte-for-byte the same payloads; off keeps
+    /// the parent path unchanged.
     init(keyPair: NodeKeyPair, sharedKey: Data, prefix: [UInt8] = ResponseFrameSealer.randomPrefix(),
-         digestsFrames: Bool = false, padsFrames: Bool = false) {
+         digestsFrames: Bool = false, padsFrames: Bool = false, fastPath: Bool = false) {
         precondition(prefix.count == Self.prefixLength)
         self.keyPair = keyPair
         self.sharedKey = sharedKey
         self.prefix = prefix
         self.padsFrames = padsFrames
+        self.fast = fastPath
+            ? FastSealBuffers(
+                sharedKey: sharedKey, prefix: prefix,
+                ephemeralPublicKeyBase64: keyPair.publicKeyBase64)
+            : nil
         sealed = os.OSAllocatedUnfairLock(initialState: Sealed(digest: digestsFrames ? SHA256() : nil))
     }
 
     /// Seals the next frame of the response.
     func sealFrame(_ plaintext: some Collection<UInt8>) throws -> EncryptedPayload {
-        guard padsFrames else { return try sealNextFrame(plaintext) }
+        if let fast {
+            return try sealed.withLockUnchecked { state in
+                try sealNextFrameFast(
+                    plaintext, pad: padsFrames, state: &state, fast: fast, digests: true)
+            }
+        }
+        return EncryptedPayload(
+            ephemeralPublicKey: keyPair.publicKeyBase64,
+            ciphertext: try sealFrameRaw(plaintext).base64EncodedString()
+        )
+    }
+
+    /// Seals the next frame and returns the raw nonce || box bytes, for wire v2
+    /// chunk-batch records that carry no base64. Identical bytes to
+    /// `sealFrame(plaintext).ciphertext` decoded, with the same nonce numbering
+    /// and digest update.
+    func sealFrameRaw(_ plaintext: some Collection<UInt8>) throws -> Data {
+        if let fast {
+            return try sealed.withLockUnchecked { state in
+                try sealNextFrameRawFast(
+                    plaintext, pad: padsFrames, state: &state, fast: fast, digests: true)
+            }
+        }
+        guard padsFrames else { return try sealNextFrameRaw(plaintext) }
         // The padded copy holds the frame's text: zero it as the seal zeroes its own.
         var padded = ResponseFramePadding.pad(plaintext)
         defer { padded.withUnsafeMutableBytes { secureZero($0) } }
-        return try sealNextFrame(padded)
+        return try sealNextFrameRaw(padded)
     }
 
-    private func sealNextFrame(_ plaintext: some Collection<UInt8>) throws -> EncryptedPayload {
+    /// Fast-path frame or usage raw seal: builds the (optionally padded)
+    /// plaintext in one buffer, reuses the request-lifetime key and nonce
+    /// buffers, and updates the digest from the raw `nonce ‖ box` without a
+    /// base64 round trip. Must run under `sealed`.
+    private func sealNextFrameRawFast(
+        _ plaintext: some Collection<UInt8>,
+        pad: Bool,
+        state: inout Sealed,
+        fast: FastSealBuffers,
+        digests: Bool
+    ) throws -> Data {
+        let targetLength = pad
+            ? ResponseFramePadding.paddedLength(forFrameOf: plaintext.count)
+            : plaintext.count
+        var buffer = [UInt8]()
+        buffer.reserveCapacity(targetLength)
+        buffer.append(contentsOf: plaintext)
+        if pad {
+            buffer.append(ResponseFramePadding.marker)
+            let zeros = targetLength - buffer.count
+            if zeros > 0 { buffer.append(contentsOf: repeatElement(0, count: zeros)) }
+        }
+        defer { buffer.withUnsafeMutableBytes { secureZero($0) } }
+        fast.setNonce(state.count)
+        let raw: Data
+        if digests {
+            raw = try keyPair.encryptRawFastPrepared(
+                sharedKeyBytes: fast.sharedKey,
+                plaintextBytes: buffer,
+                nonce: fast.nonce,
+                digest: &state.digest
+            )
+        } else {
+            var unusedDigest: SHA256? = nil
+            raw = try keyPair.encryptRawFastPrepared(
+                sharedKeyBytes: fast.sharedKey,
+                plaintextBytes: buffer,
+                nonce: fast.nonce,
+                digest: &unusedDigest
+            )
+        }
+        state.count += 1
+        return raw
+    }
+
+    /// Fast-path frame or usage seal returning an `EncryptedPayload`.
+    private func sealNextFrameFast(
+        _ plaintext: some Collection<UInt8>,
+        pad: Bool,
+        state: inout Sealed,
+        fast: FastSealBuffers,
+        digests: Bool
+    ) throws -> EncryptedPayload {
+        let raw = try sealNextFrameRawFast(
+            plaintext, pad: pad, state: &state, fast: fast, digests: digests)
+        return EncryptedPayload(
+            ephemeralPublicKey: fast.ephemeralPublicKeyBase64,
+            ciphertext: raw.base64EncodedString()
+        )
+    }
+
+    private func sealNextFrameRaw(_ plaintext: some Collection<UInt8>) throws -> Data {
         try sealed.withLockUnchecked { state in
-            let payload = try keyPair.encryptPayloadFast(
+            let raw = try keyPair.encryptRawWithSharedKey(
                 sharedKey: sharedKey, plaintext: plaintext, nonce: nonce(state.count))
             if state.digest != nil {
-                guard let raw = Data(base64Encoded: payload.ciphertext) else { throw CryptoError.encryptionFailed }
                 state.digest?.update(data: raw)
             }
             state.count += 1
-            return payload
+            return raw
         }
     }
 
@@ -85,6 +177,10 @@ final class ResponseFrameSealer: Sendable {
         try sealed.withLockUnchecked { state in
             let body = try Self.usageEncoder.encode(
                 SealedResponseUsage(frameCount: state.count, usage: usage, terminal: terminal))
+            if let fast {
+                return try sealNextFrameFast(
+                    body, pad: false, state: &state, fast: fast, digests: false)
+            }
             let payload = try keyPair.encryptPayloadFast(
                 sharedKey: sharedKey, plaintext: body, nonce: nonce(state.count))
             state.count += 1
@@ -108,6 +204,41 @@ final class ResponseFrameSealer: Sendable {
     static func randomPrefix() -> [UInt8] {
         var generator = SystemRandomNumberGenerator()
         return (0..<prefixLength).map { _ in UInt8.random(in: .min ... .max, using: &generator) }
+    }
+}
+
+/// Request-lifetime buffers for the opt-in fast seal, touched only under
+/// `ResponseFrameSealer.sealed`'s lock. The shared-key copy is zeroed when the
+/// sealer is released; the nonce buffer is reused in place and is not secret.
+private final class FastSealBuffers: @unchecked Sendable {
+    var sharedKey: [UInt8]
+    var nonce: [UInt8]
+    let ephemeralPublicKeyBase64: String
+
+    init(sharedKey: Data, prefix: [UInt8], ephemeralPublicKeyBase64: String) {
+        self.sharedKey = [UInt8](sharedKey)
+        var nonce = prefix
+        nonce.append(contentsOf: [UInt8](repeating: 0, count: 8))
+        self.nonce = nonce
+        self.ephemeralPublicKeyBase64 = ephemeralPublicKeyBase64
+    }
+
+    deinit {
+        sharedKey.withUnsafeMutableBytes { secureZero($0) }
+    }
+
+    func setNonce(_ number: UInt64) {
+        var bigEndian = number.bigEndian
+        withUnsafeBytes(of: &bigEndian) { bytes in
+            nonce[16] = bytes[0]
+            nonce[17] = bytes[1]
+            nonce[18] = bytes[2]
+            nonce[19] = bytes[3]
+            nonce[20] = bytes[4]
+            nonce[21] = bytes[5]
+            nonce[22] = bytes[6]
+            nonce[23] = bytes[7]
+        }
     }
 }
 

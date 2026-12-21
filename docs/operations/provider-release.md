@@ -1,6 +1,6 @@
 # Release A Provider Version
 
-> Last updated: 2026-12-17
+> Last updated: 2026-12-21
 
 Build, sign, notarize and publish an explicitly authorized provider artifact.
 The pipeline registers its exact official identity through the external platform
@@ -27,6 +27,30 @@ runs the SDK qualification with no secrets first; then the reusable
 `.github/workflows/release-provider.yml` runs the resolve, build, signing, R2
 staging and publication chain for one environment. To find the newest dev release, read
 `https://api.dev.darkbloom.dev/v1/releases/latest`.
+
+For `0.11.0` over `v0.10.28`, review the [changelog](../../CHANGELOG.md) and
+[provider v0.11.0 release notes](../releases/provider-v0.11.0.md). Before tagging
+`v0.11.0`:
+
+- Deploy coordinator `v9`+`v10` prompt normalization support before promoting
+  `v0.11.0` providers so `darkbloom-request-normalization-v10` and existing `v9`
+  providers earn prefix-cache credit across the rollout window.
+- Confirm the pinned `libs/mlx-swift-lm` SDK commit
+  `6ba46bac439876f3bef082d18ac03567075ef48a` ([Layr-Labs/mlx-swift-lm#680](https://github.com/Layr-Labs/mlx-swift-lm/pull/680),
+  preserving `2e91426e` `#678` committed structured-stream
+  handling and `nullable: true` JSON schema support alongside `#594` token-ID
+  bounds, `#623` embedded Metal sources, and qualified SDK optimizations) is
+  reachable upstream and keep that exact pin.
+- Leave the CBv2 allocator governor unset for default-path qualification:
+  measured 6–8% B4 decode and 10% cold 64K TTFT cost on M5 Ultra; opt in with `DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR=1`.
+- Complete the full `0.11.0` verification gates (`DevNet` `v9`/`v10` 3-cell
+  matrix, Studio `G`, `G-MAIN`, `S`, `P`, `G12`, `Watchdog`, and signed
+  `validation_only=true` build on the merged `master` commit).
+- Land the dedicated dual-certificate signing-pin commit (appending the
+  replacement Developer ID Application 40-hex SHA-1 alongside
+  `95b67556e04653f56ba5411d20d33dd263ef6e2a` and bumping
+  `FanIPC.helperVersion` to `"4"`) before signing the production release; keep
+  signing `v0.11.0` with the current certificate and never revoke it.
 
 For `0.10.28` over `v0.10.27`, review the [structured Chat release notes](../releases/provider-v0.10.28.md).
 Before tagging, verify that SDK `2e91426ed71a802ff7dd13d636df59b861c16201` is available upstream
@@ -230,6 +254,11 @@ establish that every optional feature or environment has been activated.
   [GitHub environment](#github-environments). Do not change the shared signing
   or publication settings or provision new keys as part of this procedure
   without separate approval.
+- The lane's release OIDC audience: the repository variable
+  `<LANE>_RELEASE_OIDC_AUDIENCE`, equal to the lane coordinator's
+  `EIGENINFERENCE_RELEASE_OIDC_AUDIENCE` ([release OIDC token](#release-oidc-token)).
+  The coordinator qualifies the build only with the token that
+  `publish-release` mints with it.
 
 Resolution executes trusted `master` policy and pins downstream checkouts to the
 verified SHA. Production publication rechecks the signed tag, target and current
@@ -716,6 +745,7 @@ These surfaces are shared, and an operator must know about them:
   one process. A production code-identity challenge can therefore reach the dev
   process on the legacy path without App Attest. A separate dev bundle
   identifier and provisioning profile are necessary to remove this limitation.
+  See [Legacy APNs registration](../architecture/security/encryption.md#legacy-apns-registration).
 - Unified memory. `doctor` warns when the other install's provider process is
   running, from that install's daemon state file. Model-fit estimates do not
   include the other install's models, so two serving providers can cause jetsam.
@@ -844,7 +874,8 @@ version is `ProviderCore.version` plus `-pentest.<run number>`. The lane:
    that bucket. Because GitHub Actions checks reusable-workflow permissions
    statically at startup, every caller of `release-provider.yml`
    (`release-swift.yml` and `release-dev-branch.yml`) grants `id-token: write`,
-   while every other job inside `release-provider.yml` narrows its job
+   while every other job inside `release-provider.yml` but `publish-release`
+   (the [release OIDC token](#release-oidc-token)) narrows its job
    permissions without `id-token`. The Terraform root `pentest` of
    darkbloom-platform makes the bucket, the provider and the grant.
 
@@ -852,7 +883,9 @@ The lane makes no tag, no GitHub release and no R2 object, and it registers
 nothing (`stage-release` and `publish-release` do not run;
 `scripts/provider-release-publication.py` refuses R2, registration and GitHub
 for `pentest`). The pen-test's register Job registers the release with the
-pen-test's own release key, which stays in the pen-test's Secret Manager. No
+pen-test's own release key, which stays in the pen-test's Secret Manager. It
+holds no [release OIDC token](#release-oidc-token), so an administrator of the
+pen-test coordinator approves the build before the Job runs. No
 production key signs or registers a pen-test build, so production's catalog
 never holds it.
 
@@ -957,9 +990,10 @@ so the registered version must be exactly the version the app was signed as.
 SDK qualification runs first, in `release-qualify.yml`, called by each
 caller's job `qualify` with no secrets. Its gate, `qualify-sdk`, passes only
 when all five `qualify-sdk-shard` jobs pass and together executed the full
-provider suite. Each shard records its executed counts, and shard 2 those of
-Prompt Parity, from Swift Testing's xUnit report and SwiftPM's stdout alone,
-never from the merged console
+provider suite. Each shard runs three of the 15 CI provider selections at the
+same time, records its executed counts, and shard 1 those of Prompt Parity,
+from Swift Testing's xUnit report and SwiftPM's stdout alone, never from the
+merged console
 ([provider shard audit](../developer/test.md#provider-and-sdk)). The shards can run on a Darkbloom Sandbox (lane
 `release-qualify`, not in tag runs). The release call starts only after the
 gate passed, or on a resume. After `build-provider` succeeds,
@@ -1016,7 +1050,9 @@ scripts against a recording stand-in for `security`.
 
 The workflow token is read-only (at most `contents: read` and `actions: read`)
 in every job except `publish-release`, which has `contents: write` to create the
-GitHub release.
+GitHub release and `id-token: write` to mint the
+[release OIDC token](#release-oidc-token) of the registration, and
+`stage-pentest`, which has `id-token: write` for the pen-test bucket.
 
 The Linux `stage-release` job downloads the exact artifact named by signing,
 verifies identity/digest and uploads only the immutable bundle-digest R2 path.
@@ -1040,7 +1076,7 @@ staging and performs these operations in order:
 | Order | Operation |
 |---|---|
 | 1 | Download/verify the retained signed artifact with its original producing run/attempt |
-| 2 | Recheck signed tag, source/run/version/origin and bundle digest, then submit the retained `POST /v1/releases` payload |
+| 2 | Recheck signed tag, source/run/version/origin and bundle digest, mint the [release OIDC token](#release-oidc-token), then submit the retained `POST /v1/releases` payload with it |
 | 3 | Wait boundedly for `/v1/releases/latest` to report that committed official build or a newer release, not an older cached response |
 | 4 | Only if still latest, update both `releases/latest/darkbloom-bundle-macos-arm64.tar.gz` and the legacy `eigeninference-bundle` alias |
 | 5 | For prod/tag, create or resume a GitHub draft with the [release notes](#github-release-notes), upload a missing asset, verify downloaded bytes and publish |
@@ -1071,6 +1107,65 @@ Runtime Apple verification and matching official hashes remain required.
 After commit, the platform refreshes binary/runtime policy and release caches.
 Active releases retain their hashes during adoption; deactivation removes them
 from the catalog. See the [runtime manifest](../architecture/security/attestation.md#runtime-manifest).
+
+#### Release OIDC token
+
+The coordinator qualifies a build (records it as an official build approved by
+`release-ci`) only when the registration carries a GitHub Actions OIDC token of
+this workflow for that exact release, in the `X-GitHub-OIDC-Token` header. The
+release key alone publishes only a build that an administrator approved
+first. `publish-release` mints the token just before the registration
+(`scripts/provider-release-publication.py`, `release_oidc_token`):
+
+| Step | Rule |
+|---|---|
+| Audience | `<lane audience>:<release binding>`. The lane audience is the repository variable of the lane, passed as `RELEASE_OIDC_AUDIENCE` to the registration step only |
+| Release binding | Lowercase hex SHA-256 over `darkbloom-release-oidc-v1`, `version`, `platform`, `backend`, `binary_hash`, `bundle_hash`, `metallib_hash`, `code_directory_hash`, `source_commit`, `ci_run_id` and `url` of the payload, in this order, each as a 4-byte big-endian length followed by its UTF-8 bytes; an absent field is empty (`release_binding`) |
+| Request | `ACTIONS_ID_TOKEN_REQUEST_URL` with `&audience=` and the URL-encoded audience, authorized by `ACTIONS_ID_TOKEN_REQUEST_TOKEN`; HTTPS only, no redirect, 10 seconds, one retry after a transient failure, a reply of at most 32 KiB holding a three-part token of at most 16 KiB |
+| Log | The script prints `::add-mask::` for the token before anything else can, and never prints the token or the request token |
+| Header | Only `POST /v1/releases` sends it; the readiness reads do not |
+
+The coordinator checks the token's signature against GitHub's keys, its
+issuer, repository, workflow ref and the run's own ref, event and age, that
+its audience is exactly the one above, and that its `sha` and `run_id` are the
+payload's `source_commit` and `ci_run_id`. It can also require the token's
+`environment` claim, the GitHub environment of `publish-release` (`prod`,
+`staging` or `dev`), which GitHub sets only after that environment's branch and
+tag policy and reviewers admitted the job. A token for one release qualifies no
+other build, version or lane.
+
+The fixed vector of both sides: `version=1.2.3`, `platform=macos-arm64`,
+`backend=mlx-swift`, `binary_hash` 64 × `1`, `bundle_hash` 64 × `2`,
+`metallib_hash` 64 × `3`, `code_directory_hash` 64 × `4`, `source_commit`
+40 × `5`, `ci_run_id=1234567890`,
+`url=https://cdn.example/releases/v1.2.3/darkbloom-bundle-macos-arm64.tar.gz`
+give `5b6bef55a415876037ad68f502973d9c2dadfebc132f89f27547e3678fe62254`
+(`scripts/test-provider-release-publication.py`, `ReleaseOIDCTests`).
+
+| Repository variable | Lane |
+|---|---|
+| `DEV_RELEASE_OIDC_AUDIENCE` | dev branch (`release-dev-branch.yml`, dispatched on `dev`) |
+| `STAGING_RELEASE_OIDC_AUDIENCE` | staging (`release-swift.yml`, `master` push or dispatch) |
+| `PROD_RELEASE_OIDC_AUDIENCE` | prod (`release-swift.yml`, tag `v<VERSION>`) |
+
+Each value must equal the `EIGENINFERENCE_RELEASE_OIDC_AUDIENCE` of the lane's
+coordinator, and the coordinator must allow the lane's ref (the tag of the
+release for prod, `refs/heads/dev` for the dev branch, `refs/heads/master` for
+staging) and, when it checks one, the lane's GitHub environment. These are
+variables, not secrets. The registration carries no token,
+with a notice or warning in the job log, when the lane's variable is unset, or
+when the run did not build the release it registers (its commit or run is not
+the payload's `source_commit` or `ci_run_id`, as in a
+[resumed signing](#resume-signing-from-a-retained-unsigned-build)); the
+coordinator then publishes the release only after an administrator approved
+its build. A set variable in a job that cannot request a token fails before
+the registration.
+
+| Answer | Meaning |
+|---|---|
+| 403 `release_oidc_rejected` | The token fails a check: compare the lane's variable and ref with the coordinator's settings |
+| 409 `app_attest_qualification_required` | No token and no approval of this build, an incomplete, conflicting or revoked build identity, or a CodeDirectory hash that differs |
+| 503 `qualification_unavailable` | GitHub's keys are unavailable to the coordinator: rerun the failed publication job |
 
 ### GitHub Release Notes
 
@@ -1201,7 +1296,10 @@ checks it.
 The release ships the two-Mac cluster's helpers inside the app:
 `Darkbloom.app/Contents/Helpers/darkbloom-cluster-worker` (the rank a cluster
 member launches) and `darkbloom-cluster-plan` (the placement tool), with the
-`mlx.metallib` and `pagedattention.metal` they load beside themselves. On the
+`mlx.metallib` library and a copy of `pagedattention.metal` for release checks.
+The SDK uses embedded paged-attention and Qwen4 sources at runtime. Staging
+separately requires the paged source and all three `Qwen4Metal` preambles as
+nonempty regular files in the app's MLXLMCommon resource bundle. On the
 release lane `.github/actions/provider-release-build/action.yml` builds them
 with `scripts/build-cluster-helpers.sh` against the same source-matched Metal
 library as the provider and checks the copy is byte-identical;
@@ -1325,10 +1423,22 @@ compares the strings case-insensitively, so `True` counts too):
 | `DEV_CLUSTER_RUNTIME_ENABLED` | dev branch (`release-dev-branch.yml`) | The payload is byte for byte the same as without this feature; a failure of the facts step only warns (`continue-on-error`) and the release continues | `prepare --cluster-runtime <file>` adds the block; a failure of the facts step fails the release before staging and registration |
 | `STAGING_CLUSTER_RUNTIME_ENABLED` | staging (`release-swift.yml`, master push) | as above | as above |
 | `PROD_CLUSTER_RUNTIME_ENABLED` | prod (`release-swift.yml`, tag) | as above | as above |
+| `PENTEST_CLUSTER_RUNTIME_ENABLED` | pen-test (`release-swift.yml`, dispatch on `dev` with `environment=pentest`) | as above | as above |
 
 Staging publication is refused today ("Unknown publication environment": no
 staging coordinator yet), so `STAGING_CLUSTER_RUNTIME_ENABLED` takes effect once
-staging publishes. `validate` (in `prepare`, `stage` and `publish`) accepts a valid block in any
+staging publishes.
+
+Keep `PENTEST_CLUSTER_RUNTIME_ENABLED` unset. A pen-test release does not
+follow `PROD_CLUSTER_RUNTIME_ENABLED`. The facts step reads the `config.json`
+of each candidate model from the model CDN of the environment, with no
+credentials. The pen-test CDN (`https://cdn.pentest.darkbloom.dev`) is a
+private bucket that only the pen-test group and the pen-test coordinator can
+read, so the step cannot compute the facts there. With the variable unset, a
+pen-test release registers without `cluster_runtime`, and a failure of the facts
+step only gives a warning. The pen-test does not need pair serving.
+
+`validate` (in `prepare`, `stage` and `publish`) accepts a valid block in any
 environment and refuses an invalid one, and one whose derived IDs
 (`release/<version>/<model>/s<1|2>`, `<approval ID>/grant` for a model with a
 grant, and `<approval ID>/q<n>` for each parity qualification) exceed 128
@@ -1562,7 +1672,7 @@ link keys in the keychain group of its key epoch,
 `KeychainAccessGroup.keyEpoch` in
 `provider-swift/Sources/ProviderBuildEnvironment/KeychainAccessGroup.swift`;
 `scripts/prepare-app-attest-entitlements.py` reads it there and signs the CLI
-with `keychain-access-groups` exactly the shared group, the epoch's group and,
+with `keychain-access-groups` ordered as the current epoch's group, the shared group and,
 from epoch 3 on, the previous epoch's group, only so that its keys can be
 deleted. The provisioning profile grants `SLDQ2GJ6TL.*`, so a new group needs
 no Apple change; the release lanes refuse a profile without that grant.
@@ -1570,7 +1680,10 @@ no Apple change; the release lanes refuse a profile without that grant.
 securityd hands a key only to a process whose signed entitlements name its
 group, and a build's signature never changes, so no build of an earlier epoch
 can open a later epoch's keys (threat T-073). Epoch 1 was the shared group,
-which every Darkbloom-signed build holds.
+which every Darkbloom-signed build holds. The App Attest shadow record and
+local router account key also write exclusively to the current epoch's group.
+On a miss they can migrate an older shared-group or login-keychain item and
+remove the older copy after a successful write.
 
 **Raise the epoch** (one line, and the tests that pin it) in the release that
 closes a way for the provider's operator to run code in, or read the keychain or
@@ -1676,6 +1789,40 @@ intermediate), its top certificate's issuer must be a pinned root. Do not move
 the coordinators to an issuer whose root is not pinned until the fleet runs a
 release that pins it; the rotation plan is in the encryption document.
 
+## Darkbloom Sandbox Add-on Release Keys
+
+`darkbloom sandbox setup` installs only add-on releases whose manifest verifies
+under a key in `SandboxReleaseKeys`
+(`provider-swift/Sources/darkbloom/Sandbox/SandboxReleaseKeys.swift`). A
+release whose `production` list pins no admitted key refuses every
+setup, and the test `SandboxReleaseKeysTests` ("production's add-on release
+keys are pinned") fails. The list is in the add-on's own format, a JSON object
+of key ID to the 64-hex Ed25519 public key, with 1 to 16 entries. Production
+key IDs are `prod-addon-release-<n>` and `prod-k8s-addon-release-<n>`; dev and
+staging builds also read `development` (`dev-addon-release-<n>`,
+`dev-k8s-addon-release-<n>`, `dev-vm-addon-release-<n>`).
+
+1. Take the list from a production add-on release, never from a test or
+   fixture: unpack the release's `DarkbloomSandbox.zip` in an empty directory,
+   accept the app with `codesign --verify --deep --strict` against the team's
+   Developer ID requirement, then copy
+   `DarkbloomSandbox.app/Contents/Resources/release-keys.json` as it is. Keep
+   only production key IDs; compare each key with the add-on release key's
+   public key in Cloud KMS.
+2. Replace `{}` in `production` with that list. A key that any test or fixture
+   uses, or a published test vector (`SandboxReleaseKeys.publishedTestKeys`),
+   makes setup refuse and the test fail.
+3. Pin a new key in a CLI release before the first add-on release signed with
+   it is offered. Keep a key listed while a release it signed can still be
+   offered.
+4. Before the first release with a filled list, run
+   `SandboxAppSignature.check` once against a real production add-on release
+   and compare its hash with `codesign -dvvv`'s `CandidateCDHashFull sha256`.
+   Confirm that production's `/v1/addon/install` names release 1.3.8 or later.
+5. Fill `development` the same way from a development add-on release when dev
+   and staging builds must install from a development sandbox service with
+   `--server`. With `{}` they install production's releases only.
+
 ## Recovery
 
 ### Resume Signing From A Retained Unsigned Build
@@ -1698,7 +1845,10 @@ identity; download verifies the GitHub ZIP digest before archive/inventory/sourc
 version/entitlement checks.
 
 Recovery skips compilation and SDK qualification, not signing, notarization,
-packaged smoke, R2 staging or official registration. `release-provenance.json`
+packaged smoke, R2 staging or official registration. The recovery run's commit
+is not the release's source commit, so its registration carries no
+[release OIDC token](#release-oidc-token): an administrator approves the exact
+build at the coordinator before the publication job runs. `release-provenance.json`
 distinguishes original build source/run from current signing workflow source/run.
 The unsigned artifact expires after three days. Missing/expired bytes or changed
 candidate source require a new build and reviewed tag. This path does not move
@@ -1734,15 +1884,44 @@ compiles the Metal kernels. It checks the version, and a separate runner downloa
 the unsigned artifact by its artifact id and digest and verifies it before
 signing (`scripts/provider-signing-validation.py`).
 
+Both build workflows run `scripts/provider-signing-validation.py binary-policy`
+on the built products (`--cli` for the CLI, `--binary` for every other
+executable), then on the staged unsigned app before archiving it, and again
+after unpacking before credentials are loaded. The command requires the
+executable named in `Info.plist`, a provider CLI name, and the cluster worker.
+It uses `otool -L` to check the direct framework dependencies of the thin
+arm64 executables and refuses AppKit, HIToolbox, Carbon, GPUToolsCapture and
+MetalTools. The main CLI (`Contents/MacOS/darkbloom`, or the environment's
+CLI name) is the one exception, for AppKit only. This release registers APNs
+in process (0.10.28 parity), and the AppKit split is deferred to 0.11.1; see
+[Legacy APNs registration](../architecture/security/encryption.md#legacy-apns-registration).
+The CLI still may not link the other four frameworks directly. The enclave,
+fan helper, cluster worker and cluster planner may not link AppKit. A
+`darkbloom-apns-relay` helper has no exemption and is not staged. Shipping it
+requires its own provisioning, enforcement of the serving parent's signing
+identity, and physical registration qualification.
+
+For an isolated Enhanced Security measurement, pass `--strict-guard-objects`,
+`--checked-allocations-soft-mode`, or both to
+`scripts/prepare-app-attest-entitlements.py`. Use the same flags for
+`--verify` and the signing validator's `cli-entitlements` or
+`bundle-entitlements` check. Bundle validation applies the requested settings
+to every executable it checks. The production configuration retains
+`com.apple.security.hardened-process.no-guard-objects` and leaves
+`com.apple.security.hardened-process.checked-allocations.soft-mode` absent.
+Changing either setting in release signing requires physical measurement.
+
 Unpacking caps compressed and declared total member bytes at 2 GiB, individual
 members at 512 MiB and count at 16,384. Unsafe links/paths, duplicate normalized
 paths including case aliases, mismatched bundle/executable/version identity and
-incorrect entitlements are refused. Profile validation checks team, the `SLDQ2GJ6TL.*`
+incorrect entitlements are refused. The release app contains boolean
+`MetalCaptureEnabled=false` in `Contents/Info.plist`. Staging, unpack and
+bundle-entitlement validation check the setting. Profile validation checks team, the `SLDQ2GJ6TL.*`
 keychain group grant, production APNs, expiry and any declared application identifiers; either identifier
 key, when present, must cover the provider. Conflicting/malformed declarations fail.
 
 The signer uses the existing Apple secrets, checks the signed CLI's keychain groups
-(exactly the shared group, then the [key epoch](#key-epoch)'s for its environment),
+(the current [key epoch](#key-epoch)'s group first, then the shared group),
 APNs and disabled debug-task entitlement, checks that every executable in the app
 is signed by the Developer ID with the hardened runtime, that entitlement off and
 no hardened-runtime exception entitlement
@@ -1812,6 +1991,44 @@ retries cannot undo its tombstone. Recover with another reviewed signed build,
 not a deleted revocation row or relaxed runtime gate. The old admin build-approval
 API remains a compatibility/recovery tool, not a normal release step.
 
+## Deterministic Build And Signing Audit
+
+Run the read-only release pipeline audit before changing packaging, signing
+validation or notarization steps:
+
+```bash
+python3 scripts/provider-release-determinism-audit.py
+python3 scripts/provider-release-determinism-audit.py --strict --format json --receipt audit.json
+python3 scripts/test-provider-release-determinism-audit.py
+```
+
+The audit hashes the 39 pipeline sources into a canonical receipt
+(`receipt_sha256`, no timestamps or absolute paths) and checks cold release
+lanes, pinned Actions, toolchain pins, source and submodule binding, artifact
+identity, unsigned manifests, keychain isolation, secret scoping, certificate
+pin requirements, signed-bundle verification, Accepted and stapled
+notarization, and receipt binding. `--strict` fails on advisory findings; the
+2026-12-16 baseline reports P2 findings for provider distribution tar archives
+missing `COPYFILE_DISABLE=1`, missing desktop certificate leaf pin verification,
+and missing notary submission binding in published provenance, plus P3 findings
+for release tar creation using raw tar metadata, desktop notary result
+retention, notary credentials on the command line and published submodule pins. The audit
+and archive helper are opt-in scripts: no release job invokes them, and they do
+not change signing keys, keychains, certificates or existing pipeline
+behaviour.
+
+`scripts/provider-release-canonical-archive.py` writes deterministic tar.gz
+archives for a staged tree: sorted members, fixed 1980-01-01 UTC mtime, empty
+owner metadata, normalized 0755/0644/0777 modes, no AppleDouble or metadata
+entries, safe internal symbolic links including chained links, PAX headers only
+for long paths or symlink targets, and gzip mtime 0 with no embedded file name. Verify and digest archives, and test the helper, with:
+
+```bash
+python3 scripts/provider-release-canonical-archive.py verify --archive bundle.tar.gz
+python3 scripts/provider-release-canonical-archive.py digest --archive bundle.tar.gz
+python3 scripts/test-provider-release-canonical-archive.py
+```
+
 ## Related
 
 - [Local builds and native resources](../developer/build.md)
@@ -1826,3 +2043,7 @@ setup terminals exit, including leases and an outbound follower connection on
 each Mac. A foreground CLI check does not qualify background Local Network
 access. Keep the signing identity consistent across builds and retain final
 post-signing executable hashes.
+
+## Qualification products
+
+The SDK 27 qualification build uploads one test archive. Five shards consume the artifact by ID and verify its digest before running the suite. Keep qualification separate from the credentialed release call. The offline qualification helper checks candidate identity; its output alone does not authorize signing, publication or resume.

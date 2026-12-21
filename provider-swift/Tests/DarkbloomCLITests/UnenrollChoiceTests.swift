@@ -46,6 +46,19 @@ import Testing
         #expect(operations == ["stop", "cleanup"])
     }
 
+    @Test func fullExitUsesParsedGracefulStopDefaults() throws {
+        let unenroll = try command(["--force"])
+        #expect(try unenroll.chooseUnenrollmentMode(isInteractive: false) == .fullExit)
+
+        // The real full-exit path must not construct an unparsed `Stop()`:
+        // reading its @OptionGroup crashes before draining or cleanup.
+        let stop = try Unenroll.stopCommand()
+        #expect(stop.solo)
+        #expect(stop.drain.timeout == 600)
+        #expect(!stop.drain.force)
+        #expect(!stop.uninstall)
+    }
+
     @Test func emptyOrClosedInputNeverStopsOrCleansAnything() async throws {
         for input: String? in [nil, "", " \n"] {
             let mode = try command().chooseUnenrollmentMode(

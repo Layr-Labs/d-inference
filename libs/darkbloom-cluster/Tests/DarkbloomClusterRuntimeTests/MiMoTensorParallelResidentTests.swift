@@ -97,6 +97,8 @@ struct MiMoTensorParallelResidentTests {
         try Device.withDefaultDevice(.cpu) {
             let weights = directory.appendingPathComponent("model.safetensors")
             let original = try loadArrays(url: weights)
+            // Read every tensor now: the file is rewritten below, and a lazy read at an old offset can fail.
+            eval(Array(original.values))
             var changed = try Data(contentsOf: weights)
             changed[changed.count / 2] ^= 1
             try changed.write(to: weights)

@@ -88,6 +88,7 @@ public enum ArrivalInvarianceBenchmark {
         gemmaOptimizations: GemmaOptimizationSettings,
         checkpointQuantizationConfig: String = "balanced"
     ) async throws -> ArrivalInvarianceBenchmarkReport {
+        try FlashNextLoadRefusal.checkBenchmark(modelID, directory: modelDirectory)
         let promptTokens = max(2, promptTokens)
         guard (1...16).contains(width) else { throw BenchmarkError.invalidPromptLengths }
         let patterns = patterns(width: width)

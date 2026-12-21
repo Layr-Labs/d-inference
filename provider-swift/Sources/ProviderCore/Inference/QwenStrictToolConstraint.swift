@@ -120,6 +120,9 @@ struct QwenStrictToolBoundary: Hashable {
         case text
         /// A choice value and its closing framing, typed so far.
         case choice([UInt8])
+        /// A `format` value: its automaton's state (`ToolStringFormatAutomaton`)
+        /// and the bytes written, saturating at its closing length.
+        case format(Int32, Int16)
         case json(FlintJSONState)
     }
 
@@ -152,6 +155,7 @@ struct QwenStrictToolBoundary: Hashable {
     private(set) var bare = false
     /// A text value's close in context (`QwenStrictToolMarkers.closesValuesInContext`).
     private(set) var valueClose = QwenValueCloseWatch()
+
     /// The run of skipped whitespace just written (`QwenStrictToolMarkers.capsWhitespace`);
     /// always 0 uncapped.
     private(set) var whitespace: Int8 = 0
@@ -383,6 +387,22 @@ struct QwenStrictToolBoundary: Hashable {
                 step = .choice(extended)
             }
             return true
+        case .format(let state, let written):
+            guard case .format(let automaton) = schema.tools[Int(tool)].parameters[Int(parameter)].value else {
+                return false
+            }
+            // No spelled format holds `<` or a line break: the value can spell
+            // no marker, and its first line break, once whole, starts the close.
+            if byte == 10, automaton.accepts(state) {
+                window = []
+                whitespace = 0
+                step = .fixed(.valueClose, 1)
+                return true
+            }
+            let closing = Int(written) >= ToolStringFormatAutomaton.closingLength
+            guard let next = closing ? automaton.closing(state, byte) : automaton.next(state, byte) else { return false }
+            step = .format(next, closing ? written : written + 1)
+            return true
         case .json(var state):
             guard case .json(let grammar) = schema.tools[Int(tool)].parameters[Int(parameter)].value else {
                 return false
@@ -420,6 +440,7 @@ struct QwenStrictToolBoundary: Hashable {
             switch schema.tools[Int(tool)].parameters[Int(parameter)].value {
             case .text: step = .text
             case .choice: step = .choice([])
+            case .format: step = .format(ToolStringFormatAutomaton.start, 0)
             case .json(let grammar): step = .json(FlintJSONState(grammar: grammar))
             }
         case .valueClose:

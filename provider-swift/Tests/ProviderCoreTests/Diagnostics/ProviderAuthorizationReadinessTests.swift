@@ -9,6 +9,24 @@ import Testing
                                     sessionID: "current-session", machineID: "stable-machine")
     }
 
+    @Test func authorizationAloneNeverOffersProfileRemoval() {
+        for path in ["app_attest", "legacy", "none"] {
+            let text = ProviderAuthorizationReadiness.summary(status(path: path), now: 100)
+            #expect(!text.localizedCaseInsensitiveContains("unenroll"))
+            #expect(!text.localizedCaseInsensitiveContains("remove"))
+        }
+    }
+
+    @Test func legacyDenialsDoNotRecommendEnrollment() {
+        var denied = status(path: "none")
+        denied.reason = "legacy_code_identity_unverified"
+        let message = ProviderAuthorizationReadiness.summary(denied, now: 100)
+        #expect(message.contains("APNs code identity has not been verified"))
+        #expect(!message.contains("MDM"))
+        denied.reason = "legacy_release_evidence_missing"
+        #expect(ProviderAuthorizationReadiness.summary(denied, now: 100).contains("signed-release evidence is missing"))
+    }
+
     @Test func onlyAValidUnexpiredLeaseIsAnAppAttestGrant() {
         #expect(status().hasCurrentAppAttestAuthorization(now: 100))
         #expect(!status(path: "none").hasCurrentAppAttestAuthorization(now: 100))

@@ -1,0 +1,6 @@
+### Text held back as a possible tag start is no longer lost at the end of an answer
+
+- An answer that ends in text a stream parser held back as a possible tag start (`<`, `</`, `<tool_c`, `</thi`) keeps that text, streamed or collected. Before, an answer with declared tools that the token limit cut (`finish_reason: "length"`) lost such a prefix of a call start tag: Qwen4-35B-A3B's content ended at the backtick before a generated `<`. The prefix leaves on the channel it would have gone to, content or reasoning.
+- MiMo V2.6 and exact Flint answers that end in such a prefix are no longer refused as a malformed native tool frame at a stop, or stripped of it at the limit. MiMo with `tool_choice: none` returns it too.
+- An Inkling 2 header-only answer keeps a lone `<` it ends in; a longer marker prefix (`<|…`) still never becomes answer text.
+- Unchanged: a whole tag at the end is still a tag; a call frame the limit cut after its start tag is still dropped and the response finishes `length`; a partial start tag the limit cut after a call is still dropped (`DARKBLOOM_LENGTH_FINISH_FOR_CUT_CALLS`); forced tool choices still answer with calls only; and nothing after a repeat-call guard's stop is released.

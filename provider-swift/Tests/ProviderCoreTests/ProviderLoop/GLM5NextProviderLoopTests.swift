@@ -198,9 +198,9 @@ struct GLM5NextProviderLoopTests {
         try await GLM5NextProviderLoopHost.with { loop, fixture in
             let id = GLM5NextProviderLoopHost.modelID
             let reads = LoadHashReads()
-            await loop.setLoadWeightHasherForTesting { directory, model in
+            await loop.setLoadWeightReaderForTesting { directory, _ in
                 reads.record()
-                return WeightHasher.computeHash(snapshotDir: directory, modelID: model)
+                return VerifiedWeightFiles.read(snapshotDir: directory)
             }
             let records = FileManager.default.temporaryDirectory
                 .appendingPathComponent("verified-weights-\(UUID()).json")
@@ -351,6 +351,10 @@ struct GLM5NextProviderLoopTests {
             try await bridge.installGLM5NextRetirementRefusalForTesting { throw InjectedRetirementFailure() }
 
             #expect(!(await loop.unloadModel(id)))
+            // A wait for the failed unload ends with its failure instead of parking.
+            await #expect(throws: GLM5NextManagedLoadError.retirementUnproven) {
+                try await loop.waitForModelUnload(id)
+            }
             #expect(GLM5NextLoadFaultState.isRetained)
             #expect(GLM5NextLoadFaultState.retainedResidentBytes > 0)
             #expect(await loop.modelLoadingResidentIDs() == [id])

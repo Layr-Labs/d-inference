@@ -7,7 +7,7 @@ import Testing
 
 /// A JSON null in an earlier tool call's arguments must reach the model as
 /// `null`, at the key or array position where the call had it; nulls in a
-/// tool's parameter schema keep the drop policy. The template blocks below are
+/// tool's parameter schema also survive. The template blocks below are
 /// copied verbatim from the served templates and rendered through the same
 /// rewrites, normalization and sanitizer the serving tokenizer uses.
 struct ToolArgumentNullRenderTests {
@@ -98,7 +98,14 @@ struct ToolArgumentNullRenderTests {
         #expect(throws: Never.self) { try Value(any: message) }
     }
 
-    @Test func parameterSchemaNullsAreStillDropped() throws {
+    @Test func gemmaRendersNestedSchemaNulls() throws {
+        let source = Self.gemmaCall + "{%- for tool in tools -%}enum:{{ format_argument(tool['function']['parameters']['properties']['unit']['enum']) }}{%- endfor -%}"
+        let rendered = try render(source, ["messages": try messages(),
+            "tools": .array([try Value(any: sanitizeToolForJinja(Self.tool))])], modelType: "gemma4")
+        #expect(rendered.contains(#"enum:[<|"|>celsius<|"|>,<|"|>fahrenheit<|"|>,null]"#))
+    }
+
+    @Test func ordinarySanitizationStillDropsNulls() throws {
         let tool = try #require(sanitizeForJinja(Self.tool) as? [String: Any])
         let unit = try #require(
             (((tool["function"] as? [String: Any])?["parameters"] as? [String: Any])?["properties"] as? [String: Any])?["unit"]
@@ -329,8 +336,8 @@ struct ToolArgumentNullRenderTests {
         #expect(qwen.components(separatedBy: "args_value is none").count == 2)
         #expect(renderingToolArgumentNulls(qwen) == qwen)
         #expect(renderingToolArgumentNulls("{{ x }}") == "{{ x }}")
-        // Only the shared path applies them: the plain normalization (used by
-        // the managed Nemotron Super contract) leaves the blocks as served.
-        #expect(!normalizeSwiftJinjaTemplate(Self.qwenXMLCall).contains("args_value is none"))
+        let normalized = normalizeSwiftJinjaTemplate(Self.qwenXMLCall)
+        #expect(normalized.components(separatedBy: "args_value is none").count == 2)
+        #expect(renderingToolArgumentNulls(normalized) == normalized)
     }
 }

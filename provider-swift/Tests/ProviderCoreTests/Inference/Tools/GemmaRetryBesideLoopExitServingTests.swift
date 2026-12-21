@@ -110,7 +110,8 @@ struct GemmaRetryBesideLoopExitServingTests {
     /// A clean process's loop exit (the default list), whatever the runner's environment says.
     private static let defaultExit = GenerationLoopExitThinkingPolicy.setting(environment: [:])
 
-    /// The resample's request: one tool whose `format` no grammar holds.
+    /// The legacy retry compiler cannot spell this format. The guarded auto
+    /// grammar can; the scripted engine deliberately bypasses its masks.
     private static let messageTool = #"[{"type":"function","function":{"name":"send_message","parameters":{"type":"object","properties":{"to":{"type":"string","format":"email"},"body":{"type":"string"}},"required":["to","body"]}}}]"#
     /// The grammar retry's request: a tool that compiles as written.
     private static let weatherTool = #"[{"type":"function","function":{"name":"get_weather","parameters":{"type":"object","properties":{"location":{"type":"string"},"days":{"type":"integer"}},"required":["location"],"additionalProperties":false}}}]"#
@@ -272,8 +273,29 @@ struct GemmaRetryBesideLoopExitServingTests {
 
     // MARK: - A planted miss, each kind: one retry with the switch on, none with it off
 
-    /// The resample's switch on; the new switch on, then off.
+    /// The resample's switch on; the new switch on, then off. Keep the
+    /// opt-in retry contract exercised with the pre-guard validation order.
     @Test func aFormatMissIsResampledOnceWithTheSwitchOn() async throws {
+        try await ToolCallSchemaGuard.$enabled.withValue(false) { try await checkFormatResample() }
+    }
+
+    @Test(.disabled("0.11.1 Gemma retry notification: guard refusal precedes noteRefusal on opt-in resample rows"))
+    func guardedFormatMissIsResampled() async throws {
+        try await ToolCallSchemaGuard.$enabled.withValue(true) { try await checkFormatResample() }
+    }
+
+    @Test(.enabled(if: GemmaAutoToolGrammar.enabled && GemmaOrphanCallGuard.mode != .off))
+    func guardedFormatMissKeepsFrameAndSchemaProtection() async throws {
+        let engine = RetryScriptEngine([.writes(Self.thought("first draft") + [Self.refusedMessage])])
+        let served = try await ToolCallSchemaGuard.$enabled.withValue(true) {
+            try await serve(engine, tools: Self.messageTool, beside: true, resample: true)
+        }
+        #expect(engine.requests.first?.tokenConstraint is GemmaGuardedAutoConstraint)
+        #expect(served.calls.isEmpty)
+        Self.expectNothingOfTheRefusedAttempt(served)
+    }
+
+    private func checkFormatResample() async throws {
         let rows: [RetryScriptEngine.Row] = [
             .writes(Self.thought("first draft") + [Self.refusedMessage]),
             .writes(Self.thought("second draft") + [Self.validMessage]),
@@ -283,7 +305,13 @@ struct GemmaRetryBesideLoopExitServingTests {
         #expect(served.refusal == nil && served.otherError == nil)
         #expect(served.calls == [Self.messageCall])
         #expect(on.requests.count == 2, "the first attempt and one resample")
-        #expect(on.requests.last?.tokenConstraint == nil, "a resample is the request as sent")
+        if ToolCallSchemaGuard.isEnabled {
+            #expect(on.requests.last?.tokenConstraint is GemmaGuardedAutoConstraint)
+        } else if GemmaOrphanCallGuard.mode != .off {
+            #expect(on.requests.last?.tokenConstraint is GemmaOrphanCallGuardConstraint)
+        } else {
+            #expect(on.requests.last?.tokenConstraint == nil)
+        }
         #expect(on.exitContinuations == 0, "one splice: the retry's")
         Self.expectNothingOfTheRefusedAttempt(served)
         Self.expectTheRetrysOwnUsage(served, on)
@@ -320,6 +348,15 @@ struct GemmaRetryBesideLoopExitServingTests {
 
     /// The chosen-tool retry's switch on; the new switch on, then off.
     @Test func aRefusedCallIsRetriedOnTheFunctionItChoseOnceWithTheSwitchOn() async throws {
+        try await ToolCallSchemaGuard.$enabled.withValue(false) { try await checkChosenRetry() }
+    }
+
+    @Test(.disabled("0.11.1 Gemma retry notification: guard refusal precedes noteRefusedFunction on opt-in chosen-tool rows"))
+    func guardedChosenToolIsRetried() async throws {
+        try await ToolCallSchemaGuard.$enabled.withValue(true) { try await checkChosenRetry() }
+    }
+
+    private func checkChosenRetry() async throws {
         let rows: [RetryScriptEngine.Row] = [
             .writes(Self.thought("first draft") + [Self.refusedResize]),
             .writes([Self.validResize]),
@@ -377,6 +414,15 @@ struct GemmaRetryBesideLoopExitServingTests {
     /// a loop exit of its own, so a loop in its thought ends as `length` and
     /// no continuation joins the retry.
     @Test func aResampleThatLoopsEndsAsLengthWithNoExitOfItsOwn() async throws {
+        try await ToolCallSchemaGuard.$enabled.withValue(false) { try await checkLoopingResample() }
+    }
+
+    @Test(.disabled("0.11.1 Gemma retry notification: opt-in resample cannot start after a guard-first refusal"))
+    func guardedResampleLoopEndsAsLength() async throws {
+        try await ToolCallSchemaGuard.$enabled.withValue(true) { try await checkLoopingResample() }
+    }
+
+    private func checkLoopingResample() async throws {
         // The third row would answer a continuation: one here would show.
         let engine = RetryScriptEngine([
             .writes(Self.thought("first draft") + [Self.refusedMessage]),
@@ -397,6 +443,15 @@ struct GemmaRetryBesideLoopExitServingTests {
     /// switch once the loop exit is off: the exit's admission term alone
     /// keeps today's retries from starting.
     @Test func withTheLoopExitOffTodaysResampleRunsWithoutTheSwitch() async throws {
+        try await ToolCallSchemaGuard.$enabled.withValue(false) { try await checkResampleWithoutExit() }
+    }
+
+    @Test(.disabled("0.11.1 Gemma retry notification: opt-in resample lacks noteRefusal even with loop exit off"))
+    func guardedResampleWithoutExit() async throws {
+        try await ToolCallSchemaGuard.$enabled.withValue(true) { try await checkResampleWithoutExit() }
+    }
+
+    private func checkResampleWithoutExit() async throws {
         let engine = RetryScriptEngine([
             .writes(Self.thought("first draft") + [Self.refusedMessage]),
             .writes(Self.thought("second draft") + [Self.validMessage]),

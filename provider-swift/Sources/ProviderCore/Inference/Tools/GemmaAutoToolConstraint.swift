@@ -36,10 +36,18 @@ import MLXLMServer
 /// limit reaches is cut as generated and finishes `length`
 /// (`TokenLimitCutPolicy`), never completed by the grammar.
 ///
-/// Opt in after qualifying sampling and streamed calls for the target build.
+/// On by default since 0.11.0 (TC): OpenRouter counts every schema miss of
+/// an `auto` call against the endpoint, and a sampled call that breaks its
+/// schema can no longer leave (`ToolCallSchemaGuard`), so the grammar is what
+/// keeps such calls from being refused or dropped. Under the guard the
+/// grammar holds the caller's declarations as received, with `nullable`
+/// read as Draft 7 reads it, and a declaration outside the compiled subset
+/// is held widened (`ForcedToolWiden`) instead of declined: what the
+/// grammar cannot spell is left to the guard's check. `0`, `off`, `false` or
+/// `no` turns it off (sampled calls are then checked only).
 enum GemmaAutoToolGrammar {
     static let environmentKey = "DARKBLOOM_GEMMA_AUTO_TOOL_GRAMMAR"
-    static let defaultEnabled = false
+    static let defaultEnabled = true
     static let enabled = isEnabled(ProcessInfo.processInfo.environment[environmentKey])
     private static let modelTypes: Set<String> = ["gemma4", "gemma4_text"]
 
@@ -76,11 +84,18 @@ enum GemmaAutoToolGrammar {
               !logprobs, !MediaIngest.hasMedia(request),
               prepared.responseFormat == nil, request.responseFormat?.requiresJSONOutput != true,
               request.stop?.isEmpty ?? true,
-              Gemma4TemplateFix.applies(to: context),
-              // Every declared tool in the compiled subset (the same compile the
-              // same-Mac retry uses), else nil.
-              let tools = InklingAutoCallRetry.forced(prepared)?.compiledTools, !tools.isEmpty
+              Gemma4TemplateFix.applies(to: context)
         else { return nil }
+        // Under the guard: the declarations as received, compiled as written
+        // or widened (`ToolCallSchemaGuard.grammarTools`).
+        if ToolCallSchemaGuard.isEnabled {
+            guard let held = ToolCallSchemaGuard.grammarTools(for: prepared, modelType: context.modelType),
+                  !held.compiled.isEmpty else { return nil }
+            return held.compiled
+        }
+        // Every declared tool in the compiled subset (the same compile the
+        // same-Mac retry uses), else nil.
+        guard let tools = InklingAutoCallRetry.forced(prepared)?.compiledTools, !tools.isEmpty else { return nil }
         return tools
     }
 
@@ -173,8 +188,15 @@ final class GemmaAutoToolConstraint: CBv2FreeSpanTokenConstraint, @unchecked Sen
     func allowedTokenIDs(state: Int, remainingTokens: Int) -> [Int] {
         guard remainingTokens > 0 else { return [] }
         if state == Self.free || state == Self.released { return Array(0 ..< vocabularySize) }
-        let allowed = call.pureAllowedTokenIDs(state: state - 1)
+        let allowed = guardedCallMask(state: state, remainingTokens: remainingTokens)
         return allowed.isEmpty ? Array(0 ..< vocabularySize) : allowed
+    }
+
+    /// With frame protection, an impossible call must not release an
+    /// unrestricted vocabulary (including orphan markers) to the sampler.
+    func guardedCallMask(state: Int, remainingTokens: Int) -> [Int] {
+        guard remainingTokens > 0, state > 0, state != Self.released else { return [] }
+        return call.pureAllowedTokenIDs(state: state - 1)
     }
 
     /// `allowedTokenIDs` has no observable effect beyond its result (it interns

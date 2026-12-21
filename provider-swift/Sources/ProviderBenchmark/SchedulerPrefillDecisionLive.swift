@@ -88,6 +88,7 @@ enum SchedulerPrefillDecisionLiveHarness {
         checkpointQuantizationConfigByModel: [String: String],
         signedIdentity: SignedReleaseIdentity.Verified?
     ) async throws -> SchedulerPrefillDecisionReport {
+        try FlashNextLoadRefusal.checkBenchmark(modelID, directory: modelDirectory)
         let started = SchedulerPrefillDecisionMetadata.start()
         guard started.posture.powerSource == "ac" else {
             throw SchedulerPrefillDecisionError.invalidLivePosture(

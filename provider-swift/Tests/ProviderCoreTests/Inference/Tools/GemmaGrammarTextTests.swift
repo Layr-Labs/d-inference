@@ -165,9 +165,11 @@ struct GemmaGrammarTextTests {
         "café 😀 ü", #"back\slash "quoted""#, "", "plain",
     ]
 
-    @Test func theSwitchIsOffUnlessSetToOne() {
+    /// On by default since 0.11.0 (TC): the default-on `auto` call grammar
+    /// would otherwise hold every string to one line.
+    @Test func theSwitchIsOnUnlessSetOff() {
         if ProcessInfo.processInfo.environment[GemmaGrammarText.environmentKey] == nil {
-            #expect(!GemmaGrammarText.enabled)
+            #expect(GemmaGrammarText.enabled)
         }
         #expect(GemmaGrammarText.environmentKey == "DARKBLOOM_GEMMA_GRAMMAR_TEXT")
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(GemmaGrammarText.environmentKey))
@@ -199,8 +201,9 @@ struct GemmaGrammarTextTests {
             var builder = GemmaByteNFABuilder()
             return try builder.build(tools: compiled, allowsParallel: false).nodes.count
         }()
+        // Unset is on since 0.11.0 (TC): the wide alphabet builds more states.
         if ProcessInfo.processInfo.environment[GemmaGrammarText.environmentKey] == nil {
-            #expect(offNodes == defaultNodes, "unset is off")
+            #expect(offNodes < defaultNodes, "unset is on")
         }
     }
 

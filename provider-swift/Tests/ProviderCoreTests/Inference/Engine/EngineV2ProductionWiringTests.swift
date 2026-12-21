@@ -327,6 +327,46 @@ private func recordServerStream(
 @Suite("EngineV2 production wiring: v2-only slot build")
 struct EngineV2SlotBuildTests {
 
+    /// The configuration the slot factory builds (`productionMTPConfig`): request-probe mode at cap 4 only for exact
+    /// Gemma QAT on native live KV with a stateless assistant; every other case keeps today's values.
+    @Test("the slot factory builds request-probe mode only for exact Gemma QAT on native live KV")
+    func slotFactoryBuildsRequestProbeModeOnlyForGemmaQAT() {
+        func build(
+            _ modelID: String, stateful: Bool = false, benchmark: Bool = false,
+            kv: EngineV2KVQuantizationSelection = .native
+        ) -> CBv2MTPConfig {
+            EngineV2SlotFactory.productionMTPConfig(
+                hasAssistant: true, usesRequestStatefulDrafter: stateful, modelID: modelID,
+                hasBenchmarkVerificationOverride: benchmark, liveKVPrecision: kv,
+                verification: (.automatic, 8), acceptance: .exact)
+        }
+        let qat = build("gemma-4-26b-qat-4bit")
+        #expect(qat.requestProbeDepth == 2)
+        #expect(qat.maxDraftTokens == 4 && qat.fixedDraftTokens == nil)
+        #expect(qat.verificationMode == .automatic && qat.maxAutomaticRectangularTokens == 8)
+        // Quantized live KV has no ordinary-decode chaining: the adaptive controller at depth one, as before.
+        for kv in EngineV2KVQuantizationSelection.allCases where kv != .native {
+            let quantized = build("gemma-4-26b-qat-4bit", kv: kv)
+            #expect(quantized.requestProbeDepth == nil, "\(kv)")
+            let prior = MTPAutomaticVerificationPolicy.draftDepthPolicy(
+                usesRequestStatefulDrafter: false, modelID: "gemma-4-26b-qat-4bit")
+            #expect(quantized.maxDraftTokens == prior.maximum && quantized.fixedDraftTokens == prior.fixed)
+        }
+        // Other stateless Gemma and explicit offline verification controls: fixed depth one.
+        for config in [build("gemma-4-26b-8bit"), build("gemma-4-26b-qat-4bit", benchmark: true)] {
+            #expect(config.requestProbeDepth == nil)
+            #expect(config.maxDraftTokens == CBv2MTPConfig.testedMaxDraftTokens && config.fixedDraftTokens == 1)
+        }
+        // Request-stateful assistants (Qwen): their own controller, unchanged.
+        let qwen = build("qwen3.8-27b", stateful: true)
+        #expect(qwen.requestProbeDepth == nil)
+        #expect(qwen.maxDraftTokens == CBv2MTPConfig.testedMaxDraftTokens && qwen.fixedDraftTokens == nil)
+        #expect(!EngineV2SlotFactory.productionMTPConfig(
+            hasAssistant: false, usesRequestStatefulDrafter: false, modelID: "gemma-4-26b-qat-4bit",
+            hasBenchmarkVerificationOverride: false, liveKVPrecision: .native,
+            verification: (.automatic, 8), acceptance: .exact).enabled)
+    }
+
     @Test("production bounds adaptive Gemma QAT depth without widening other stateless models")
     func productionMTPDepthModeFollowsDrafterCapability() {
         for modelID in [nil, "gemma-4-26b-qat-4bit", "qwen3.8-27b"] as [String?] {
@@ -2221,8 +2261,9 @@ struct EngineV2RuntimeGuardTests {
         }
 
         await loop.updateAggregateCapacity()
+        await loop.refreshLiveSlotPostures()
         let slots = try #require(await loop.currentDaemonState().slots)
-        #expect(slots.map(\.model) == ["gemma-4-26b-qat-4bit", "gpt-oss-20b"])
+        try #require(slots.map(\.model) == ["gemma-4-26b-qat-4bit", "gpt-oss-20b"])
         #expect(slots[0].kvBackend == "paged")
         #expect(slots[1].kvBackend == "contiguous")
         // A scripted engine is not a concrete EngineV2 and reports no MTP
@@ -2606,12 +2647,8 @@ struct PrefillDeadlineProductionConfigTests {
 
 // MARK: - Inkling 2 thinking off: answering at once
 
-/// By default (this Mac's switches unset or on), or with the coordinator's
-/// hint under `followsHint`, a thinking-off Inkling 2 request with no tools,
-/// or with `auto` tools, in its prompt submits its prompt with the open answer
-/// message appended and streams the reply as content from its first byte;
-/// with the switch off (or, for `auto` tools, the tools switch off), with
-/// `followsHint` and no hint, or with thinking on it submits exactly as before.
+/// Thinking-off requests with no tools open a text answer by default. With
+/// automatic tool choice, only an explicit tools-prefill opt-in opens text.
 @Suite("EngineV2 production wiring: Inkling 2 answering at once")
 struct EngineV2InklingAnswerPrefillWiringTests {
     static let model = Inkling2ModelIdentity.upstreamModelID
@@ -2721,8 +2758,44 @@ struct EngineV2InklingAnswerPrefillWiringTests {
         }
     }
 
-    @Test("thinking off, auto tools, NO hint, both switches unset: answers at once by default")
-    func thinkingOffWithAutoToolsAnswersAtOnceByDefault() async throws {
+    @Test func nativeAutoToolReplyWithholdsThoughtAndEmitsTheDeclaredCall() async throws {
+        let thought = "<|message_model|><|content_thinking|>Check the forecast.<|end_message|>"
+        let call = #"<|message_model|>get_weather<|content_invoke_tool_json|>{"name":"get_weather","args":{"city":"Paris"}}<|end_message|><|content_model_end_sampling|>"#
+        let engine = WiringScriptedEngine(script: .stream([
+            .delta(text: thought, tokens: [10], logprobs: nil),
+            .delta(text: call, tokens: [11], logprobs: nil),
+            .finished(reason: .stop, usage: CBv2Usage(promptTokens: 7, completionTokens: 2)),
+        ]))
+        let bridge = makeBridge(engine: engine, modelId: Self.model)
+        let providerEngine = MultiModelBatchSchedulerEngine(registryProvider: { @Sendable in
+            [Self.model: .init(tokenizer: Self.tokenizer(), modelType: Inkling2ModelIdentity.modelType,
+                               engineV2Bridge: bridge)]
+        })
+        let request = try Self.request(#","stream":true,"reasoning":{"enabled":false},"tools":"# + Self.tools)
+        let unset = Inkling2AnswerPrefill.override(environment: [:])
+        let toolsUnset = Inkling2AnswerPrefill.override(environment: [:], key: Inkling2AnswerPrefill.toolsEnvironmentKey)
+        let frames = try await Inkling2AnswerPrefill.$localOverride.withValue(unset) {
+            try await Inkling2AnswerPrefill.$localToolsOverride.withValue(toolsUnset) {
+                var frames: [String] = []
+                for try await frame in try await MLXOpenAIService(engine: providerEngine)
+                    .streamChatCompletionFrames(request: request) {
+                    frames.append(frame)
+                }
+                return frames
+            }
+        }
+        let chunks = frames.compactMap(ProviderLoop.parseStreamChunk)
+        let calls = chunks.flatMap { $0.toolCallsDelta ?? [] }
+        #expect(!frames.joined().contains("Check the forecast."))
+        #expect(chunks.compactMap(\.contentDelta).joined().isEmpty)
+        #expect(chunks.compactMap(\.finishReason) == ["tool_calls"])
+        #expect(calls.compactMap { $0.function?.name } == ["get_weather"])
+        let arguments = calls.compactMap { $0.function?.arguments }.joined()
+        #expect(try JSONDecoder().decode([String: String].self, from: Data(arguments.utf8)) == ["city": "Paris"])
+    }
+
+    @Test("thinking off with auto tools starts at the catalog boundary unless the Mac opts into text prefill")
+    func autoToolsKeepTheCatalogBoundaryByDefault() async throws {
         let request = try Self.request(#","reasoning":{"enabled":false},"tools":"# + Self.tools)
         let reply = "Paris.<|end_message|><|content_model_end_sampling|>"
         let asBefore = "<|message_model|><|content_text|>" + reply
@@ -2730,13 +2803,100 @@ struct EngineV2InklingAnswerPrefillWiringTests {
         // Both switches as an empty environment reads them: the shipped defaults.
         let unset = Inkling2AnswerPrefill.override(environment: [:])
         let toolsUnset = Inkling2AnswerPrefill.override(environment: [:], key: Inkling2AnswerPrefill.toolsEnvironmentKey)
-        #expect(unset == .on && toolsUnset == .on)
-        let byDefault = try await Self.run(request, hint: false, local: unset, tools: toolsUnset, reply: reply)
-        #expect(byDefault.prompt == before.prompt + Self.openAnswer)
-        #expect(byDefault.content == "Paris.")
-        // The tools switch off alone restores the prompt as before.
-        let toolsOff = try await Self.run(request, hint: false, local: unset, tools: .off, reply: asBefore)
-        #expect(toolsOff.prompt == before.prompt)
-        #expect(toolsOff.content == "Paris.")
+        #expect(unset == .on && toolsUnset == .off)
+        for hint in [false, true] {
+            let byDefault = try await Self.run(request, hint: hint, local: unset, tools: toolsUnset, reply: asBefore)
+            #expect(byDefault.prompt == before.prompt)
+            #expect(byDefault.content == "Paris.")
+        }
+        let optedIn = try await Self.run(request, hint: false, local: unset, tools: .on, reply: reply)
+        #expect(optedIn.prompt == before.prompt + Self.openAnswer)
+        #expect(optedIn.content == "Paris.")
+    }
+}
+
+// MARK: - Inkling 2 thinking off: the optional thought ban reaches the engine
+
+/// With `Inkling2ThinkingOffPolicy` switched on, a thinking-off Inkling 2
+/// request submits with a −100 bias on the thought opener, on the coordinator
+/// path (beside the sealed-body overrides) and the local API (beside the
+/// request's own fields); switched off it submits exactly as before.
+@Suite("EngineV2 production wiring: Inkling 2 thinking off")
+struct EngineV2InklingThinkingOffWiringTests {
+    static let model = "thinkingmachines/Inkling-2-Mini"
+    static let opener = 200_010
+
+    private static func tokenizer() -> TokenizerHandle {
+        TokenizerHandle(WiringStubTokenizer(specialTokenIds: ["<|content_thinking|>": opener]))
+    }
+
+    private static func scriptedEngine() -> WiringScriptedEngine {
+        WiringScriptedEngine(script: .stream([
+            .delta(text: "<|message_model|><|content_text|>Hi<|end_message|>", tokens: [10], logprobs: nil),
+            .finished(reason: .stop, usage: CBv2Usage(promptTokens: 5, completionTokens: 1)),
+        ]))
+    }
+
+    private static func thinkingOffRequest(_ extra: String = "") throws -> OpenAIChatCompletionRequest {
+        let body = Data((#"{"model":"thinkingmachines/Inkling-2-Mini","messages":[{"role":"user","content":"hi"}],"#
+            + #""reasoning":{"enabled":false}"# + extra + "}").utf8)
+        return try ProviderLoop.decodeOpenAIRequest(body, modelType: Inkling2ModelIdentity.modelType)
+    }
+
+    /// Submits `request` once and returns the engine's submitted sampling.
+    private static func submittedSampling(
+        _ providerEngine: MultiModelBatchSchedulerEngine, _ engine: WiringScriptedEngine,
+        _ request: OpenAIChatCompletionRequest, switchedOn: Bool
+    ) async throws -> CBv2SamplingParams? {
+        try await Inkling2ThinkingOffPolicy.$switchedOn.withValue(switchedOn) {
+            let stream = try await providerEngine.streamChatCompletion(request: request)
+            _ = try? await recordServerStream(stream)
+        }
+        return engine.submitted.last?.sampling
+    }
+
+    @Test("coordinator path: the ban joins the sealed-body overrides")
+    func coordinatorPathCarriesTheBan() async throws {
+        for switchedOn in [true, false] {
+            let engine = Self.scriptedEngine()
+            let bridge = makeBridge(engine: engine, modelId: Self.model)
+            let providerEngine = MultiModelBatchSchedulerEngine(
+                registryProvider: { @Sendable in
+                    [Self.model: .init(tokenizer: Self.tokenizer(), modelType: Inkling2ModelIdentity.modelType,
+                                       engineV2Bridge: bridge)]
+                },
+                engineV2Sampling: EngineV2SamplingOverrides(logitBias: ["7": -1], seed: 42))
+            let sampling = try await Self.submittedSampling(
+                providerEngine, engine, try Self.thinkingOffRequest(), switchedOn: switchedOn)
+            #expect(engine.submitted.count == 1)
+            #expect(sampling?.logitBias == (switchedOn ? [7: -1, Self.opener: -100] : [7: -1]), "\(switchedOn)")
+            #expect(sampling?.seed == 42)
+        }
+    }
+
+    @Test("local API: the ban joins the request's own logit_bias and seed")
+    func localAPICarriesTheBan() async throws {
+        for switchedOn in [true, false] {
+            let engine = Self.scriptedEngine()
+            let bridge = makeBridge(engine: engine, modelId: Self.model)
+            let providerEngine = MultiModelBatchSchedulerEngine(
+                acquire: { modelId in
+                    MultiModelBatchSchedulerEngine.AcquiredModel(
+                        tokenizer: Self.tokenizer(),
+                        releaseToken: OneShotRelease(release: { _ in }, modelId: modelId),
+                        modelType: Inkling2ModelIdentity.modelType,
+                        engineV2Bridge: bridge)
+                },
+                tokenizerProvider: { _ in
+                    .init(tokenizer: Self.tokenizer(), modelType: Inkling2ModelIdentity.modelType)
+                },
+                availableModels: { [Self.model] })
+            let sampling = try await Self.submittedSampling(
+                providerEngine, engine, try Self.thinkingOffRequest(#","logit_bias":{"7":2.5},"seed":9"#),
+                switchedOn: switchedOn)
+            #expect(engine.submitted.count == 1)
+            #expect(sampling?.logitBias == (switchedOn ? [7: 2.5, Self.opener: -100] : [7: 2.5]), "\(switchedOn)")
+            #expect(sampling?.seed == 9)
+        }
     }
 }

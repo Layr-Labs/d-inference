@@ -17,6 +17,9 @@ on:
       changed_cluster: {type: string, required: true}
       changes_result: {type: string, required: true}
       skip: {type: string, required: true}
+      # 'true': a dev push that runs no provider test builds the provider
+      # lane anyway, to save its Swift build cache (provider-plan.yml).
+      warm_provider_cache: {type: string, required: true}
       tested_run: {type: string, required: true}
       tree: {type: string, required: true}
       base: {type: string, required: true}
@@ -55,8 +58,9 @@ jobs:
     # products to its test jobs (.github/actions/provider-ci-products). The
     # cluster lane builds in a job of its own, so the cluster tests start as
     # soon as their products are up. A push whose tree an earlier run already
-    # tested skips both build and test jobs (provider-plan.yml). The build
-    # jobs need a large Mac: their lanes ask with their size
+    # tested skips both build and test jobs (provider-plan.yml), except the
+    # provider build on a dev push that moves its cache's dependency tier. The
+    # build jobs need a large Mac: their lanes ask with their size
     # (provider-plan.yml).
     name: Build cluster test products
     if: ${{ inputs.cluster == 'true' }}
@@ -147,6 +151,10 @@ jobs:
         with:
           path: .git
           key: ${{ steps.git-cache.outputs.cache-primary-key }}
+      # Report-only (scripts/ci-disk-use.sh): what the job has on disk after
+      # its checkout; the same report at its end shows what the job added.
+      - name: Report disk use at the start
+        run: bash scripts/ci-disk-use.sh start
       - name: Start the resource sampler
         run: python3 scripts/ci-resource-sampler.py start "$RUNNER_TEMP/resource-samples"
       - name: Build cluster test products
@@ -156,14 +164,22 @@ jobs:
           lane: cluster
           save-caches: ${{ env.SAVE_CACHES }}
           strict-cache: ${{ inputs.strict_cache }}
-      # Only a run that tests the lane hands its products on; a push of a
-      # tested tree only refreshes the caches.
+      # Only a run that tests the lane hands its products on.
       - name: Upload cluster test products
         if: ${{ inputs.cluster == 'true' }}
         uses: ./.github/actions/provider-ci-products
         with:
           lane: cluster
           direction: upload
+      - name: Upload worker test products
+        if: ${{ inputs.cluster == 'true' }}
+        uses: ./.github/actions/provider-ci-products
+        with:
+          lane: worker
+          direction: upload
+      - name: Report disk use at the end
+        if: ${{ always() }}
+        run: bash scripts/ci-disk-use.sh end
       # Report-only (scripts/ci-resource-sampler.py): it never fails the job.
       - name: Report the resource samples
         if: ${{ always() }}
@@ -180,7 +196,10 @@ jobs:
 
   build-provider:
     name: Build provider test products
-    if: ${{ inputs.provider == 'true' }}
+    # Also on a dev push that runs no provider test but moves the build
+    # cache's dependency tier: it builds and saves the caches, and uploads
+    # nothing.
+    if: ${{ inputs.provider == 'true' || inputs.warm_provider_cache == 'true' }}
     runs-on: ${{ fromJSON(inputs.routes)['build-provider'] }}
     timeout-minutes: 60
     steps:
@@ -262,6 +281,10 @@ jobs:
         with:
           path: .git
           key: ${{ steps.git-cache.outputs.cache-primary-key }}
+      # Report-only (scripts/ci-disk-use.sh): what the job has on disk after
+      # its checkout; the same report at its end shows what the job added.
+      - name: Report disk use at the start
+        run: bash scripts/ci-disk-use.sh start
       - name: Start the resource sampler
         run: python3 scripts/ci-resource-sampler.py start "$RUNNER_TEMP/resource-samples"
       - name: Build provider test products
@@ -271,14 +294,17 @@ jobs:
           lane: provider
           save-caches: ${{ env.SAVE_CACHES }}
           strict-cache: ${{ inputs.strict_cache }}
-      # Only a run that tests the lane hands its products on; a push of a
-      # tested tree only refreshes the caches.
+      # Only a run that tests the lane hands its products on; a warm build
+      # (warm_provider_cache) only saves the caches.
       - name: Upload provider test products
         if: ${{ inputs.provider == 'true' }}
         uses: ./.github/actions/provider-ci-products
         with:
           lane: provider
           direction: upload
+      - name: Report disk use at the end
+        if: ${{ always() }}
+        run: bash scripts/ci-disk-use.sh end
       # Report-only (scripts/ci-resource-sampler.py): it never fails the job.
       - name: Report the resource samples
         if: ${{ always() }}
@@ -402,8 +428,82 @@ jobs:
         with:
           path: .git
           key: ${{ steps.git-cache.outputs.cache-primary-key }}
+      # Report-only (scripts/ci-disk-use.sh): what the job has on disk after
+      # its checkout; the same report at its end shows what the job added.
+      - name: Report disk use at the start
+        run: bash scripts/ci-disk-use.sh start
       - name: Start the resource sampler
         run: python3 scripts/ci-resource-sampler.py start "$RUNNER_TEMP/resource-samples"
+      # The pinned downloads below need no test products, so each shard
+      # restores the MiMo metadata (and shard 1 Prompt Parity's artifacts) and
+      # downloads what its entry lacks while the build runs, in the background,
+      # with the interpreter the products step selects for the later steps
+      # (docs/developer/build.md#ci-caching).
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        if: ${{ !cancelled() }}
+        with:
+          python-version: '3.12.10'
+      # The pinned MiMo metadata downloads, named by their SHA-256; each
+      # script uses an entry only if its bytes still have the pinned digest.
+      # A Mac holds only the entries it saved, so in 246 of 550 shard jobs of
+      # the 110 green pull request runs on 2026-11-23 and 2026-11-24 the
+      # preparation downloaded them after the products, in 4 to 99 s.
+      - name: Restore verified MiMo metadata downloads
+        id: mimo-metadata-cache
+        if: ${{ env.CI_ACTIONS_CACHE != 'off' && !cancelled() }}
+        uses: actions/cache/restore@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
+        with:
+          path: /private/tmp/dinf-ci/mimo-metadata-cache
+          key: mimo-metadata-v1-${{ hashFiles('scripts/prepare-mimo-prompt-fixtures.py', 'scripts/prepare-mimo-audio-fixtures.py') }}
+      # The preparation's three commands, in their order, in one background
+      # command. The runner reads a step's $GITHUB_ENV only when the step ends,
+      # so the two scripts write their variables to a file of the command's
+      # own, which its wait adds to the job's environment.
+      - name: Start the pinned MiMo metadata downloads
+        id: mimo-metadata-downloads
+        if: ${{ !cancelled() }}
+        run: |
+          python3 scripts/ci-background-step.py start "$RUNNER_TEMP/mimo-metadata-downloads" bash -e -c '
+            python3 scripts/test-prepare-mimo-image-http-fixtures.py
+            python3 scripts/prepare-mimo-prompt-fixtures.py --output "$RUNNER_TEMP/mimo-prompt-fixtures" --github-env "$1" --cache /private/tmp/dinf-ci/mimo-metadata-cache
+            python3 scripts/prepare-mimo-image-http-fixtures.py --output "$RUNNER_TEMP/mimo-image-http-fixtures" --github-env "$1" --cache /private/tmp/dinf-ci/mimo-metadata-cache
+          ' mimo-metadata "$RUNNER_TEMP/mimo-metadata-downloads/github-env"
+      # The prompt artifacts both parity steps download (tokenizers, templates
+      # and configs), one file per pinned SHA-256
+      # (scripts/verified_download_cache.py). The key hashes the manifests that
+      # pin them; prepare-prompt-fixtures.py uses an entry only if its bytes
+      # still have the pinned size and digest, and downloads any other. Only
+      # shard 1 saves the entry, so few Macs hold it: in 82 of 110 green pull
+      # request runs on 2026-11-23 and 2026-11-24, Prompt Parity downloaded all
+      # of it after the tests, in 12 to 317 s.
+      - name: Restore verified prompt fixture downloads
+        id: prompt-fixture-cache
+        if: ${{ env.CI_ACTIONS_CACHE != 'off' && !cancelled() && matrix.shard == 1 }}
+        uses: actions/cache/restore@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
+        with:
+          path: /private/tmp/dinf-ci/prompt-fixture-cache
+          key: prompt-fixtures-v1-${{ hashFiles('fixtures/prompt-contract/v1/manifests/*.json', 'fixtures/prompt-contract/nemotron/manifests/*.json') }}
+      # One download per parity step, with the downloader, manifests and cache
+      # of its script; each stores only verified bytes. Each parity step waits
+      # for its own, which prints the output, so either step still runs and
+      # fails on its own. The paths are physical, as the downloader requires.
+      - name: Start the pinned prompt fixture downloads
+        id: prompt-fixture-downloads
+        if: ${{ !cancelled() && matrix.shard == 1 }}
+        env:
+          PROMPT_PARITY_DOWNLOAD_CACHE: /private/tmp/dinf-ci/prompt-fixture-cache
+        run: |
+          root=$(pwd -P)
+          work=$(cd "$RUNNER_TEMP" && pwd -P)/prompt-fixture-prefetch
+          mkdir "$work"
+          for contracts in v1 nemotron; do
+            python3 scripts/ci-background-step.py start "$RUNNER_TEMP/prompt-fixture-downloads/$contracts" \
+              python3 scripts/prepare-prompt-fixtures.py \
+              --manifest-source-directory "$root/fixtures/prompt-contract/$contracts/manifests" \
+              --cdn-url "${PROMPT_PARITY_CDN_URL:-https://models.darkbloom.ai}" \
+              --artifact-root "$work/$contracts/artifacts" --manifest-directory "$work/$contracts/manifests" \
+              --download-cache "$PROMPT_PARITY_DOWNLOAD_CACHE"
+          done
       - name: Download provider test products
         id: test-products
         uses: ./.github/actions/provider-ci-products
@@ -411,30 +511,24 @@ jobs:
           lane: provider
           direction: download
       # The provider lane builds with --enable-code-coverage. Every provider
-      # process after this step writes its own profile here, and the report
-      # step at the end of this job merges them.
+      # process after this step merges its counters here into a pool of at
+      # most 4 profiles per binary (LLVM's %4m, not one profile per process),
+      # and the report step at the end of this job merges them.
       - name: Collect provider coverage profiles
         run: |
           profiles="$RUNNER_TEMP/provider-profiles"
           mkdir -p "$profiles"
           echo "PROVIDER_COVERAGE_DIR=$profiles" >> "$GITHUB_ENV"
-          echo "LLVM_PROFILE_FILE=$profiles/%p-%m.profraw" >> "$GITHUB_ENV"
-      # The pinned metadata downloads, named by their SHA-256; each script
-      # uses an entry only if its bytes still have the pinned digest.
-      - name: Restore verified MiMo metadata downloads
-        id: mimo-metadata-cache
-        if: ${{ env.CI_ACTIONS_CACHE != 'off' && !cancelled() && steps.test-products.outcome == 'success' }}
-        uses: actions/cache/restore@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
-        with:
-          path: /private/tmp/dinf-ci/mimo-metadata-cache
-          key: mimo-metadata-v1-${{ hashFiles('scripts/prepare-mimo-prompt-fixtures.py', 'scripts/prepare-mimo-audio-fixtures.py') }}
-      - name: Prepare pinned public MiMo metadata and original corpus
+          echo "LLVM_PROFILE_FILE=$profiles/%4m.profraw" >> "$GITHUB_ENV"
+      # The Swift tests (and shard 1's public prompt golden vectors) read the
+      # MiMo metadata from here on. A failed or stalled preparation fails this
+      # wait, with its output, and they then do not run (nor download again).
+      - name: Wait for the pinned MiMo metadata downloads
         id: mimo-prompt-fixtures
-        if: ${{ !cancelled() && steps.test-products.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.test-products.outcome == 'success' && steps.mimo-metadata-downloads.outcome == 'success' }}
         run: |
-          python3 scripts/test-prepare-mimo-image-http-fixtures.py
-          python3 scripts/prepare-mimo-prompt-fixtures.py --output "$RUNNER_TEMP/mimo-prompt-fixtures" --github-env "$GITHUB_ENV" --cache /private/tmp/dinf-ci/mimo-metadata-cache
-          python3 scripts/prepare-mimo-image-http-fixtures.py --output "$RUNNER_TEMP/mimo-image-http-fixtures" --github-env "$GITHUB_ENV" --cache /private/tmp/dinf-ci/mimo-metadata-cache
+          python3 scripts/ci-background-step.py wait "$RUNNER_TEMP/mimo-metadata-downloads"
+          cat "$RUNNER_TEMP/mimo-metadata-downloads/github-env" >> "$GITHUB_ENV"
       - name: Save verified MiMo metadata downloads
         if: ${{ env.CI_ACTIONS_CACHE != 'off' && !cancelled() && env.SAVE_CACHES == 'true' && steps.mimo-prompt-fixtures.outcome == 'success' && steps.mimo-metadata-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
@@ -447,6 +541,21 @@ jobs:
         run: |
           python3 scripts/prepare-mimo-provider-fixtures.py --output "$RUNNER_TEMP/mimo-provider-fixtures" --github-env "$GITHUB_ENV"
           python3 scripts/prepare-mimo-provider-fixtures.py --output "$RUNNER_TEMP/mimo-prefix-fixtures" --asymmetric
+      # The suite list this shard's audit checks its selections against
+      # (Check this shard's selections against the suite list), read from the
+      # products while the tests run, at a lower priority than the tests. It
+      # skips SwiftPM's lock and plans in memory as the test processes do
+      # (scripts/run-provider-tests.sh), and it moves the job's
+      # LLVM_PROFILE_FILE (Collect provider coverage profiles) to this step's
+      # directory, so its profiles stay out of the shard's merge.
+      - name: List the provider suites beside the tests
+        id: suite-list
+        if: ${{ !cancelled() && steps.test-products.outcome == 'success' && steps.mimo-prompt-fixtures.outcome == 'success' && steps.mimo-fixtures.outcome == 'success' }}
+        working-directory: provider-swift
+        run: |
+          python3 ../scripts/ci-background-step.py start "$RUNNER_TEMP/provider-suite-list" \
+            nice -n 10 bash -c 'env LLVM_PROFILE_FILE="$0/%p-%m.profraw" swift test list --skip-build --ignore-lock --disable-build-manifest-caching > "$1"' \
+            "$RUNNER_TEMP/provider-suite-list" "$RUNNER_TEMP/provider-tests.txt"
       - name: Run Swift tests
         id: provider-unit-tests
         if: ${{ !cancelled() && steps.test-products.outcome == 'success' && steps.mimo-prompt-fixtures.outcome == 'success' && steps.mimo-fixtures.outcome == 'success' }}
@@ -477,18 +586,54 @@ jobs:
             ${{ runner.temp }}/provider-unit-shard/slot-*.out
           if-no-files-found: warn
           retention-days: 7
-      # The prompt artifacts both parity steps download (tokenizers, templates
-      # and configs), one file per pinned SHA-256
-      # (scripts/verified_download_cache.py). The key hashes the manifests that
-      # pin them; prepare-prompt-fixtures.py uses an entry only if its bytes
-      # still have the pinned size and digest, and downloads any other.
-      - name: Restore verified prompt fixture downloads
-        id: prompt-fixture-cache
-        if: ${{ env.CI_ACTIONS_CACHE != 'off' && !cancelled() && matrix.shard == 1 && steps.test-products.outcome == 'success' }}
-        uses: actions/cache/restore@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
+      # After a failed test step only, and report-only: the guest's crash and
+      # hang reports of the last hour and ten minutes of the unified log of the
+      # test and helper processes, the crash reporter and the launch checks, so
+      # the next intermittent failure can tell a stalled runner from a slow
+      # test. Each is bounded in size and time. Both steps continue on error:
+      # neither can change the job's result, and the failed test step still
+      # fails the job. The job reads no repository secret, and checkout persists
+      # no credentials.
+      - name: Collect system diagnostics after failed tests
+        if: ${{ failure() && steps.provider-unit-tests.outcome == 'failure' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          out="$RUNNER_TEMP/provider-system-diagnostics"
+          mkdir -p "$out/reports"
+          budget=$((32 * 1024 * 1024))
+          find "$HOME/Library/Logs/DiagnosticReports" /Library/Logs/DiagnosticReports \
+            -type f -mmin -60 2>/dev/null | sort > "$out/reports.txt" || true
+          while IFS= read -r report; do
+            size=$(stat -f %z "$report" 2>/dev/null) || continue
+            [ "$size" -le "$budget" ] || { echo "$report ($size bytes)" >> "$out/reports-over-the-bound.txt"; continue; }
+            name=$(printf '%s' "${report##*/}" | tr -c 'A-Za-z0-9._-' '_')
+            cp "$report" "$out/reports/$name" 2>/dev/null && budget=$((budget - size)) ||
+              echo "$report" >> "$out/reports-unreadable.txt" || true
+          done < "$out/reports.txt"
+          predicate='process == "xctest" OR process == "swiftpm-testing-helper" OR process == "owner-fixture"'
+          predicate+=' OR process == "cluster-member-fixture-child" OR process == "darkbloom" OR process == "darkbloom-enclave"'
+          predicate+=' OR process == "darkbloom-fan-helper" OR process == "darkbloom-cluster-worker"'
+          predicate+=' OR process BEGINSWITH "ReportCrash" OR process == "spindump" OR process == "amfid" OR process == "syspolicyd"'
+          python3 -c 'import subprocess, sys; subprocess.run(sys.argv[1:], timeout=150)' \
+            /usr/bin/log show --last 10m --info --style compact --predicate "$predicate" 2>&1 |
+            head -c $((32 * 1024 * 1024)) > "$out/unified-log.txt" || true
+          du -sh "$out" || true
+      - name: Upload system diagnostics after failed tests
+        if: ${{ failure() && steps.provider-unit-tests.outcome == 'failure' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          path: /private/tmp/dinf-ci/prompt-fixture-cache
-          key: prompt-fixtures-v1-${{ hashFiles('fixtures/prompt-contract/v1/manifests/*.json', 'fixtures/prompt-contract/nemotron/manifests/*.json') }}
+          name: provider-system-diagnostics-${{ matrix.shard }}
+          path: ${{ runner.temp }}/provider-system-diagnostics
+          if-no-files-found: ignore
+          retention-days: 5
+      # A failed or stalled download fails its wait, with the downloader's
+      # output, and its parity step then does not run (nor download again).
+      - name: Wait for the pinned v1 prompt fixture downloads
+        id: prompt-fixture-downloads-v1
+        if: ${{ !cancelled() && matrix.shard == 1 && steps.test-products.outcome == 'success' && steps.prompt-fixture-downloads.outcome == 'success' }}
+        run: python3 scripts/ci-background-step.py wait "$RUNNER_TEMP/prompt-fixture-downloads/v1"
       # Prompt Parity runs once, in shard 1 (the shard of selection
       # PARITY_SHARD), against the provider products. A failure fails the shard,
       # and with it the Provider Tests gate. The summary checks each run's
@@ -496,7 +641,7 @@ jobs:
       # xUnit report and stdout (NESTED_SUITE_REPORT, scripts/run-nested-suite.sh).
       - name: Verify public prompt golden vectors
         id: prompt-parity
-        if: ${{ !cancelled() && matrix.shard == 1 && steps.test-products.outcome == 'success' && steps.mimo-prompt-fixtures.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.shard == 1 && steps.test-products.outcome == 'success' && steps.mimo-prompt-fixtures.outcome == 'success' && steps.prompt-fixture-downloads-v1.outcome == 'success' }}
         env:
           PROMPT_PARITY_SKIP_BUILD: '1'
           PROMPT_PARITY_DOWNLOAD_CACHE: /private/tmp/dinf-ci/prompt-fixture-cache
@@ -507,9 +652,13 @@ jobs:
           NESTED_SUITE_REPORT="$report/parity-prompt" ./scripts/verify-prompt-parity.sh
           python3 scripts/provider-test-shards.py counts parity ProductionPromptParityTests \
             "$report/parity-prompt-swift-testing.xml" "$report/parity-prompt.log" "$report/shard-parity-prompt.json"
+      - name: Wait for the pinned Nemotron prompt fixture downloads
+        id: prompt-fixture-downloads-nemotron
+        if: ${{ !cancelled() && matrix.shard == 1 && steps.test-products.outcome == 'success' && steps.prompt-fixture-downloads.outcome == 'success' }}
+        run: python3 scripts/ci-background-step.py wait "$RUNNER_TEMP/prompt-fixture-downloads/nemotron"
       - name: Verify pinned Nemotron prompts and numeric cache plans
         id: nemotron-parity
-        if: ${{ !cancelled() && matrix.shard == 1 && steps.test-products.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.shard == 1 && steps.test-products.outcome == 'success' && steps.prompt-fixture-downloads-nemotron.outcome == 'success' }}
         env:
           PROMPT_PARITY_DOWNLOAD_CACHE: /private/tmp/dinf-ci/prompt-fixture-cache
         run: |
@@ -545,15 +694,22 @@ jobs:
       # The full-suite audit, split by job: this shard's selections each ran
       # exactly their plan, and the last shard checks that all plans cover
       # `swift test list` once (scripts/provider-test-shards.py audit-job).
+      # The list is the one read beside the tests; a list that did not start
+      # fails the audit at once rather than waiting for it.
       - name: Check this shard's selections against the suite list
         if: ${{ !cancelled() && steps.provider-unit-tests.outcome != 'skipped' }}
         working-directory: provider-swift
         env:
           PROVIDER_TEST_PROCESSES: '3'
           SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+          SUITE_LIST_OUTCOME: ${{ steps.suite-list.outcome }}
         run: |
           set -euo pipefail
-          swift test list --skip-build > "$RUNNER_TEMP/provider-tests.txt"
+          if [ "$SUITE_LIST_OUTCOME" != success ]; then
+            echo "::error::The suite list did not start (List the provider suites beside the tests: $SUITE_LIST_OUTCOME)"
+            exit 1
+          fi
+          python3 ../scripts/ci-background-step.py wait "$RUNNER_TEMP/provider-suite-list"
           python3 ../scripts/provider-test-shards.py audit-job "$RUNNER_TEMP/provider-tests.txt" \
             "$RUNNER_TEMP/provider-unit-shard" "$SHARD"
       # Report-only, this shard's processes only (scripts/report-provider-coverage.sh).
@@ -584,6 +740,9 @@ jobs:
             ${{ runner.temp }}/provider-unit-shard/provider.profdata
           if-no-files-found: error
           retention-days: 14
+      - name: Report disk use at the end
+        if: ${{ always() }}
+        run: bash scripts/ci-disk-use.sh end
       # Report-only (scripts/ci-resource-sampler.py): it never fails the job.
       - name: Report the resource samples
         if: ${{ always() }}
@@ -697,17 +856,40 @@ jobs:
         with:
           path: .git
           key: ${{ steps.git-cache.outputs.cache-primary-key }}
+      # Report-only (scripts/ci-disk-use.sh): what the job has on disk after
+      # its checkout; the same report at its end shows what the job added.
+      - name: Report disk use at the start
+        run: bash scripts/ci-disk-use.sh start
       - name: Start the resource sampler
         run: python3 scripts/ci-resource-sampler.py start "$RUNNER_TEMP/resource-samples"
-      # The 1.87 GB codec is fetched only when the audio gate's inputs changed
-      # (scripts/ci-component-paths.py MIMO_AUDIO) and on master pushes. It
-      # needs no test products, so it is fetched while the build runs: after
-      # the products it took 21 to 137 s (runs 44914459288, 44912466550). The
-      # interpreter is the one the products step selects for the later steps.
+      # The MiMo metadata and the audio codec need no test products, so they
+      # are fetched while the build runs, with the interpreter the products
+      # step selects for the later steps.
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        if: ${{ !cancelled() && inputs.mimo_audio == 'true' }}
+        if: ${{ !cancelled() }}
         with:
           python-version: '3.12.10'
+      # The MiMo metadata as in test-provider: restored, then prepared in the
+      # background, and waited for where the preparation stood.
+      - name: Restore verified MiMo metadata downloads
+        id: mimo-metadata-cache
+        if: ${{ env.CI_ACTIONS_CACHE != 'off' && !cancelled() }}
+        uses: actions/cache/restore@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
+        with:
+          path: /private/tmp/dinf-ci/mimo-metadata-cache
+          key: mimo-metadata-v1-${{ hashFiles('scripts/prepare-mimo-prompt-fixtures.py', 'scripts/prepare-mimo-audio-fixtures.py') }}
+      - name: Start the pinned MiMo metadata downloads
+        id: mimo-metadata-downloads
+        if: ${{ !cancelled() }}
+        run: |
+          python3 scripts/ci-background-step.py start "$RUNNER_TEMP/mimo-metadata-downloads" bash -e -c '
+            python3 scripts/test-prepare-mimo-image-http-fixtures.py
+            python3 scripts/prepare-mimo-prompt-fixtures.py --output "$RUNNER_TEMP/mimo-prompt-fixtures" --github-env "$1" --cache /private/tmp/dinf-ci/mimo-metadata-cache
+            python3 scripts/prepare-mimo-image-http-fixtures.py --output "$RUNNER_TEMP/mimo-image-http-fixtures" --github-env "$1" --cache /private/tmp/dinf-ci/mimo-metadata-cache
+          ' mimo-metadata "$RUNNER_TEMP/mimo-metadata-downloads/github-env"
+      # The 1.87 GB codec is fetched only when the audio gate's inputs changed
+      # (scripts/ci-component-paths.py MIMO_AUDIO) and on master pushes: after
+      # the products it took 21 to 137 s (runs 44914459288, 44912466550).
       - name: Restore pinned MiMo audio codec
         if: ${{ env.CI_ACTIONS_CACHE != 'off' && !cancelled() && inputs.mimo_audio == 'true' }}
         uses: actions/cache/restore@1bd1e32a3bdc45362d1e726936510720a7c30a57
@@ -732,36 +914,27 @@ jobs:
           lane: provider
           direction: download
       # The provider lane builds with --enable-code-coverage. Every provider
-      # process after this step writes its own profile here, and the report
-      # step at the end of this job merges them.
+      # process after this step merges its counters here into a pool of at
+      # most 4 profiles per binary (LLVM's %4m, not one profile per process),
+      # and the report step at the end of this job merges them.
       - name: Collect provider coverage profiles
         run: |
           profiles="$RUNNER_TEMP/provider-profiles"
           mkdir -p "$profiles"
           echo "PROVIDER_COVERAGE_DIR=$profiles" >> "$GITHUB_ENV"
-          echo "LLVM_PROFILE_FILE=$profiles/%p-%m.profraw" >> "$GITHUB_ENV"
+          echo "LLVM_PROFILE_FILE=$profiles/%4m.profraw" >> "$GITHUB_ENV"
       - name: Test Qwen resources in a relocated app
         run: python3 scripts/test-qwen4-packaged-resources.py
       - name: Test SwiftPM resource bundle staging
         run: python3 scripts/test-stage-swiftpm-resource-bundles.py
       - name: Test that the provider reads MDM enrollment only unprivileged
         run: python3 scripts/test-provider-profiles-unprivileged.py
-      # The pinned metadata downloads, named by their SHA-256; each script
-      # uses an entry only if its bytes still have the pinned digest.
-      - name: Restore verified MiMo metadata downloads
-        id: mimo-metadata-cache
-        if: ${{ env.CI_ACTIONS_CACHE != 'off' && !cancelled() && steps.test-products.outcome == 'success' }}
-        uses: actions/cache/restore@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
-        with:
-          path: /private/tmp/dinf-ci/mimo-metadata-cache
-          key: mimo-metadata-v1-${{ hashFiles('scripts/prepare-mimo-prompt-fixtures.py', 'scripts/prepare-mimo-audio-fixtures.py') }}
-      - name: Prepare pinned public MiMo metadata and original corpus
+      - name: Wait for the pinned MiMo metadata downloads
         id: mimo-prompt-fixtures
-        if: ${{ !cancelled() && steps.test-products.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.test-products.outcome == 'success' && steps.mimo-metadata-downloads.outcome == 'success' }}
         run: |
-          python3 scripts/test-prepare-mimo-image-http-fixtures.py
-          python3 scripts/prepare-mimo-prompt-fixtures.py --output "$RUNNER_TEMP/mimo-prompt-fixtures" --github-env "$GITHUB_ENV" --cache /private/tmp/dinf-ci/mimo-metadata-cache
-          python3 scripts/prepare-mimo-image-http-fixtures.py --output "$RUNNER_TEMP/mimo-image-http-fixtures" --github-env "$GITHUB_ENV" --cache /private/tmp/dinf-ci/mimo-metadata-cache
+          python3 scripts/ci-background-step.py wait "$RUNNER_TEMP/mimo-metadata-downloads"
+          cat "$RUNNER_TEMP/mimo-metadata-downloads/github-env" >> "$GITHUB_ENV"
       - name: Save verified MiMo metadata downloads
         if: ${{ env.CI_ACTIONS_CACHE != 'off' && !cancelled() && env.SAVE_CACHES == 'true' && steps.mimo-prompt-fixtures.outcome == 'success' && steps.mimo-metadata-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
@@ -888,6 +1061,9 @@ jobs:
             ${{ runner.temp }}/provider-coverage/provider.profdata
           if-no-files-found: error
           retention-days: 14
+      - name: Report disk use at the end
+        if: ${{ always() }}
+        run: bash scripts/ci-disk-use.sh end
       # Report-only (scripts/ci-resource-sampler.py): it never fails the job.
       - name: Report the resource samples
         if: ${{ always() }}
@@ -1014,44 +1190,45 @@ jobs:
         with:
           path: .git
           key: ${{ steps.git-cache.outputs.cache-primary-key }}
+      # Report-only (scripts/ci-disk-use.sh): what the job has on disk after
+      # its checkout; the same report at its end shows what the job added.
+      - name: Report disk use at the start
+        run: bash scripts/ci-disk-use.sh start
       - name: Start the resource sampler
         run: python3 scripts/ci-resource-sampler.py start "$RUNNER_TEMP/resource-samples"
-      # The worker package's own request lifecycle tests (WorkerTests,
-      # WorkerLaneTests: the coordinator over its real pipes with a fake
-      # runtime, CPU only), which no other job runs: among them D6's no-exit
-      # path, a running request ended alone for a rank's memory while the
-      # worker serves the next. They need no test products, so shard 6, the
-      # shortest runtime shard, builds and runs them (a debug build of their
-      # own, outside the checkout, on the runner's 4 vCPUs) while it waits for
-      # the cluster build (scripts/ci-background-step.py).
-      - name: Select SDK 27 provider toolchain
-        id: toolchain
-        if: ${{ matrix.shard == 6 }}
-        run: ./scripts/prepare-provider-release-toolchain.sh
-      - name: Start the worker's request lifecycle tests
-        id: worker-lifecycle
-        if: ${{ matrix.shard == 6 && steps.toolchain.outcome == 'success' }}
-        env:
-          DARKBLOOM_WORKER_TEST_JOBS: '4'
-          DARKBLOOM_WORKER_TEST_SCRATCH: ${{ runner.temp }}/worker-lifecycle-build
-        run: python3 scripts/ci-background-step.py start "$RUNNER_TEMP/worker-lifecycle" bash libs/darkbloom-cluster-worker/Tests/LifecycleChecks/run.sh
       - name: Download cluster test products
         id: test-products
         uses: ./.github/actions/provider-ci-products
         with:
           lane: cluster
           direction: download
-      # Fails the job when they failed. It ends before the runtime tests start,
-      # which then have the Mac to themselves, and they run either way.
-      - name: Wait for the worker's request lifecycle tests
-        if: ${{ !cancelled() && steps.worker-lifecycle.outcome == 'success' }}
-        run: python3 scripts/ci-background-step.py wait "$RUNNER_TEMP/worker-lifecycle"
+      # The worker package's own request lifecycle tests (WorkerTests,
+      # WorkerLaneTests: the coordinator over its real pipes with a fake
+      # runtime, CPU only) and its metallib binding tests (a recorded install,
+      # no GPU), which no other job runs: among them D6's no-exit
+      # path, a running request ended alone for a rank's memory while the
+      # worker serves the next. Build cluster test products builds their test
+      # bundle; shard 6, the shortest runtime shard, runs it before the runtime
+      # tests, which run either way. It fails the job when they fail.
+      - name: Download worker test products
+        id: worker-products
+        if: ${{ matrix.shard == 6 }}
+        uses: ./.github/actions/provider-ci-products
+        with:
+          lane: worker
+          direction: download
+      - name: Run the worker's request lifecycle tests
+        if: ${{ !cancelled() && steps.worker-products.outcome == 'success' }}
+        run: bash libs/darkbloom-cluster-worker/Tests/LifecycleChecks/run.sh --skip-build
       - name: Run cluster runtime tests
         if: ${{ !cancelled() && steps.test-products.outcome == 'success' }}
         timeout-minutes: 40
         env:
           SHARD: ${{ matrix.shard }}
         run: python3 scripts/cluster-test-plan.py run blocking "$SHARD"
+      - name: Report disk use at the end
+        if: ${{ always() }}
+        run: bash scripts/ci-disk-use.sh end
       # Report-only (scripts/ci-resource-sampler.py): it never fails the job.
       - name: Report the resource samples
         if: ${{ always() }}
@@ -1165,6 +1342,10 @@ jobs:
         with:
           path: .git
           key: ${{ steps.git-cache.outputs.cache-primary-key }}
+      # Report-only (scripts/ci-disk-use.sh): what the job has on disk after
+      # its checkout; the same report at its end shows what the job added.
+      - name: Report disk use at the start
+        run: bash scripts/ci-disk-use.sh start
       - name: Start the resource sampler
         run: python3 scripts/ci-resource-sampler.py start "$RUNNER_TEMP/resource-samples"
       - name: Download cluster test products
@@ -1180,6 +1361,9 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
         run: python3 scripts/cluster-test-plan.py run nonblocking "$SHARD"
+      - name: Report disk use at the end
+        if: ${{ always() }}
+        run: bash scripts/ci-disk-use.sh end
       # Report-only (scripts/ci-resource-sampler.py): it never fails the job.
       - name: Report the resource samples
         if: ${{ always() }}
@@ -1279,6 +1463,10 @@ jobs:
         with:
           path: .git
           key: ${{ steps.git-cache.outputs.cache-primary-key }}
+      # Report-only (scripts/ci-disk-use.sh): what the job has on disk after
+      # its checkout; the same report at its end shows what the job added.
+      - name: Report disk use at the start
+        run: bash scripts/ci-disk-use.sh start
       - name: Start the resource sampler
         run: python3 scripts/ci-resource-sampler.py start "$RUNNER_TEMP/resource-samples"
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -1357,6 +1545,9 @@ jobs:
         with:
           path: ${{ runner.temp }}/cluster-native-metadata
           key: ${{ steps.cluster-build-key.outputs.key }}
+      - name: Report disk use at the end
+        if: ${{ always() }}
+        run: bash scripts/ci-disk-use.sh end
       # Report-only (scripts/ci-resource-sampler.py): it never fails the job.
       - name: Report the resource samples
         if: ${{ always() }}
@@ -1374,13 +1565,14 @@ jobs:
   test-cluster-focused:
     # The model-free cluster check runners on two Macs; each compiles its own
     # source closure and runs on retained fixtures (no GPU, no model load, no
-    # weights; every runner runs even after another fails). Shard 1 runs the
-    # runner scripts under libs/darkbloom-cluster/Tests and the provider's
-    # pairing, diagnostics and placement flow runners in one step
-    # (scripts/cluster-test-plan.py focused lane: every runner script compiles
-    # at the same time, then each one's checks run alone);
-    # shard 2 runs the stage metadata, provisioning, onboarding, console and
-    # pair-check qualification runners. They need no test
+    # weights; every runner runs even after another fails). Each shard's last
+    # step runs its runner scripts of the scripts/cluster-test-plan.py focused
+    # lane (every runner script compiles at the same time, then each one's
+    # checks run alone): on shard 1 the runner scripts under
+    # libs/darkbloom-cluster/Tests and the provider's pairing, diagnostics and
+    # placement flow runners, on shard 2 the link worker runner, after the
+    # stage metadata, provisioning, onboarding, console and pair-check
+    # qualification runners. They need no test
     # products. Both shards read the one lane test-cluster-focused, which the
     # route requests for 2 jobs (provider-plan.yml).
     name: Cluster Focused Checks (shard ${{ matrix.shard }})
@@ -1463,6 +1655,10 @@ jobs:
         with:
           path: .git
           key: ${{ steps.git-cache.outputs.cache-primary-key }}
+      # Report-only (scripts/ci-disk-use.sh): what the job has on disk after
+      # its checkout; the same report at its end shows what the job added.
+      - name: Report disk use at the start
+        run: bash scripts/ci-disk-use.sh start
       - name: Start the resource sampler
         run: python3 scripts/ci-resource-sampler.py start "$RUNNER_TEMP/resource-samples"
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -1499,9 +1695,14 @@ jobs:
         timeout-minutes: 20
         run: bash libs/darkbloom-cluster-worker/Tests/QualificationChecks/run.sh
       - name: Run cluster focused checks
-        if: ${{ !cancelled() && matrix.shard == 1 && steps.toolchain.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         timeout-minutes: 40
-        run: python3 scripts/cluster-test-plan.py run focused 1
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: python3 scripts/cluster-test-plan.py run focused "$SHARD"
+      - name: Report disk use at the end
+        if: ${{ always() }}
+        run: bash scripts/ci-disk-use.sh end
       # Report-only (scripts/ci-resource-sampler.py): it never fails the job.
       - name: Report the resource samples
         if: ${{ always() }}

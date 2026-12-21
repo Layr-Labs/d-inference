@@ -10,6 +10,9 @@ final class VerifiedCheckpoint {
         let size: Int
         private let identity: stat
         private var bypassesPayloadCache = false
+        /// Chunk digests of the verifying read (`digest()`). Every later read
+        /// covers whole chunks and checks them before any byte is used.
+        private(set) var chunks: CheckpointChunkDigests?
 
         init(url: URL, path: String, expectedSize: Int) throws {
             descriptor = open(url.path, O_RDONLY | O_NOFOLLOW)
@@ -64,16 +67,17 @@ final class VerifiedCheckpoint {
             guard offset >= 0, offset <= size, destination.count <= size - offset else {
                 throw ProbeError("Checkpoint read out of range: \(path)")
             }
-            if bypassesPayloadCache && !destination.isEmpty {
-                return try CheckpointAlignedReader.read(descriptor: descriptor, fileSize: size,
-                    into: destination, offset: offset, checkUnchanged: checkUnchanged)
+            if (bypassesPayloadCache || chunks != nil) && !destination.isEmpty {
+                let accounting = try CheckpointAlignedReader.read(descriptor: descriptor, fileSize: size,
+                    into: destination, offset: offset, chunks: chunks, checkUnchanged: checkUnchanged)
+                return bypassesPayloadCache ? accounting : nil
             }
             try readOrdinary(into: destination, offset: offset)
             return nil
         }
 
         /// `count` runs of `length` bytes, `stride` apart from `offset`, back to back into `destination`
-        /// (`CheckpointAlignedReader.read(…stride:count:…)` when the payload cache is bypassed).
+        /// (`CheckpointAlignedReader.read(…stride:count:…)` once the file is verified or its cache bypassed).
         @discardableResult
         func read(into destination: UnsafeMutableRawBufferPointer, offset: Int, length: Int, stride: Int,
                   count: Int) throws -> CheckpointAlignedReadAccounting? {
@@ -83,9 +87,11 @@ final class VerifiedCheckpoint {
                   !span.overflow, count == 0 || span.partialValue <= size - offset - length else {
                 throw ProbeError("Checkpoint read out of range: \(path)")
             }
-            if bypassesPayloadCache && !destination.isEmpty {
-                return try CheckpointAlignedReader.read(descriptor: descriptor, fileSize: size, into: destination,
-                    offset: offset, length: length, stride: stride, count: count, checkUnchanged: checkUnchanged)
+            if (bypassesPayloadCache || chunks != nil) && !destination.isEmpty {
+                let accounting = try CheckpointAlignedReader.read(descriptor: descriptor, fileSize: size,
+                    into: destination, offset: offset, length: length, stride: stride, count: count, chunks: chunks,
+                    checkUnchanged: checkUnchanged)
+                return bypassesPayloadCache ? accounting : nil
             }
             for run in 0..<count where length > 0 {
                 try readOrdinary(into: UnsafeMutableRawBufferPointer(start: destination.baseAddress!.advanced(by: run * length),
@@ -94,7 +100,7 @@ final class VerifiedCheckpoint {
             return nil
         }
 
-        // The original cached/reference/checksum copy path remains unchanged.
+        // The verifying read, and reads of a file that was never verified.
         private func readOrdinary(into destination: UnsafeMutableRawBufferPointer, offset: Int) throws {
             guard offset >= 0, offset <= size, destination.count <= size - offset else {
                 throw ProbeError("Checkpoint read out of range: \(path)")
@@ -122,7 +128,7 @@ final class VerifiedCheckpoint {
                 throw ProbeError("Cannot disable checkpoint checksum caching: \(path)")
             }
             do {
-                var hash = SHA256()
+                var hash = CheckpointChunkDigests.Builder()
                 let blockSize = 4 * 1024 * 1024
                 var buffer = Data(count: min(blockSize, size))
                 var offset = 0
@@ -131,17 +137,18 @@ final class VerifiedCheckpoint {
                     try buffer.withUnsafeMutableBytes { bytes in
                         let block = UnsafeMutableRawBufferPointer(rebasing: bytes[..<count])
                         try readOrdinary(into: block, offset: offset)
-                        hash.update(bufferPointer: UnsafeRawBufferPointer(block))
+                        hash.update(UnsafeRawBufferPointer(block))
                     }
                     offset += count
                 }
                 try checkUnchanged()
-                let digest = hash.finalize()
+                let (chunks, digest) = hash.finalize()
                 // Ordinary callers keep cached payload reads; an explicitly
                 // uncached selected loader keeps its policy even across rehashing.
                 guard bypassesPayloadCache || fcntl(descriptor, F_NOCACHE, 0) == 0 else {
                     throw ProbeError("Cannot restore checkpoint read caching: \(path)")
                 }
+                self.chunks = chunks
                 return digest
             } catch {
                 // Never replace a primary read/identity error with cleanup failure.

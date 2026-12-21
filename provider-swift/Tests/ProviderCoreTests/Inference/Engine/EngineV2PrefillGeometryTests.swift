@@ -17,6 +17,15 @@ private func decodeGeometryConfig<T: Decodable>(_ json: [String: Any]) throws ->
     try JSONDecoder().decode(T.self, from: JSONSerialization.data(withJSONObject: json))
 }
 
+/// The published attention shape and window over four small layers.
+private func geometryMuseGlimmer() throws -> MuseGlimmerTextModel {
+    MuseGlimmerTextModel(try decodeGeometryConfig([
+        "hidden_size": 64, "num_hidden_layers": 4, "num_attention_heads": 32,
+        "num_key_value_heads": 2, "head_dim": 128, "intermediate_size": 128,
+        "sliding_window": 2048, "vocab_size": 96, "rope_parameters": ["rope_theta": 500000.0],
+    ]))
+}
+
 private func geometryGPTOSS() throws -> GPTOSSModel {
     GPTOSSModel(try decodeGeometryConfig([
         "model_type": "gpt_oss", "num_hidden_layers": 2, "num_local_experts": 4,
@@ -50,6 +59,10 @@ private func geometryDenseQwen() throws -> Qwen35Model {
 private func geometryMoEQwen() throws -> Qwen35MoEModel {
     Qwen35MoEModel(try decodeGeometryConfig(qwenTextConfig(moe: true)) as Qwen35Configuration)
 }
+
+/// Qwen 3.5's rollback of its four decode-only steps between chunks
+/// (`EngineV2Factory.productionSchedulerConfig`).
+private let qwen35InterleaveKey = "DARKBLOOM_QWEN35_DECODE_INTERLEAVE"
 
 /// `vision` bidirectional attention lets the tiny text tower serve CBv2 spans.
 private func geometryGemma4Text() throws -> Gemma4TextModel {
@@ -124,6 +137,26 @@ struct EngineV2PrefillGeometryTests {
         }
         #expect(geometry(try geometryDenseQwen())
             == sdkGeometry(stripe: EngineV2Factory.defaultDenseQwenSoloPrefillStripeTokens))
+    }
+
+    /// The SDK cuts Muse Glimmer's prompts on its 1,024-token grid, which is
+    /// also its checkpoint capture stride; the stripe sizes the paged pool's
+    /// prompt write to one cell. Off-grid settings resolve here as for any
+    /// model, and the load refuses them (`MuseGlimmerPrefillGridTests`).
+    @Test("Muse Glimmer's stripe ends a range on every checkpoint stride point")
+    func museGlimmerStripe() throws {
+        let glimmer = try geometryMuseGlimmer()
+        #expect(EngineV2Factory.museGlimmerSoloPrefillStripeTokens == 1024)
+        #expect(geometry(glimmer) == sdkGeometry(stripe: EngineV2Factory.museGlimmerSoloPrefillStripeTokens))
+        let config = EngineV2Factory.productionSchedulerConfig(
+            maxConcurrentRequests: 8, model: glimmer, environment: [:])
+        #expect(config.soloPrefillStripeTokens == 1024)
+        // The pool sizes window rings from max(chunk, stripe): still below the window.
+        let resolved = geometry(glimmer)
+        #expect(max(resolved.prefillChunkTokens, resolved.soloPrefillStripeTokens ?? 0) < 2048)
+        // An explicit stripe still wins, and the rollback restores the SDK chunk.
+        #expect(geometry(glimmer, [EngineV2Factory.soloPrefillStripeKey: "2048"]).soloPrefillStripeTokens == 2048)
+        #expect(geometry(glimmer, [EngineV2Factory.soloPrefillStripeKey: "0"]).soloPrefillStripeTokens == nil)
     }
 
     @Test("the scheduler config carries exactly the resolved geometry")
@@ -280,11 +313,13 @@ struct EngineV2PrefillGeometryTests {
         }
         // Chunk geometry is unchanged.
         #expect(geometry(gemma, [key: "4"]) == geometry(gemma))
-        // Other families keep a chunk in every step, whatever the key says.
-        let others: [any LanguageModel] = [try geometryDenseQwen(), try geometryMoEQwen()]
-        for model in others {
-            #expect(steps(model) == 0)
-            #expect(steps(model, [key: "4"]) == 0)
+        // Other families keep their own hold, whatever the key says: Qwen 3.5's
+        // four steps, or none under its own rollback.
+        for model in [try geometryDenseQwen(), try geometryMoEQwen()] as [any LanguageModel] {
+            #expect(steps(model) == 4)
+            #expect(steps(model, [key: "0"]) == 4)
+            #expect(steps(model, [key: "9"]) == 4)
+            #expect(steps(model, [key: "4", qwen35InterleaveKey: "0"]) == 0)
         }
     }
 
@@ -310,11 +345,13 @@ struct EngineV2PrefillGeometryTests {
         // Chunk geometry is unchanged, and Gemma 4's key does not move GPT-OSS.
         #expect(geometry(gptoss, [key: "4"]) == geometry(gptoss))
         #expect(steps(gptoss, [EngineV2Factory.gemma4DecodeStepsKey: "0"]) == 0)
-        // Other families keep a chunk in every step, whatever the key says.
-        let others: [any LanguageModel] = [try geometryDenseQwen(), try geometryMoEQwen()]
-        for model in others {
-            #expect(steps(model) == 0)
-            #expect(steps(model, [key: "4"]) == 0)
+        // Other families keep their own hold, whatever the key says: Qwen 3.5's
+        // four steps, or none under its own rollback.
+        for model in [try geometryDenseQwen(), try geometryMoEQwen()] as [any LanguageModel] {
+            #expect(steps(model) == 4)
+            #expect(steps(model, [key: "0"]) == 4)
+            #expect(steps(model, [key: "9"]) == 4)
+            #expect(steps(model, [key: "4", qwen35InterleaveKey: "0"]) == 0)
         }
     }
 }
@@ -523,6 +560,21 @@ struct EngineV2PrefillGeometryEngineTests {
             #expect(defaultGeometry == Geometry(
                 prefillChunkTokens: 512, maxBatchedTokensPerStep: stripe,
                 soloPrefillStripeTokens: stripe, bidirectionalMediaPrefillChunkCeiling: nil), "\(label)")
+
+            // The 2,048 grid comes only from the M5 Ultra shipping profile, applied at
+            // process start; without it M5 Ultra and M5 Max take the 4,096 default.
+            let profile = SDKFeatureDefaults.plan(
+                onByDefault: [], shippingProfile: SDKFeatureDefaults.shippingProfiles["applegpu_g17d"] ?? [:],
+                environment: [:]).set
+            #expect(profile[EngineV2Factory.qwen4A3BStripeKey] == "2048")
+            for chip in [(family: ChipFamily.m5, tier: ChipTier.ultra), (family: ChipFamily.m5, tier: ChipTier.max)] {
+                let bare = EngineV2Factory.prefillGeometry(model: model, chipIdentity: chip, environment: [:])
+                #expect(bare.soloPrefillStripeTokens == stripe, "\(label) \(chip)")
+                #expect(bare.maxBatchedTokensPerStep == stripe, "\(label) \(chip)")
+                let shipped = EngineV2Factory.prefillGeometry(model: model, chipIdentity: chip, environment: profile)
+                #expect(shipped.soloPrefillStripeTokens == 2048, "\(label) \(chip)")
+                #expect(shipped.maxBatchedTokensPerStep == 6208, "\(label) \(chip)")
+            }
 
             let key = EngineV2Factory.qwen4A3BStripeKey
             for width in [2048, 4096, 8192] {

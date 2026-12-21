@@ -17,7 +17,9 @@ import Testing
 /// served once more on this Mac as a `required` call, and the first attempt
 /// records its row for that retry. With every switch off, Qwen4 is served as
 /// before. The helpers are file-local on purpose.
-@Suite("Qwen4 auto calls through the engine's serving preparation")
+// Pins the pre-guard rules (`DARKBLOOM_TOOL_CALL_SCHEMA_GUARD=0`, the rollback);
+// `ToolCallSchemaGuardTests` covers the default (TC).
+@Suite("Qwen4 auto calls through the engine's serving preparation", .toolCallSchemaGuardOff)
 struct Qwen4AutoCallServingPreparationTests {
     static let tools = #","tools":[{"type":"function","function":{"name":"get_weather","parameters":{"type":"object","properties":{"location":{"type":"string"},"days":{"type":"integer"}},"required":["location","days"],"additionalProperties":false}}}]"#
 

@@ -38,6 +38,11 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
     private var skippedSSDPrompt: PrefixCacheAnchor?
     private let onLookupResolved: (@Sendable (PrefixCacheLookupResult) -> Void)?
     let onCacheReady: (@Sendable (PrefixCacheReadyResult) -> Void)?
+    /// Opt-in (`DARKBLOOM_PREFIX_CACHE_SSD_HIT_STAGE_FLOOR`): stamp an
+    /// unmeasured SSD hit with `0.0` ms so the sequencer emits it at its
+    /// conservative `>= 1.0` ms floor; off keeps the parent behavior and drops
+    /// unmeasured SSD checkpoint hits.
+    private let ssdHitStageFloor: Bool
 
     /// The scheduler ended this response at an identical repeated call
     /// (`InklingRepeatCallGuard`): the row's cancelled terminal is then a
@@ -59,10 +64,12 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
 
     public init(
         onLookupResolved: (@Sendable (PrefixCacheLookupResult) -> Void)? = nil,
-        onCacheReady: (@Sendable (PrefixCacheReadyResult) -> Void)? = nil
+        onCacheReady: (@Sendable (PrefixCacheReadyResult) -> Void)? = nil,
+        ssdHitStageFloor: Bool? = nil
     ) {
         self.onLookupResolved = onLookupResolved
         self.onCacheReady = onCacheReady
+        self.ssdHitStageFloor = ssdHitStageFloor ?? SSDPrefixCachePolicy.ssdHitStageFloor()
     }
 
     func beginTerminalObservation() {
@@ -139,6 +146,25 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
         }
     }
 
+    /// Record the engine's authoritative prefix-cache lookup outcome as soon
+    /// as prefill completes (Token 1) so `PrefixCacheEvidenceSequencer` unlocks
+    /// buffered and subsequent `prefix_cache_ready_v2` receipts immediately
+    /// instead of waiting for end-of-decode.
+    ///
+    /// Ignores bare `.disabled` prefill observations with zero hit tokens so
+    /// disabled caches and scripted test engines settle cleanly at `.finished`.
+    /// The `didEmitLookup` guard under `lock` makes the subsequent terminal
+    /// `record(usage:fallbackTier:)` call a safe idempotent no-op for lookup emission.
+    func recordPrefillCompletion(
+        usage: CBv2Usage,
+        fallbackTier: PrefixCacheTier = .memory
+    ) {
+        guard usage.prefixCacheOutcome != .disabled || usage.prefixCacheHitTokens > 0 else {
+            return
+        }
+        record(usage: usage, fallbackTier: fallbackTier)
+    }
+
     /// Record the engine-reported prefix-cache hit tokens for this request.
     func record(
         usage: CBv2Usage,
@@ -195,11 +221,17 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
                         actualCachedTokens: matched,
                         actualPrefillTokensSaved: saved)
                 } else {
+                    let tier = engineTier ?? unresolvedTier
                     _lookupResult = PrefixCacheLookupResult(
                         outcome: .hit,
-                        tier: engineTier ?? unresolvedTier,
+                        tier: tier,
                         cachedTokens: matched,
-                        prefillTokensSaved: saved)
+                        prefillTokensSaved: saved,
+                        // Opt-in only: an unmeasured SSD hit carries a
+                        // nonnegative stage floor so its receipt reaches the
+                        // coordinator; the sequencer enforces >= 1 ms. Off
+                        // keeps the parent nil (receipt dropped).
+                        stageMs: tier == .ssd && ssdHitStageFloor ? 0.0 : nil)
                 }
             case .miss:
                 if let stage = _stageResult {
@@ -399,14 +431,15 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
     }
 
     /// Engine-reported prompt tokens whose KV was adopted from the prefix
-    /// cache (0 on a miss). nil until the request reached its terminal.
+    /// cache (0 on a miss). nil until prefill completes or the request reaches its terminal.
     public var prefixCacheHitTokens: Int? {
         lock.withLock { _prefixCacheHitTokens }
     }
 
     /// Engine-reported cached prompt tokens after resident anchor resolution
-    /// (nil until the request reached its terminal). Matches `lookupResult?.cachedTokens`
-    /// on resident hits where anchor rounding clamps to a 256-token boundary.
+    /// (nil until prefill completes or the request reaches its terminal).
+    /// Matches `lookupResult?.cachedTokens` on resident hits where anchor
+    /// rounding clamps to a 256-token boundary.
     public var resolvedPrefixCacheHitTokens: Int? {
         lock.withLock { _resolvedPrefixCacheHitTokens }
     }

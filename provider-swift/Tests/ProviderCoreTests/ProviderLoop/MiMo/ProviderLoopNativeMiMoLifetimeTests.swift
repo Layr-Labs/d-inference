@@ -6,6 +6,17 @@ import XCTest
 @testable import MLXLMCommon
 @testable import ProviderCore
 
+#if DEBUG
+private extension ProviderLoop {
+    func installPendingHandoffAfterRegistration(modelID: String) -> NativeLocalConsumerLease {
+        coordinatorEventLoopStarted = true
+        let lease = NativeLocalConsumerLease()
+        nativeMiMoConsumerLeases[modelID, default: [:]][lease.id] = lease
+        return lease
+    }
+}
+#endif
+
 private actor NativeLoopGate {
     private let onEntry: @Sendable () -> Void
     private var entered = false
@@ -419,6 +430,88 @@ final class ProviderLoopNativeMiMoLifetimeTests: XCTestCase {
         do { _ = try await owner.nativeMiMoLifecycleForLoad(); XCTFail("stop minted a fresh per-load lifecycle") }
         catch { XCTAssertTrue(error is CancellationError) }
     }
+
+    #if DEBUG
+    /// CPU only: real claims and registry, but no native construction or model allocation.
+    func testRetainedFaultDoesNotHideWorkInAnotherLoop() async throws {
+        try metadataLane()
+        let registry = MiMoV26NativeLoadRegistry(), shared = budget()
+        let owner = try loop(registry: registry, budget: shared)
+        let peer = try loop(registry: registry, budget: budget())
+        try await isolateLifecycleState(owner)
+        let load = try XCTUnwrap(MiMoV26ServingLoad.inspect(directory: fixture()))
+        let other = try XCTUnwrap(MiMoV26ServingLoad.inspect(directory: fixture()))
+        let tx = try await owner.claimNativeMiMoLoad(load, modelID: modelID)
+        let active = try await peer.claimNativeMiMoLoad(other, modelID: modelID)
+        let gate = NativeLoopGate()
+        let work = Task { try await active.performSetup { await gate.enterAndWait() } }
+        await gate.waitForEntry()
+        registry.retainFaultForTesting(tx)
+        let id = try XCTUnwrap(ProcessIdentity.current())
+        let status = await owner.drainForLifecycle(request: .init(target: id, timeoutSeconds: 0))
+        XCTAssertGreaterThan(active.snapshot().activeOperations, 0)
+        XCTAssertEqual(status.outcome, .timedOut)
+        await gate.release()
+        _ = await work.result
+        let retired = await peer.retireNativeMiMoOwner(modelID: modelID)
+        XCTAssertTrue(retired)
+    }
+
+    func testRegisteredFaultCannotFinishWithAnUnboundConsumer() async throws {
+        try metadataLane()
+        let registry = MiMoV26NativeLoadRegistry()
+        let owner = try loop(registry: registry, budget: budget())
+        try await isolateLifecycleState(owner)
+        let load = try XCTUnwrap(MiMoV26ServingLoad.inspect(directory: fixture()))
+        let tx = try await owner.claimNativeMiMoLoad(load, modelID: modelID)
+        let lease = await owner.installPendingHandoffAfterRegistration(modelID: modelID)
+        registry.retainFaultForTesting(tx)
+        let early = await owner.nativeMiMoRetainedFaultAlone()
+        XCTAssertFalse(early)
+        await owner.closeNativeMiMoLifecycle()
+        let pending = await owner.nativeMiMoRetainedFaultAlone()
+        XCTAssertFalse(pending)
+        _ = try lease.abandonUnstartedHandoff()
+        let sealed = await owner.nativeMiMoRetainedFaultAlone()
+        XCTAssertTrue(sealed)
+        XCTAssertThrowsError(try registry.openLifecycle())
+    }
+
+    func testRetainedFaultFinishesRequestsWithoutGrantingMemoryOrStart() async throws {
+        try metadataLane()
+        let registry = MiMoV26NativeLoadRegistry(), shared = budget()
+        let owner = try loop(registry: registry, budget: shared)
+        try await isolateLifecycleState(owner)
+        let load = try XCTUnwrap(MiMoV26ServingLoad.inspect(directory: fixture()))
+        let tx = try await owner.claimNativeMiMoLoad(load, modelID: modelID)
+        let gate = NativeLoopGate()
+        let work = Task { try await tx.performSetup { await gate.enterAndWait() } }
+        await gate.waitForEntry()
+        registry.retainFaultForTesting(tx)
+        let id = try XCTUnwrap(ProcessIdentity.current())
+        let blocked = await owner.drainForLifecycle(request: .init(target: id, timeoutSeconds: 0))
+        XCTAssertEqual(blocked.outcome, .timedOut)
+        await gate.release()
+        _ = await work.result
+        let pid = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pid")
+        try ProcessLifecycle.acquireSingleInstanceLock(at: pid)
+        defer { ProcessLifecycle.releaseSingleInstanceLock(at: pid) }
+        let done = await owner.drainForLifecycle(request: .init(target: id, timeoutSeconds: 0))
+        XCTAssertEqual(done.outcome, .drained)
+        XCTAssertEqual(tx.snapshot().phase, .retainedFault)
+        XCTAssertGreaterThan(shared.processLedger.snapshot().chargedBytes, 0)
+        let reusable = await owner.nativeMiMoAllowsReclamation()
+        XCTAssertFalse(reusable)
+        XCTAssertThrowsError(try registry.openLifecycle())
+        XCTAssertThrowsError(try UpdateProcessLock.acquire(at: pid.appendingPathExtension("lock"), operation: "replacement"))
+        let stopped = await owner.drainAndShutdown(timeoutSeconds: 0)
+        XCTAssertTrue(stopped)
+        ProcessLifecycle.finishConnectedServing(at: pid, registry: registry)
+        XCTAssertThrowsError(try UpdateProcessLock.acquire(at: pid.appendingPathExtension("lock"), operation: "replacement"))
+        XCTAssertGreaterThan(shared.processLedger.snapshot().chargedBytes, 0)
+    }
+
+    #endif
 
     func testOtherLoopCannotRegrowClosingNativePermitUntilActualNoWorkRetirement() async throws {
         try metadataLane()
@@ -987,6 +1080,51 @@ final class ProviderLoopNativeMiMoLifetimeTests: XCTestCase {
         let retryStopped = await owner.shutdownBeforeRegistration()
         XCTAssertFalse(retryStopped)
         XCTAssertTrue(registry.hasRetainedFault)
+    }
+
+    /// A sealed native owner cannot retire in-process, but an exiting process
+    /// releases it. Once accepted work is gone, a graceful lifecycle drain and
+    /// the shutdown it drives complete instead of waiting out the whole deadline
+    /// and leaving the service draining.
+    func testGracefulLifecycleDrainEndsProcessWithOnlyRetainedNativeFault() async throws {
+        try nativeLane(fault: "testGracefulLifecycleDrainEndsProcessWithOnlyRetainedNativeFault")
+        let registry = MiMoV26NativeLoadRegistry.shared, actualBudget = budget(native: true)
+        let owner = try loop(registry: registry, budget: actualBudget)
+        let runtime = EngineV2Runtime()
+        await owner.setEngineV2RuntimeForTesting(runtime)
+        defer { _ = Unmanaged.passRetained(registry) }
+        let directory = try fixture(), load = try XCTUnwrap(MiMoV26ServingLoad.inspect(directory: directory))
+        await owner.nativeLifetimeBoundary { point in
+            guard point == "afterNativeConstruction", let transaction = load.transaction,
+                let bridge = transaction.registeredBridgeForRetirement(),
+                let engine = await bridge.ownedEngine as? EngineV2 else { return }
+            engine.loopForTesting.onEngineQueueSync {
+                engine.loopForTesting.nativeShutdownState?.beforeFenceForTesting = { _ in throw NativeLoopTestFailure() }
+            }
+            throw NativeLoopTestFailure()
+        }
+        do {
+            try await owner.loadNativeMiMoSlot(modelID: modelID, directory: directory, load: load,
+                preparation: MiMoV26ServingLoad.preparation(mode: .off, externalPath: nil))
+            XCTFail("failed completion published")
+        } catch {}
+        await owner.nativeLifetimeBoundary(nil)
+        try await isolateLifecycleState(owner)
+        let transaction = try XCTUnwrap(load.transaction)
+        XCTAssertTrue(registry.hasRetainedFault)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        let started = ContinuousClock.now
+        let status = await owner.drainForLifecycle(request: .init(
+            target: try XCTUnwrap(ProcessIdentity.current()), timeoutSeconds: 60))
+        XCTAssertEqual(status.outcome, .drained)
+        XCTAssertEqual(status.remaining, 0)
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(2), "retained fault must not wait out the 60s deadline")
+        XCTAssertLessThan(ContinuousClock.now, deadline)
+        XCTAssertEqual(transaction.snapshot().phase, .retainedFault)
+        XCTAssertTrue(transaction.snapshot().hasBundle)
+        let stopped = await owner.drainAndShutdown(timeoutSeconds: 0)
+        XCTAssertTrue(stopped)
+        XCTAssertEqual(transaction.snapshot().phase, .retainedFault)
     }
 
     func testStartupShutdownRetiresActualNativeSlotBeforeReportingCompletion() async throws {

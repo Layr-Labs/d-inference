@@ -69,17 +69,17 @@ struct ProviderRuntimeCapabilityTests {
     @Test("detector uses structured M5, live NAX, and non-empty metallib hash")
     func detectorMatrix() {
         #expect(ProviderRuntimeCapabilityDetector.detect(
-            chipFamily: .m5, naxAvailable: { true }, liveMetallibHash: { "abc" }) == qwen38Caps)
+            chipFamily: .m5, naxAvailable: { true }, liveMetallibHash: { "abc" }) == qwen38Caps.union([.r2Chunks]))
         #expect(ProviderRuntimeCapabilityDetector.detect(
-            chipFamily: .m5, naxAvailable: { false }, liveMetallibHash: { "abc" }) == [.appleM5])
+            chipFamily: .m5, naxAvailable: { false }, liveMetallibHash: { "abc" }) == [.appleM5, .r2Chunks])
         #expect(ProviderRuntimeCapabilityDetector.detect(
-            chipFamily: .m5, naxAvailable: { true }, liveMetallibHash: { nil }) == [.appleM5])
+            chipFamily: .m5, naxAvailable: { true }, liveMetallibHash: { nil }) == [.appleM5, .r2Chunks])
         #expect(ProviderRuntimeCapabilityDetector.detect(
-            chipFamily: .m4, naxAvailable: { true }, liveMetallibHash: { "abc" }) == [.mlxNAX])
+            chipFamily: .m4, naxAvailable: { true }, liveMetallibHash: { "abc" }) == [.mlxNAX, .r2Chunks])
         #expect(ProviderRuntimeCapabilityDetector.detect(
-            chipFamily: .m6, naxAvailable: { true }, liveMetallibHash: { "abc" }) == [.mlxNAX])
+            chipFamily: .m6, naxAvailable: { true }, liveMetallibHash: { "abc" }) == [.mlxNAX, .r2Chunks])
         #expect(ProviderRuntimeCapabilityDetector.detect(
-            chipFamily: .unknown, naxAvailable: { false }, liveMetallibHash: { nil }).isEmpty)
+            chipFamily: .unknown, naxAvailable: { false }, liveMetallibHash: { nil }) == [.r2Chunks])
         for family in [ChipFamily.m1, .m2, .m3, .m4] {
             let capabilities = ProviderRuntimeCapabilityDetector.detect(
                 chipFamily: family,
@@ -110,7 +110,7 @@ struct ProviderRuntimeCapabilityTests {
             }
         )
         #expect(success.events == ["bind", "nax-diagnostic"])
-        #expect(capabilities == qwen38Caps.union([.modelRevisions, .cachePolicy]))
+        #expect(capabilities == qwen38Caps.union([.modelRevisions, .cachePolicy, .r2Chunks]))
 
         let failedBinding = RuntimeDetectionRecorder()
         let failedCapabilities = ProviderRuntimeCapabilityDetector.detectLive(
@@ -126,7 +126,7 @@ struct ProviderRuntimeCapabilityTests {
             }
         )
         #expect(failedBinding.events == ["bind"])
-        #expect(failedCapabilities == [.appleM5, .modelRevisions, .cachePolicy])
+        #expect(failedCapabilities == [.appleM5, .modelRevisions, .cachePolicy, .r2Chunks])
     }
 
     @Test("exact embedded rule survives an old catalog while lookalikes stay compatible")
@@ -275,5 +275,56 @@ struct EmbeddedQwen38RuntimeRequirementsTests {
         }
         #expect(ModelRuntimeRequirements.qwen38ConcreteModelIDs
             .contains("EigenLabs/Qwen3.8-27B-4bit-mtp"))
+    }
+
+    @Test("localEligibilityRefusal allows non-Muse and Muse >=48 GiB models when daemon capabilities are nil")
+    func localEligibilityWhenDaemonCapabilitiesNil() {
+        let m4Max128 = HardwareInfo(
+            machineModel: "Mac16,5",
+            chipName: "Apple M4 Max",
+            chipFamily: .m4,
+            chipTier: .max,
+            memoryGb: 128,
+            memoryAvailableGb: 124,
+            cpuCores: CpuCores(total: 16, performance: 12, efficiency: 4),
+            gpuCores: 40,
+            memoryBandwidthGbs: 546)
+        let m4Base32 = HardwareInfo(
+            machineModel: "Mac16,1",
+            chipName: "Apple M4",
+            chipFamily: .m4,
+            chipTier: .base,
+            memoryGb: 32,
+            memoryAvailableGb: 28,
+            cpuCores: CpuCores(total: 10, performance: 4, efficiency: 6),
+            gpuCores: 10,
+            memoryBandwidthGbs: 120)
+
+        // When the daemon is stopped or running in --local mode (available == nil),
+        // non-Muse capability-gated models on disk stay eligible for local Studio use.
+        #expect(
+            ModelRuntimeRequirements.localEligibilityRefusal(
+                modelID: "EigenLabs/Qwen3.8-27B-4bit",
+                hardware: m4Max128,
+                available: nil) == nil)
+        // Muse Glimmer checks the >=48 GiB Apple Silicon gate even when live daemon
+        // capabilities are nil, and ignores network-only Muse wire capabilities.
+        #expect(
+            ModelRuntimeRequirements.localEligibilityRefusal(
+                modelID: "muse-glimmer-30b",
+                catalogRequirements: [.appleM5, .mlxNAX, .museGlimmer],
+                hardware: m4Max128,
+                available: nil) == nil)
+        #expect(
+            ModelRuntimeRequirements.localEligibilityRefusal(
+                modelID: "muse-glimmer-30b",
+                catalogRequirements: [.appleM5, .mlxNAX, .museGlimmer],
+                hardware: m4Max128,
+                available: []) == nil)
+        #expect(
+            ModelRuntimeRequirements.localEligibilityRefusal(
+                modelID: "muse-glimmer-30b",
+                hardware: m4Base32,
+                available: nil) != nil)
     }
 }

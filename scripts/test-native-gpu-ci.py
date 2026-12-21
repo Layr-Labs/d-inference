@@ -165,7 +165,7 @@ class NativeGPUTestRouting(unittest.TestCase):
         result, calls = self.run_script('run-provider-tests.sh', PROVIDER_COVERAGE_DIR=str(profiles))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(len(calls), 10)
-        self.assertEqual({row['profile'] for row in calls}, {f'{profiles}/%p-%m.profraw'})
+        self.assertEqual({row['profile'] for row in calls}, {f'{profiles}/%4m.profraw'})
         # swift test --enable-code-coverage would delete earlier profiles.
         self.assertTrue(all('--enable-code-coverage' not in row['args'] for row in calls))
         self.assertTrue(profiles.is_dir())
@@ -237,6 +237,19 @@ class NativeGPUTestRouting(unittest.TestCase):
                                             FAKE_SWIFT_EMPTY=selected)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('executed ZERO tests', result.stdout)
+
+    def test_sdk_window_lifetime(self):
+        self.env.pop('DARKBLOOM_EXCLUSIVE_NATIVE_GPU_TEST')
+        expected = ['CBv2ElasticWindowStorageTests', 'CBv2ElasticWindowModelParityTests',
+                    'CBv2ElasticWindowCheckpointTests', 'CBv2WindowLifetimeBackingTests',
+                    'BenchWindowLifetimeConfigurationTests']
+        result, calls = self.run_script('check-sdk-window-lifetime.sh')
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual([c['filter'] for c in calls], expected)
+        self.assertTrue(all('--no-parallel' in c['args'] for c in calls))
+        for fault in ('FAKE_SWIFT_EMPTY', 'FAKE_SWIFT_SKIP'):
+            result, _ = self.run_script('check-sdk-window-lifetime.sh', **{fault: expected[-1]})
+            self.assertNotEqual(result.returncode, 0)
 
     def test_mimo_gate_rejects_empty_and_skipped_runs(self):
         self.env.pop('DARKBLOOM_EXCLUSIVE_NATIVE_GPU_TEST')

@@ -11,9 +11,41 @@ import Testing
 struct SDKOptInSpeedSwitchesTests {
     static let onKeys = ["DARKBLOOM_CBV2_TOPK_FIRST", "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE"]
 
+    static let qwen4PlainForwardedOptIns = [
+        "DARKBLOOM_QWEN4_MULTIROW_MOE_FRONT_BAND",
+        "DARKBLOOM_QWEN4_PLAIN_SINGLE_CB",
+        "DARKBLOOM_QWEN4_QSA_HEADPACK_SCORE",
+        "DARKBLOOM_QWEN4_QSA_POOLED_OVERLAY",
+        "DARKBLOOM_QWEN4_QSA_GQA8_DEPAD",
+        "DARKBLOOM_QWEN4_QSA_POOLED_INPLACE",
+        "DARKBLOOM_QWEN4_QSA_SELECT_REFRESH",
+        "DARKBLOOM_QWEN4_QSA_GATE_FUSED",
+        "DARKBLOOM_QWEN4_PLAIN_LONGCTX_STACK",
+        "DARKBLOOM_QWEN4_QSA_WIDE_BN",
+        "DARKBLOOM_QWEN4_QSA_TOPK_PARTITIONS",
+        "DARKBLOOM_QWEN4_MTP_DEPTH_POLICY",
+    ]
+
+    static let cbv2PolicyForwardedOptIns = [
+        "DARKBLOOM_CBV2_DEADLINE_RETIRED_INFLIGHT",
+        "DARKBLOOM_CBV2_DECODE_PRIORITY",
+        "DARKBLOOM_CBV2_PREFILL_DECODE_MAX_ROWS",
+        "DARKBLOOM_CBV2_PREFILL_DECODE_BUDGET",
+        "DARKBLOOM_CBV2_DECODE_FIXED_COST",
+        "DARKBLOOM_CBV2_DECODE_ROW_COST",
+        "DARKBLOOM_CBV2_PREFILL_TOKEN_COST",
+        "DARKBLOOM_QWEN4_PREFILL_SLICE_LAYERS",
+        "DARKBLOOM_QWEN4_PREFILL_SLICE_PENDING_ROWS",
+    ]
+
     @Test func everySwitchReachesTheInstalledService() {
-        let forwardedOptIns = ["DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS",
-                               "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE_ON_GRID"]
+        let forwardedOptIns = [
+            "DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS",
+            "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE_ON_GRID",
+            "DARKBLOOM_QWEN4_MTP_COHORT_ROW_BUDGET",
+            "DARKBLOOM_CBV2_MULTI_DECODE_HOLD_CAP",
+            "DARKBLOOM_QWEN4_HEAD_TILE_ROWS6",
+        ] + Self.qwen4PlainForwardedOptIns + Self.cbv2PolicyForwardedOptIns
         for key in Self.onKeys + forwardedOptIns {
             #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key), "\(key)")
             #expect(LaunchAgent.passthroughEnvironment(from: [key: "0"], injected: [])[key] == "0", "\(key)")
@@ -41,11 +73,17 @@ struct SDKOptInSpeedSwitchesTests {
     }
 
     @Test func theUnmeasuredOrSlowerSwitchesStayOff() {
-        for key in ["DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS", "DARKBLOOM_INKLING2_DSPARK_PIPELINED",
-                    "DARKBLOOM_INKLING2_DSPARK_COMPILED_CHAIN", "DARKBLOOM_INKLING2_DSPARK_CERTIFIED",
-                    "DARKBLOOM_INKLING_MTP_COUPLED", "DARKBLOOM_GEMMA4_MTP_COUPLED", "DARKBLOOM_GEMMA4_CB_OPS",
-                    "DARKBLOOM_INKLING2_MTP_CB_OPS",
-                    "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE_ON_GRID"] {
+        let offKeys = [
+            "DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS", "DARKBLOOM_INKLING2_DSPARK_PIPELINED",
+            "DARKBLOOM_INKLING2_DSPARK_COMPILED_CHAIN", "DARKBLOOM_INKLING2_DSPARK_CERTIFIED",
+            "DARKBLOOM_INKLING_MTP_COUPLED", "DARKBLOOM_GEMMA4_MTP_COUPLED", "DARKBLOOM_GEMMA4_CB_OPS",
+            "DARKBLOOM_INKLING2_MTP_CB_OPS",
+            "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE_ON_GRID",
+            "DARKBLOOM_QWEN4_MTP_COHORT_ROW_BUDGET",
+            "DARKBLOOM_CBV2_MULTI_DECODE_HOLD_CAP",
+            "DARKBLOOM_QWEN4_HEAD_TILE_ROWS6",
+        ] + Self.qwen4PlainForwardedOptIns + Self.cbv2PolicyForwardedOptIns
+        for key in offKeys {
             #expect(!SDKFeatureDefaults.onByDefault.contains(key), "\(key)")
             #expect(SDKFeatureDefaults.plan(environment: [:]).set[key] == nil, "\(key)")
         }

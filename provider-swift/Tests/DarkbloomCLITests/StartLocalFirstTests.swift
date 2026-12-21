@@ -90,7 +90,7 @@ struct StartLocalFirstTests {
         #expect(launchAgentArguments(serving.launchAgentEndpoint)
             == launchAgentArguments(.init(enabled: true, port: firstNewPort, bind: "127.0.0.1", noAuth: false)))
         #expect(serving.defaultLine == "Serving Darkbloom and your local API at http://127.0.0.1:\(firstNewPort)/v1 "
-            + "(`darkbloom local` for local only).")
+            + "(`\(BuildEnvironment.current.cliName) local` for local only).")
         #expect(serving.summaryLines.first
             == "  Serving: Both — Darkbloom keeps serving while you use this Mac (me first is off)")
         // The rest of the file is kept.
@@ -120,7 +120,7 @@ struct StartLocalFirstTests {
         #expect(LocalSettings(route: serving.route).resolvedRoute(accountKeySaved: true) == .myMacs)
         #expect(serving.summaryLines.suffix(2) == [
             "  Local:   http://127.0.0.1:\(firstNewPort)/v1 — your requests: this Mac first, then your other Macs (free)",
-            "           (`darkbloom local` shows the key)",
+            "           (`\(BuildEnvironment.current.cliName) local` shows the key)",
         ])
         #expect(config.local?.route == nil, "no route is saved: it follows the account key")
         // Without a key, nothing routes off this Mac.
@@ -128,6 +128,12 @@ struct StartLocalFirstTests {
         defer { keyless.remove() }
         let alone = try ScriptedTerminal().resolve(try keyless.start([]), keySaved: false)
         #expect(LocalFirstWords.requests(route: alone.route, accountKeySaved: false) == "this Mac only")
+        // A key saved for another coordinator isn't sent to this one, and the summary says so.
+        var elsewhere = alone
+        elsewhere.accountKeyForAnotherCoordinator = true
+        #expect(elsewhere.summaryLines.last == "           (`\(BuildEnvironment.current.cliName) local` shows the key; "
+            + "the saved account key is for another coordinator, so it isn't sent to this one "
+            + "(`\(BuildEnvironment.current.cliName) route key` saves one for it))")
     }
 
     /// Owner's rule: a saved choice is never changed silently. Only a Mac with no saved mode takes the default.
@@ -348,7 +354,7 @@ struct StartLocalFirstTests {
         let named = try ScriptedTerminal().resolve(try config.start(["--choose", "--me-first"]))
         #expect(named.mode == .both && named.meFirst, "a mode flag beside it decides, as without it")
         #expect(Start.chooseNote == "`--choose` no longer asks: name how this Mac serves with --local, --network or "
-            + "--me-first, or run `darkbloom local` for local only.")
+            + "--me-first, or run `\(BuildEnvironment.current.cliName) local` for local only.")
     }
 
     // MARK: - Old flags keep their old meaning
@@ -427,6 +433,50 @@ struct StartLocalFirstTests {
         // `local` says "requests: this Mac only" under the API key line for a keyless server; it adds no second one.
         #expect(Local.servingLines(info: keyless, state: state, route: .myMacsFirst, accountKeySaved: noKeychain)
             == ["  serving:  Both, me first — Darkbloom pauses while you use this Mac, back after 2 idle minutes"])
+    }
+
+    @Test func releaseNetworkServingChecksMetalBeforeServing() throws {
+        try Start.verifyMetalCaptureGuardIfEnforced(enforced: false) {
+            Issue.record("ran Metal check with enforcement disabled")
+            throw MetalCaptureGuard.Violation.wrappedDevice
+        }
+        #expect(throws: ExitCode.failure) {
+            try Start.verifyMetalCaptureGuardIfEnforced(enforced: true) {
+                throw MetalCaptureGuard.Violation.wrappedDevice
+            }
+        }
+        try Start.verifyMetalCaptureGuardIfEnforced(enforced: true) {
+            try MetalCaptureGuard.evaluate(deviceName: "GPU", deviceClassName: "AGXMetalDevice",
+                supportsGPUTraceDocument: false, loadedImagePaths: [])
+        }
+    }
+
+    @Test func aReleaseNetworkStartWithholdsFlashNextOnMaxAndUltra() {
+        let flashNext = ModelInfo(id: Qwen4ModelIdentity.registryModelID, modelType: "qwen4_exp", sizeBytes: 1,
+                                  estimatedMemoryGb: 118.8)
+        let other = ModelInfo(id: "gemma-4-26b-qat-4bit", modelType: "gemma4", sizeBytes: 1, estimatedMemoryGb: 16)
+        func offered(memoryGb: Double, report: (String) -> Void) -> [String] {
+            Start.offeredOnNetwork([flashNext, other], withheldReason: {
+                Qwen4NetworkPolicy.flashNextWithheldReason($0, pinsMemoryResidency: true, memoryGb: memoryGb)
+            }, report: report).map(\.id)
+        }
+        var lines: [String] = []
+        let onMax = offered(memoryGb: 128, report: { lines.append($0) })
+        #expect(onMax == [other.id])
+        #expect(lines.count == 1, "\(lines)")
+        #expect(lines.first?.hasPrefix(
+            "Not offered on the Darkbloom network: \(flashNext.id) is unavailable for network serving") == true,
+            "\(lines)")
+        lines = []
+        let onUltra = offered(memoryGb: 256, report: { lines.append($0) })
+        #expect(onUltra == [other.id])
+        #expect(lines.count == 1 && lines.first?.contains(flashNext.id) == true, "\(lines)")
+        lines = []
+        // This build's own decision: a debug build offers every row.
+        if !ServiceLaunchCheck.enforcedInThisBuild {
+            let ownDecision = Start.offeredOnNetwork([flashNext, other], report: { lines.append($0) })
+            #expect(ownDecision.count == 2 && lines.isEmpty, "\(lines)")
+        }
     }
 
     @Test("unifiedLocalEndpoint passes an existing Both --no-auth config to ProviderLoop without aborting coordinator startup")
@@ -633,20 +683,21 @@ struct StartLocalFirstTests {
             StartServing(mode: mode, source: source, meFirst: meFirst, meFirstIdleMinutes: 2, route: route,
                          accountKeySaved: key, port: 8001, bind: "127.0.0.1", noAuth: noAuth)
         }
+        let cli = BuildEnvironment.current.cliName
         #expect(serving(.both, key: true).summaryLines == [
             "  Serving: Both, me first — Darkbloom pauses while you use this Mac, back after 2 idle minutes",
             "  Local:   http://127.0.0.1:8001/v1 — your requests: this Mac first, then your other Macs (free)",
-            "           (`darkbloom local` shows the key)",
+            "           (`\(cli) local` shows the key)",
         ])
         #expect(serving(.both, meFirst: false, key: false).summaryLines == [
             "  Serving: Both — Darkbloom keeps serving while you use this Mac (me first is off)",
             "  Local:   http://127.0.0.1:8001/v1 — your requests: this Mac only",
-            "           (`darkbloom local` shows the key; `darkbloom route key` adds your other Macs)",
+            "           (`\(cli) local` shows the key; `\(cli) route key` adds your other Macs)",
         ])
         #expect(serving(.both, key: true, route: .myMacsFirst).summaryLines.suffix(2) == [
             "  Local:   http://127.0.0.1:8001/v1 — your requests: this Mac first, then your other Macs (free), then the "
                 + "Darkbloom network (billed)",
-            "           (`darkbloom local` shows the key)",
+            "           (`\(cli) local` shows the key)",
         ])
         // Without a local key nothing is passed on, whatever the route and the account key.
         #expect(serving(.both, key: true, route: .myMacsFirst, noAuth: true).summaryLines.suffix(2) == [

@@ -12,7 +12,9 @@ import Testing
 /// `DARKBLOOM_TOOL_ARGUMENT_FORMATS` and `DARKBLOOM_TOOL_PATTERN_REGEX` say
 /// (`GemmaToolArgumentChecks`), as Qwen4-35B-A3B's do
 /// (`Qwen4ToolArgumentChecksTests`). Other models keep their own rule.
-@Suite("Gemma tool arguments: format and pattern asserted as the listing's validator does")
+// Pins the pre-guard rules (`DARKBLOOM_TOOL_CALL_SCHEMA_GUARD=0`, the rollback);
+// `ToolCallSchemaGuardTests` covers the default (TC).
+@Suite("Gemma tool arguments: format and pattern asserted as the listing's validator does", .toolCallSchemaGuardOff)
 struct GemmaToolArgumentChecksTests {
     /// One tool `book` with one required string property `v`. `auto` calls are
     /// checked before the response starts, as on the coordinator path

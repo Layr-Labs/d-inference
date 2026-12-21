@@ -31,8 +31,8 @@ struct SandboxHostFacts: Equatable, Sendable {
 /// Whether this Mac can host sandboxes, from the checks setup makes itself:
 /// chip, macOS, desktop session, network, power and sleep. How many jobs it
 /// can run at a time is the add-on's own plan (`SandboxSizingPlan`), which
-/// setup asks the installer for; `estimatedPlan` is the fallback for an
-/// installer without one.
+/// setup asks the installer for; `estimatedPlan` is the fallback for a plan
+/// run that reports none.
 struct SandboxEligibility: Equatable, Sendable {
     struct Check: Equatable, Sendable {
         let level: DiagnosticLevel
@@ -145,7 +145,7 @@ extension SandboxEligibility {
         max(50 << 30, min(volumeBytes / 10, 100 << 30))
     }
 
-    /// The fallback when the installer reports no plan (before add-on 1.1.1):
+    /// The fallback when the installer reports no plan (a failed plan run):
     /// the add-on's slot rules as of 1.1.1, computed here. The owner keeps a
     /// quarter of the cores (at least 2) and of the memory (at least 8 GiB), a
     /// running inference provider another quarter of the memory. A Linux slot

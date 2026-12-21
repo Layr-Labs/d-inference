@@ -1,4 +1,6 @@
+import Foundation
 import MLXLMCommon
+import MLXLMServer
 import Testing
 
 @testable import ProviderCore
@@ -105,5 +107,57 @@ struct NativeModelToolChoiceTests {
             try ToolChoiceEnforcementPolicy.validateParser(
                 .qwen35, strategy: .structuredPostValidation, modelContext: nemotron)
         }
+    }
+
+    private func request(choice: String, parser: String?) throws -> OpenAIChatCompletionRequest {
+        let parserField = parser.map { #","tool_call_parser":"\#($0)""# } ?? ""
+        let choiceField = choice == "omitted" ? "" : #","tool_choice":"\#(choice)""#
+        let json = #"""
+        {"model":"m","messages":[{"role":"user","content":"Add"}]\#(choiceField)\#(parserField),
+         "tools":[{"type":"function","function":{"name":"add","parameters":{"type":"object",
+          "properties":{"a":{"type":"integer"}},"required":["a"]}}}]}
+        """#
+        return try JSONDecoder().decode(OpenAIChatCompletionRequest.self, from: Data(json.utf8))
+    }
+
+    /// A requested parser outside the model's own family is refused whatever
+    /// the `tool_choice` (`none` hides the tools, so no parser reads a call);
+    /// the model's own parsers, `auto` and no parser are served.
+    @Test func aRequestedParserMustReadTheModelsOwnCalls() throws {
+        let families: [(types: [String], own: [String?], foreign: [String])] = [
+            (["qwen3_5", "qwen3_5_moe"], [nil, "auto", "qwen3_coder", "qwen3_5", "qwen_xml", "xml", "hermes"],
+             ["minimax", "gemma", "json", "glm4", "mistral"]),
+            (["qwen4_moe", "qwen4_moe_text", "qwen4_exp"], [nil, "auto", "qwen3_5", "qwen3_coder"],
+             ["minimax", "gemma", "kimi"]),
+            (["gemma4", "gemma4_text"], [nil, "auto", "gemma", "gemma4"], ["minimax", "qwen3_coder", "json"]),
+        ]
+        for family in families {
+            for type in family.types {
+                for choice in ["auto", "omitted"] {
+                    for parser in family.own {
+                        let request = try request(choice: choice, parser: parser)
+                        let prepared = try ToolChoicePromptPolicy.prepare(request)
+                        #expect(try ToolStreamPreparation.makeHandler(
+                            request: request, prepared: prepared, modelType: type) != nil)
+                    }
+                }
+                for choice in ["auto", "omitted", "required"] {
+                    for parser in family.foreign {
+                        let request = try request(choice: choice, parser: parser)
+                        let prepared = try ToolChoicePromptPolicy.prepare(request)
+                        #expect(throws: MultiModelBatchSchedulerEngineError.self, "\(type) \(choice) \(parser)") {
+                            try ToolStreamPreparation.makeHandler(request: request, prepared: prepared, modelType: type)
+                        }
+                    }
+                }
+            }
+        }
+        let hidden = try request(choice: "none", parser: "minimax")
+        #expect(try ToolStreamPreparation.makeHandler(
+            request: hidden, prepared: ToolChoicePromptPolicy.prepare(hidden), modelType: "gemma4") == nil)
+        // A type held to no family keeps the parser it is asked for.
+        let request = try request(choice: "auto", parser: "minimax")
+        let prepared = try ToolChoicePromptPolicy.prepare(request)
+        #expect(try ToolStreamPreparation.makeHandler(request: request, prepared: prepared, modelType: "llama") != nil)
     }
 }

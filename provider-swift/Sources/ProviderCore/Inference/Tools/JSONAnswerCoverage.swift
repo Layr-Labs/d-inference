@@ -19,8 +19,8 @@ import ProviderCoreFoundation
 ///   returns the raw text, which can be a fenced block or not JSON at all.
 ///
 /// A family admitted by its policy can still decline a request and serve it
-/// prompt-only: a rendered tool, a cluster pair, an unrecognized prompt
-/// boundary, and so on. Profiles that admit the answer alone
+/// prompt-only: a rendered tool, a client stop sequence, a cluster pair, an
+/// unrecognized prompt boundary, and so on. Profiles that admit the answer alone
 /// (`constrainsReasoning: false`, Bonsai 2 and Nemotron 3.5 Lightning)
 /// decline a prompt that opens a thought, Lightning's default.
 ///
@@ -66,6 +66,8 @@ enum JSONAnswerCoverage {
                      + "streams return the raw text")),
         ("diffusion_gemma",
          .exempt(reason: "Diffusion Gemma: its native block engine runs no token constraint; streams return the raw text")),
+        (MuseGlimmerModelPolicy.modelType,
+         .exempt(reason: "Muse Glimmer 30B: no JSON-answer grammar yet (uses prompt instruction); streams return the raw text")),
     ]
 
     private static let flashNext =

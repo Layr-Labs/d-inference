@@ -34,6 +34,7 @@ enum ProviderPromptContractPipeline {
         FlintRequestPolicy.withholdsReasoning(request, controls: controls, modelType: modelType)
             || GLM5NextPromptPolicy.withholdsReasoning(controls, modelType: modelType)
             || Inkling2PromptContract.withholdsReasoning(request, controls: controls, modelType: modelType)
+            || MuseGlimmerRequestPolicy.withholdsReasoning(request, controls: controls, modelType: modelType)
             || declinesReasoning(controls, modelType: modelType)
     }
 
@@ -74,18 +75,31 @@ enum ProviderPromptContractPipeline {
     @TaskLocal static var declinedReasoningOverride: Bool?
 
     static var withholdsDeclinedReasoning: Bool { declinedReasoningOverride ?? declinedReasoningInProcess }
+
+    /// `addGenerationPrompt` false is for load-time template probes only: it
+    /// renders the same prompt without the assistant header at its end.
     static func tokenizeProviderBody(
         _ body: Data,
         tokenizer: any MLXLMCommon.Tokenizer,
-        modelType: String?
+        modelType: String?,
+        addGenerationPrompt: Bool = true
     ) throws -> [Int] {
         if MiMoV26TemplateFix.applies(to: .init(modelType: modelType)) {
             try MiMoV26TemplateFix.validateRawControls(body)
         }
         let decodedRequest = try ProviderLoop.decodeOpenAIRequest(body, modelType: modelType)
         let templateControls = ProviderLoop.extractChatTemplateControls(from: body).resolvingPromptDate()
-        let request = try templateControls.rawMiMoTools.restoring(decodedRequest, modelType: modelType)
+        let request = try templateControls.restoringOriginalRequest(decodedRequest, modelType: modelType)
         let prepared = try ToolChoicePromptPolicy.prepare(request, modelType: modelType)
+        guard addGenerationPrompt else {
+            let input = try normalizedInput(prepared: prepared, request: request,
+                modelType: modelType, templateControls: templateControls)
+            var context = input.additionalContext ?? [:]
+            // swift-transformers applies additional context after its own default.
+            context["add_generation_prompt"] = false
+            return try tokenizer.applyChatTemplate(messages: input.messages,
+                tools: input.tools, additionalContext: context)
+        }
         return try tokenize(
             prepared: prepared,
             request: request,
@@ -103,14 +117,15 @@ enum ProviderPromptContractPipeline {
         tokenizer: any MLXLMCommon.Tokenizer,
         modelType: String?,
         templateControls: ChatTemplateControls,
-        promptCacheScope: String? = nil
+        promptCacheScope: String? = nil,
+        carriedPromptTokens: SealedPromptTokenCarry? = nil
     ) throws -> [Int] {
         let input = try templateInput(prepared: prepared, request: request,
             modelType: modelType, templateControls: templateControls)
         if let promptCacheScope, let caching = tokenizer as? any PromptTokenCaching {
             return try caching.applyChatTemplate(messages: input.messages,
                 tools: input.tools, additionalContext: input.additionalContext,
-                promptCacheScope: promptCacheScope)
+                promptCacheScope: promptCacheScope, carriedPromptTokens: carriedPromptTokens)
         }
         return try tokenizer.applyChatTemplate(messages: input.messages,
             tools: input.tools, additionalContext: input.additionalContext)
@@ -128,7 +143,8 @@ enum ProviderPromptContractPipeline {
             modelType: modelType, templateControls: templateControls)
         let ordered = TemplateJSONOrder.apply(messages: input.messages, tools: input.tools,
             additionalContext: input.additionalContext, request: request,
-            evidence: templateControls.templateJSON, modelType: modelType)
+            evidence: templateControls.templateJSON, modelType: modelType,
+            dropToolNulls: templateControls.dropsSharedToolNulls(modelType: modelType))
         return NormalizedInput(messages: ordered.messages, tools: ordered.tools,
             additionalContext: ordered.additionalContext)
     }
@@ -148,7 +164,8 @@ enum ProviderPromptContractPipeline {
         tokenizer: any MLXLMCommon.Tokenizer,
         modelType: String?,
         templateControls: ChatTemplateControls,
-        promptCacheScope: String? = nil
+        promptCacheScope: String? = nil,
+        carriedPromptTokens: SealedPromptTokenCarry? = nil
     ) throws -> (tokens: [Int], timing: PrepTiming) {
         func microseconds(_ duration: Duration) -> Int64 {
             let parts = duration.components
@@ -162,7 +179,7 @@ enum ProviderPromptContractPipeline {
         if let promptCacheScope, let caching = tokenizer as? any PromptTokenCaching {
             tokens = try caching.applyChatTemplate(messages: input.messages,
                 tools: input.tools, additionalContext: input.additionalContext,
-                promptCacheScope: promptCacheScope)
+                promptCacheScope: promptCacheScope, carriedPromptTokens: carriedPromptTokens)
         } else {
             tokens = try tokenizer.applyChatTemplate(messages: input.messages,
                 tools: input.tools, additionalContext: input.additionalContext)
@@ -178,12 +195,15 @@ enum ProviderPromptContractPipeline {
     /// the existing history/result ordering before URLs become owned pixels,
     /// never rendered as prompt text or repaired as tool arguments.
     static func normalizedInput(
-        prepared: ToolChoicePromptPolicy.Prepared,
-        request: OpenAIChatCompletionRequest,
+        prepared input: ToolChoicePromptPolicy.Prepared,
+        request rawRequest: OpenAIChatCompletionRequest,
         modelType: String?,
         templateControls: ChatTemplateControls,
         preserveMiMoMediaParts: Bool = false
     ) throws -> NormalizedInput {
+        let request = ChatTemplateFixes.droppingClientBudgetMarkers(rawRequest)
+        var prepared = input
+        prepared.messages = ChatTemplateFixes.droppingClientBudgetMarkers(prepared.messages)
         try validateNativeControls(templateControls, modelType: modelType)
         try FlintRequestPolicy.validate(request, controls: templateControls, modelType: modelType)
         if GLM5NextPromptPolicy.applies(modelType: modelType) {
@@ -235,7 +255,7 @@ enum ProviderPromptContractPipeline {
             modelId: request.model, modelType: modelType)?.map { $0.toolSpec() }
         let context = ChatTemplateFixContext(
             modelId: request.model,
-            modelType: modelType)
+            modelType: modelType, dropToolNulls: templateControls.dropsSharedToolNulls(modelType: modelType))
         let additionalContext: [String: any Sendable]?
         if isMiMo {
             additionalContext = try MiMoV26TemplateFix.additionalContext(request: request, controls: templateControls)

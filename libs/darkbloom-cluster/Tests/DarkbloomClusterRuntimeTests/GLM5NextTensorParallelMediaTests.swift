@@ -1,5 +1,7 @@
 import DarkbloomClusterProtocol
+import CoreGraphics
 import Foundation
+import ImageIO
 import MLX
 import MLXLLM
 import Testing
@@ -30,11 +32,14 @@ struct GLM5NextTensorParallelMediaTests {
     }
 
     static let digest = String(repeating: "ab", count: 32)
-    static func item(_ kind: ClusterGLMMedia.Kind, _ offsets: [Int], bytes: Data? = Data(repeating: 7, count: 40))
-        -> ClusterGLMMedia.Item {
+    /// An image's bytes carry its source size (`ClusterGLMMedia.SourceSize`).
+    static let source = ClusterGLMMedia.SourceSize(width: 8, height: 8)
+    static func item(_ kind: ClusterGLMMedia.Kind, _ offsets: [Int], bytes: Data? = Data(repeating: 7, count: 40),
+                     source: ClusterGLMMedia.SourceSize? = source) -> ClusterGLMMedia.Item {
         .init(kind: kind, sha256: ClusterGLMMedia.sha256(bytes ?? Data(repeating: 7, count: 40)), byteCount: 40,
             encoded: bytes, temporal: offsets.count, height: 4, width: 4, maximumPatches: 32_000,
-            maximumQueryTokens: 16, maximumScoreElements: 32_000_000, patchesSHA256: digest, tokenOffsets: offsets)
+            maximumQueryTokens: 16, maximumScoreElements: 32_000_000, patchesSHA256: digest, tokenOffsets: offsets,
+            source: kind == .image && bytes != nil ? source : nil)
     }
     static let processor = ClusterGLMMedia.Processor(patchSize: 2, imageMinimumTokens: 16, imageMaximumTokens: 8000,
         videoMinimumTokens: 16, videoMaximumTokens: 240_000)
@@ -75,7 +80,7 @@ struct GLM5NextTensorParallelMediaTests {
         var wrong = Self.item(.image, [p.imageOffset], bytes: Data(repeating: 8, count: 40))
         wrong = .init(kind: .image, sha256: Self.item(.image, [0]).sha256, byteCount: 40, encoded: wrong.encoded,
             temporal: 1, height: 4, width: 4, maximumPatches: 32_000, maximumQueryTokens: 16,
-            maximumScoreElements: 32_000_000, patchesSHA256: Self.digest, tokenOffsets: [p.imageOffset])
+            maximumScoreElements: 32_000_000, patchesSHA256: Self.digest, tokenOffsets: [p.imageOffset], source: Self.source)
         #expect(throws: (any Error).self) { try Self.media([wrong]).verifyEncodedBytes() }
         try good.verifyEncodedBytes()
         let big = ClusterGLMMedia.Item(kind: .image, sha256: Self.digest, byteCount: 40, encoded: nil, temporal: 1,
@@ -90,7 +95,8 @@ struct GLM5NextTensorParallelMediaTests {
         let large = Data((0 ..< ClusterWorkerLimits.commandBytes * 3 / 4 + 4096).map { UInt8(truncatingIfNeeded: $0 &* 31) })
         let items = [ClusterGLMMedia.Item(kind: .image, sha256: ClusterGLMMedia.sha256(large), byteCount: large.count,
             encoded: large, temporal: 1, height: 4, width: 4, maximumPatches: 32_000, maximumQueryTokens: 16,
-            maximumScoreElements: 32_000_000, patchesSHA256: Self.digest, tokenOffsets: [p.imageOffset]),
+            maximumScoreElements: 32_000_000, patchesSHA256: Self.digest, tokenOffsets: [p.imageOffset],
+            source: Self.source),
             Self.item(.video, p.pairOffsets)]
         let media = Self.media(items)
         try Self.validate(media, p.tokens)
@@ -205,6 +211,106 @@ struct GLM5NextTensorParallelMediaTests {
         }
     }
 
+    /// Rank 0's copy states each image's source size beside its bytes; rank
+    /// 1's carries none, and both have the same fingerprint.
+    @Test func imageBytesCarryTheirSourceSizeToRankZeroOnly() throws {
+        let p = Self.prompt()
+        let media = Self.media([Self.item(.image, [p.imageOffset]), Self.item(.video, p.pairOffsets)])
+        try Self.validate(media, p.tokens)
+        #expect(media.items.map(\.source) == [Self.source, nil])
+        let back = try ClusterGLMMedia.decodeBounded(media.encoded())
+        #expect(back == media && back.items[0].source == Self.source)
+        let digests = media.withoutEncodedBytes
+        try Self.validate(digests, p.tokens)
+        #expect(digests.items.allSatisfy { $0.source == nil } && digests.fingerprint == media.fingerprint)
+
+        func image(_ bytes: Data?, _ source: ClusterGLMMedia.SourceSize?) -> ClusterGLMMedia {
+            let data = Data(repeating: 7, count: 40)
+            return Self.media([.init(kind: .image, sha256: ClusterGLMMedia.sha256(data), byteCount: 40,
+                encoded: bytes, temporal: 1, height: 4, width: 4, maximumPatches: 32_000, maximumQueryTokens: 16,
+                maximumScoreElements: 32_000_000, patchesSHA256: Self.digest, tokenOffsets: [p.imageOffset],
+                source: source)])
+        }
+        let bytes = Data(repeating: 7, count: 40)
+        try image(bytes, .init(width: 1 << 15, height: 1 << 15)).validateStructure()
+        // Bytes without a size, a size without bytes or on a video, an empty
+        // side, an overflowing product and a raster past the protocol bound.
+        #expect(throws: (any Error).self) { try image(bytes, nil).validateStructure() }
+        #expect(throws: (any Error).self) { try image(nil, Self.source).validateStructure() }
+        let video = Self.item(.video, p.pairOffsets)
+        #expect(throws: (any Error).self) {
+            try Self.media([.init(kind: .video, sha256: video.sha256, byteCount: 40, encoded: video.encoded,
+                temporal: 2, height: 4, width: 4, maximumPatches: 32_000, maximumQueryTokens: 16,
+                maximumScoreElements: 32_000_000, patchesSHA256: Self.digest, tokenOffsets: p.pairOffsets,
+                source: Self.source)]).validateStructure()
+        }
+        for size in [ClusterGLMMedia.SourceSize(width: 0, height: 8), .init(width: 8, height: -1),
+                     .init(width: Int.max, height: 2), .init(width: 1 << 15, height: (1 << 15) + 1)] {
+            #expect(throws: (any Error).self) { try image(bytes, size).validateStructure() }
+        }
+        // Two images whose rasters pass the bound together.
+        let half = ClusterGLMMedia.SourceSize(width: 1 << 15, height: 1 << 14)
+        let pair = image(bytes, half).items[0]
+        try Self.media([pair, pair]).validateStructure()
+        #expect(throws: (any Error).self) {
+            try Self.media([pair, pair, image(bytes, .init(width: 1, height: 1)).items[0]]).validateStructure()
+        }
+        // The wire refuses a size that is not two integers.
+        var object = try #require(try JSONSerialization.jsonObject(with: media.encoded()) as? [String: Any])
+        var items = try #require(object["items"] as? [[String: Any]])
+        items[0]["sourceSize"] = [8, 8, 1]
+        object["items"] = items
+        #expect(throws: (any Error).self) {
+            try ClusterGLMMedia.decodeBounded(try JSONSerialization.data(withJSONObject: object))
+        }
+    }
+
+    /// Rank 0 charges every image's decoded source raster beside the
+    /// processor's capped decode; rank 1, which decodes nothing, does not.
+    @Test func rankZeroChargesEachImagesSourceRaster() throws {
+        let c = try GLM5NextMetadataTestFixture(layers: 8).configuration
+        let p = Self.prompt()
+        func charges(_ source: ClusterGLMMedia.SourceSize) throws -> (zero: Int, one: Int) {
+            let media = Self.media([Self.item(.image, [p.imageOffset], source: source), Self.item(.video, p.pairOffsets)])
+            return (try GLM5NextTensorParallelMedia.requestBytes(media, rank: 0, configuration: c),
+                try GLM5NextTensorParallelMedia.requestBytes(media.withoutEncodedBytes, rank: 1, configuration: c))
+        }
+        let small = try charges(.init(width: 8, height: 8)), large = try charges(.init(width: 1 << 15, height: 1 << 15))
+        #expect(large.zero - small.zero == ((1 << 30) - 64) * GLM5NextTensorParallelMedia.sourceRasterBytesPerPixel)
+        #expect(large.one == small.one)
+        // A raster past the per-request ceiling no longer fits under it.
+        #expect(large.zero > (try GLM5NextTensorParallelMedia.capacityBytes(rank: 0, configuration: c)))
+        // Rank 0 never prices an image whose size it was not given.
+        let unsized = Self.media([Self.item(.image, [p.imageOffset], source: nil)])
+        #expect(throws: (any Error).self) {
+            try GLM5NextTensorParallelMedia.requestBytes(unsized, rank: 0, configuration: c)
+        }
+    }
+
+    /// Rank 0 decodes an image only once its header states the size its
+    /// reservation charged.
+    @Test func imageDecodesOnlyAtItsChargedSourceSize() throws {
+        let png = try Self.png(width: 6, height: 4)
+        _ = try GLM5NextTensorParallelMedia.image(png, source: .init(width: 6, height: 4))
+        for size in [ClusterGLMMedia.SourceSize(width: 4, height: 6), .init(width: 6, height: 3)] {
+            #expect(throws: (any Error).self) { try GLM5NextTensorParallelMedia.image(png, source: size) }
+        }
+    }
+
+    static func png(width: Int, height: Int) throws -> Data {
+        let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(red: 0.2, green: 0.4, blue: 0.6, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let image = try #require(context.makeImage())
+        let out = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(out, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else { throw ProbeError("PNG did not encode") }
+        return out as Data
+    }
+
     @Test func requestChargeCoversTheMediaAndCapacityCoversTheCharge() throws {
         let c = try GLM5NextMetadataTestFixture(layers: 8).configuration
         let p = Self.prompt()
@@ -225,7 +331,8 @@ struct GLM5NextTensorParallelMediaTests {
         let p = prompt()
         let described = media([item(.image, [p.imageOffset]), item(.video, p.pairOffsets)])
         return try GLM5NextTensorParallelMedia(media: rank == 0 ? described : described.withoutEncodedBytes,
-            prompt: p.tokens, configuration: try GLM5NextMetadataTestFixture(layers: 8, textDType: "bfloat16").configuration)
+            prompt: p.tokens, configuration: try GLM5NextMetadataTestFixture(layers: 8, textDType: "bfloat16").configuration,
+            rank: rank)
     }
 
     static func wait(until condition: () -> Bool) throws {
@@ -255,19 +362,55 @@ struct GLM5NextTensorParallelMediaTests {
         #expect(prepared.status == 1)
         #expect(prepared.take() == [[1, 2], [3]] && prepared.take() == nil)
 
-        // A failure is joinable with status 2; a cancel is joinable at once
-        // and ends a preparation that honours cancellation.
+        // A failure has ended with status 2; a cancel ends a preparation that
+        // honours cancellation, once its body returned.
         let failing = GLM5NextMediaPreparation()
         failing.start { throw ProbeError("decode failed") }
         try Self.wait { failing.finished }
-        #expect(failing.status == 2 && failing.joinable && failing.failure != "none")
+        #expect(failing.status == 2 && failing.taskEnded && failing.failure != "none")
         let cancelled = GLM5NextMediaPreparation()
         cancelled.start { try await Task.sleep(nanoseconds: 60_000_000_000); return [] }
-        #expect(!cancelled.joinable)
+        #expect(!cancelled.taskEnded)
         cancelled.cancel()
-        #expect(cancelled.joinable)
-        try Self.wait { cancelled.finished }
-        #expect(cancelled.status == 2)
+        try Self.wait { cancelled.taskEnded }
+        #expect(cancelled.finished && cancelled.status == 2)
+    }
+
+    /// A cancelled lane joins, and a withdrawn or released one gives its charge
+    /// back, only once its preparation's body returned: a decode that has not
+    /// yet looked at the cancel still holds its memory.
+    @Test func cancelledPreparationKeepsItsChargeUntilItsBodyReturns() throws {
+        final class Gate: @unchecked Sendable { let lock = NSLock(); var open = false }
+        let gate = Gate()
+        let media = try Self.request(rank: 0)
+        media.startPreparation {
+            // Decoding, deaf to cancellation until the gate opens.
+            while !gate.lock.withLock({ gate.open }) { usleep(1_000) }
+            try Task.checkCancellation()
+            return [[1]]
+        }
+        let drain = GLM5NextMediaDrain()
+        #expect(try drain.bytes() == 0)
+        drain.hold(media)
+        usleep(50_000)
+        #expect(!media.joinable)
+        #expect(try drain.bytes() == media.requestBytes)
+        gate.lock.withLock { gate.open = true }
+        try Self.wait { media.joinable }
+        #expect(media.preparation.status == 2)
+        #expect(try drain.bytes() == 0)
+
+        // Rank 1 prepares nothing, so holds nothing; a preparation cancelled
+        // before it started never runs and holds nothing either.
+        drain.hold(try Self.request(rank: 1))
+        let late = try Self.request(rank: 0)
+        drain.hold(late)
+        late.startPreparation {
+            Issue.record("a cancelled preparation started")
+            return []
+        }
+        #expect(late.joinable && !late.preparation.finished)
+        #expect(try drain.bytes() == 0)
     }
 
     /// `agreeOutcome` on two threads over an in-process sum: every round pairs.

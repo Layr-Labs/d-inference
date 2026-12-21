@@ -1,6 +1,6 @@
 # Provider Autopilot
 
-> Last updated: 2026-12-09
+> Last updated: 2026-12-21
 
 Provider Autopilot offers an external controller the models of a Mac whose
 operator saved Autopilot consent: the saved selection plus every verified
@@ -10,6 +10,12 @@ behalf, within the operator's optional limits. Interest or shadow enrollment doe
 earnings or relaxed memory limits.
 
 ## Mechanism
+
+Before unloading each victim for a replacement, the provider rechecks the
+target. An unadvertised target needs an inventory entry with a weight hash,
+no recorded self-test failure and no retirement in progress. If that check
+fails, the provider rejects the replacement before unloading the next model.
+The subsequent load still requires its own memory admission.
 
 `ModelAutopilotSettings` in
 `provider-swift/Sources/ProviderCore/Autopilot/ModelAutopilotSettings.swift`
@@ -187,7 +193,27 @@ by `recordAutopilotPlacement` before the command releases ownership:
 | Hold | The command carries `hold_seconds` above zero | LRU eviction (`evictableModelSlots`) and idle unload skip the slot until expiry; afterwards the idle timeout restarts at the expiry; `free_for_load_gb` gives its weights no reclaim credit | Expiry; any end of the adoption basis above; the model stops being advertised; an operation unloads it |
 
 `reconcileAutopilotPlacements` enforces the end conditions before every snapshot
-and when an unload removes a slot, then withdraws newly unadopted inventory.
+and when an unload removes a slot (including Nemotron Super retirement in
+`finishNemotronSuperRetirement`), then withdraws inactive inventory. Even while
+a live control lease is active (`modelAutopilotEnabled`), `withdrawInactiveAutopilotModels`
+drops any non-ordinary inventory entry without a resident slot (`modelSlots[id] == nil`)
+that is neither the active command's `load_model_id` nor awaiting startup
+relaunch settlement, preventing unloaded or failed-load targets from leaking in
+`advertisedModels` (which would disable warm-direct WorkFIFO and inflate
+`resolvedActivationReserveBytes`); failed-target cleanup and `clearAutopilotControl`
+relax the activation reserve and regrow survivors (`relaxAutopilotReserveAfterWithdrawal`).
+During an active Autopilot command (`autopilotCommand != nil`), the provider
+reports `load_transition_active: true`, sends an immediate swap-start event
+heartbeat (`sendEventHeartbeat`, with `isUrgentAvailabilityEdge` bypassing the
+heartbeat throttle on `reloading`/`crashed` entry, slot removal, and both
+`loadTransitionActive` edges), fences warm-direct WorkFIFO admission and
+short-circuits arriving network requests before NaCl decryption, and pauses
+surviving slots' `IdleResidencyHeartbeat` keepalives until the swap or load
+finishes (`syncIdleResidencyHeartbeatSuppression`). Under early donor terminal
+(`DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION`), `autopilotBusyReasons`
+also treats any slot with pending post-terminal publication retirement
+(`EngineV2Bridge.hasPendingPublicationRetirement`) as `inflight_work` so an
+Autopilot command never races a fresh checkpoint write or un-released KV budget.
 Adoption grants serving only. Verified publication, desired-build and revision
 changes still need the ordinary selection or a live lease
 (`autopilotAllowsModel`); a prefetch outside them is a download into the set. A
@@ -222,7 +248,9 @@ memory proceed. A load that would have to evict a held slot fails with the
 existing transient slot or insufficient-memory refusal, which names each
 resident model the load could not evict and why
 (`Not evictable: <model> (<GB>: Autopilot hold until <UTC>; adopted by Autopilot
-outside the selected models)`, `ProviderLoop.evictionExclusions`).
+outside the selected models)`, `ProviderLoop.evictionExclusions`). Eviction
+exclusion summaries and selected-model recovery blockers report active serving
+without exposing remote per-model request counts in `daemon-state.json`.
 `darkbloom status` prints the placements with each hold's expiry and the models
 served outside the saved `enabled_models`; `darkbloom autopilot status` prints
 `Adopted` and `Held` lines.
@@ -333,7 +361,7 @@ stops the driver at its next candidate, and the current step finishes normally.
 
 ## Invariants
 
-1. Consent off reports no placement, busy, watchdog or capability fields,
+1. Consent off reports no placement, busy, watchdog, planning or capability fields,
    reports the persisted `selected_models` exactly, records no placement and
    downloads nothing; serving and residency are unchanged
    (`ProviderLoop.publishModelAutopilotSnapshot`, `superviseTransitions`,
@@ -370,6 +398,14 @@ stops the driver at its next candidate, and the current step finishes normally.
     or one a request could load straight back, and evicts a model that still
     serves only within an operation's victim rules
     (`isProtectedFromRecoveryEviction`, `selectedModelRecoveryVictimWait`).
+12. Neither an operation nor the selected-model recovery unloads anything for a
+    model this process's shipping profile refuses to load: both refuse first
+    (`autopilotRejection`, `attemptSelectedModelRecovery`,
+    `shippingProfileRefuses`).
+13. A consented snapshot says `plannable: false`, with `unplannable_reason`,
+    exactly while a shipping profile limits this process's loads, and never
+    sends `plannable: true` (`autopilotPlannable`,
+    `attachAutopilotProviderReport`).
 
 ## Failure modes
 
@@ -395,6 +431,28 @@ stops the driver at its next candidate, and the current step finishes normally.
   recovery never evicts it, and `darkbloom status` prints `Configuration change
   needs a restart to apply` (`enabled_models_at_start`,
   `enabled_models_at_last_switch`).
+- A process that applied the Qwen4-35B-A3B shipping profile at start loads no
+  other model. An operation whose target the profile refuses fails with
+  `model_load_refused_profile` (`ShippingProfileLoadRefusal.code`) before it
+  takes residency, so no `started`, no victim unloaded, nothing published,
+  reserved or hashed, and the A3B keeps serving (`autopilotRejection`; the load
+  guard in `ensureModelLoaded` stays behind it). An operation for the A3B, or
+  another ID of its build, runs. With consent, the snapshot reports
+  `plannable: false` and `unplannable_reason: shipping_profile` meanwhile
+  (`autopilotPlannable`, `attachAutopilotProviderReport`), so the coordinator
+  places no other model there and still plans commands for the A3B; `enabled`
+  and `consent_enabled` keep their meaning
+  ([protocol](../reference/protocol-messages.md#model_autopilot-state)). A start
+  with saved consent never applies that profile
+  ([configuration reference](../reference/configuration.md#qwen4-35b-a3b-shipping-profile),
+  `SDKFeatureDefaults.shippingProfileRefusal`); consent granted to an already
+  profiled process meets this refusal until the next start.
+- A failed operation reports its closed code in `error`
+  (`ProviderLoop.statusErrorCode`), including a code its load path throws as an
+  `InferenceError` (`provider_draining`, `expired_command`, `model_not_selected`,
+  `model_not_cached`, `model_inventory_changed`, `autopilot_activation_reserve`):
+  `InferenceError` has no description of its own. Any other failure reports its
+  description, which the coordinator reads as a provider error.
 - A healthy operation slower than its bound is cancelled and can be retried. A
   slow preload is answered as failed even if it later warms the model, which then
   appears in heartbeats; the startup preload skips its remaining models.
@@ -441,3 +499,7 @@ pre-check a download against `download_storage`, but the provider decides.
 - [Configuration](../reference/configuration.md)
 - [Protocol](../reference/protocol-messages.md)
 - [Memory safeguards](hardware-support.md)
+
+## Local catalog entries
+
+Exclude entries marked `local_only` from automatic network downloads and registration, including when matching scanned IDs. Desktop Studio can still offer an eligible local entry. Network capacity and the local hardware check are evaluated separately.

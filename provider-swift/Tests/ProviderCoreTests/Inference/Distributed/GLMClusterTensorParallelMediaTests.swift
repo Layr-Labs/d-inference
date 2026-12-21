@@ -1,6 +1,8 @@
+import CoreGraphics
 import CryptoKit
 import DarkbloomClusterProtocol
 import Foundation
+import ImageIO
 import MLX
 import MLXLMCommon
 import MLXLMServer
@@ -53,11 +55,94 @@ struct GLMClusterTensorParallelMediaTests {
         ])
     }
 
+    /// The leader's host ledger over a Mac of `total` bytes with nothing else
+    /// running (`DistributedMediaHostBudget`).
+    static func hostBudget(_ total: UInt64 = 64 << 30) -> GlobalKVCacheBudget {
+        GlobalKVCacheBudget(capFraction: 1, activationReserveBytes: 0, memorySnapshot: {
+            .init(total: total, active: 0, cache: 0, systemAvailable: total)
+        })
+    }
+
+    static func ingress(hostBudget: GlobalKVCacheBudget) throws -> DistributedGLMMediaIngress {
+        let bytes = try configuration()
+        return try DistributedGLMMediaIngress(configuration: bytes, processorConfiguration: processorConfiguration(),
+            expectedSHA256: ClusterGLMMedia.sha256(bytes), hostBudget: hostBudget)
+    }
+
+    static func imageRequest(_ base64: String) -> OpenAIChatCompletionRequest {
+        OpenAIChatCompletionRequest(model: "m", messages: [.init(role: .user,
+            content: .parts([.text("Describe."), .imageURL("data:image/png;base64," + base64)]))])
+    }
+
+    /// A solid PNG of `width` x `height` stored pixels, base64.
+    static func png(width: Int, height: Int) throws -> String {
+        let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(red: 0.2, green: 0.4, blue: 0.6, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let out = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(out, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try #require(context.makeImage()), nil)
+        #expect(CGImageDestinationFinalize(destination))
+        return (out as Data).base64EncodedString()
+    }
+
+    /// The leader reserves its media's host memory before anything decodes and
+    /// gives it back once the preparation's buffers are gone.
+    @Test func mediaHostMemoryIsReservedBeforeAnythingDecodes() async throws {
+        // A Mac whose memory holds none of it: even a malformed video, which
+        // the ingest refuses with its own 4xx once it reads it, is refused first.
+        let none = Self.hostBudget(1 << 30)
+        let refused = try Self.ingress(hostBudget: none)
+        let bad = OpenAIChatCompletionRequest(model: "m", messages: [.init(role: .user,
+            content: .parts([.videoURL("data:video/mp4;base64,AAAA")]))])
+        for request in [bad, Self.imageRequest(Self.png)] {
+            do {
+                _ = try await refused.prepare(request: request, controls: .init(),
+                    tokenizer: GLMTensorParallelMediaTokenizer())
+                Issue.record("media prepared beyond its host memory")
+            } catch MultiModelBatchSchedulerEngineError.mediaMemoryUnavailable {}
+        }
+        #expect(await none.outstandingReservedBytes() == 0)
+        // With room: prepared, the reservation given back, and the image's
+        // stored size beside its bytes for rank 0.
+        let room = Self.hostBudget()
+        let prepared = try await Self.ingress(hostBudget: room).prepare(request: Self.imageRequest(Self.png),
+            controls: .init(), tokenizer: GLMTensorParallelMediaTokenizer())
+        #expect(await room.outstandingReservedBytes() == 0)
+        let media = try ClusterGLMMedia.decodeBounded(prepared.wire)
+        #expect(media.items.map(\.source) == [ClusterGLMMedia.SourceSize(width: 1, height: 1)])
+        // A failed preparation gives it back too.
+        await #expect(throws: MediaIngest.MediaError.self) {
+            _ = try await Self.ingress(hostBudget: room).prepare(request: bad, controls: .init(),
+                tokenizer: GLMTensorParallelMediaTokenizer())
+        }
+        #expect(await room.outstandingReservedBytes() == 0)
+    }
+
+    /// The reservation follows each image's header: a larger stored raster
+    /// costs at least its decode. With geometry pricing off, or a part it
+    /// can't read, the processor's ceilings.
+    @Test func mediaHostMemoryIsPricedFromHeaders() async throws {
+        let processor = try Self.ingress(hostBudget: Self.hostBudget()).processor
+        let small = await DistributedGLMMediaHostMemory.bytes(
+            request: Self.imageRequest(try Self.png(width: 32, height: 24)), processor: processor, environment: [:])
+        let large = await DistributedGLMMediaHostMemory.bytes(
+            request: Self.imageRequest(try Self.png(width: 640, height: 480)), processor: processor, environment: [:])
+        #expect(large >= small + UInt64(640 * 480 - 32 * 24) * 16)
+        let ceiling = await DistributedGLMMediaHostMemory.bytes(
+            request: Self.imageRequest(try Self.png(width: 32, height: 24)), processor: processor,
+            environment: [GLM5NextVisionBudget.geometryEnvironmentKey: "0"])
+        #expect(ceiling >= UInt64(processor.maximumPreparedBytes) * 3 + GLM5NextVisionBudget.fixedWorkingBytes)
+        #expect(small < ceiling)
+    }
+
     @Test func imageRequestLeavesWithTheProductsPromptAndAnEnvelope() async throws {
         let bytes = try Self.configuration()
         let ingress = try DistributedGLMMediaIngress(configuration: bytes,
             processorConfiguration: Self.processorConfiguration(),
-            expectedSHA256: ClusterGLMMedia.sha256(bytes))
+            expectedSHA256: ClusterGLMMedia.sha256(bytes), hostBudget: Self.hostBudget())
         let owner = GLMTensorParallelMediaOwner(configuration: bytes)
         let profile = try DistributedResidentExecutionProfile(id: ClusterGLMImageCandidate.textProfileID,
             vocabularySize: 160000, maxPromptTokens: 2048, maxOutputTokens: 128,
@@ -89,6 +174,7 @@ struct GLMClusterTensorParallelMediaTests {
         #expect(media.items.count == 1 && item.kind == .image && item.temporal == 1)
         #expect(sent.promptTokens == [1, 154830] + Array(repeating: 154854, count: n) + [154831, 2])
         #expect(item.tokenOffsets == [2] && item.encoded == Data(base64Encoded: Self.png))
+        #expect(item.source == ClusterGLMMedia.SourceSize(width: 1, height: 1))
         try media.verifyEncodedBytes()
         #expect(media.configurationSHA256 == ClusterGLMMedia.sha256(bytes))
         // Rank 0's path: the SDK's media half on the product's ingest decode
@@ -105,11 +191,63 @@ struct GLMClusterTensorParallelMediaTests {
         await distributed.shutdown()
     }
 
-    @Test func videoAndRefusalsFollowTheProduct() async throws {
+    /// A preparation that fails on this provider's side (a chat template that
+    /// does not render) leaves the pair route as the retried construction
+    /// refusal, with one refusal event that names the error's class and the
+    /// request's model and media kind, never the error's text.
+    @Test func aConstructionFailureIsRefusedWithOneRefusalEvent() async throws {
         let bytes = try Self.configuration()
         let ingress = try DistributedGLMMediaIngress(configuration: bytes,
             processorConfiguration: Self.processorConfiguration(),
             expectedSHA256: ClusterGLMMedia.sha256(bytes))
+        let owner = GLMTensorParallelMediaOwner(configuration: bytes)
+        let profile = try DistributedResidentExecutionProfile(id: ClusterGLMImageCandidate.textProfileID,
+            vocabularySize: 160000, maxPromptTokens: 2048, maxOutputTokens: 128,
+            maxContextTokens: 4096, requestTimeout: .seconds(30))
+        let distributed = try DistributedCBv2Engine(owner: owner, expectedIdentity: owner.identity,
+            profile: profile, detokenizers: DistributedTestDetokenizers())
+        let bridge = EngineV2Bridge(engine: distributed, modelId: "fixture/glm-tp-media",
+            tokenizer: TokenizerHandle(GLMTensorParallelMediaTokenizer()), eosTokenIds: [], defaultMaxTokens: 128,
+            defaultMaxTokensContextLimit: 4096, clusterGLMMediaIngress: ingress)
+        let entry = MultiModelBatchSchedulerEngine.ModelRegistryEntry(
+            tokenizer: TokenizerHandle(GLMTensorParallelMediaTokenizer(rendersTemplate: false)),
+            modelType: "glm5_next", engineV2Bridge: bridge)
+        let refusals = MediaRefusalEventRecorder()
+        let scheduler = MultiModelBatchSchedulerEngine(registryProvider: { ["fixture/glm-tp-media": entry] },
+            engineV2Vision: EngineV2VisionPlumbing(
+                prepare: { _, _, _ in throw CancellationError() }, emitTelemetry: refusals.record))
+        let request = OpenAIChatCompletionRequest(model: "fixture/glm-tp-media",
+            messages: [.init(role: .user, content: .parts([.text("Describe."), .imageURL("data:image/png;base64," + Self.png)]))],
+            stream: true, temperature: 0, maxTokens: 1)
+        do {
+            _ = try await scheduler.streamChatCompletion(request: request)
+            Issue.record("an unrenderable template reached the pair")
+        } catch let error as MultiModelBatchSchedulerEngineError {
+            guard case .mediaPreparationRefused(let message) = error else {
+                Issue.record("expected mediaPreparationRefused, got \(error)")
+                await distributed.shutdown()
+                return
+            }
+            #expect(message.hasPrefix("engine_v2 media prefill construction failed (media=image): "))
+            let failure = ProviderLoop.sanitizedInferenceFailure(from: error, phase: .streamStart)
+            #expect(failure.statusCode == 503 && failure.code == .capacity && failure.errorReason == .mediaPreparationRefused)
+        }
+        #expect(owner.lastRequest == nil)
+        let event = try #require(refusals.events.first)
+        #expect(refusals.events.count == 1)
+        #expect(event.fields?["operation"]?.description == "engine_v2_vision_refusal")
+        #expect(event.fields?["model"]?.description == "fixture/glm-tp-media")
+        #expect(event.fields?["media_kind"]?.description == "image")
+        #expect(event.fields?["error_class"]?.description.hasSuffix("GLMTensorParallelUnrenderableTemplate") == true)
+        #expect(event.fields?["error"] == nil)
+        await distributed.shutdown()
+    }
+
+    @Test func videoAndRefusalsFollowTheProduct() async throws {
+        let bytes = try Self.configuration()
+        let ingress = try DistributedGLMMediaIngress(configuration: bytes,
+            processorConfiguration: Self.processorConfiguration(),
+            expectedSHA256: ClusterGLMMedia.sha256(bytes), hostBudget: Self.hostBudget())
         // A malformed video is the ingest's own 4xx error, before any envelope.
         let bad = OpenAIChatCompletionRequest(model: "m", messages: [.init(role: .user,
             content: .parts([.videoURL("data:video/mp4;base64,AAAA")]))])
@@ -136,7 +274,12 @@ struct GLMClusterTensorParallelMediaTests {
     }
 }
 
+/// What `GLMTensorParallelMediaTokenizer` throws when its template does not render.
+private struct GLMTensorParallelUnrenderableTemplate: Error {}
+
 private struct GLMTensorParallelMediaTokenizer: MLXLMCommon.Tokenizer {
+    /// False makes the chat template throw, as one that cannot render does.
+    var rendersTemplate = true
     func encode(text: String, addSpecialTokens: Bool) -> [Int] { [1] }
     func decode(tokenIds: [Int], skipSpecialTokens: Bool) -> String { "t" }
     func convertTokenToId(_ token: String) -> Int? {
@@ -151,6 +294,7 @@ private struct GLMTensorParallelMediaTokenizer: MLXLMCommon.Tokenizer {
     var unknownToken: String? { nil }
     func applyChatTemplate(messages: [[String: any Sendable]], tools: [[String: any Sendable]]?,
                            additionalContext: [String: any Sendable]?) throws -> [Int] {
+        guard rendersTemplate else { throw GLMTensorParallelUnrenderableTemplate() }
         var tokens = [1]
         for message in messages {
             guard let content = message["content"] as? [[String: String]] else { continue }

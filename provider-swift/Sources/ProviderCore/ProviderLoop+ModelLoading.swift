@@ -11,180 +11,13 @@ import MLXLLM
 import MLXLMCommon
 import MLXLMServer
 import MLXVLM
+import ProviderCoreFoundation
 #if canImport(os)
 import os
 #endif
 
 extension ProviderLoop {
     // MARK: - Model Loading
-
-    /// One immutable observation of the model artifacts on disk. Capture and
-    /// publication are deliberately separate: reusable SSD loads take two fresh
-    /// cryptographic observations around container loading, then publish only
-    /// after both hashes match.
-    struct WeightHashSnapshot: Sendable {
-        let fingerprint: String?
-        let hash: String?
-        let recomputed: Bool
-    }
-
-    /// Capture a hash observation without mutating provider-visible state. The
-    /// expensive SHA-256 read runs off-actor so heartbeats and challenges remain
-    /// responsive. Non-SSD loads may reuse an unchanged fingerprint/hash pair;
-    /// reusable SSD loads always request a fresh cryptographic read.
-    func captureWeightHash(
-        modelId: String,
-        modelPath: URL,
-        requireFreshCryptographicHash: Bool = false
-    ) async throws -> WeightHashSnapshot {
-        if requireFreshCryptographicHash {
-            return try await captureFreshCryptographicWeightHash(
-                modelId: modelId,
-                modelPath: modelPath)
-        }
-        let priorFingerprint = modelHashFingerprints[modelId]
-        let priorHash = SSDPrefixCacheFactory.verifiedWeightHash(liveModelHashes[modelId])
-        let hasher = loadWeightHasher
-        let refresh = await Task.detached(priority: .utility) {
-            () -> WeightHashSnapshot in
-            let fingerprint = WeightHasher.snapshotFingerprint(snapshotDir: modelPath)
-            if let fingerprint, fingerprint == priorFingerprint, priorHash != nil
-            {
-                return WeightHashSnapshot(
-                    fingerprint: fingerprint,
-                    hash: priorHash,
-                    recomputed: false)
-            }
-            return WeightHashSnapshot(
-                fingerprint: fingerprint,
-                hash: SSDPrefixCacheFactory.verifiedWeightHash(hasher(modelPath, modelId)),
-                recomputed: true)
-        }.value
-        try Task.checkCancellation()
-        if isShuttingDown { throw CancellationError() }
-        return refresh
-    }
-
-    /// Read the full cryptographic hash without a redundant metadata-fingerprint
-    /// walk. Callers that already observed a post-load fingerprint can attach it
-    /// so publication keeps the cheap non-SSD reload cache coherent.
-    private func captureFreshCryptographicWeightHash(
-        modelId: String,
-        modelPath: URL,
-        fingerprint: String? = nil
-    ) async throws -> WeightHashSnapshot {
-        let hasher = loadWeightHasher
-        let hash = await Task.detached(priority: .utility) {
-            SSDPrefixCacheFactory.verifiedWeightHash(hasher(modelPath, modelId))
-        }.value
-        try Task.checkCancellation()
-        if isShuttingDown { throw CancellationError() }
-        return WeightHashSnapshot(
-            fingerprint: fingerprint,
-            hash: hash,
-            recomputed: true)
-    }
-
-    /// Publish a trustworthy observation to attestation/registration state.
-    /// Failed observations never replace the last known hash or fingerprint.
-    func publishWeightHash(modelId: String, snapshot: WeightHashSnapshot) async {
-        guard let hash = snapshot.hash else {
-            if snapshot.recomputed {
-                logger.warning("Weight hash recompute failed for \(modelId) — keeping previous value")
-            }
-            return
-        }
-        if let fingerprint = snapshot.fingerprint {
-            modelHashFingerprints[modelId] = fingerprint
-        }
-        if liveModelHashes[modelId] != hash {
-            let previous = liveModelHashes[modelId]?.prefix(16) ?? "unset"
-            logger.info("Weight hash refreshed for \(modelId): \(hash.prefix(16))... (was \(previous))")
-            liveModelHashes[modelId] = hash
-            // Push into the client so a later reconnect re-registers with
-            // current models[].weight_hash (the coordinator's per-model
-            // catalog filter uses the register-time value).
-            if let client = coordinatorClient {
-                await client.updateModelWeightHashes(liveModelHashes)
-            }
-        }
-    }
-
-    /// Remove an unverifiable hash from every live attestation/registration
-    /// view. Cold serving remains available, but neither cache identity nor a
-    /// future reconnect may reuse the daemon-start hash.
-    func markWeightHashUnavailable(modelId: String) async {
-        let previous = liveModelHashes.removeValue(forKey: modelId)
-        modelHashes.removeValue(forKey: modelId)
-        modelHashFingerprints.removeValue(forKey: modelId)
-        if var model = advertisedModels[modelId] {
-            model.weightHash = nil
-            advertisedModels[modelId] = model
-            if autopilotInventoryModels[modelId] != nil { autopilotInventoryModels[modelId] = model }
-        }
-        if let previous {
-            logger.warning(
-                "Weight hash unavailable for \(modelId) — removed stale value \(previous.prefix(16))... and disabled reusable SSD cache")
-        } else {
-            logger.warning(
-                "Weight hash unavailable for \(modelId) — reusable SSD cache disabled")
-        }
-        if let client = coordinatorClient {
-            await client.updateModelWeightHashes(liveModelHashes)
-        }
-    }
-
-    enum ReusableSSDWeightHashDecision: Equatable {
-        case eligible(String)
-        case unavailable
-        case changed
-    }
-
-    static func reusableSSDWeightHashDecision(
-        preLoadHash: String?, postLoadHash: String?
-    ) -> ReusableSSDWeightHashDecision {
-        guard let preLoadHash = SSDPrefixCacheFactory.verifiedWeightHash(preLoadHash),
-            let postLoadHash = SSDPrefixCacheFactory.verifiedWeightHash(postLoadHash)
-        else { return .unavailable }
-        return preLoadHash == postLoadHash
-            ? .eligible(preLoadHash)
-            : .changed
-    }
-
-    /// Complete a reusable SSD load as one fail-closed lifecycle transition.
-    /// A missing observation disables SSD reuse for this load while preserving
-    /// ordinary cold serving. Two available but different hashes prove artifact
-    /// mutation during the load and abort before engine/slot installation.
-    func finalizeReusableSSDLoad(
-        modelId: String,
-        preLoad: WeightHashSnapshot,
-        postLoad: WeightHashSnapshot,
-        newcomer: EngineV2NewcomerBox
-    ) async throws -> String? {
-        switch Self.reusableSSDWeightHashDecision(
-            preLoadHash: preLoad.hash,
-            postLoadHash: postLoad.hash
-        ) {
-        case .eligible(let cacheHash):
-            await publishWeightHash(modelId: modelId, snapshot: postLoad)
-            return cacheHash
-        case .unavailable:
-            await markWeightHashUnavailable(modelId: modelId)
-            return nil
-        case .changed:
-            await newcomer.releaseAfterExternalResources()
-            clearCacheAfterConfirmedNativeOwnership()
-            // The files are no longer the build whose hash this Mac reports:
-            // no registration or attestation may keep the earlier hash. A slot
-            // a concurrent load installed meanwhile keeps it: its weights in
-            // memory are the verified ones.
-            if modelSlots[modelId] == nil { await markWeightHashUnavailable(modelId: modelId) }
-            let message =
-                "Model '\(modelId)' changed while loading reusable SSD cache state — unloaded"
-            recordModelLoadError(model: modelId, message: message)
-            throw InferenceError.modelLoadFailed(message)
-        }
-    }
 
     /// Load `modelId` if it is not already resident.
     ///
@@ -204,6 +37,7 @@ extension ProviderLoop {
         modelId: String, allowEviction: Bool = true, revisionUpdate: Bool = false,
         revisionDirectory: URL? = nil, autopilotCommandId: String? = nil, autopilotRelaunch: Bool = false
     ) async throws {
+        try FlashNextLoadRefusal.check(modelId, type: (advertisedModels[modelId] ?? autopilotInventoryModels[modelId])?.modelType)
         if isClusterMember {
             // A member loads nothing: only its live pair slot is resident, and
             // anything else keeps the member guard's own refusal.
@@ -222,8 +56,16 @@ extension ProviderLoop {
             || (autopilotRelaunch && autopilotRelaunchKept.contains(modelId))
         else { throw InferenceError.modelLoadFailed("model_not_selected") }
         try checkAutopilotLoadOwnership(autopilotCommandId)
+        let modelType = (advertisedModels[modelId] ?? autopilotInventoryModels[modelId])?.modelType
         try ModelRuntimeRequirements.requireEligible(
-            modelID: modelId, available: loopConfig.runtimeCapabilities)
+            modelID: modelId,
+            modelType: modelType,
+            available: loopConfig.runtimeCapabilities)
+        guard !ModelRuntimeRequirements.isLocalOnly(
+            modelID: modelId, modelType: modelType, localOnlyModelIDs: loopConfig.localOnlyModelIDs)
+        else {
+            throw InferenceError.modelLoadFailed("model_local_only")
+        }
         if isShuttingDown {
             throw CancellationError()
         }
@@ -232,7 +74,7 @@ extension ProviderLoop {
         try checkAutopilotLoadOwnership(autopilotCommandId)
 
         while modelsUnloading.contains(modelId) {
-            await waitForModelUnload(modelId)
+            try await waitForModelUnload(modelId)
             if isShuttingDown { throw CancellationError() }
         }
         // Retirement can begin during any of the suspensions above/below —
@@ -253,7 +95,7 @@ extension ProviderLoop {
             try Task.checkCancellation()
             if isShuttingDown { throw CancellationError() }
             while modelsUnloading.contains(modelId) {
-                await waitForModelUnload(modelId)
+                try await waitForModelUnload(modelId)
                 if isShuttingDown { throw CancellationError() }
             }
             // Same rule after the loading-waiter resume: the load we waited
@@ -285,6 +127,14 @@ extension ProviderLoop {
             recordModelLoadError(model: modelId, message: reason)
             throw InferenceError.modelLoadFailed(reason)
         }
+        // A process that applied a shipping profile at start loads only the model it was decided for: its settings
+        // are process-wide. Refused here too, as a transient 503 so routing moves on; a new start decides again.
+        // An Autopilot operation, `load_model` and the selected-model recovery refuse before reaching this, so no
+        // operation or recovery unloads its victims first.
+        if let reason = shippingProfileRefusal(loading: [modelId]) {
+            recordModelLoadError(model: modelId, message: reason)
+            throw ShippingProfileLoadRefusal(reason: reason)
+        }
         // GLM loads only the exact catalog build on qualifying hardware, bound
         // to GLM5NextCoordinatorServing.maximumContextLength, through its
         // managed native load. Refuse everything else before any reservation.
@@ -297,8 +147,8 @@ extension ProviderLoop {
                     restoringVerifiedSnapshot: revisionUpdate && revisionDirectory == nil
                         && modelRevisionActivationID == modelId)
                 let preparation = try GLM5NextLoadFunnel.preparation(plan: serving.plan,
-                    mode: loopConfig.config.backend.mtpMode,
-                    externalPath: loopConfig.config.backend.mtpDrafterPath)
+                    mode: mtpServingBackend.mtpMode,
+                    externalPath: mtpServingBackend.mtpDrafterPath)
                 try GLM5NextLoadFunnel.requireNativeMTP(preparation)
                 (glmServing, glmPreparation) = (serving, preparation)
             } catch let ineligible as ModelRuntimeIneligibleError {
@@ -348,8 +198,8 @@ extension ProviderLoop {
         } else if managedSuper {
             mtpPreparation = SpecDecPreparation(artifact: nil, status: .disabled(.configDisabled, configured: false))
         } else if let nativeLoad {
-            mtpPreparation = try MiMoV26ServingLoad.preparation(mode: loopConfig.config.backend.mtpMode,
-                externalPath: loopConfig.config.backend.mtpDrafterPath,
+            mtpPreparation = try MiMoV26ServingLoad.preparation(mode: mtpServingBackend.mtpMode,
+                externalPath: mtpServingBackend.mtpDrafterPath,
                 embeddedArtifactDeclared: nativeLoad.hasEmbeddedMTP)
         } else {
             mtpPreparation = await specDecPreparation(
@@ -365,7 +215,7 @@ extension ProviderLoop {
         // model — double pending-load reservation, possible eviction of the
         // warm slot, and a leaked bridge.
         while modelsUnloading.contains(modelId) {
-            await waitForModelUnload(modelId)
+            try await waitForModelUnload(modelId)
             if isShuttingDown { throw CancellationError() }
         }
         // specDecPreparation suspended above — a self-test failure can have
@@ -392,7 +242,7 @@ extension ProviderLoop {
             if isShuttingDown { throw CancellationError() }
             try GLM5NextLoadFaultState.requireHealthy(modelType: modelInfo.modelType)
             while modelsUnloading.contains(modelId) {
-                await waitForModelUnload(modelId)
+                try await waitForModelUnload(modelId)
                 if isShuttingDown { throw CancellationError() }
             }
             // Same rule at the load-gate wait's resident return.
@@ -433,6 +283,11 @@ extension ProviderLoop {
         // No suspension separates this fence from taking the load gate.
         if let refusal = addonHoldLoadRefusal(for: modelId) { throw refusal }
         isLoadingAny = true
+        await syncIdleResidencyHeartbeatSuppression()
+        // Only the gate holder registers verified weight files (every
+        // `readVerifiedWeights` call runs below); a load that installs no slot
+        // keeps none. A waiter that gives up earlier must not drop them.
+        defer { if modelSlots[modelId] == nil { dropVerifiedWeights(modelId) } }
         transitionGenerations.begin(.modelLoading)
         let deviceActivity = kvBudget.serviceBudget.beginUnboundedActivity()
         var retainGLMActivity = false
@@ -449,6 +304,7 @@ extension ProviderLoop {
             if evictable.isEmpty || !allowEviction {
                 isLoadingAny = false
                 releaseLoadGateWaiters()
+                await syncIdleResidencyHeartbeatSuppression()
                 // Both messages contain "slot" so loadErrorStatusCode maps
                 // them to 503 (transient capacity, coordinator reroutes).
                 throw InferenceError.invalidModelDirectory(
@@ -462,6 +318,7 @@ extension ProviderLoop {
                 guard await unloadModel(lru.key, forEviction: true) else {
                     isLoadingAny = false
                     releaseLoadGateWaiters()
+                    await syncIdleResidencyHeartbeatSuppression()
                     throw InferenceError.invalidModelDirectory(
                         "Selected model slot became unavailable for eviction; retry loading '\(modelId)'")
                 }
@@ -517,7 +374,8 @@ extension ProviderLoop {
                 } else {
                     try await evictUntilAvailable(
                         weightsGb: targetWeightsGb, allowEviction: allowEviction,
-                        waitForQwen4Retirement: Qwen4SupportPolicy.isQwen4ModelType(modelInfo.modelType))
+                        waitForQwen4Retirement: Qwen4SupportPolicy.isQwen4ModelType(modelInfo.modelType),
+                        targetModelId: modelId)
                 }
             } catch let InferenceError.modelLoadFailed(message) {
                 // Record for diagnostics so `doctor` shows the operator the exact
@@ -579,31 +437,20 @@ extension ProviderLoop {
             // engine build the coordinator's cold-load routing pays for.
             let loadStartedAt = ContinuousClock.now
 
-            // Re-hash the weights about to be loaded. Refreshing BEFORE the slot
-            // goes active guarantees a challenge arriving mid-serve reports the
-            // hash of the bytes actually loaded — not the disk state at daemon
-            // start. (See `captureWeightHash` for the full rationale.) The
-            // managed GLM load instead SHA-256-verifies every manifest file
-            // itself before serving; its verified digest replaces both
-            // bracketing passes (`verifiedGLM5NextWeightHash`).
-            let reusableSSDRequested = PrefixCachePolicy.isEnabled(modelId: modelId)
-            let artifactIdentityRequired = glmPlan != nil || reusableSSDRequested
-                || ServingPerformanceProfiles.requiresArtifactHash(modelID: modelId)
-                || DeadlinePerformanceProfiles.requiresArtifactHash(modelID: modelId)
-            var preLoadHash: WeightHashSnapshot?
+            // Read the weights on disk in full, check the digest against the
+            // accepted digests and register the files, before any weight is
+            // loaded: the load reads only bytes that match this read
+            // (`readVerifiedWeights`). The managed GLM load instead
+            // SHA-256-verifies every manifest file against the catalog itself
+            // and reads only bytes that match that verification
+            // (`verifiedGLM5NextWeightHash`).
+            var verifiedDigest: String?
             var glmIdentitiesBeforeLoad: [VerifiedWeightHashStore.FileIdentity]?
             if let glmPlan {
                 glmIdentitiesBeforeLoad = VerifiedWeightHashStore.fileIdentities(snapshotDir: modelPath)
                 try glmPlan.weights.recheck()
             } else {
-                let observed = try await captureWeightHash(
-                    modelId: modelId,
-                    modelPath: modelPath,
-                    requireFreshCryptographicHash: artifactIdentityRequired)
-                if !artifactIdentityRequired {
-                    await publishWeightHash(modelId: modelId, snapshot: observed)
-                }
-                preLoadHash = observed
+                verifiedDigest = try await readVerifiedWeights(modelId: modelId, modelPath: modelPath)
             }
 
             if let beforeModelLoad {
@@ -619,6 +466,7 @@ extension ProviderLoop {
                 throw InferenceError.modelLoadFailed(
                     "Insufficient memory for '\(modelId)' at allocation: load headroom changed")
             }
+            try validateSovereignModelLoadAdmission(modelId: modelId, directory: modelPath)
             guard Qwen4ExpLoadFootprint.isCurrent(modelInfo, directory: modelPath) else {
                 throw InferenceError.modelLoadFailed(
                     "Native Qwen4 loading footprint changed after admission; rescan the model")
@@ -632,6 +480,9 @@ extension ProviderLoop {
             // bind `borrow()` to a long-lived local — that would keep the
             // weights alive past `release()`.
             try checkAutopilotLoadOwnership(autopilotCommandId)
+            let vaultedArtifacts = try VerifiedModelArtifacts.captureVerified(from: modelPath)
+            let modelConfiguration = try vaultedArtifacts.parseConfigJSON()
+            let requireVerifiedArtifacts = ServiceLaunchCheck.enforcedInThisBuild
             let newcomer: EngineV2NewcomerBox
             var glmLoad: GLM5NextManagedLoad?
             if let glmPlan, let pendingLoad {
@@ -640,7 +491,8 @@ extension ProviderLoop {
                 glmLoad = load
                 do {
                     newcomer = EngineV2NewcomerBox(try await ModelContainerLoading.loadServingContainer(
-                        from: modelPath, modelID: modelId, nativeGLM5Load: load))
+                        from: modelPath, modelID: modelId, nativeGLM5Load: load,
+                        verifiedArtifacts: vaultedArtifacts, requireVerifiedArtifacts: requireVerifiedArtifacts))
                 } catch let error as GLM5NextArtifactError {
                     // The managed load proved the files are not the verified build
                     // (a SHA-256 mismatch, an incomplete or longer file, a header
@@ -655,66 +507,37 @@ extension ProviderLoop {
                 }
                 glmNewcomer = newcomer
             } else {
-                newcomer = EngineV2NewcomerBox(try await loadModelContainer(
-                    from: modelPath, modelID: modelId))
+                newcomer = EngineV2NewcomerBox(try await ModelContainerLoading.loadServingContainer(
+                    from: modelPath, modelID: modelId, verifiedArtifacts: vaultedArtifacts,
+                    requireVerifiedArtifacts: requireVerifiedArtifacts))
+            }
+            if requireVerifiedArtifacts {
+                do {
+                    try vaultedArtifacts.verifyMatchesDirectory(modelPath)
+                } catch {
+                    await newcomer.releaseAfterExternalResources()
+                    clearCacheAfterConfirmedNativeOwnership()
+                    throw error
+                }
             }
             try Task.checkCancellation()
             if isShuttingDown { throw CancellationError() }
 
-            // TOCTOU guard: reusable SSD cache participation or a candidate
-            // serving profile requires fresh cryptographic reads bracketing
-            // the container load. Unlike the old
-            // refresh path, neither observation is published until equality is
-            // established. A missing observation serves cold; an actual mismatch
-            // proves artifact mutation and fails before engine construction or
-            // slot installation.
+            // The container holds only verified bytes: publish their digest.
+            // The slot installs with it, and the signed challenge reports it.
             let modelArtifactSHA256: String?
-            let cacheEligibleWeightHash: String?
-            if let glmPlan, let glmLoad {
-                let verified = try await verifiedGLM5NextWeightHash(load: glmLoad, plan: glmPlan, modelPath: modelPath)
-                let verifiedArtifact = try await finalizeReusableSSDLoad(
-                    modelId: modelId, preLoad: verified, postLoad: verified, newcomer: newcomer)
+            if let glmPlan {
+                // A GLM plan always runs the managed load above.
+                guard let glmLoad else { throw GLM5NextManagedLoadError.managedLoadRequired }
+                let verified = try await verifiedGLM5NextWeightHash(load: glmLoad, plan: glmPlan)
+                modelArtifactSHA256 = await publishLoadedWeights(modelId: modelId, digest: verified)
                 recordVerifiedGLM5NextWeightHash(
                     modelId: modelId, modelPath: modelPath, verified: verified,
                     identitiesBeforeLoad: glmIdentitiesBeforeLoad)
-                modelArtifactSHA256 = verifiedArtifact
-                cacheEligibleWeightHash = reusableSSDRequested ? verifiedArtifact : nil
-            } else if artifactIdentityRequired, let preLoadHash {
-                let postLoadHash = try await captureWeightHash(
-                    modelId: modelId,
-                    modelPath: modelPath,
-                    requireFreshCryptographicHash: true)
-                let verifiedArtifact = try await finalizeReusableSSDLoad(
-                    modelId: modelId,
-                    preLoad: preLoadHash,
-                    postLoad: postLoadHash,
-                    newcomer: newcomer)
-                modelArtifactSHA256 = verifiedArtifact
-                cacheEligibleWeightHash = reusableSSDRequested ? verifiedArtifact : nil
-            } else if let preLoadHash {
-                var loadedArtifactHash = preLoadHash.hash
-                let postLoadFingerprint = await Task.detached(priority: .utility) {
-                    WeightHasher.snapshotFingerprint(snapshotDir: modelPath)
-                }.value
-                try Task.checkCancellation()
-                if preLoadHash.fingerprint == nil
-                    || postLoadFingerprint != preLoadHash.fingerprint
-                {
-                    logger.warning(
-                        "Snapshot fingerprint drifted between hash and load for \(modelId) — recomputing weight hash for the bytes actually loaded")
-                    let postLoadHash = try await captureFreshCryptographicWeightHash(
-                        modelId: modelId,
-                        modelPath: modelPath,
-                        fingerprint: postLoadFingerprint)
-                    await publishWeightHash(modelId: modelId, snapshot: postLoadHash)
-                    loadedArtifactHash = postLoadHash.hash
-                }
-                modelArtifactSHA256 = loadedArtifactHash
-                cacheEligibleWeightHash = nil
             } else {
-                // A GLM plan always runs the managed load above.
-                throw GLM5NextManagedLoadError.managedLoadRequired
+                modelArtifactSHA256 = await publishLoadedWeights(modelId: modelId, digest: verifiedDigest)
             }
+            let cacheEligibleWeightHash = PrefixCachePolicy.isEnabled(modelId: modelId) ? modelArtifactSHA256 : nil
             // Hard-fail without Metal (moved from the legacy scheduler's
             // loadModel): CPU inference is not acceptable, and with no
             // legacy engine left this is a load failure, not a log line.
@@ -781,15 +604,10 @@ extension ProviderLoop {
             // serveable model. Mirrors evictUntilAvailable / fastAdmissionReject's
             // clearCache-then-measure self-heal.
             clearCacheAfterConfirmedNativeOwnership()
-            if !KVHeadroomProbe.hasServeableKVHeadroom(
-                activationReserveBytes: resolvedActivationReserveBytes,
-                configReserveBytes: resolvedConfigReserveBytes)
-            {
+            let postLoadHeadroomBytes = postLoadKVHeadroomBytes
+            if !UnifiedMemoryCap.loadIsServeable(measuredLiveKVHeadroomBytes: postLoadHeadroomBytes) {
                 let headroomGb = String(
-                    format: "%.1f",
-                    Double(KVHeadroomProbe.measuredLiveKVHeadroomBytes(
-                        activationReserveBytes: resolvedActivationReserveBytes,
-                        configReserveBytes: resolvedConfigReserveBytes)) / (1024.0 * 1024.0 * 1024.0))
+                    format: "%.1f", Double(postLoadHeadroomBytes) / (1024.0 * 1024.0 * 1024.0))
                 let minGb = String(
                     format: "%.1f", Double(UnifiedMemoryCap.minimumLoadKVBytes) / (1024.0 * 1024.0 * 1024.0))
                 // Pre-shrink failure: no grants were mutated, so ordering is
@@ -803,7 +621,7 @@ extension ProviderLoop {
             }
 
             let tokenizer = try await newcomer.borrowModel().tokenizerHandle(
-                modelType: modelInfo.modelType, directory: modelPath)
+                modelType: modelConfiguration.modelType, directory: modelPath, verifiedArtifacts: vaultedArtifacts)
 
             // ONE ENGINE (v0.7.5): re-slice co-resident KV grants (shrink
             // existing engines to fair shares) and build this model's CBv2
@@ -813,7 +631,8 @@ extension ProviderLoop {
             // maps it to a 503 so the coordinator reroutes (and coordinator
             // pushes get `load_model_status: failed`). There is no legacy
             // fallback: a model that cannot build a v2 engine does not load.
-            let slotIsVLM = Self.modelIsVLM(at: modelPath, modelID: modelId)
+            let slotIsVLM = ModelContainerLoading.factorySelection(
+                for: modelConfiguration.raw, modelID: modelId) == .vision
             // The re-slice gate is held across the WHOLE shrink → build →
             // guard → install-slot sequence: a concurrent idle-timeout
             // unload's regrow parked on the gate must not run in the gap
@@ -922,11 +741,11 @@ extension ProviderLoop {
             // headroom at plan time) is what keeps the deferred commitment
             // from later eating the headroom this measurement approved.
             clearCacheAfterConfirmedNativeOwnership()
+            var postBridgeHeadroom = postLoadKVHeadroomBytes
             var postBridgeServeable = KVHeadroomProbe.postBuildServeable(
                 kvBackendKind: engineV2Bridge.kvBackendKind,
                 pagedPoolBytes: await engineV2Bridge.kvBackendPoolBytes(),
-                activationReserveBytes: resolvedActivationReserveBytes,
-                configReserveBytes: resolvedConfigReserveBytes)
+                measuredHeadroomBytes: postBridgeHeadroom)
             let runtimeMTPActive = await engineV2Bridge.mtpStatusSnapshot().active
             // GLM has no target-only fallback: a failed guard unwinds below.
             if glmPlan == nil, engineBundle.mtpStatus.active,
@@ -968,18 +787,15 @@ extension ProviderLoop {
                 sizing = slotBuild.sizing
                 engineV2Bridge = engineBundle.bridge
                 clearCacheAfterConfirmedNativeOwnership()
+                postBridgeHeadroom = postLoadKVHeadroomBytes
                 postBridgeServeable = KVHeadroomProbe.postBuildServeable(
                     kvBackendKind: engineV2Bridge.kvBackendKind,
                     pagedPoolBytes: await engineV2Bridge.kvBackendPoolBytes(),
-                    activationReserveBytes: resolvedActivationReserveBytes,
-                    configReserveBytes: resolvedConfigReserveBytes)
+                    measuredHeadroomBytes: postBridgeHeadroom)
             }
             if !postBridgeServeable {
                 let headroomGb = String(
-                    format: "%.1f",
-                    Double(KVHeadroomProbe.measuredLiveKVHeadroomBytes(
-                        activationReserveBytes: resolvedActivationReserveBytes,
-                        configReserveBytes: resolvedConfigReserveBytes)) / (1024.0 * 1024.0 * 1024.0))
+                    format: "%.1f", Double(postBridgeHeadroom) / (1024.0 * 1024.0 * 1024.0))
                 // Retire the bridge, release the newcomer's weights, THEN
                 // regrow survivors — in that order (Codex review): regrowing
                 // while the aborted newcomer's weights are still resident
@@ -1049,7 +865,7 @@ extension ProviderLoop {
             // Keep the load gate through cleanup and survivor-grant restoration.
             if let nativeLoad {
                 await finishNativeMiMoLoadFailure(modelID: modelId, load: nativeLoad, error: error)
-                throw error
+                throw verifiedWeightReadFailure(modelId) ?? error
             }
             if glmPlan != nil, GLM5NextLoadFunnel.isUnproven(error) {
                 // Keep the real pending lease, loading marker, ownership and
@@ -1061,15 +877,17 @@ extension ProviderLoop {
                 isLoadingAny = false
                 for waiter in loadingWaiters.removeValue(forKey: modelId) ?? [] { waiter.resume(throwing: error) }
                 releaseLoadGateWaiters()
+                await syncIdleResidencyHeartbeatSuppression()
                 throw error
             }
             if glmPlan != nil, let glmNewcomer { await glmNewcomer.releaseAfterExternalResources() }
-            let loadError: any Error = (error as? GLM5NextManagedLoadError).map { glmError -> any Error in
-                let message = "Model '\(modelId)' (glm5_next) failed to load: "
-                    + GLM5NextCoordinatorServing.describe(glmError)
-                recordModelLoadError(model: modelId, message: message)
-                return InferenceError.modelLoadFailed(message)
-            } ?? error
+            let loadError: any Error = verifiedWeightReadFailure(modelId)
+                ?? (error as? GLM5NextManagedLoadError).map { glmError -> any Error in
+                    let message = "Model '\(modelId)' (glm5_next) failed to load: "
+                        + GLM5NextCoordinatorServing.describe(glmError)
+                    recordModelLoadError(model: modelId, message: message)
+                    return InferenceError.modelLoadFailed(message)
+                } ?? error
             // Only this generation's lease can retire its pending allocation.
             if let pendingLoad {
                 await kvBudget.finishPendingLoad(pendingLoad)
@@ -1093,6 +911,7 @@ extension ProviderLoop {
                 waiter.resume(throwing: loadError)
             }
             releaseLoadGateWaiters()
+            await syncIdleResidencyHeartbeatSuppression()
             // The load is over (failed): builds deferred behind it are
             // re-offered now — the box's arithmetic is back to pre-load.
             await retryReserveDeferredPrefetches()
@@ -1131,6 +950,7 @@ extension ProviderLoop {
             waiter.resume()
         }
         releaseLoadGateWaiters()
+        await syncIdleResidencyHeartbeatSuppression()
         // A fast target may have retired while the load gate still prevented
         // its callback from scheduling another resident engine.
         if startupPreloadTask == nil { await refreshModelCalibration() }
@@ -1173,12 +993,46 @@ extension ProviderLoop {
         for waiter in waiters {
             waiter.resume()
         }
+        if idleResidencyHeartbeatsSuppressed && autopilotCommand == nil && !isLoadingAny {
+            Task { [weak self] in
+                await self?.syncIdleResidencyHeartbeatSuppression()
+            }
+        }
     }
 
-    internal func waitForModelUnload(_ modelId: String) async {
-        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+    /// Suppresses surviving slots' idle Metal residency heartbeats whenever
+    /// an Autopilot command or model load transition owns memory reclamation,
+    /// and resumes them cleanly once both clear.
+    internal func syncIdleResidencyHeartbeatSuppression() async {
+        let suppress = autopilotCommand != nil || isLoadingAny
+        guard suppress != idleResidencyHeartbeatsSuppressed else { return }
+        idleResidencyHeartbeatSuppressionGeneration &+= 1
+        let generation = idleResidencyHeartbeatSuppressionGeneration
+        idleResidencyHeartbeatsSuppressed = suppress
+        let bridges = modelSlots.values.map(\.engineV2)
+        for bridge in bridges {
+            await bridge.setIdleResidencyHeartbeatPaused(suppress)
+            guard generation == idleResidencyHeartbeatSuppressionGeneration else { return }
+        }
+    }
+
+    /// Returns when the model's unload ends, or at shutdown. Throws the
+    /// unload's failure if it failed, now or before this wait began.
+    internal func waitForModelUnload(_ modelId: String) async throws {
+        if let failure = failedUnloads[modelId] { throw failure }
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, any Error>) in
             unloadingWaiters[modelId, default: []].append(cont)
         }
+    }
+
+    /// Ends an unload that could not prove its engine stopped. The slot stays
+    /// resident, charged and in `modelsUnloading` until restart (memory the
+    /// engine may still hold is never handed out), so nothing waits for it to
+    /// leave: everyone waiting now, and every later wait, gets `failure`.
+    internal func failUnload(_ modelId: String, with failure: any Error) {
+        logger.error("Unload of \(modelId) failed; it stays resident until the provider restarts: \(failure)")
+        failedUnloads[modelId] = failure
+        for waiter in unloadingWaiters.removeValue(forKey: modelId) ?? [] { waiter.resume(throwing: failure) }
     }
 
     @discardableResult
@@ -1225,6 +1079,10 @@ extension ProviderLoop {
         let isQwen4 = Qwen4SupportPolicy.isQwen4ModelType(advertisedModels[modelId]?.modelType)
             || Qwen4SupportPolicy.isOwnedModelID(modelId)
         modelsUnloading.insert(modelId)
+        // Drop the unloading slot from the published prefix-cache snapshot
+        // BEFORE `bridge.shutdown()` closes its checkpoint store so concurrent
+        // heartbeats never emit false `.error / .cacheInitFailed / .cacheClosed`.
+        publishLoadedPrefixCacheSnapshot()
         // Retire the slot's v2 bridge: unregister so heartbeats/cancellation
         // stop fanning out to it, then drain the engine gracefully (running
         // requests finish, new submissions are rejected).
@@ -1233,9 +1091,11 @@ extension ProviderLoop {
         catch {
             // The slot stays in modelSlots/modelsUnloading (weights counted,
             // excluded from re-slicing and eviction); charge its KV claim so
-            // survivors never regrow into pages the faulted engine may hold.
+            // survivors never regrow into pages the faulted engine may hold,
+            // and only then end the waits for it.
             retainActivity = true
             await GLM5NextRetirement.retainUnpublished(engineBundle, with: [self, deviceActivity])
+            failUnload(modelId, with: error)
             return false
         }
         engineBundle.releaseAssistant()
@@ -1243,6 +1103,7 @@ extension ProviderLoop {
         // Drops the slot's container and MTP drafter references with the
         // target (the drafter is slot-owned — plan D5 teardown).
         modelSlots.removeValue(forKey: modelId)
+        dropVerifiedWeights(modelId)
         let regrowth = UUID()
         pendingSurvivorRegrowth[regrowth] = modelId
         modelsUnloading.remove(modelId)
@@ -1284,18 +1145,6 @@ extension ProviderLoop {
         return true
     }
 
-    /// Weight-hash observations for only the models currently loaded in memory.
-    /// An unavailable hash is represented by an explicit empty value so the
-    /// coordinator clears any registration-time hash instead of retaining stale
-    /// state. Idle/unloaded advertised models remain absent.
-    internal func loadedModelHashesSnapshot() -> [String: String] {
-        var result: [String: String] = [:]
-        for modelId in modelSlots.keys where !modelsUnloading.contains(modelId) {
-            result[modelId] = liveModelHashes[modelId] ?? ""
-        }
-        return result
-    }
-
     internal func syncWarmModelState() {
         publishModelAutopilotSnapshot()
         let loaded = modelSlots.keys.filter { !modelsUnloading.contains($0) }.sorted()
@@ -1306,7 +1155,7 @@ extension ProviderLoop {
         let candidates = currentCandidates.isEmpty ? activeSlots : currentCandidates
         if let mostRecent = candidates.max(by: { $0.value.lastInferenceAt < $1.value.lastInferenceAt }) {
             state.currentModel = mostRecent.key
-            state.currentModelHash = liveModelHashes[mostRecent.key]
+            state.currentModelHash = mostRecent.value.modelArtifactSHA256
         } else {
             state.currentModel = nil
             state.currentModelHash = nil
@@ -1370,6 +1219,14 @@ extension ProviderLoop {
     /// hold back the same memory.
     var resolvedConfigReserveBytes: UInt64 {
         Self.memoryReserveBytes(forGiB: loopConfig.config.provider.memoryReserveGB)
+    }
+
+    /// Measured live KV headroom for the post-load guards in
+    /// `ensureModelLoaded`, read through `kvBudget` like its load admission.
+    var postLoadKVHeadroomBytes: UInt64 {
+        KVHeadroomProbe.measuredLiveKVHeadroomBytes(
+            budget: kvBudget, activationReserveBytes: resolvedActivationReserveBytes,
+            configReserveBytes: resolvedConfigReserveBytes)
     }
 
     /// Headroom (GB) reserved above the weights at load time. Must be at least
@@ -1481,8 +1338,15 @@ extension ProviderLoop {
     /// guard then rejects (accepted-then-503). Resolve the headroom live.
     internal func evictUntilAvailable(
         weightsGb: Double, allowEviction: Bool = true,
-        waitForQwen4Retirement: Bool = false
+        waitForQwen4Retirement: Bool = false, targetModelId: String = ""
     ) async throws {
+        if CoResidencyMemoryPolicy.isEnabled() {
+            try await evictUntilAvailableWithCoResidency(
+                weightsGb: weightsGb, allowEviction: allowEviction,
+                waitForQwen4Retirement: waitForQwen4Retirement,
+                targetModelId: targetModelId)
+            return
+        }
         // Busy engines keep the MLX buffer pool (idle-gated sweep) and their
         // retained free KV segments, so drop both once before unloading a
         // resident model for room. Retained segments are eviction credit
@@ -1576,6 +1440,23 @@ extension ProviderLoop {
                 noteResidencyUnload(modelId, cause: .memory)
             }
         }
+    }
+
+    /// The shipping profile this process applied at start (`SDKFeatureDefaults.appliedProfile`).
+    var appliedShippingProfile: SDKFeatureDefaults.AppliedShippingProfile? {
+        appliedShippingProfileForTesting ?? SDKFeatureDefaults.appliedProfile
+    }
+
+    /// Why this process refuses `modelIDs` (`SDKFeatureDefaults.shippingProfileRefusal`): the load guard and a
+    /// `darkbloom switch` selection ask the same question.
+    internal func shippingProfileRefusal(loading modelIDs: [String]) -> String? {
+        SDKFeatureDefaults.shippingProfileRefusal(loading: modelIDs, applied: appliedShippingProfile)
+    }
+
+    /// Whether this process refuses `modelID` for its shipping profile, without the refusal's log line: for a path
+    /// that leaves the model alone rather than reporting the refusal.
+    internal func shippingProfileRefuses(_ modelID: String) -> Bool {
+        SDKFeatureDefaults.modelRefusedByShippingProfile([modelID], applied: appliedShippingProfile) != nil
     }
 
     /// Fast, non-mutating pre-accept admission check used by
@@ -1742,6 +1623,8 @@ extension ProviderLoop {
     /// (503) and genuinely missing/unadvertised models are 404; anything else
     /// is treated as a real provider fault (500).
     static func loadErrorStatusCode(for error: any Error) -> UInt16 {
+        // A model this process's shipping profile refuses: another Mac serves it.
+        if error is ShippingProfileLoadRefusal { return 503 }
         guard let inferenceError = error as? InferenceError else {
             return 500
         }
@@ -1785,16 +1668,6 @@ extension ProviderLoop {
             code: code,
             statusCode: statusCode,
             errorReason: .modelLoad)
-    }
-
-    private func loadModelContainer(from directory: URL, modelID: String,
-                                    nativeMiMoLoad: MiMoV26ServingLoad? = nil) async throws -> ProviderModelContainer {
-        // Vision-language models (config declares `vision_config`) load via
-        // VLMModelFactory so image/video requests can run the container's
-        // prepare/generate vision path. Their text path still works through the
-        // batched engine since VLMModel refines LanguageModel. Shared with the
-        // standalone server via `ModelContainerLoading`.
-        try await ModelContainerLoading.loadServingContainer(from: directory, modelID: modelID, nativeMiMoLoad: nativeMiMoLoad)
     }
 
     /// A model is a vision-language model when its `config.json` declares a

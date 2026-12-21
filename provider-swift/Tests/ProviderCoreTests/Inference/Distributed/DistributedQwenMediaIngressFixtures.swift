@@ -32,9 +32,16 @@ extension QwenIngressFixtures {
     }
 }
 
+/// What `QwenIngressTokenizer` throws when its template does not render.
+struct QwenIngressUnrenderableTemplate: Error {}
+
 struct QwenIngressTokenizer: Tokenizer {
     var completionPieces: [Int: String] = [:]
     var templateCapture: QwenIngressTemplateCapture? = nil
+    /// Tokens the template renders after the messages, as text that carries a placeholder would.
+    var trailingTemplateTokens: [Int] = []
+    /// False makes the chat template throw, as one that cannot render does.
+    var rendersTemplate = true
     func encode(text: String, addSpecialTokens: Bool) -> [Int] {
         let markers = ["<|image_pad|>", "<|video_pad|>", "<|vision_start|>", "<|vision_end|>"]
         var rest = text[...], result: [Int] = []
@@ -58,6 +65,7 @@ struct QwenIngressTokenizer: Tokenizer {
     var unknownToken: String? { nil }
     func applyChatTemplate(messages: [[String: any Sendable]], tools: [[String: any Sendable]]?,
         additionalContext: [String: any Sendable]?) throws -> [Int] {
+        guard rendersTemplate else { throw QwenIngressUnrenderableTemplate() }
         templateCapture?.record(messages)
         var tokens = [1]
         for message in messages {
@@ -66,7 +74,7 @@ struct QwenIngressTokenizer: Tokenizer {
                 if part["type"] == "video" { tokens += [57, 61, 58] }
             }
         }
-        return tokens + [2]
+        return tokens + trailingTemplateTokens + [2]
     }
     func applyChatTemplate(messages: [[String: any Sendable]], chatTemplate: String) throws -> [Int] {
         try applyChatTemplate(messages: messages, tools: nil, additionalContext: nil)

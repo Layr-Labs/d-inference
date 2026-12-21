@@ -39,6 +39,8 @@ extension ModelAutopilotSnapshot {
         busySinceMs = try c.optional(Int64.self, .busySinceMs)
         transitionStalls = try c.optional([ModelAutopilotTransitionStall].self, .transitionStalls)
         downloadStorage = try c.optional(ModelAutopilotDownloadStorage.self, .downloadStorage)
+        plannable = try c.optional(Bool.self, .plannable)
+        unplannableReason = try c.optional(String.self, .unplannableReason)
     }
 }
 

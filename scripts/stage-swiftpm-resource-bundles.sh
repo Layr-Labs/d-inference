@@ -69,10 +69,15 @@ paged_resources=("$resource_root"/*.bundle/pagedattention.metal)
   echo "Expected exactly one staged pagedattention.metal, found ${#paged_resources[@]}" >&2
   exit 1
 }
-[[ -s "${paged_resources[0]}" ]] || {
-  echo "Staged pagedattention.metal is empty: ${paged_resources[0]}" >&2
-  exit 1
-}
+# Runtime smoke exercises the embedded sources. Check the installer's text
+# copies separately before marking the staged app ready for signing.
+common="$resource_root/mlx-swift-lm_MLXLMCommon.bundle"
+for source in "$common/pagedattention.metal" "$common"/Qwen4Metal/{gemm,quantized_utils,quantized}.metal; do
+  [[ -f "$source" && -s "$source" && ! -L "$source" ]] || {
+    echo "Expected a nonempty regular Metal source: $source" >&2
+    exit 1
+  }
+done
 
 capability_dir="$resource_root/darkbloom-runtime-capabilities"
 mkdir -p "$capability_dir"

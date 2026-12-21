@@ -35,15 +35,12 @@ struct SandboxWorkDiskTests {
         #expect(help.contains("Work disks need add-on \(SandboxWorkDisk.minimumAddonVersion) or later."))
     }
 
-    @Test("the plan and the install get each --disk in order; only an installer that names --disk takes them")
+    @Test("the plan and the install get each --disk in order")
     func installerArguments() {
         let options = SandboxSetupOptions(linuxSlots: 1, disks: ["/Volumes/FastSSD", "/Users/ada"])
         let disks = ["--disk", "/Volumes/FastSSD", "--disk", "/Users/ada"]
         #expect(SandboxInstaller.planArguments(options) == ["--plan", "--json-progress", "--linux-slots", "1"] + disks)
-        #expect(SandboxInstaller.arguments(options, jsonProgress: true)
-            == ["--json-progress", "--yes", "--linux-slots", "1"] + disks)
-        #expect(SandboxInstaller.supportsDisks(Data(FakeSandboxInstaller.script(workDisks: true).utf8)))
-        #expect(!SandboxInstaller.supportsDisks(Data(FakeSandboxInstaller.script(plan: []).utf8)))
+        #expect(SandboxInstaller.arguments(options) == ["--json-progress", "--yes", "--linux-slots", "1"] + disks)
     }
 
     @Test("an installed add-on that reports its disks takes --disk; one without the member does not")
@@ -194,7 +191,8 @@ struct SandboxWorkDiskTests {
                     options: SandboxSetupOptions(server: "https://sandbox.invalid", disks: ["/Volumes/FastSSD"]),
                     confirmed: true, addon: .live(), interactiveInput: false, terminal: false, color: false,
                     probe: { _ in .mac(cores: 16, memoryGiB: 128) },
-                    workDiskVolume: { _ in Self.ownershipOff }, waitlist: .approved).run()
+                    workDiskVolume: { _ in Self.ownershipOff }, waitlist: .approved, bootstrap: FakeSandboxRelease.bootstrap(),
+                    describeMac: FakeSandboxRelease.describeMac).run()
             }
         }
         #expect(decodedText(result.standardOutputContent).hasSuffix("""
@@ -208,42 +206,18 @@ struct SandboxWorkDiskTests {
             """))
     }
 
-    @Test("an installer whose release has no work disks: setup names the add-on version and installs nothing")
-    func releaseWithoutDisks() async throws {
-        let result = try await #require(processExitsWith: .failure,
-                                        observing: [\.standardOutputContent, \.standardErrorContent]) {
-            let sandbox = try CLICommandSandbox.enter(autoRestart: false)
-            CoordinatorStub.install(["/install.sh": .init(status: 200, body: Data(FakeSandboxInstaller.script(
-                plan: [FakeSandboxInstaller.plan()]).utf8))])
-            await exitWithCommandStatus {
-                defer {
-                    let root = sandbox.sandboxAddonRoot
-                    print("planned \(FileManager.default.fileExists(atPath: root.appendingPathComponent("plan-arguments").path))")
-                }
-                try await SandboxSetupFlow(
-                    options: SandboxSetupOptions(server: "https://sandbox.invalid", disks: ["/Volumes/FastSSD"]),
-                    confirmed: true, addon: .live(), interactiveInput: false, terminal: false, color: false,
-                    probe: { _ in .mac(cores: 16, memoryGiB: 128) }, workDiskVolume: { _ in Self.ready }, waitlist: .approved).run()
-            }
-        }
-        #expect(decodedText(result.standardOutputContent).hasSuffix(
-            "  [PASS] Work disk: /Volumes/FastSSD: APFS, ownership on\nplanned false\n"))
-        #expect(decodedText(result.standardErrorContent).contains(
-            "The add-on release that https://sandbox.invalid offers does not support --disk: work disks need add-on "
-                + "\(SandboxWorkDisk.minimumAddonVersion) or later. Nothing changed."))
-    }
-
     @Test("--disk reaches the plan and the install, and the plan shows the jobs on each disk")
     func firstSetupWithDisk() async throws {
         let result = try await #require(processExitsWith: .success, observing: [\.standardOutputContent]) {
             let sandbox = try CLICommandSandbox.enter(autoRestart: false)
             defer { sandbox.remove() }
-            CoordinatorStub.install(["/install.sh": .init(status: 200, body: Data(FakeSandboxInstaller.script(
-                plan: [Self.externalPlan], workDisks: true).utf8))])
+            try FakeSandboxRelease.serve(FakeSandboxInstaller.script(
+                plan: [Self.externalPlan]))
             try await SandboxSetupFlow(
                 options: SandboxSetupOptions(server: "https://sandbox.invalid", disks: ["/Volumes/FastSSD"]),
                 confirmed: true, addon: .live(), interactiveInput: false, terminal: false, color: false,
-                probe: { _ in .mac(cores: 16, memoryGiB: 128) }, workDiskVolume: { _ in Self.ready }, waitlist: .approved).run()
+                probe: { _ in .mac(cores: 16, memoryGiB: 128) }, workDiskVolume: { _ in Self.ready }, waitlist: .approved, bootstrap: FakeSandboxRelease.bootstrap(),
+                describeMac: FakeSandboxRelease.describeMac).run()
             for (marker, file) in [("== PLAN", "plan-arguments"), ("== INSTALL", "installer-arguments")] {
                 print(marker)
                 print(try String(contentsOf: sandbox.sandboxAddonRoot.appendingPathComponent(file), encoding: .utf8),
@@ -266,8 +240,8 @@ struct SandboxWorkDiskTests {
     func planRefusesDisk() async throws {
         let result = try await #require(processExitsWith: .exitCode(2), observing: [\.standardOutputContent]) {
             let sandbox = try CLICommandSandbox.enter(autoRestart: false)
-            CoordinatorStub.install(["/install.sh": .init(status: 200, body: Data(FakeSandboxInstaller.script(
-                plan: [], planExitStatus: 2, planStandardError: Self.planRefusal, workDisks: true).utf8))])
+            try FakeSandboxRelease.serve(FakeSandboxInstaller.script(
+                plan: [], planExitStatus: 2, planStandardError: Self.planRefusal))
             await exitWithCommandStatus {
                 defer {
                     let installed = sandbox.sandboxAddonRoot.appendingPathComponent("installer-arguments")
@@ -276,7 +250,8 @@ struct SandboxWorkDiskTests {
                 try await SandboxSetupFlow(
                     options: SandboxSetupOptions(server: "https://sandbox.invalid", disks: ["/Volumes/FastSSD"]),
                     confirmed: true, addon: .live(), interactiveInput: false, terminal: false, color: false,
-                    probe: { _ in .mac(cores: 16, memoryGiB: 128) }, workDiskVolume: { _ in Self.ready }, waitlist: .approved).run()
+                    probe: { _ in .mac(cores: 16, memoryGiB: 128) }, workDiskVolume: { _ in Self.ready }, waitlist: .approved, bootstrap: FakeSandboxRelease.bootstrap(),
+                    describeMac: FakeSandboxRelease.describeMac).run()
             }
         }
         #expect(decodedText(result.standardOutputContent).hasSuffix("""
@@ -296,12 +271,13 @@ struct SandboxWorkDiskTests {
             let sandbox = try CLICommandSandbox.enter(autoRestart: false)
             defer { sandbox.remove() }
             try FakeSandboxAddon.install(.current(status: Self.statusWithDisks), at: sandbox.sandboxAddonRoot)
-            CoordinatorStub.install(["/install.sh": .init(status: 200, body: Data(FakeSandboxInstaller.script(
-                plan: [Self.externalPlan], addonStatus: Self.statusWithDisks, workDisks: true).utf8))])
+            try FakeSandboxRelease.serve(FakeSandboxInstaller.script(
+                plan: [Self.externalPlan], addonStatus: Self.statusWithDisks))
             try await SandboxSetupFlow(
                 options: SandboxSetupOptions(server: "https://sandbox.invalid", disks: ["/Volumes/FastSSD"]),
                 confirmed: false, addon: .live(), interactiveInput: false, terminal: false, color: false,
-                workDiskVolume: { _ in Self.ready }, waitlist: .approved).run()
+                workDiskVolume: { _ in Self.ready }, waitlist: .approved, bootstrap: FakeSandboxRelease.bootstrap(),
+                describeMac: FakeSandboxRelease.describeMac).run()
             print("== INSTALL")
             print(try String(contentsOf: sandbox.sandboxAddonRoot.appendingPathComponent("installer-arguments"),
                              encoding: .utf8), terminator: "")
@@ -322,8 +298,8 @@ struct SandboxWorkDiskTests {
         let result = try await #require(processExitsWith: .success, observing: [\.standardOutputContent]) {
             let sandbox = try CLICommandSandbox.enter(autoRestart: false)
             defer { sandbox.remove() }
-            CoordinatorStub.install(["/install.sh": .init(status: 200, body: Data(FakeSandboxInstaller.script(
-                plan: [Self.externalPlan], workDisks: true).utf8))])
+            try FakeSandboxRelease.serve(FakeSandboxInstaller.script(
+                plan: [Self.externalPlan]))
             try replaceStandardInput(with: "2\nn\n")
             var offered = Self.ownershipOff
             offered.freeBytes = 900 << 30
@@ -331,7 +307,8 @@ struct SandboxWorkDiskTests {
                 options: SandboxSetupOptions(server: "https://sandbox.invalid"),
                 confirmed: false, addon: .live(), interactiveInput: true, terminal: false, color: false,
                 probe: { _ in .mac(cores: 16, memoryGiB: 128) }, workDiskVolume: { _ in Self.ready },
-                workDiskCandidates: { [offered] in [offered] }, waitlist: .approved).run()
+                workDiskCandidates: { [offered] in [offered] }, waitlist: .approved, bootstrap: FakeSandboxRelease.bootstrap(),
+                describeMac: FakeSandboxRelease.describeMac).run()
             print("== PLAN")
             print(try String(contentsOf: sandbox.sandboxAddonRoot.appendingPathComponent("plan-arguments"),
                              encoding: .utf8), terminator: "")
@@ -362,8 +339,8 @@ struct SandboxWorkDiskTests {
         let result = try await #require(processExitsWith: .success, observing: [\.standardOutputContent]) {
             let sandbox = try CLICommandSandbox.enter(autoRestart: false)
             defer { sandbox.remove() }
-            CoordinatorStub.install(["/install.sh": .init(status: 200, body: Data(FakeSandboxInstaller.script(
-                plan: [Self.externalPlan], workDisks: true).utf8))])
+            try FakeSandboxRelease.serve(FakeSandboxInstaller.script(
+                plan: [Self.externalPlan]))
             try replaceStandardInput(with: "y\nn\n")
             let marker = sandbox.sandboxAddonRoot.deletingLastPathComponent().appendingPathComponent("ownership").path
             try await SandboxSetupFlow(
@@ -372,7 +349,8 @@ struct SandboxWorkDiskTests {
                 probe: { _ in .mac(cores: 16, memoryGiB: 128) },
                 workDiskVolume: { _ in FileManager.default.fileExists(atPath: marker) ? Self.ready : Self.ownershipOff },
                 workDiskCandidates: { [] },
-                enableOwnership: { FileManager.default.createFile(atPath: marker, contents: Data($0.utf8)) }, waitlist: .approved).run()
+                enableOwnership: { FileManager.default.createFile(atPath: marker, contents: Data($0.utf8)) }, waitlist: .approved, bootstrap: FakeSandboxRelease.bootstrap(),
+                describeMac: FakeSandboxRelease.describeMac).run()
             let enabled = try String(contentsOfFile: marker, encoding: .utf8)
             print("enabled on \(enabled)")
         }
@@ -399,7 +377,8 @@ struct SandboxWorkDiskTests {
                     options: SandboxSetupOptions(server: "https://sandbox.invalid", disks: ["/Volumes/FastSSD"]),
                     confirmed: false, addon: .live(), interactiveInput: true, terminal: false, color: false,
                     probe: { _ in .mac(cores: 16, memoryGiB: 128) }, workDiskVolume: { _ in Self.ownershipOff },
-                    enableOwnership: { _ in false }, waitlist: .approved).run()
+                    enableOwnership: { _ in false }, waitlist: .approved, bootstrap: FakeSandboxRelease.bootstrap(),
+                    describeMac: FakeSandboxRelease.describeMac).run()
             }
         }
         #expect(decodedText(result.standardOutputContent).hasSuffix("""
@@ -423,7 +402,8 @@ struct SandboxWorkDiskTests {
                 // No installer to download: the report and its hints only.
                 try await SandboxSetupFlow(options: SandboxSetupOptions(server: "https://sandbox.invalid"),
                                            confirmed: false, addon: .live(), interactiveInput: false,
-                                           terminal: false, color: false, waitlist: .approved).run()
+                                           terminal: false, color: false, waitlist: .approved, bootstrap: FakeSandboxRelease.bootstrap(),
+                                           describeMac: FakeSandboxRelease.describeMac).run()
             }
             let output = decodedText(result.standardOutputContent)
             #expect(output.contains("--linux-slots <n> --macos-slots <n>\n"

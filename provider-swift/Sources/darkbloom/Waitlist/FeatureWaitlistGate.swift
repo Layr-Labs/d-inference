@@ -55,6 +55,9 @@ struct FeatureWaitlistGate {
         }
         switch lookup {
         case .failure(.notOffered):
+            // The coordinator retired the cluster waitlist. Keep checking for
+            // installations that still require approval, but omit the stale notice.
+            if feature == "cluster" { return }
             say("\(access.coordinator) has no \(FeatureWaitlistView.printable(title)) waitlist; going on.")
         case .success(let place):
             guard place.status != .approved else { return }

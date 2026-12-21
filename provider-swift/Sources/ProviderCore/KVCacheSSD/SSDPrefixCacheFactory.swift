@@ -134,14 +134,14 @@ enum SSDPrefixCacheFactory {
     }
 
     static func ephemeralAllowed(environment: [String: String]) -> Bool {
-        let raw = environment[allowEphemeralEnvironmentKey]?
+        let raw = DeveloperSwitch.prefixCacheAllowEphemeral.value(environment: environment)?
             .trimmingCharacters(in: .whitespaces).lowercased() ?? ""
         return raw == "1" || raw == "true" || raw == "yes" || raw == "on"
     }
 
     static func isolatedTestRoot(environment: [String: String]) -> URL? {
         guard ephemeralAllowed(environment: environment),
-            let raw = environment[testRootEnvironmentKey]?
+            let raw = DeveloperSwitch.prefixCacheTestRoot.value(environment: environment)?
                 .trimmingCharacters(in: .whitespacesAndNewlines),
             !raw.isEmpty
         else { return nil }
@@ -165,7 +165,7 @@ enum SSDPrefixCacheFactory {
     /// for Secure Enclave access. This flag is not forwarded to LaunchAgents.
     static func forceEphemeralKey(environment: [String: String]) -> Bool {
         guard isolatedTestRoot(environment: environment) != nil else { return false }
-        return environment[testPersistentKeyEnvironmentKey] != "1"
+        return DeveloperSwitch.prefixCacheTestPersistentKey.value(environment: environment) != "1"
     }
 
     /// Build the SSD tier for a supported model slot. Reusable ciphertext is
@@ -342,12 +342,20 @@ enum SSDPrefixCacheFactory {
             onConstructionFailure?(.writeBudgetUnavailable)
             return nil
         }
+        let sharedAccount = SSDPrefixCachePolicy.sharedWriteBudget(environment: environment)
+            ? SSDWriteSharedBudgetRegistry.shared.account(
+                root: wholeRoot,
+                capBytesPerDay: maxWriteBytesPerDay,
+                repeatReserveFraction: 0,
+                writeBudget: writeBudget)
+            : nil
         let cache = SSDPrefixCache(
             config: config,
             kekKey: kekKey,
             kvBudget: kvBudget,
             maxWriteBytesPerDay: maxWriteBytesPerDay,
             writeBudget: writeBudget,
+            sharedWriteBudgetAccount: sharedAccount,
             strictFsync: SSDPrefixCachePolicy.strictFsync(environment: environment),
             diskBudgetBytes: { [wholeRoot, dir] in
                 PrefixCachePolicy.ssdDiskBudgetBytes(

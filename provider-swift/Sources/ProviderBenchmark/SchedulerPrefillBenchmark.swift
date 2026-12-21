@@ -116,6 +116,7 @@ public enum SchedulerPrefillBenchmark {
         checkpointQuantizationConfig: String = "balanced",
         fixedPrompt: Bool = false
     ) async throws -> SchedulerPrefillBenchmarkReport {
+        try FlashNextLoadRefusal.checkBenchmark(modelID, directory: modelDirectory)
         let lengths = promptLengths.filter { $0 > 1 }.sorted()
         let iterations = max(1, iterations)
         let promptMode: PromptMode = fixedPrompt ? .fixed : .rotating

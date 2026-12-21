@@ -11,7 +11,9 @@ import Testing
 /// Gemma 4 `auto` calls are checked like `strict` ones until the response
 /// starts, and leave whole so that a call can still be refused
 /// (`GemmaAutoCallCheck`).
-@Suite("Gemma auto calls: checked before the response starts")
+// Pins the pre-guard rules (`DARKBLOOM_TOOL_CALL_SCHEMA_GUARD=0`, the rollback);
+// `ToolCallSchemaGuardTests` covers the default (TC).
+@Suite("Gemma auto calls: checked before the response starts", .toolCallSchemaGuardOff)
 struct GemmaAutoCallCheckTests {
     static let tools = #","tools":[{"type":"function","function":{"name":"get_weather","parameters":{"type":"object","properties":{"location":{"type":"string"},"days":{"type":"integer"}},"required":["location"],"additionalProperties":false}}}]"#
 

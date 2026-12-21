@@ -78,7 +78,8 @@ enum ToolConstraintFactory {
         try cachedGemmaToolCallConstraint(
             mode: .required, tools: tools, allowsParallel: allowsParallel,
             maxTokens: maxTokens, tokenizer: tokenizer, stopTokenIDs: stopTokenIDs,
-            vocabulary: vocabulary, masksEnabled: false, cacheScope: cacheScope)
+            vocabulary: vocabulary, masksEnabled: false, cacheScope: cacheScope,
+            autoPlanning: ToolCallSchemaGuard.isEnabled)
     }
 
     /// Builds a fresh per-request `GemmaToolCallTokenConstraint` from a cached
@@ -94,7 +95,8 @@ enum ToolConstraintFactory {
         tokenizer: TokenizerHandle,
         stopTokenIDs: Set<Int>,
         vocabulary: GemmaTokenVocabulary,
-        masksEnabled: Bool = ToolConstraintMasks.isEnabled, cacheScope: String? = nil
+        masksEnabled: Bool = ToolConstraintMasks.isEnabled, cacheScope: String? = nil,
+        autoPlanning: Bool = false
     ) throws -> GemmaToolCallTokenConstraint {
         let key = partition(cacheScope).map { scope in GemmaToolSeedCacheKey(
             scope: scope,
@@ -102,6 +104,7 @@ enum ToolConstraintFactory {
             stopTokenIDs: stopTokenIDs.sorted(),
             allowsParallel: allowsParallel,
             masksEnabled: masksEnabled,
+            autoPlanning: autoPlanning,
             gemmaGrammarText: GemmaGrammarText.enabled,
             tools: tools.map(CompiledToolSchemaKey.init)) }
         let seed: GemmaToolCallTokenConstraint.CompiledSeed
@@ -113,7 +116,7 @@ enum ToolConstraintFactory {
                 allowsParallel: allowsParallel,
                 vocabulary: vocabulary,
                 masksEnabled: masksEnabled,
-                minimumBudget: maxTokens)
+                minimumBudget: maxTokens, autoPlanning: autoPlanning)
             if let key, built.fitsCacheBudget { gemmaToolSeedCache.set(key, value: built, tokenizer: tokenizer) }
             seed = built
         }
@@ -148,6 +151,12 @@ enum ToolConstraintFactory {
               !MediaIngest.hasMedia(request)
         else { return nil }
         let maxTokens = request.maxTokens ?? defaultMaxTokens
+        let uncachedConstraint: () -> GemmaJSONAnswerConstraint? = {
+            GemmaJSONAnswerPolicy.constraint(
+                request: request, tokenizer: tokenizer, modelType: modelType,
+                defaultMaxTokens: defaultMaxTokens, stopTokenIDs: stopTokenIDs,
+                promptTokens: promptTokens)
+        }
         guard tokenizer.toolConstraintContractVerified, maxTokens > 0,
               let promptTokens, !promptTokens.isEmpty,
               let phase = GemmaJSONAnswerPolicy.initialPhase(
@@ -157,10 +166,7 @@ enum ToolConstraintFactory {
               let vocabulary = try? GemmaAnswerPieces.cachedVocabulary(
                   for: tokenizer, stopTokenIDs: stopTokenIDs)
         else {
-            return GemmaJSONAnswerPolicy.constraint(
-                request: request, tokenizer: tokenizer, modelType: modelType,
-                defaultMaxTokens: defaultMaxTokens, stopTokenIDs: stopTokenIDs,
-                promptTokens: promptTokens)
+            return uncachedConstraint()
         }
         let key = partition(cacheScope).flatMap { ResponseFormatKey(format, scope: $0) }
         let compiled: CompiledJSONAnswer
@@ -168,10 +174,7 @@ enum ToolConstraintFactory {
             compiled = cached
         } else {
             guard let answer = GemmaJSONAnswerPolicy.answerFormat(format) else {
-                return GemmaJSONAnswerPolicy.constraint(
-                    request: request, tokenizer: tokenizer, modelType: modelType,
-                    defaultMaxTokens: defaultMaxTokens, stopTokenIDs: stopTokenIDs,
-                    promptTokens: promptTokens)
+                return uncachedConstraint()
             }
             let entry = CompiledJSONAnswer(format: answer.format, heldToObject: answer.heldToObject)
             if let key { gemmaJSONFormatCache.set(key, value: entry) }
@@ -321,7 +324,13 @@ enum ToolConstraintFactory {
             return GemmaNoToolTokenConstraint(
                 maxTokens: maxTokens, vocabulary: vocabulary)
         case .required, .named:
-            guard let tools = prepared.compiledTools else {
+            // Under `ToolCallSchemaGuard` the grammar holds the declarations
+            // as received with Draft 7's `nullable` (as written or widened);
+            // the prompt's compile stays the fallback.
+            let guarded = ToolCallSchemaGuard.isEnabled
+                ? ToolCallSchemaGuard.grammarTools(for: prepared, modelType: modelContext.modelType,
+                    mode: prepared.mode)?.compiled : nil
+            guard let tools = guarded ?? prepared.compiledTools else {
                 throw MultiModelBatchSchedulerEngineError.invalidToolPayload(
                     "required tool_choice schema was not compiled")
             }
@@ -366,6 +375,7 @@ enum ToolConstraintFactory {
         let stopTokenIDs: [Int]
         let allowsParallel: Bool
         let masksEnabled: Bool
+        let autoPlanning: Bool
         let gemmaGrammarText: Bool
         let tools: [CompiledToolSchemaKey]
     }
@@ -390,6 +400,8 @@ enum ToolConstraintFactory {
         case object(properties: [PropertyKey], allowsAdditional: Bool, nullable: Bool)
         case array(items: ToolValueSchemaKey, minItems: Int, maxItems: Int?, nullable: Bool)
         case string(values: [Data]?, nullable: Bool)
+        case formatted(String, nullable: Bool)
+        case boundedInteger(minimum: Int?, maximum: Int?, nullable: Bool)
         case boolean(values: [Bool]?, nullable: Bool)
         case integer(values: [Int]?, nullable: Bool)
         case number(values: [UInt64]?, nullable: Bool)
@@ -408,6 +420,10 @@ enum ToolConstraintFactory {
                 self = .array(items: ToolValueSchemaKey(items), minItems: minItems, maxItems: maxItems, nullable: nullable)
             case .string(let values, let nullable):
                 self = .string(values: values?.map { Data($0.utf8) }, nullable: nullable)
+            case .formatted(let format, let nullable):
+                self = .formatted(format.rawValue, nullable: nullable)
+            case .boundedInteger(let minimum, let maximum, let nullable):
+                self = .boundedInteger(minimum: minimum, maximum: maximum, nullable: nullable)
             case .boolean(let values, let nullable):
                 self = .boolean(values: values, nullable: nullable)
             case .integer(let values, let nullable):

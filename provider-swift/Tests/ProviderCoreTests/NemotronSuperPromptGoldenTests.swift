@@ -22,6 +22,24 @@ final class NemotronSuperPromptGoldenTests: XCTestCase {
         let images: [(width: Int, height: Int, tokens: Int)]
         let expanded: [Int]?
         var isText: Bool { expanded == nil }
+
+        // The pinned Python corpus prints None for this single scalar. The
+        // provider's history-null contract spells the JSON literal instead.
+        // Keep the upstream prompt and token IDs intact as independent checks.
+        var providerPrompt: String {
+            guard name == "tool-call-content-and-nested-args" else { return prompt }
+            let field = "<parameter=missing>\nNone\n</parameter>"
+            XCTAssertEqual(prompt.components(separatedBy: field).count, 2)
+            return prompt.replacingOccurrences(of: field, with: "<parameter=missing>\nnull\n</parameter>")
+        }
+
+        var providerTokens: [Int] {
+            guard name == "tool-call-content-and-nested-args" else { return tokens }
+            var result = tokens
+            XCTAssertEqual(result.indices.filter { result[$0] == 14365 }, [613])
+            if result.indices.contains(613) { result[613] = 10267 } // None → null in the pinned tokenizer
+            return result
+        }
     }
 
     private struct Corpus {
@@ -107,7 +125,7 @@ final class NemotronSuperPromptGoldenTests: XCTestCase {
         for fixture in try Self.corpus().cases {
             let scalars = try Self.render(fixture, tokenizer: SuperTemplateTextTokenizer())
             let text = String(String.UnicodeScalarView(scalars.compactMap { Unicode.Scalar(UInt32($0)) }))
-            XCTAssertEqual(text, fixture.prompt, fixture.name)
+            XCTAssertEqual(text, fixture.providerPrompt, fixture.name)
         }
     }
 
@@ -143,7 +161,9 @@ final class NemotronSuperPromptGoldenTests: XCTestCase {
         for fixture in corpus.cases {
             XCTAssertEqual(tokenizer.encode(text: fixture.prompt, addSpecialTokens: false), fixture.tokens,
                            "tokenizer: \(fixture.name)")
-            XCTAssertEqual(try Self.render(fixture, tokenizer: tokenizer), fixture.tokens, "render: \(fixture.name)")
+            XCTAssertEqual(tokenizer.encode(text: fixture.providerPrompt, addSpecialTokens: false), fixture.providerTokens,
+                           "provider tokenizer: \(fixture.name)")
+            XCTAssertEqual(try Self.render(fixture, tokenizer: tokenizer), fixture.providerTokens, "render: \(fixture.name)")
             guard fixture.isText else {
                 // The image owner's path: the request plan, template, then expansion.
                 let plan = try NemotronSuperRequestPlan(body: fixture.body)
@@ -154,7 +174,7 @@ final class NemotronSuperPromptGoldenTests: XCTestCase {
             }
             let plan = try NemotronSuperRequestPlan(body: fixture.body)
             XCTAssertEqual(try plan.textPromptTokens(body: fixture.body, templateBytes: Self.templateBytes(),
-                tokenizer: tokenizer, addGenerationPrompt: fixture.addGenerationPrompt), fixture.tokens, fixture.name)
+                tokenizer: tokenizer, addGenerationPrompt: fixture.addGenerationPrompt), fixture.providerTokens, fixture.name)
         }
     }
 }

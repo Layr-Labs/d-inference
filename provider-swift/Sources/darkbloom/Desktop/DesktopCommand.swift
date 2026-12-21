@@ -112,7 +112,10 @@ struct Desktop: AsyncParsableCommand {
     /// Restart and Update, login and the watchdog keep serving it; and a new port. A refused drain or a failed install
     /// saves nothing. A port another start saved meanwhile stands. Returns the line that says which port was saved, if
     /// one was.
-    static func serve(_ api: LocalAPI, starting start: () async throws -> Void) async throws -> String? {
+    static func serve(_ api: LocalAPI, models: [String] = [], starting start: () async throws -> Void) async throws -> String? {
+      if !models.isEmpty, FlashNextLoadRefusal.onlyRefused(models, config: api.fallbackConfig, path: api.configPath) {
+        throw ValidationError("\(FlashNextLoadRefusal.code): \(FlashNextLoadRefusal.message)")
+      }
       try await start()
       try ConfigManager.updateLocal(at: api.configPath, fallbackConfig: api.fallbackConfig) { $0.mode = .local }
       return try LocalAPIPort.save(api.choice, configPath: api.configPath, fallbackConfig: api.fallbackConfig).note
@@ -142,7 +145,7 @@ struct Desktop: AsyncParsableCommand {
         throw ValidationError(none.description)
       }
       let (configPath, models) = (configOptions.config, model)
-      let note = try await Self.serve(api) {
+      let note = try await Self.serve(api, models: models) {
         if DesktopLocalLifecycle.isActive {
           try await DesktopLocalLifecycle.stop(configPath: configPath)
         }

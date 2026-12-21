@@ -23,7 +23,9 @@ public enum ClusterServiceAgent {
         let label = ClusterServiceAgentPlan.label(executablePath: executablePath)
         let arguments = ClusterServiceAgentPlan.programArguments(executablePath: executablePath, serviceOptions: serviceOptions)
         let jobEnvironment = ClusterServiceAgentPlan.environment(
-            passthrough: LaunchAgent.passthroughEnvironment(from: environment), installing: environment)
+            passthrough: EngineRollbackForwarding.merge(
+                into: LaunchAgent.passthroughEnvironment(from: environment), from: environment),
+            installing: environment)
         let plist = try ClusterServiceAgentPlan.encoded(ClusterServiceAgentPlan.propertyList(
             label: label, programArguments: arguments, logPath: logPath.path, environment: jobEnvironment,
             bundleIdentifier: enclosingAppIdentifier(executablePath: executablePath)))

@@ -271,6 +271,45 @@ import Testing
         #expect(reinstall.fix?.contains("/install.sh | bash`, then `") == true)
     }
 
+    /// A persisted key-generation cooldown answers the coordinator `busy` and
+    /// survives a restart, so the operator must wait instead of restarting.
+    @Test func localKeyGenerationCooldownExplainsBusyWithoutRestart() throws {
+        let cooling = AppAttestLocalStatus(
+            observedAt: now, launchSession: .unknown,
+            key: AppAttestKeyState(recordPresent: false, attested: false, generationBlockedUntil: now + 600))
+        let advice = try #require(blocked(ServingReadiness.verdict(
+            state(trust: trust(path: "none", reason: "app_attest_busy"), appAttest: cooling), now: now)))
+        #expect(advice.message.contains("no usable App Attest key"))
+        #expect(advice.message.contains("key-generation safeguard blocks a new key for 10m"))
+        #expect(advice.fix?.contains("wait for the safeguard to clear") == true)
+        #expect(advice.fix?.contains("coordinator retries automatically") == true)
+
+        let cleared = AppAttestLocalStatus(
+            observedAt: now, launchSession: .unknown,
+            key: AppAttestKeyState(recordPresent: false, attested: false, generationBlockedUntil: now - 1))
+        let generic = try #require(blocked(ServingReadiness.verdict(
+            state(trust: trust(path: "none", reason: "app_attest_busy"), appAttest: cleared), now: now)))
+        #expect(generic.message.contains("did not return in time"))
+    }
+
+    @Test func cooldownDoesNotMaskAStallOrIndependentRefusal() throws {
+        var local = AppAttestLocalStatus(observedAt: now, launchSession: .unknown,
+            key: AppAttestKeyState(recordPresent: false, attested: false, generationBlockedUntil: now + 600))
+        func advice(_ reason: String) throws -> DiagnosticAdvice {
+            try #require(blocked(ServingReadiness.verdict(
+                state(trust: trust(path: "none", reason: reason), appAttest: local), now: now)))
+        }
+        #expect(try advice("serving_volume_off_internal_disk").message.contains("internal disk"))
+        local.operationStalledSeconds = 180
+        #expect(try advice("app_attest_busy").fix?.contains(" restart`") == true)
+        local.operationStalledSeconds = nil
+        local.key?.recordPresent = true
+        #expect(try advice("app_attest_busy").fix?.contains(" restart`") == true)
+        local.key?.recordPresent = false
+        local.key?.generationBlockedUntil = now
+        #expect(try advice("app_attest_busy").fix?.contains(" restart`") == true)
+    }
+
     @Test func untrustedIsNotReceiving() throws {
         let advice = try #require(blocked(ServingReadiness.verdict(state(trust: DaemonState.Trust(
             trustLevel: "self_signed", status: "untrusted", reason: "SIP disabled", receivedAt: now)), now: now)))

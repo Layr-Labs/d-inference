@@ -31,7 +31,7 @@ extension ProviderLoop {
         _ data: Data,
         modelType: String? = nil
     ) throws -> OpenAIChatCompletionRequest {
-        try checkedToolCallArguments(decodeRepairedOpenAIRequest(repairedRequestBody(data, modelType: modelType)))
+        try checkedInboundRequest(decodeRepairedOpenAIRequest(repairedRequestBody(data, modelType: modelType)))
     }
 
     /// `decodeOpenAIRequest` plus the body extensions, equal to the separate
@@ -53,23 +53,23 @@ extension ProviderLoop {
             let decoded = try? JSONDecoder().decode(InboundChatRequest.self, from: data)
         {
             return InboundChatRequest(
-                request: try checkedToolCallArguments(decoded.request),
+                request: try checkedInboundRequest(decoded.request),
                 extensions: decoded.extensions.capturingTemplateJSON(from: data))
         }
         // The extensions always come from the original bytes, like the
         // per-field extractors; the request keeps the strict and repair paths.
         return InboundChatRequest(
-            request: try checkedToolCallArguments(decodeRepairedOpenAIRequest(repaired)),
+            request: try checkedInboundRequest(decodeRepairedOpenAIRequest(repaired)),
             extensions: InboundChatExtensions(from: data).capturingTemplateJSON(from: data))
     }
 
-    private static func checkedToolCallArguments(
+    private static func checkedInboundRequest(
         _ request: OpenAIChatCompletionRequest
     ) throws -> OpenAIChatCompletionRequest {
         guard !JSONNestingLimit.refusesToolCallArguments(in: request.messages) else {
             throw JSONNestingLimit.argumentsRefusal
         }
-        return request
+        return ChatTemplateFixes.droppingClientBudgetMarkers(request)
     }
 
     private static func repairedRequestBody(
@@ -183,7 +183,8 @@ extension ProviderLoop {
         modelType: String?,
         templateControls: ChatTemplateControls
     ) -> Int {
-        guard let request = try? templateControls.rawMiMoTools.restoring(request, modelType: modelType),
+        let strippedRequest = ChatTemplateFixes.droppingClientBudgetMarkers(request)
+        guard let request = try? templateControls.restoringOriginalRequest(strippedRequest, modelType: modelType),
             let prepared = try? ToolChoicePromptPolicy.prepare(request, modelType: modelType) else { return 0 }
         if modelType == "mimo_v2" || GLM5NextPromptPolicy.applies(modelType: modelType)
             || ((TemplateJSONOrder.asks(templateControls.templateJSON)
@@ -204,7 +205,8 @@ extension ProviderLoop {
         // null / Optional leaves) so this recount matches what was prefilled
         // and doesn't itself throw on a null-bearing request.
         let fixContext = ChatTemplateFixContext(
-            modelId: request.model, modelType: modelType)
+            modelId: request.model, modelType: modelType,
+            dropToolNulls: templateControls.dropsSharedToolNulls(modelType: modelType))
         guard let ids = try? tokenizer.inner.applyChatTemplate(
             messages: ChatTemplateFixes.normalizeMessages(messages, context: fixContext),
             tools: ChatTemplateFixes.normalizeTools(
@@ -246,6 +248,19 @@ struct InboundChatRequest: Decodable {
     let request: OpenAIChatCompletionRequest
     let extensions: InboundChatExtensions
 
+    /// Sealed coordinator chat only. Use the effective choice from the request
+    /// that will actually be served and the unrepaired bytes for authored keys.
+    static func inklingPropertyRefusal(
+        body: Data, request: OpenAIChatCompletionRequest, modelType: String?
+    ) -> InferenceRefusalReason? {
+        guard Inkling2PromptContract.applies(modelType: modelType),
+            request.tools?.count == 1, request.tools?.first?.type == "function",
+            request.toolChoice == nil || request.toolChoice == .mode(.auto),
+            NemotronSuperOrderedJSON.hasSingleFunctionPropertyCollision(in: body)
+        else { return nil }
+        return .invalidToolSchema
+    }
+
     init(request: OpenAIChatCompletionRequest, extensions: InboundChatExtensions) {
         self.request = request
         self.extensions = extensions
@@ -278,11 +293,17 @@ struct InboundChatExtensions {
     private(set) var sealedPrefixCache: SealedPrefixCacheMetadata?
     /// The sealed member's `cache_policy`, whatever its nonce or scope.
     private(set) var cachePolicy: RequestCachePolicy = .default
+    /// The coordinator's sealed exact prompt token carry, when it sent one.
+    private(set) var promptTokenCarry: SealedPromptTokenCarry?
     /// The client's `_darkbloom_blind` binding of a blind request body.
     private(set) var blindBinding: SealedBlindBinding.Lookup = .absent
     /// `max_completion_tokens`, which a blind request body may carry in place
     /// of `max_tokens`; the upstream request shape reads only `max_tokens`.
     private(set) var maxCompletionTokens: Int?
+    /// The coordinator's resume id for this request (`_darkbloom_resume_id`,
+    /// `RequestResume`). Like `_darkbloom_cache`, the member never reaches
+    /// the model: the request decoders ignore it.
+    private(set) var resumeID: String?
 
     init(from data: Data) {
         struct Whole: Decodable {
@@ -314,7 +335,9 @@ struct InboundChatExtensions {
         let cacheProbe = try? SealedPrefixCacheMetadata.BodyProbe(from: decoder)
         sealedPrefixCache = cacheProbe?.value
         cachePolicy = cacheProbe?.cachePolicy ?? .default
+        promptTokenCarry = (try? SealedPromptTokenCarry.BodyProbe(from: decoder))?.value
         blindBinding = SealedBlindBinding.lookup(decoder: decoder)
         maxCompletionTokens = (try? CompletionTokensProbe(from: decoder))?.max_completion_tokens
+        resumeID = (try? RequestResume.BodyProbe(from: decoder))?.value
     }
 }

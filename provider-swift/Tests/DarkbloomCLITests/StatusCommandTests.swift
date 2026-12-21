@@ -244,10 +244,11 @@ struct StatusLifecycleDrainLineTests {
         #expect(line(.serving) == nil)
     }
 
-    @Test("a drain in progress names the unfinished requests")
+    @Test("a drain in progress names the unfinished requests and that no new earnings accrue")
     func draining() {
         #expect(line(.draining, remaining: 2)
-            == "Not serving: draining, 2 unfinished request(s); new requests are refused until it finishes")
+            == "Not serving: draining, 2 unfinished request(s) — finishing accepted work only; "
+            + "new requests are refused and no new earnings accrue until it finishes")
     }
 
     @Test("a drain that did not finish says how to drain again or interrupt it")
@@ -257,6 +258,15 @@ struct StatusLifecycleDrainLineTests {
             + "or add `--force` to interrupt unfinished work"
         #expect(line(.timedOut, remaining: 1) == expected)
         #expect(line(.busy, remaining: 1) == expected)
+    }
+
+    @Test("a drain stuck with no unfinished requests names the native model engine")
+    func stuckEngine() {
+        let expected = "Not serving: the last drain did not finish with no unfinished requests remaining — "
+            + "the provider could not retire its sealed or still-retiring model engine; new requests are refused. "
+            + "Run `darkbloom stop` or `darkbloom restart` to drain again, or add `--force` to interrupt it"
+        #expect(line(.timedOut, remaining: 0) == expected)
+        #expect(line(.busy, remaining: 0) == expected)
     }
 
     @Test("a drained provider that was never relaunched says how to serve again or finish stopping")

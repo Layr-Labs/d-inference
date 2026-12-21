@@ -10,10 +10,15 @@ protocol SpecDecCatalogLooking: Sendable {
     /// without a provider restart. New builds get new ids and refresh through
     /// the ordinary `model(id:)` miss path.
     func freshModel(id: String) async throws -> CatalogModel?
+    /// The catalog manifest of `id`'s active revision, served from cache
+    /// while its aggregate is `aggregateSHA256`. Nil when the catalog has no
+    /// manifest for the model; throws when none can be fetched.
+    func manifest(id: String, aggregateSHA256: String) async throws -> ModelManifest?
 }
 
 extension SpecDecCatalogLooking {
     func cachedModel(id: String) async -> CatalogModel? { nil }
+    func manifest(id: String, aggregateSHA256: String) async throws -> ModelManifest? { nil }
     func freshModel(id: String) async throws -> CatalogModel? {
         try await model(id: id)
     }
@@ -22,6 +27,7 @@ extension SpecDecCatalogLooking {
 actor SpecDecCatalogLookup: SpecDecCatalogLooking {
     private let client: ModelCatalogClient
     private var cached: [String: CatalogModel]?
+    private var manifests: [String: ModelManifest] = [:]
 
     init(coordinatorURL: String, urlSession: URLSession = CoordinatorURLSession.shared) {
         self.client = ModelCatalogClient(coordinatorURL: coordinatorURL, urlSession: urlSession)
@@ -45,6 +51,20 @@ actor SpecDecCatalogLookup: SpecDecCatalogLooking {
         let indexed = Dictionary(models.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         cached = indexed
         return indexed[id]
+    }
+
+    func manifest(id: String, aggregateSHA256: String) async throws -> ModelManifest? {
+        if let manifest = manifests[id], manifest.aggregateSHA256.lowercased() == aggregateSHA256.lowercased() {
+            return manifest
+        }
+        let manifest: ModelManifest
+        do {
+            manifest = try await client.fetchManifest(modelID: id)
+        } catch ModelCatalogError.http(404, _) {
+            return nil
+        }
+        manifests[id] = manifest
+        return manifest
     }
 }
 
@@ -135,24 +155,52 @@ actor SpecDecArtifactFunnel {
         }
     ) async -> Bool {
         guard !isShutdown, let catalog else { return false }
-        return await withTaskGroup(of: Bool.self) { group in
-            group.addTask {
-                do {
-                    _ = try await (forceRefresh ? catalog.freshModel(id: modelId) : catalog.model(id: modelId))
-                    return true
-                } catch {
-                    return false
-                }
-            }
-            group.addTask {
-                do {
-                    try await sleep(timeout)
-                } catch {
-                    return false
-                }
+        return await Self.firstResult(within: timeout, otherwise: false, sleep: sleep) {
+            do {
+                _ = try await (forceRefresh ? catalog.freshModel(id: modelId) : catalog.model(id: modelId))
+                return true
+            } catch {
                 return false
             }
-            let result = await group.next() ?? false
+        }
+    }
+
+    enum CatalogManifest: Equatable, Sendable {
+        case manifest(ModelManifest)
+        /// The catalog has no manifest for the model.
+        case absent
+        /// No catalog answer before the deadline.
+        case unavailable
+    }
+
+    /// The catalog manifest of `modelId`'s active revision (see
+    /// `SpecDecCatalogLooking.manifest`), within `timeout`.
+    func catalogManifest(modelId: String, aggregateSHA256: String, timeout: Duration) async -> CatalogManifest {
+        guard !isShutdown, let catalog else { return .unavailable }
+        return await Self.firstResult(within: timeout, otherwise: .unavailable, sleep: taskSleep) {
+            do {
+                let manifest = try await catalog.manifest(id: modelId, aggregateSHA256: aggregateSHA256)
+                return manifest.map(CatalogManifest.manifest) ?? .absent
+            } catch {
+                return .unavailable
+            }
+        }
+    }
+
+    /// `operation`'s result, or `fallback` once `sleep(timeout)` returns or
+    /// throws first. The loser is cancelled.
+    private static func firstResult<T: Sendable>(
+        within timeout: Duration, otherwise fallback: T,
+        sleep: @escaping @Sendable (Duration) async throws -> Void,
+        _ operation: @escaping @Sendable () async -> T
+    ) async -> T {
+        await withTaskGroup(of: T.self) { group in
+            group.addTask { await operation() }
+            group.addTask {
+                try? await sleep(timeout)
+                return fallback
+            }
+            let result = await group.next() ?? fallback
             group.cancelAll()
             return result
         }
@@ -196,9 +244,13 @@ actor SpecDecArtifactFunnel {
         }
         let isBonsai9B = Bonsai9BModelPolicy.matches(
             modelId: request.modelId, modelType: request.modelType)
+        // Muse Glimmer's DFlash drafter, for the exact identity only. Its
+        // loader checks the bytes a second time against the SDK's pin.
+        let isMuseGlimmer = MuseGlimmerModelPolicy.matches(
+            modelId: request.modelId, modelType: request.modelType)
         guard Self.isGemma4Target(modelType: request.modelType)
             || Self.isInlineTarget(modelType: request.modelType)
-            || isBonsai9B
+            || isBonsai9B || isMuseGlimmer
         else {
             return .init(artifact: nil, status: .disabled(.targetUnsupported, configured: true))
         }

@@ -12,30 +12,33 @@ struct AddonPeer: Sendable, Equatable {
 /// the running code. Same-UID coordination is not a security boundary against
 /// the user; the signature check keeps other same-UID programs from holding
 /// the Mac.
-struct AddonPeerPolicy: Sendable {
-    struct Identity: Sendable, Equatable {
-        let identifier: String
-        let teamID: String
-        let requirement: String
+public struct AddonPeerPolicy: Sendable {
+    public struct Identity: Sendable, Equatable {
+        public let identifier: String
+        public let teamID: String
+        public let requirement: String
     }
 
     /// The production sandbox add-on: Developer ID Application signed by the
-    /// Darkbloom team.
-    static let sandbox = Identity(
+    /// Darkbloom team. `darkbloom sandbox setup` checks a downloaded release's
+    /// app against the same identity before it runs it.
+    public static let sandbox = Identity(
         identifier: "io.darkbloom.sandbox",
         teamID: "SLDQ2GJ6TL",
         requirement: "anchor apple generic and identifier \"io.darkbloom.sandbox\" and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = \"SLDQ2GJ6TL\"")
 
     /// DEBUG builds only: one extra `TEAMID:identifier` identity, for example
     /// `P7373SVQX6:io.darkbloom-test.sandbox`. Release builds never read it.
-    static let developmentIdentityVariable = "DARKBLOOM_ADDON_DEV_IDENTITY"
+    static let developmentIdentityVariable = DeveloperSwitch.addonDevIdentity.environmentKey
 
     let identities: [Identity]
 
     static func current(environment: [String: String] = ProcessInfo.processInfo.environment) -> AddonPeerPolicy {
         var identities = [sandbox]
         #if DEBUG
-        if let extra = developmentIdentity(environment[developmentIdentityVariable]) { identities.append(extra) }
+        if let extra = developmentIdentity(DeveloperSwitch.addonDevIdentity.value(environment: environment)) {
+            identities.append(extra)
+        }
         #endif
         return AddonPeerPolicy(identities: identities)
     }

@@ -179,6 +179,34 @@ private let jetsamReport = """
     #expect(findings.first?.peakMemoryBytes == 42)
 }
 
+/// A pre-death critical-pressure marker must not be surfaced as an OOM when
+/// the round instead ended in a non-memory fatal crash (for example a Swift
+/// fatalError/SIGTRAP). The crash scan reports that crash separately; the
+/// marker is consumed either way so it cannot linger.
+@Test func oomDetectOnLaunchSuppressesMarkerAfterNonMemoryCrash() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("oom-dl-crash-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let markerURL = dir.appendingPathComponent("oom_marker.json")
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let markerEpoch = Date().timeIntervalSince1970 - 5
+    OOMDetector.writeMarker(OOMDetector.Marker(
+        pid: 1, epochSeconds: markerEpoch, peakMemoryBytes: 42, availableBytesAtEvent: 0), to: markerURL)
+    let crash = """
+    {"app_name":"darkbloom","bug_type":"309","timestamp":"2026-12-16 05:00:00.00 +0000"}
+    {"exception":{"type":"EXC_BREAKPOINT","signal":"SIGTRAP"}}
+    """
+    try crash.write(
+        to: dir.appendingPathComponent("darkbloom-2026-12-16-050000.ips"),
+        atomically: true, encoding: .utf8)
+
+    let findings = OOMDetector.detectOnLaunch(
+        markerURL: markerURL, diagnosticReportsDirs: [dir],
+        processName: "darkbloom", since: Date(timeIntervalSince1970: 0))
+    #expect(findings.isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: markerURL.path))
+}
+
 @Test func oomLastScanWatermarkRoundTrip() {
     let tmp = FileManager.default.temporaryDirectory
         .appendingPathComponent("oom-lastscan-\(UUID().uuidString)")

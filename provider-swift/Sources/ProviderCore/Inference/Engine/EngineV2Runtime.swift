@@ -19,8 +19,13 @@ public actor EngineV2Runtime {
 
     /// modelId → bridge. There is one bridge per resident model.
     private var bridges: [String: EngineV2Bridge] = [:]
+    private var scanReadyObservers: [String: (cache: SSDPrefixCache, token: UInt64)] = [:]
     private let measurementActivity = EngineMeasurementActivity()
     nonisolated let performanceUpdates = EnginePerformanceUpdates()
+    /// Fired when an attention-only `SSDPrefixCache.scanOnDisk()` flips
+    /// `scanReady` `false -> true`, so the loop can push an immediate event
+    /// heartbeat instead of waiting up to 5s for the next baseline tick.
+    nonisolated let prefixCacheReadyUpdates = EnginePerformanceUpdates()
 
     /// Test instrumentation: total `capacitySummary()` + `cancel(requestId:)`
     /// invocations. Lets tests prove the zero-slot production paths never
@@ -35,6 +40,16 @@ public actor EngineV2Runtime {
 
     public func register(modelId: String, bridge: EngineV2Bridge) async {
         await bridge.setMeasurementActivity(measurementActivity, updates: performanceUpdates)
+        if let previous = scanReadyObservers.removeValue(forKey: modelId) {
+            previous.cache.removeOnScanReadyObserver(token: previous.token)
+        }
+        if let cache = bridge.ssdPrefixCache {
+            let updates = prefixCacheReadyUpdates
+            let observer = cache.addOnScanReadyObserver {
+                updates.notify()
+            }
+            scanReadyObservers[modelId] = (cache, observer.token)
+        }
         bridges[modelId] = bridge
     }
 
@@ -43,7 +58,10 @@ public actor EngineV2Runtime {
     /// in-flight requests).
     @discardableResult
     public func unregister(modelId: String) -> EngineV2Bridge? {
-        bridges.removeValue(forKey: modelId)
+        if let previous = scanReadyObservers.removeValue(forKey: modelId) {
+            previous.cache.removeOnScanReadyObserver(token: previous.token)
+        }
+        return bridges.removeValue(forKey: modelId)
     }
 
     public func bridge(forModel modelId: String) -> EngineV2Bridge? {
@@ -102,17 +120,33 @@ public actor EngineV2Runtime {
     public func capacitySummary(fleetKV: FleetKVContext? = nil) async -> CapacitySummary {
         consultCount += 1
         guard !bridges.isEmpty else { return .empty }
-        // Snapshot every bridge's current admission grant and physical total
-        // claim first: bridge i's clamp subtracts the other bridges' claims.
+        // Fast path: single-slot Mac or unclamped read needs only ONE actor hop
+        // per bridge (instead of 4 sequential reads: grant, claim, slot, active).
+        if fleetKV == nil || bridges.count == 1 {
+            var slots: [BackendSlotCapacity] = []
+            slots.reserveCapacity(bridges.count)
+            var activeRequests = 0
+            for modelId in bridges.keys.sorted() {
+                guard let bridge = bridges[modelId] else { continue }
+                let entry = await bridge.runtimeCapacitySnapshot(fleetKV: fleetKV)
+                slots.append(entry.slot)
+                activeRequests += entry.activeRequests
+            }
+            return CapacitySummary(slots: slots, activeRequests: activeRequests)
+        }
+        // Multi-slot fleet clamp: snapshot each bridge's grant + claim in one
+        // coalesced hop, then build slot capacity + active count in one hop.
         var grants: [String: Int] = [:]
         var totalClaims: [String: Int] = [:]
-        if fleetKV != nil {
-            for (modelId, bridge) in bridges {
-                grants[modelId] = await bridge.engineKVBytesCapacity()
-                totalClaims[modelId] = await bridge.slotKVBytesClaim()
-            }
+        grants.reserveCapacity(bridges.count)
+        totalClaims.reserveCapacity(bridges.count)
+        for (modelId, bridge) in bridges {
+            let claim = await bridge.runtimeKVClaimSnapshot()
+            grants[modelId] = claim.grant
+            totalClaims[modelId] = claim.totalClaim
         }
         var slots: [BackendSlotCapacity] = []
+        slots.reserveCapacity(bridges.count)
         var activeRequests = 0
         for modelId in bridges.keys.sorted() {
             guard let bridge = bridges[modelId] else { continue }
@@ -129,8 +163,9 @@ public actor EngineV2Runtime {
                     configReserveBytes: fleetKV.configReserveBytes,
                     physicalBytes: fleetKV.physicalBytes)
             }
-            slots.append(await bridge.backendSlotCapacity(kvBytesBudgetClamp: clamp))
-            activeRequests += await bridge.activeRequestCount()
+            let entry = await bridge.runtimeCapacitySlotAndActiveCount(kvBytesBudgetClamp: clamp)
+            slots.append(entry.slot)
+            activeRequests += entry.activeRequests
         }
         return CapacitySummary(slots: slots, activeRequests: activeRequests)
     }
@@ -140,7 +175,7 @@ public actor EngineV2Runtime {
         var samples: [RunningRequestProgressTracker.Sample] = []
         for modelId in bridges.keys.sorted() {
             guard let bridge = bridges[modelId] else { continue }
-            samples += await bridge.runningRequestSamples(model: modelId)
+            samples += await bridge.runningRequestSamples(model: modelId, unifiedServing: true)
         }
         return samples
     }
@@ -170,5 +205,41 @@ public actor EngineV2Runtime {
             }
         }
         return false
+    }
+}
+
+private extension EngineV2Bridge {
+    /// Coalesced single-hop capacity read for unclamped or single-slot runtimes:
+    /// reads grant, applies live fleet clamp (with zero other-slot claims), builds
+    /// `BackendSlotCapacity`, and reads `activeRequestCount` in ONE actor hop.
+    func runtimeCapacitySnapshot(
+        fleetKV: EngineV2Runtime.FleetKVContext?
+    ) -> (slot: BackendSlotCapacity, activeRequests: Int) {
+        let clamp: Int?
+        if let fleetKV {
+            let grant = engineKVBytesCapacity()
+            clamp = EngineV2KVSizing.liveEngineKVBytesBudget(
+                grantedKVBytesCapacity: grant,
+                totalResidentWeightBytes: fleetKV.totalResidentWeightBytes,
+                otherEngineKVCapacities: [],
+                activationReserveBytes: fleetKV.activationReserveBytes,
+                configReserveBytes: fleetKV.configReserveBytes,
+                physicalBytes: fleetKV.physicalBytes)
+        } else {
+            clamp = nil
+        }
+        return (backendSlotCapacity(kvBytesBudgetClamp: clamp), activeRequestCount())
+    }
+
+    /// Coalesced grant + claim read for multi-slot fleet clamping (1 hop vs 2).
+    func runtimeKVClaimSnapshot() -> (grant: Int, totalClaim: Int) {
+        (engineKVBytesCapacity(), slotKVBytesClaim())
+    }
+
+    /// Coalesced slot capacity + active request count read (1 hop vs 2).
+    func runtimeCapacitySlotAndActiveCount(
+        kvBytesBudgetClamp: Int?
+    ) -> (slot: BackendSlotCapacity, activeRequests: Int) {
+        (backendSlotCapacity(kvBytesBudgetClamp: kvBytesBudgetClamp), activeRequestCount())
     }
 }

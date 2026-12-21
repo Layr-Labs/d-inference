@@ -134,16 +134,30 @@ export function Settings({
         <h2>Account</h2>
         <div className="setting-row">
           <span>
-            <strong>{backend.state!.linked ? 'This Mac is linked' : 'Link your account'}</strong>
-            <small>Account linking attributes this Mac’s earnings to you.</small>
+            <strong>
+              {backend.state!.linked
+                ? 'This Mac is linked'
+                : backend.state!.linked_elsewhere
+                  ? 'Linked to another coordinator'
+                  : 'Link your account'}
+            </strong>
+            <small>
+              {backend.state!.linked_elsewhere && !backend.state!.linked
+                ? 'This Mac’s login is for another coordinator, so it isn’t sent to this one. Unlink this Mac, then link it again.'
+                : 'Account linking attributes this Mac’s earnings to you.'}
+            </small>
           </span>
           <Button
             disabled={backend.busy}
             onClick={() =>
-              backend.state!.linked ? setConfirmUnlink(true) : void backend.act({ action: 'link' })
+              backend.state!.linked || backend.state!.linked_elsewhere
+                ? setConfirmUnlink(true)
+                : void backend.act({ action: 'link' })
             }
           >
-            {backend.state!.linked ? 'Unlink this Mac' : 'Link account'}
+            {backend.state!.linked || backend.state!.linked_elsewhere
+              ? 'Unlink this Mac'
+              : 'Link account'}
           </Button>
         </div>
         {confirmUnlink && (

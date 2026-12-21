@@ -219,11 +219,3 @@ struct FeatureWaitlistClient: Sendable {
         return (data, response)
     }
 }
-
-/// Refuses every redirect of a waitlist call.
-private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest) async -> URLRequest? {
-        nil
-    }
-}

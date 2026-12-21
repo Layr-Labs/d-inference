@@ -301,6 +301,31 @@ struct ClusterLeaveCommandTests {
         #expect(text.contains("`\(Self.cli) cluster leave` again"))
     }
 
+    /// A cluster service that holds its lock while no pid file names its process can't be stopped from here
+    /// (`ClusterService.stopDetached` throws): `finishStop` fails on the pair's stop and on this Mac's alone, and the
+    /// leave forgets nothing, so no Mac is unpaired while its service runs.
+    @Test func aServiceThatCantBeStoppedUnpairsNothing() async {
+        let calls = Calls(), lines = Calls()
+        let unnamed = ClusterOnboardingFailure("this Mac's cluster service is running, but no pid file names its process, so it was not stopped")
+        let flow = ClusterLeaveFlow(
+            pair: Self.paired(), pairing: Self.pairing, terminal: false, yes: true, ask: { _ in nil },
+            stopPart: {
+                try await Cluster.Stop.beforeUnpairing(hasService: true, say: { lines.append($0) }) { localOnly in
+                    try Cluster.Stop.finishStop(localOnly ? nil : .success(["The pair stopped."]), localOnly: localOnly,
+                                                leaving: true) {
+                        calls.append(localOnly ? "remove alone" : "remove")
+                        throw unnamed
+                    }
+                }
+            },
+            forget: { calls.append("forget \($0.prefix(4))") }, soloServing: { false }, say: { lines.append($0) })
+        #expect(await flow.run() == 1)
+        #expect(calls.all == ["remove", "remove alone"])
+        let text = lines.all.joined(separator: "\n")
+        #expect(text.contains("no pid file names its process"))
+        #expect(text.contains("This Mac is still paired"))
+    }
+
     @Test func aPairingThatCantBeForgottenSaysSo() async {
         let (flow, calls, lines) = flow(yes: true, forgetFails: true)
         #expect(await flow.run() == 1)

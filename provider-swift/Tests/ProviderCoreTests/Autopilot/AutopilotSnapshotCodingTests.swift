@@ -99,11 +99,56 @@ struct AutopilotSnapshotCodingTests {
         let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         #expect(json["consent_enabled"] == nil)
         #expect(json["consentEnabled"] == nil)
+        #expect(json["plannable"] == nil && json["unplannable_reason"] == nil)
         let decoder = JSONDecoder()
         if convertSnakeCase { decoder.keyDecodingStrategy = .convertFromSnakeCase }
         let decoded = try decoder.decode(ModelAutopilotSnapshot.self, from: data)
         #expect(decoded == expected)
         #expect(decoded.consentEnabled == nil)
+        #expect(decoded.plannable == nil && decoded.unplannableReason == nil)
+    }
+
+    /// A snapshot written before the planning fields (an older provider's heartbeat, an older daemon-state file)
+    /// still decodes, as plannable.
+    @Test(arguments: [false, true])
+    func aSnapshotWithoutPlanningFieldsStillDecodes(convertSnakeCase: Bool) throws {
+        var current = snapshot()
+        current.plannable = false
+        current.unplannableReason = ModelAutopilotUnplannableReason.shippingProfile.rawValue
+        var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(current)) as? [String: Any])
+        #expect(json["plannable"] as? Bool == false && json["unplannable_reason"] as? String == "shipping_profile")
+        json["plannable"] = nil
+        json["unplannable_reason"] = nil
+        let decoder = JSONDecoder()
+        if convertSnakeCase { decoder.keyDecodingStrategy = .convertFromSnakeCase }
+        let old = try JSONSerialization.data(withJSONObject: json)
+        let decoded = try decoder.decode(ModelAutopilotSnapshot.self, from: old)
+        #expect(decoded == snapshot())
+        #expect(decoded.plannable == nil && decoded.unplannableReason == nil)
+    }
+
+    /// `plannable: false` and its closed reason round-trip under both key strategies and through the daemon-state
+    /// file.
+    @Test(arguments: [false, true])
+    func planningFieldsUseSnakeCaseAndDecodeBothKeyStrategies(convertSnakeCase: Bool) throws {
+        var expected = snapshot()
+        expected.plannable = false
+        expected.unplannableReason = ModelAutopilotUnplannableReason.shippingProfile.rawValue
+        let data = try JSONEncoder().encode(expected)
+        let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(json["plannable"] as? Bool == false)
+        #expect(json["unplannable_reason"] as? String == "shipping_profile")
+        #expect(json["unplannableReason"] == nil)
+        let decoder = JSONDecoder()
+        if convertSnakeCase { decoder.keyDecodingStrategy = .convertFromSnakeCase }
+        #expect(try decoder.decode(ModelAutopilotSnapshot.self, from: data) == expected)
+
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("autopilot-plannable-\(UUID()).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let state = DaemonState(pid: 123, version: "test", writtenAt: 100, startedAt: 90, autopilot: expected)
+        DaemonStateFile.write(state, to: url)
+        #expect(try #require(DaemonStateFile.read(from: url)).autopilot == expected)
+        #expect(ModelAutopilotUnplannableReason.allCases.map(\.rawValue) == ["shipping_profile"])
     }
 
     @Test(arguments: [false, true])

@@ -38,7 +38,8 @@ struct QwenTensorParallelBatchDriverTests {
                     guard condition.wait(until: deadline) else { throw ProbeError("TP test peer exchange timed out") }
                 }
             }
-            if let failure { throw failure }
+            // A completed collective returns its sum even if the peer has failed since, as a real all-sum does.
+            if leaving == 0, let failure { throw failure }
             let output = result; leaving -= 1
             if leaving == 0 { values = [:]; result = []; condition.broadcast() }
             return output

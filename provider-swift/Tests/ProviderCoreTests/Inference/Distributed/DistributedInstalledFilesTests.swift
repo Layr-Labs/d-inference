@@ -68,7 +68,7 @@ import Testing
 
         // The same metadata recorded for other bytes: only the byte re-check refuses it.
         let otherBytes = DistributedInstalledFiles.Identity(url: file, information: verified.information,
-            codeDirectoryHashes: [], sha256: ClusterConfigurationCodec.sha256(Data("shadow".utf8)))
+            codeDirectoryHashes: [], codeDirectorySHA256s: [], sha256: ClusterConfigurationCodec.sha256(Data("shadow".utf8)))
         try otherBytes.requireUnchanged()
         #expect(refusal { try otherBytes.requireSameBytes(maximumBytes: 64, deadline: deadline) }
             .contains("Verified installed input changed"))

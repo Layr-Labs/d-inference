@@ -51,10 +51,19 @@ public struct ChatTemplateControls: Sendable, Equatable {
     /// only). Read from the body like `stream`; false when the controls were
     /// not read from a body (`Qwen4LogprobsThinkingDefault`).
     var logprobsRequested = false
+    /// The body has a `developer` message. Decoding aliases the role to
+    /// `system`, so the evidence comes from the body itself: Muse Glimmer's
+    /// reference servers merge system messages only when one is present
+    /// (`MuseGlimmerReferencePrompt`).
+    var hasDeveloperMessage = false
     /// The Gemma 4 prompt contract the coordinator asked for
     /// (`askingGemmaPromptContract`): 2 renders the template's text parts
     /// (`GemmaPromptContract`); nil renders version 1, as before.
     private(set) var gemmaPromptContract: Int?
+    private(set) var unplannedGemmaParts = false
+    /// Set from the authenticated frame, before any cold-cache fallback.
+    /// Local requests have no coordinator normalization contract.
+    private(set) var dropToolNulls = false
     /// The coordinator asked this request to answer at once
     /// (`InferenceRequest.answerPrefill`, `Inkling2AnswerPrefill`). Only the
     /// authenticated coordinator frame sets it, never a body.
@@ -139,15 +148,19 @@ public struct ChatTemplateControls: Sendable, Equatable {
     /// request, and its plan renders them the same way. An unplanned request
     /// whose body the coordinator key-sorted renders Qwen4's declarations in
     /// their restored order (`ToolOrderRestore`).
-    func servingCoordinatorRequest(planned: Bool, restoresToolOrder: Bool = ToolOrderRestore.enabled) -> Self {
+    func servingCoordinatorRequest(planned: Bool, counted: Bool = false, restoresToolOrder: Bool = ToolOrderRestore.enabled,
+        contractPreservesToolNulls: Bool = false, nullCompatibility: Bool = CoordinatorToolNulls.enabled) -> Self {
+        var copy = self
+        // Both v9 and v10 drop nulls on the shared renderer. Only a future
+        // negotiated contract can opt in, never a field in the caller's JSON.
+        copy.dropToolNulls = nullCompatibility && !contractPreservesToolNulls
         guard planned else {
-            guard restoresToolOrder, templateJSON.declarationsKeySorted else { return self }
-            var copy = self
+            copy.unplannedGemmaParts = !counted && Gemma4SystemPartsRender.enabled
+            guard restoresToolOrder, templateJSON.declarationsKeySorted else { return copy }
             copy.templateJSON.restoresDeclarationOrder = true
             return copy
         }
-        guard templateJSON != .init() else { return self }
-        var copy = self
+        guard templateJSON != .init() else { return copy }
         copy.templateJSON = .init(declarations: templateJSON.declarations)
         return copy
     }
@@ -156,10 +169,10 @@ public struct ChatTemplateControls: Sendable, Equatable {
     /// its plan was made for, in the Gemma 4 prompt contract the frame asks
     /// for, with the frame's answer-at-once hint and the request's date.
     func servingCoordinatorRequest(
-        planned: Bool, gemmaPromptContract: Int?, answerPrefill: Bool = false,
+        planned: Bool, gemmaPromptContract: Int?, counted: Bool = false, answerPrefill: Bool = false,
         enabled: Bool = GemmaPromptContract.enabled, at now: Date = Date()
     ) -> Self {
-        servingCoordinatorRequest(planned: planned)
+        servingCoordinatorRequest(planned: planned, counted: counted || gemmaPromptContract != nil)
             .askingGemmaPromptContract(gemmaPromptContract, enabled: enabled)
             .askingAnswerPrefill(answerPrefill)
             .resolvingPromptDate(at: now)
@@ -243,6 +256,12 @@ extension MultiModelBatchSchedulerEngine {
         var context: [String: any Sendable] = [:]
         if let date = controls.promptDate {
             context.merge(date.templateContext()) { _, pinned in pinned }
+        }
+        if MuseGlimmerModelPolicy.isModelType(modelType) {
+            // Its template reads one reasoning control and no thinking switch.
+            context.merge(MuseGlimmerRequestPolicy.templateContext(
+                effort: effort, request: request, controls: controls)) { _, strength in strength }
+            return context.isEmpty ? nil : context
         }
         let fixContext = ChatTemplateFixContext(
             modelId: request.model,

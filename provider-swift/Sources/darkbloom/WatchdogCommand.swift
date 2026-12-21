@@ -114,18 +114,17 @@ struct Watchdog: AsyncParsableCommand {
         }
         let liveness = WatchdogProbe.probeProvider(now: now)
         let daemonState = DaemonStateFile.read()
+        let launchSnapshotProcess = LaunchAgent.launchSnapshot()?.process
         let providerActive = WatchdogProbe.providerActive(
             processRunning: liveness.running,
             daemonState: daemonState,
-            now: now
+            now: now,
+            launchSnapshotProcess: launchSnapshotProcess
         )
-        // Only trust the daemon-state PID when its live kernel start time still
-        // matches what the daemon recorded; a reused PID (e.g. a manual
-        // `darkbloom update` holding the lock) falls back to the launchd
-        // snapshot so the watchdog never force-kills an unrelated live process.
+        // Attribute a stale lock to the same launchd job used for the liveness check.
         let providerIdentity = WatchdogProbe.providerIdentity(
             daemonState: daemonState,
-            launchSnapshotProcess: LaunchAgent.launchSnapshot()?.process
+            launchSnapshotProcess: launchSnapshotProcess
         )
         let state = WatchdogStateStore.read()
         // Ignore a downSince left over from a previous boot (fresh window per outage).
@@ -336,10 +335,20 @@ struct Watchdog: AsyncParsableCommand {
         let candidateStartupTimeoutSeconds: Double
     }
 
+    static func recoveryBlocked(config: ProviderConfig, path: URL, job: LaunchAgent.ServingJob?) -> Bool {
+        let pinned = job?.mode != .local && LaunchAgent.usesPinnedModelSelection(configPath: path, launchManaged: true)
+        let selected = LaunchAgent.effectiveModels(named: job?.models ?? [], saved: config.backend.enabledModels,
+            all: job?.allModels == true, pinned: pinned)
+        return FlashNextLoadRefusal.onlyRefused(selected, config: config, path: path)
+    }
+
     static func settings(
         configPath: String?,
-        environment: [String: String] = ProcessInfo.processInfo.environment
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        installedJob: () -> LaunchAgent.ServingJob? = { LaunchAgent.installedServingJob() }
     ) -> Settings {
+        let job = FlashNextLoadRefusal.enforced ? installedJob() : nil
+        let configPath = job?.configPath ?? configPath
         let config: ProviderConfig
         if let configPath {
             let path = URL(fileURLWithPath: (configPath as NSString).expandingTildeInPath)
@@ -348,8 +357,13 @@ struct Watchdog: AsyncParsableCommand {
         } else {
             config = ConfigManager.loadDefault()
         }
+        // A persisted selection consisting solely of refused models cannot
+        // start. Re-evaluate on every tick so a new selection recovers normally.
+        let path = configPath.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
+            ?? (try? ConfigManager.defaultConfigPath())
+        let blocked = FlashNextLoadRefusal.enforced && path.map { recoveryBlocked(config: config, path: $0, job: job) } == true
         return Settings(
-            autoRestart: config.provider.autoRestart,
+            autoRestart: config.provider.autoRestart && !blocked,
             autoUpdate: config.provider.autoUpdate
                 && environment["DARKBLOOM_NO_UPDATE_CHECK"] == nil,
             coordinatorURL: config.coordinator.url,

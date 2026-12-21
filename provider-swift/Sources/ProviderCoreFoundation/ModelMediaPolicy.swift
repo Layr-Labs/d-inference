@@ -61,6 +61,11 @@ public enum ModelMediaPolicy {
             else { return false }
             return Qwen4NativeVisionGeometry(build).matches(text: text, vision: vision)
         }
+        // Muse Glimmer's slot is a text slot: its images ride the text route's
+        // own prompt and stream, not the generic VLM path, so its retained
+        // `vision_config` never selects that path. Its image advertisement is
+        // `MuseGlimmerVisionPolicy`'s, decided at discovery.
+        if MuseGlimmerModelPolicy.isModelType(configuration["model_type"] as? String) { return false }
         guard configuration["language_model_only"] as? Bool != true else { return false }
         return configuration["vision_config"] != nil
     }

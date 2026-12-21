@@ -32,12 +32,27 @@ struct SSDCompleteCheckpointStageCapTests {
         let memory = memoryGiB * Self.gib
         for env in [[:], [SSDPrefixCachePolicy.elevatedStageFlag: "0"]] {
             #expect(SSDPrefixCachePolicy.completeCheckpointMaxStageBytes(environment: env, physicalMemoryBytes: memory)
-                == SSDPrefixCachePolicy.largeMemoryCompleteCheckpointStageBytes)
+                == (memoryGiB >= 256 ? 12 << 30 : SSDPrefixCachePolicy.largeMemoryCompleteCheckpointStageBytes))
         }
         #expect(SSDPrefixCachePolicy.completeCheckpointMaxStageBytes(environment: [SSDPrefixCachePolicy.elevatedStageFlag: "1"], physicalMemoryBytes: memory)
             == SSDPrefixCachePolicy.elevatedMemoryCompleteCheckpointStageBytes)
         #expect(SSDPrefixCachePolicy.completeCheckpointMaxStageMillis(environment: [:], physicalMemoryBytes: memory)
             == SSDPrefixCachePolicy.largeMemoryCompleteCheckpointStageMillis)
+    }
+
+    @Test("checkpoint-only override, general fallback and 256 GiB boundary")
+    func checkpointCapBoundary() {
+        let memory: UInt64 = 256 << 30
+        let checkpoint = SSDPrefixCachePolicy.checkpointMaxStageMBFlag
+        let general = SSDPrefixCachePolicy.maxStageMBFlag
+        func cap(_ env: [String: String], _ bytes: UInt64) -> Int {
+            SSDPrefixCachePolicy.completeCheckpointMaxStageBytes(environment: env, physicalMemoryBytes: bytes)
+        }
+        #expect(cap([:], memory - 1) == 7 << 30)
+        #expect(cap([:], memory) == 12 << 30)
+        #expect(cap([checkpoint: "7168", general: "512"], memory) == 7 << 30)
+        #expect(cap([checkpoint: "0", general: "512"], memory) == 512 << 20)
+        #expect(SSDPrefixCachePolicy.maxStageBytes(environment: [checkpoint: "7168"]) == 1 << 30)
     }
 
     @Test("the time cap admits a full-size file at the conservative estimate rate")

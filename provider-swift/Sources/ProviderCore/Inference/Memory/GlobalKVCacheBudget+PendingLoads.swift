@@ -32,7 +32,8 @@ extension GlobalKVCacheBudget {
         guard weightBytes > 0, !reservationExists(requestID) else { return nil }
         let (chargedBytes, overflow) = weightBytes.addingReportingOverflow(minimumKVBytes)
         guard !overflow else { return nil }
-        let owner = processLedger.createOwner()
+        visionFeatureCacheBudget.trim() // Optional host features yield before a model load/re-slice.
+        let owner = processLedger.createOwner(category: .weights)
         do {
             let accepted = try processLedger.replaceCharge(
                 owner: owner.owner, expectedRevision: owner.revision,
@@ -73,7 +74,9 @@ extension GlobalKVCacheBudget {
         minimumWeightBytes: UInt64, minimumKVBytes: UInt64) -> Bool {
         guard let current = pendingLoads[lease.owner],
             current.minimumKVBytes >= minimumKVBytes else { return false }
-        let (required, overflow) = minimumWeightBytes.addingReportingOverflow(minimumKVBytes)
+        // The setup allowance is reserved until finish. A smaller recheck KV
+        // minimum cannot turn any of that allowance back into weight capacity.
+        let (required, overflow) = minimumWeightBytes.addingReportingOverflow(current.minimumKVBytes)
         guard !overflow, current.state.chargedBytes >= required else { return false }
         return recheckPendingLoad(lease)
     }

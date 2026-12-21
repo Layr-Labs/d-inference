@@ -14,7 +14,10 @@
 /// A file is verified under its path below the snapshot directory and read
 /// only by that name, from that snapshot's read: a name the read did not
 /// include (a hidden file, a file added later) is refused, and another
-/// snapshot's verified bytes are never served for it.
+/// snapshot's verified bytes are never served for it. A weight load also
+/// chooses its files from the read's names (`WeightFileSnapshot`) rather than
+/// listing the directory again, so a folder replaced after the read changes
+/// neither which files load nor their bytes.
 ///
 /// Tables read a few rows at a time from a mapping (the Qwen4 per-layer n-gram
 /// tables) also get a SHA-256 of every 4 KiB block of their byte ranges from
@@ -120,6 +123,16 @@ final class VerifiedWeightFiles: Sendable {
     /// The file verified under `name`.
     fileprivate func file(named name: String) -> File? { files[name] }
 
+    /// Every verified file's path below the snapshot directory.
+    fileprivate var names: Dictionary<String, File>.Keys { files.keys }
+
+    /// Where `path`, a directory, lies in this snapshot: `""` for the snapshot
+    /// directory, `"sub/"` for a folder below it, nil outside it.
+    fileprivate func folder(of path: String) -> String? {
+        if roots.contains(path) { return "" }
+        return Self.name(of: path, under: roots).map { $0 + "/" }
+    }
+
     /// `path` below the root of this snapshot that contains it.
     fileprivate func name(of path: String) -> String? {
         Self.name(of: path, under: roots)
@@ -187,6 +200,7 @@ final class VerifiedWeightFiles: Sendable {
         }
         var byteCount: Int { reader.byteCount }
         var chunkDigests: WeightFileChunkDigests { reader.chunkDigests }
+        var measuredFile: WeightFileIdentity? { reader.measuredFile }
         func read(into buffer: UnsafeMutableRawBufferPointer, at offset: Int) throws {
             do { try reader.read(into: buffer, at: offset) } catch {
                 failures.record(error)
@@ -224,17 +238,23 @@ enum VerifiedWeightFileError: Error, Equatable, CustomStringConvertible {
 
 /// The registered snapshots of serving models. Installed as MLX's weight file
 /// opener the first time a snapshot is registered, so every `loadArrays` and
-/// every loader read through `WeightFileSources` consults it.
+/// every loader read through `WeightFileSources` consults it, and as the
+/// weight loaders' snapshot resolver (`WeightFileSnapshots`), so a load of a
+/// registered directory chooses its files from the verified names and reads
+/// each through its verified reader, never through a new listing.
 ///
 /// A path belongs to the registered snapshot whose directory contains it, and
 /// is read only as the file that snapshot verified under the same name below
 /// its directory. Where a symbolic link points never selects a reader, so a
 /// link into another snapshot (or a name its read skipped, such as a hidden
-/// file) is not served from that other snapshot's verified bytes.
+/// file) is not served from that other snapshot's verified bytes. A path in
+/// snapshots nested in one another is read only when each of them verified
+/// the same bytes for it.
 final class VerifiedWeightRegistry: @unchecked Sendable {
     static let shared: VerifiedWeightRegistry = {
         let registry = VerifiedWeightRegistry()
         WeightFileSources.setOpener { try registry.source(for: $0) }
+        WeightFileSnapshots.setResolver { registry.snapshot(of: $0) }
         return registry
     }()
 
@@ -269,6 +289,19 @@ final class VerifiedWeightRegistry: @unchecked Sendable {
         try owner(of: url)?.verifiedFile().reader
     }
 
+    /// The verified files a load of `directory` chooses from, named below it:
+    /// those of the registered snapshot whose directory is `directory` or most
+    /// closely contains it. Nil outside every registered snapshot.
+    func snapshot(of directory: URL) -> (any WeightFileSnapshot)? {
+        let registered = lock.withLock { snapshots }
+        guard !registered.isEmpty else { return nil }
+        let path = VerifiedWeightFiles.lexicalPath(directory)
+        let located = registered.compactMap { files in files.folder(of: path).map { (files: files, folder: $0) } }
+        guard let folder = located.map(\.folder).min(by: { $0.count < $1.count }) else { return nil }
+        return RegisteredSnapshot(
+            snapshots: located.filter { $0.folder == folder }.map(\.files), folder: folder, directory: path)
+    }
+
     /// The bytes of `url` when a registered snapshot owns it: what its read
     /// verified under that name, or nil when the snapshot has no such file.
     /// `.unregistered` when no registered snapshot contains `url`.
@@ -293,25 +326,60 @@ final class VerifiedWeightRegistry: @unchecked Sendable {
         guard !registered.isEmpty else { return nil }
         let path = VerifiedWeightFiles.lexicalPath(url)
         let located = registered.compactMap { files in files.name(of: path).map { (files: files, name: $0) } }
-        // The snapshot whose directory most closely contains the path leaves
-        // the shortest name; a reload or a second model on that directory shares it.
-        guard let name = located.map(\.name).min(by: { $0.count < $1.count }) else { return nil }
-        return Owner(snapshots: located.filter { $0.name == name }.map(\.files), name: name, path: path)
+        guard !located.isEmpty else { return nil }
+        // Every registered snapshot whose directory contains the path owns it:
+        // a reload or a second model on one directory shares it, and a snapshot
+        // nested in another must agree with it.
+        return Owner(located: located, path: path)
     }
 }
 
-/// The registrations that own a path, most recent last, and its name below their directory.
-private struct Owner {
+/// A registered snapshot as a weight load of `directory` sees it: the files
+/// below `folder`, named below `directory`. Each is read through the reader
+/// every registration of that snapshot verified for it (`Owner`).
+private final class RegisteredSnapshot: WeightFileSnapshot {
     let snapshots: [VerifiedWeightFiles]
-    let name: String
+    let folder: String
+    let directory: String
+
+    init(snapshots: [VerifiedWeightFiles], folder: String, directory: String) {
+        self.snapshots = snapshots
+        self.folder = folder
+        self.directory = directory
+    }
+
+    var fileNames: Set<String> {
+        var names = Set<String>()
+        for files in snapshots {
+            for name in files.names where name.hasPrefix(folder) { names.insert(String(name.dropFirst(folder.count))) }
+        }
+        return names
+    }
+
+    func source(named name: String) throws -> any WeightFileSource {
+        let owner = Owner(located: snapshots.map { (files: $0, name: folder + name) }, path: directory + "/" + name)
+        return try owner.verifiedFile().reader
+    }
+}
+
+/// The registrations that own a path, most recent last, each with the path's
+/// name below its directory.
+private struct Owner {
+    let located: [(files: VerifiedWeightFiles, name: String)]
     let path: String
 
-    /// The file every owning registration verified under `name`. Refused when
-    /// one did not verify it, or they verified different bytes; missing when
-    /// none did and the directory has no entry by that name.
+    /// The file every owning registration verified under its name for the
+    /// path, read through the most recent registration whose directory most
+    /// closely contains it. Refused when one did not verify it, or they
+    /// verified different bytes; missing when none did and the directory has
+    /// no entry by that name.
     func verifiedFile() throws -> VerifiedWeightFiles.File {
-        let found = snapshots.map { $0.file(named: name) }
-        if let newest = found.last ?? nil, found.allSatisfy({ $0?.entry == newest.entry }) { return newest }
+        let found: [VerifiedWeightFiles.File?] = located.map { $0.files.file(named: $0.name) }
+        let closest = located.map { $0.name.count }.min() ?? 0
+        if let index = located.lastIndex(where: { $0.name.count == closest }), let newest = found[index],
+           found.allSatisfy({ $0?.entry == newest.entry }) {
+            return newest
+        }
         var info = stat()
         if found.allSatisfy({ $0 == nil }), lstat(path, &info) != 0, errno == ENOENT {
             // Optional files (a generation config) are probed with `try?`;
@@ -319,7 +387,7 @@ private struct Owner {
             throw CocoaError(.fileReadNoSuchFile, userInfo: [NSFilePathErrorKey: path])
         }
         let refusal = VerifiedWeightFileError.unverified(path: path)
-        for files in snapshots { files.failures.record(refusal) }
+        for (files, _) in located { files.failures.record(refusal) }
         throw refusal
     }
 }

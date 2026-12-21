@@ -8,6 +8,10 @@ understand why a box refuses a load that "should fit"; for the operator view
 (RAM tiers → catalog models) see
 [`../provider/hardware-requirements.md`](../provider/hardware-requirements.md).
 
+MLX 0.33.0 tracks allocation addresses for [debug graph verification](inference.md)
+in SwiftPM debug builds. Release builds omit this diagnostic registry. The
+provider applies the same load admission and KV cache limits in both builds.
+
 Ordered logprob events and canonical SSE encoding are transport behavior, not a
 native capture capability. The [inference contract](inference.md) retains
 mode-specific capture refusal and parser classification limits; no hardware

@@ -11,6 +11,13 @@ legacy engine and no subprocess. For the memory model see
 The [native block adapter](native-block-inference.md) reuses this bridge boundary
 for committed diffusion output and explicit native-container slot ownership.
 
+The provider builds MLX 0.33.0 through the `Cmlx` target in `libs/mlx-swift`.
+SwiftPM release builds set `MLX_METAL_RELEASE` so the Metal encoder skips the
+debug graph scan after each primitive. Debug builds retain allocation tracking
+and graph verification. Both configurations use the same Metal kernel sources.
+For short affine products, `dispatch_qmm_t` retains the previous reduction
+order to keep speculative draft acceptance stable.
+
 CBv2 samples a nonzero-temperature row with an exponential race: the token with
 the largest `probability / e`, where `e = max(-log1p(-max(u, 2⁻³³)), 2⁻³³)` for
 a keyed Float32 uniform draw `u`: a zero draw counts as 2⁻³³ (the middle of the

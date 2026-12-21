@@ -19,10 +19,9 @@ private final class SentMessages: @unchecked Sendable {
 
 @Suite("APNs push history")
 struct APNsPushHistoryTests {
-    // Resume challenges arrive over the WebSocket and reuse the code-challenge
-    // handler; only the APNs push handler may record a push reply.
+    // Only the APNs push handler may record a push reply.
     @Test func resumeChallengeReplyIsNotRecordedAsAPushReply() async throws {
-        guard let signer = try SecureEnclaveIdentity.createEphemeral() else { return }
+        let signer = SoftwareChallengeSigner()
         let dir = try tempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let hardware = HardwareInfo(machineModel: "Mac16,5", chipName: "Apple M4 Max", chipFamily: .m4,
@@ -38,17 +37,22 @@ struct APNsPushHistoryTests {
             + String(Data(repeating: 7, count: 32).base64EncodedString().dropLast())
         let challenge = try NodeKeyPair.generate().encryptPayload(recipientPublicKey: recipient, plaintext: Data(nonce.utf8))
         let sent = SentMessages()
-        // Any other challenge text gets no reply.
-        let other = try NodeKeyPair.generate().encryptPayload(recipientPublicKey: recipient, plaintext: Data("nonce".utf8))
-        #expect(!(await loop.handleCodeChallenge(other, send: SendHandle { sent.append($0) })))
+        let send = SendHandle { sent.append($0) }
+        let push = try NodeKeyPair.generate().encryptPayload(
+            recipientPublicKey: recipient, plaintext: Data(Data(repeating: 9, count: 32).base64EncodedString().utf8))
+        #expect(!(await loop.handleCodeResumeChallenge(challenge, send: send)))
+        await loop.setCodeAttestationResumePendingForTesting(true)
+        #expect(!(await loop.handleCodeResumeChallenge(push, send: send)))
+        #expect(!(await loop.handleCodeResumeChallenge(challenge, send: send)))
         #expect(sent.count == 0)
-        #expect(await loop.handleCodeChallenge(challenge, send: SendHandle { sent.append($0) }))
+        await loop.setCodeAttestationResumePendingForTesting(true)
+        #expect(await loop.handleCodeResumeChallenge(challenge, send: send))
+        #expect(!(await loop.handleCodeResumeChallenge(challenge, send: send)))
         #expect(sent.count == 1)
         let history = APNsPushHistoryStore(directory: dir)
         #expect(history.load().repliedAt.isEmpty)
         #expect(sent.last?.onWritten == nil, "resume replies never record APNs history")
-        #expect(await loop.handleCodeChallenge(challenge, send: SendHandle { sent.append($0) },
-                                              onWritten: { history.recordReply() }))
+        #expect(await loop.handleCodeChallenge(push, send: send, onWritten: { history.recordReply() }))
         #expect(history.load().repliedAt.isEmpty, "enqueueing or dropping a frame is not a successful write")
         let completion = try #require(sent.last?.onWritten)
         completion() // successful NWConnection contentProcessed callback
@@ -183,5 +187,11 @@ struct APNsPushHistoryTests {
         #expect(push?["pushes_received_last_24h"] as? Int == 1)
         #expect(push?["last_push_received_age_seconds"] as? Int == 10)
         #expect(push?["last_reply_sent_age_seconds"] as? Int == 5)
+    }
+}
+
+extension ProviderLoop {
+    fileprivate func setCodeAttestationResumePendingForTesting(_ pending: Bool) {
+        codeAttestationResumePending = pending
     }
 }

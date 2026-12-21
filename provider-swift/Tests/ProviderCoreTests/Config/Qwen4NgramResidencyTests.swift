@@ -14,6 +14,40 @@ struct Qwen4NgramResidencyTests {
     static let a3b = Qwen4ModelIdentity.qwen4MoERegistryModelID
     static let flashNext = Qwen4ModelIdentity.registryModelID
 
+    @Test func networkPolicyPinsMemoryAndDropsBothOffloadSwitches() {
+        let named = Qwen4NgramResidency.residencyEnvironmentKey
+        let environment = [Self.key: "on", named: "mmap", Qwen4NgramResidency.injectedMarkerKey: "1"]
+        let projection = Qwen4NgramResidency.projection(
+            byModel: [Self.a3b: "ssd", Self.flashNext: "memory"], environment: environment, allowSSDOffload: false)
+        #expect(projection.value == "0")
+        #expect(!projection.operatorOverride && projection.conflict == nil)
+        #expect(projection.ignored == ["\(Self.a3b): SSD offload is disabled"])
+
+        let forwarded = LaunchAgent.passthroughEnvironment(
+            from: environment, qwen4ResidencyProjected: false, allowQwen4SSDOffload: false)
+        #expect(forwarded[Self.key] == nil && forwarded[named] == nil)
+        #expect(forwarded[Qwen4NgramResidency.injectedMarkerKey] == nil)
+    }
+
+    @Test func enforcedResidencyReplacesBothProcessOverrides() async {
+        await #expect(processExitsWith: .success) {
+            let named = Qwen4NgramResidency.residencyEnvironmentKey
+            let offload = Qwen4NgramResidency.environmentKey
+            let marker = Qwen4NgramResidency.injectedMarkerKey
+            setenv(named, "ssd", 1)
+            setenv(offload, "1", 1)
+            Qwen4NgramResidency.enforceMemoryResidencyForNetworkServing(enforced: false)
+            #expect(getenv(named).map { String(cString: $0) } == "ssd")
+            let projected = Qwen4NgramResidency.apply(byModel: [:], allowSSDOffload: false)
+            #expect(projected.value == "0")
+            #expect(getenv(named).map { String(cString: $0) } == "memory")
+            #expect(getenv(offload).map { String(cString: $0) } == "0")
+            #expect(getenv(marker).map { String(cString: $0) } == "0")
+            #expect(Qwen4ExpPLEResidency.resolvedMode(forModelType: "qwen4_exp") == .memory)
+            exit(EXIT_SUCCESS)
+        }
+    }
+
     @Test func operatorSwitchIsForwardedByTheLaunchAgent() {
         #expect(Self.key == "DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD")
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(Self.key))

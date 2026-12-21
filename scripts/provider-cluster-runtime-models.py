@@ -33,9 +33,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import provider_release_identity
+
 ROOT = Path(__file__).resolve().parent.parent
 IDENTITY_FILE = ROOT / 'provider-swift/identity/provider-identity.json'
-ENVIRONMENTS = ('dev', 'staging', 'prod')
+# The build environments of provider-identity.json.
+ENVIRONMENTS = tuple(sorted(provider_release_identity.ENVIRONMENTS))
 # ClusterCatalogArtifact.maximumManifestBytes; ClusterConfigurationFiles.maximumModelConfigurationBytes.
 MAXIMUM_MANIFEST_BYTES = 1 << 20
 MAXIMUM_CONFIGURATION_BYTES = 32 << 20

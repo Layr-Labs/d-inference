@@ -141,8 +141,11 @@ struct AddonHoldStoreTests {
         #expect(paths.holdState.path == runtime.appendingPathComponent("addon-hold.json").path)
         // Like the add-on client, the override keeps the lock (and the hold
         // record) beside the socket, never at the real runtime paths.
-        let overridden = AddonHoldPaths.production(
-            environment: [AddonHoldPaths.socketOverrideVariable: "/tmp/x/a.sock"], home: home)
+        let environment = [AddonHoldPaths.socketOverrideVariable: "/tmp/x/a.sock"]
+        let overridden = AddonHoldPaths.production(environment: environment, home: home, allowsSocketOverride: true)
+        #expect(AddonHoldPaths.production(environment: environment, home: home, allowsSocketOverride: false) == paths)
+        #expect(AddonHoldPaths.production(environment: environment, home: home)
+            == (AddonHoldPaths.allowsSocketOverrideInThisBuild ? overridden : paths))
         #expect(overridden.socket.path == "/tmp/x/a.sock")
         #expect(overridden.machineLock.path == "/tmp/x/ownership.lock")
         #expect(overridden.holdState.path == "/tmp/x/addon-hold.json")

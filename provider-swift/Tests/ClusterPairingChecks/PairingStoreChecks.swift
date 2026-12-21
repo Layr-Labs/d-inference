@@ -101,6 +101,66 @@ extension PairingCheck {
         expect((try? store.forget(peerPin: first.peer.pin)) == nil, "unpairing twice is refused")
         let audit = String(decoding: FileManager.default.contents(atPath: store.auditFile.path) ?? Data(), as: UTF8.self)
         for event in ["pair_stored", "rollback", "unpaired"] { expect(audit.contains("\"event\":\"\(event)\""), "audit names \(event)") }
+        staleRollbacks(vault: nil)
+    }
+
+    static func staleRollbacks(vault: (any ClusterEdgeSecretVault)?) {
+        let path = freshDirectory("guarded-rollback").appendingPathComponent("cluster-pairing")
+        let store = ClusterPairingStore(directory: path, vault: vault)
+        let otherProcess = ClusterPairingStore(directory: path, vault: vault)
+        let local = SoftwareIdentity(), peer = SoftwareIdentity(), otherPeer = SoftwareIdentity()
+        func pair(_ identity: SoftwareIdentity, after generation: UInt64 = 0) -> ClusterPairingOutcome {
+            runInMemory(TestPairing.participant(local, generation: generation),
+                        TestPairing.participant(identity)).outcomes[.listener]!
+        }
+        let first = pair(peer)
+        let repaired = pair(peer, after: first.generation)
+        let added = pair(otherPeer)
+        do {
+            let firstCommit = try store.commit(first, edgeID: UUID())
+            let repairCommit = try otherProcess.commit(repaired, edgeID: UUID())
+            let repairBytes = contents(store.recordsFile)
+            store.rollback(firstCommit)
+            expectEqual(contents(store.recordsFile), repairBytes, "a stale rollback preserves a newer ceremony's records")
+            let record = try otherProcess.load()?.pairing(peerPin: repaired.peer.pin)
+            expectEqual(record?.roster.generation, repaired.generation, "the higher generation remains")
+            expect(repaired.generation > first.generation, "(setup) repair advances generation")
+            if let record {
+                expectEqual(try? otherProcess.edgeSecret(for: record), repaired.edgeSecret, "the higher generation's key remains")
+            }
+
+            let addCommit = try otherProcess.commit(added, edgeID: UUID())
+            let addedBytes = contents(store.recordsFile)
+            store.rollback(repairCommit)
+            expectEqual(contents(store.recordsFile), addedBytes, "rollback leaves records alone after adding another peer")
+            let addedRecord = try otherProcess.load()?.pairing(peerPin: added.peer.pin)
+            if let addedRecord {
+                expectEqual(try? otherProcess.edgeSecret(for: addedRecord), added.edgeSecret, "the added peer's key remains")
+            }
+
+            _ = try otherProcess.forget(peerPin: added.peer.pin)
+            store.rollback(addCommit)
+            expectEqual(contents(store.recordsFile), repairBytes, "rollback cannot revive or disturb a forgotten peer")
+            expectEqual(try otherProcess.load()?.pairings.map(\.peerPin), [repaired.peer.pin], "only the remaining peer is paired")
+
+            let token = try store.commit(repaired, edgeID: UUID())
+            let lockFile = path.appendingPathComponent(".edge-secrets.lock")
+            unlink(lockFile.path)
+            expect(symlink("/nonexistent-lock-target", lockFile.path) == 0, "(setup) the secrets lock cannot be taken")
+            let committedBytes = contents(store.recordsFile)
+            store.rollback(token)
+            expectEqual(contents(store.recordsFile), committedBytes, "rollback without the secrets lock leaves the commit intact")
+            unlink(lockFile.path)
+            store.rollback(token)
+            expectEqual(contents(store.recordsFile), repairBytes, "one rollback under the lock restores the prior record")
+            store.rollback(token)
+            expectEqual(contents(store.recordsFile), repairBytes, "a second rollback leaves the previous record intact")
+            let audit = String(decoding: contents(store.auditFile) ?? Data(), as: UTF8.self)
+            expectEqual(audit.components(separatedBy: "\"event\":\"rollback_skipped\"").count - 1, 5,
+                        "the audit records every refused rollback")
+            expectEqual(audit.components(separatedBy: "\"event\":\"rollback\"").count - 1, 1,
+                        "the audit records exactly one successful rollback")
+        } catch { expect(false, "guarded rollback setup or check failed: \(error)") }
     }
 
     final class Clock: @unchecked Sendable {

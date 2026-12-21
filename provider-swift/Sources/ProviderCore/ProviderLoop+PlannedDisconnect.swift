@@ -24,6 +24,7 @@ extension ProviderLoop {
 
     internal func refreshAPNsAfterDrain(_ token: String) async {
         guard let client = coordinatorClient else { return }
+        registeredAPNsTokenPresent = true
         if await client.updateAPNsTokenForNextRegistration(token) { requestPlannedReconnect() }
     }
 

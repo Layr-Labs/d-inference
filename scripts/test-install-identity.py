@@ -117,7 +117,7 @@ def tree(root):
 
 class InstallerIdentityTests(unittest.TestCase):
     def install(self, version, coord_url, app_name, cli_name, enclave_name, prepare=None,
-                adhoc=False):
+                adhoc=False, local_bundle=None):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
@@ -138,6 +138,10 @@ class InstallerIdentityTests(unittest.TestCase):
         }, separators=(",", ":")))
         if prepare:
             prepare(home)
+        extra = {}
+        if local_bundle is not None:
+            # local_bundle(root, archive) gives the path that the person passes.
+            extra["DARKBLOOM_BUNDLE_FILE"] = str(local_bundle(root, archive))
         result = subprocess.run(
             ["bash", str(INSTALLER)],
             env={"PATH": f"{stubs}:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(home),
@@ -145,7 +149,7 @@ class InstallerIdentityTests(unittest.TestCase):
                  "REAL_LN": "/bin/ln", "STUB_TRACE": str(root / "trace"),
                  "STUB_RELEASE_JSON": str(root / "release.json"),
                  "STUB_BUNDLE_URL": BUNDLE_URL, "STUB_BUNDLE": str(root / "bundle.tar.gz"),
-                 "STUB_CODESIGN_ADHOC": "1" if adhoc else "0"},
+                 "STUB_CODESIGN_ADHOC": "1" if adhoc else "0", **extra},
             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
         trace = (root / "trace").read_text() if (root / "trace").exists() else ""
         self.assertEqual(list(tmp.iterdir()), [], result.stdout + result.stderr)
@@ -273,6 +277,8 @@ class InstallerIdentityTests(unittest.TestCase):
              "darkbloom-enclave-dev", ".darkbloom-dev"),
             ("0.9.20-staging.3", "https://api.staging.darkbloom.dev", "Darkbloom Staging.app",
              "darkbloom-staging", "darkbloom-enclave-staging", ".darkbloom-staging"),
+            ("0.9.20-pentest.4", "https://api.pentest.darkbloom.dev", "Darkbloom Pentest.app",
+             "darkbloom-pentest", "darkbloom-enclave-pentest", ".darkbloom-pentest"),
             ("0.9.20-dev.152", PROD_COORD, "Darkbloom Dev.app", "darkbloom-dev",
              "darkbloom-enclave-dev", ".darkbloom-dev"),
         )
@@ -292,6 +298,76 @@ class InstallerIdentityTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assert_installed(home, install_dir, app_name, cli_name, enclave_name)
                 self.assertIn(FULL_REQUIREMENT, trace)
+
+    def test_each_environment_installs_under_the_identity_files_names(self):
+        # install.sh repeats the identity file's names (it runs before any
+        # Python). A release of each environment must install exactly under that
+        # environment's names in provider-identity.json.
+        document = json.loads((INSTALLER.parent.parent / "provider-swift/identity/provider-identity.json").read_text())
+        for name, marker in document["releaseVersionMarkers"].items():
+            names = document["environments"][name]
+            version = "0.9.20" + marker + "5"
+            with self.subTest(environment=name):
+                result, home, _ = self.install(version, names["coordinatorHTTPURL"], names["appBundleName"],
+                                               names["cliName"], names["enclaveName"])
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assert_installed(home, names["installDirectoryName"], names["appBundleName"],
+                                      names["cliName"], names["enclaveName"])
+
+    def test_a_local_bundle_installs_without_a_download(self):
+        # A bundle copied by hand (the pen-test's private bucket) installs
+        # under its environment's names, and the installer never fetches the
+        # release URL. The person's own file stays in place.
+        copied = []
+
+        def local(root, archive):
+            path = root / "copied-bundle.tar.gz"
+            path.write_bytes(archive)
+            copied.append(path)
+            return path
+
+        result, home, trace = self.install(
+            "0.9.20-pentest.4", "https://api.pentest.darkbloom.dev", "Darkbloom Pentest.app",
+            "darkbloom-pentest", "darkbloom-enclave-pentest", local_bundle=local)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_installed(home, ".darkbloom-pentest", "Darkbloom Pentest.app",
+                              "darkbloom-pentest", "darkbloom-enclave-pentest")
+        self.assertIn(FULL_REQUIREMENT, trace)
+        self.assertNotIn(f"curl {BUNDLE_URL}", trace)
+        self.assertTrue(copied[0].is_file())
+
+    def test_a_local_bundle_gets_the_release_checks(self):
+        # A local file that is not the release's bundle is refused on its hash;
+        # the release's bundle with an ad-hoc signature is refused on its
+        # signature; a path that is not a file stops before anything is staged.
+        def other(root, archive):
+            path = root / "other.tar.gz"
+            path.write_bytes(archive + b"x")
+            return path
+
+        def same(root, archive):
+            path = root / "copied-bundle.tar.gz"
+            path.write_bytes(archive)
+            return path
+
+        names = ("0.9.20-pentest.4", "https://api.pentest.darkbloom.dev", "Darkbloom Pentest.app",
+                 "darkbloom-pentest", "darkbloom-enclave-pentest")
+        result, home, trace = self.install(*names, local_bundle=other)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("Bundle hash mismatch", result.stdout)
+        self.assertFalse((home / ".darkbloom-pentest/Darkbloom Pentest.app").exists())
+
+        result, home, trace = self.install(*names, local_bundle=same, adhoc=True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("Staged Darkbloom Pentest.app does not satisfy the pinned signature requirement.",
+                      result.stderr)
+        self.assertFalse((home / ".darkbloom-pentest/Darkbloom Pentest.app").exists())
+
+        result, home, trace = self.install(*names, local_bundle=lambda root, archive: root / "missing.tar.gz")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("DARKBLOOM_BUNDLE_FILE is not a file", result.stdout)
+        self.assertNotIn(f"curl {BUNDLE_URL}", trace)
+        self.assertFalse((home / ".darkbloom-pentest/Darkbloom Pentest.app").exists())
 
     def test_production_release_with_an_adhoc_signature_is_refused(self):
         # An ad-hoc signature cannot satisfy the Apple-anchored, team- and

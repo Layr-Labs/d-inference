@@ -1068,7 +1068,8 @@ public enum LaunchAgent: Sendable {
     static func passthroughEnvironment(
         from environment: [String: String],
         injected: Set<String> = SDKFeatureDefaults.injectedKeys,
-        qwen4ResidencyProjected: Bool = Qwen4NgramResidency.projectedHere
+        qwen4ResidencyProjected: Bool = Qwen4NgramResidency.projectedHere,
+        allowQwen4SSDOffload: Bool = !ServiceLaunchCheck.enforcedInThisBuild
     ) -> [String: String] {
         var out = GemmaOptimizationEnvironment.daemonDrainPassthrough(
             from: environment)
@@ -1077,7 +1078,10 @@ public enum LaunchAgent: Sendable {
                 out[key] = value
             }
         }
-        if Qwen4NgramResidency.isInjected(in: environment, projectedHere: qwen4ResidencyProjected) {
+        if !allowQwen4SSDOffload {
+            out[Qwen4NgramResidency.residencyEnvironmentKey] = nil
+        }
+        if !allowQwen4SSDOffload || Qwen4NgramResidency.isInjected(in: environment, projectedHere: qwen4ResidencyProjected) {
             out[Qwen4NgramResidency.environmentKey] = nil
         }
         // The reviewed native Qwen4 kill switches, only at a restoring value:

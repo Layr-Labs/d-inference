@@ -1,6 +1,6 @@
 # Hardware support and the provider memory model
 
-> Last updated: 2026-11-24
+> Last updated: 2026-12-09
 
 What hardware the provider runs on and how it decides, in bytes, whether a
 model may load and how much KV cache each resident model may use. Read this to
@@ -498,7 +498,8 @@ canLoad(...) = requiredToLoadGb ≤ freeForLoadGb
 
 `weightsGb` is the scanner's loading estimate, not bare steady residency.
 Ordinary models retain `sizeBytes / 2^30 × memoryOverheadFactor`. Eligible native
-Qwen4 with SSD PLE offload uses all non-offloaded weight bytes plus
+Qwen4 with SSD PLE offload, where [permitted](../reference/configuration.md#native-qwen4-n-gram-residency),
+uses all non-offloaded weight bytes plus
 `Qwen4ExpLoadFootprint.estimate`'s bound: the larger of one complete shard or
 the largest target gate/up copy plus complete vision/assistant copies and
 page-rounding allowance, then 1 GiB for loader metadata/small objects. Complete

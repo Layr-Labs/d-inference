@@ -513,7 +513,7 @@ struct LocalMemoryWaitTests {
     /// the model; nil is a coordinator that can't say.
     @Test func aRequestWaitsHereUnlessItsRouteReachesAnotherMac() async throws {
         func waits(_ route: LocalSettings.Route, key: String? = "sk-memory-wait-fixture", coordinatorWork: Bool = false,
-                   count: Int? = 0) async -> Bool {
+                   count: Int? = 0, directLocal: Bool = true) async -> Bool {
             let upstream = RouterStubUpstream { request in
                 guard request.method == "GET", request.url.path == "/v1/models/\(Self.model)" else {
                     return .json(200, "{}")
@@ -529,11 +529,17 @@ struct LocalMemoryWaitTests {
                 settings: LocalSettings(route: route), upstreamBaseURL: URL(string: "http://coordinator.invalid")!,
                 takesCoordinatorWork: coordinatorWork, accountKeys: CountingAccountKeyStore(key),
                 makeTransport: { upstream }, log: { _ in }), localModels: { [Self.model] })
-            return await router.waitsHereForMemory(model: Self.model)
+            return await LocalHTTPClient.$paidNetworkFallbackPermitted.withValue(directLocal) {
+                await LocalHTTPClient.$fromAnotherMachine.withValue(!directLocal) {
+                    await router.waitsHereForMemory(model: Self.model)
+                }
+            }
         }
         #expect(await waits(.thisMac))
         #expect(await waits(.myMacs, key: nil, count: 2), "no account key: requests stay on this Mac")
         #expect(await !waits(.myMacsFirst), "my-macs-first reaches the network")
+        #expect(await waits(.myMacsFirst, directLocal: false),
+                "a remote or proxied client cannot fall back to the paid network")
         #expect(await waits(.myMacs, count: 0))
         #expect(await !waits(.myMacs, count: 1), "another of the owner's Macs serves it")
         #expect(await waits(.myMacs, count: nil))

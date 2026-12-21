@@ -31,14 +31,16 @@ fi
 # A dev release from a dev push is the source version plus
 # -dev.branch.<run number>; a master dev validation build (and the earlier
 # master dev lane) uses -dev.<run number>, so the two never collide. A staging
-# release is the source version plus -staging.<run number>. The release build
+# release is the source version plus -staging.<run number>, and a pen-test
+# release the source version plus -pentest.<run number>. The release build
 # stamps the full value into ProviderCore.version before compiling.
 RELEASE_VERSION=$PROVIDER_VERSION
 if [ -n "$EXPECTED" ]; then
     EXPECTED=${EXPECTED#v}
     if [ "$PROVIDER_VERSION" != "$EXPECTED" ] &&
         [[ ! "$EXPECTED" =~ ^"$PROVIDER_VERSION"-dev\.(branch\.)?[1-9][0-9]*$ ]] &&
-        [[ ! "$EXPECTED" =~ ^"$PROVIDER_VERSION"-staging\.[1-9][0-9]*$ ]]; then
+        [[ ! "$EXPECTED" =~ ^"$PROVIDER_VERSION"-staging\.[1-9][0-9]*$ ]] &&
+        [[ ! "$EXPECTED" =~ ^"$PROVIDER_VERSION"-pentest\.[1-9][0-9]*$ ]]; then
         echo "release version check: source=$PROVIDER_VERSION requested=$EXPECTED" >&2
         exit 1
     fi

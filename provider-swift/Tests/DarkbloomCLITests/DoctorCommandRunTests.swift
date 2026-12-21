@@ -234,6 +234,11 @@ struct DoctorCommandRunTests {
             ]) { $1 })
             checks = await buildCoordinatorDoctorChecks(snapshot: snapshot, coordinatorOverride: nil)
             #expect(check(checks, "account link")?.detail == "auth token present")
+            let metadataOnly = await buildCoordinatorDoctorChecks(
+                snapshot: snapshot, coordinatorOverride: nil, allowSecretReads: false)
+            #expect(check(metadataOnly, "account link")?.status == .warn)
+            #expect(check(metadataOnly, "account link")?.detail
+                == "skipped (metadata-only diagnostics: startup hardening did not succeed)")
             #expect(check(checks, "coordinator trust")?.status == .warn)
             #expect(check(checks, "coordinator trust")?.detail
                 == "no live provider record for the running daemon's attestation identity yet")

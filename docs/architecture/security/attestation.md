@@ -1,6 +1,6 @@
 # Provider Attestation
 
-> Last updated: 2026-12-03
+> Last updated: 2026-12-09
 
 Provider attestation binds keys and reported runtime identity to an approved
 process. It does not prove model correctness, physical uniqueness, certified
@@ -12,7 +12,10 @@ Current backend behavior is owned by the latest default branch of
 not current source or deployment state. No backend implementation is retained
 in this repository. The [authorization reference](../../reference/provider-authorization.md)
 describes the consumed contract; provider support does not activate platform policy.
-App Attest is the only verification path.
+App Attest is the only verification path. Its local shadow record uses
+the current epoch's data-protection Keychain access group. On a current-group
+miss, `KeychainShadowKeyStorage` can migrate a record from the former shared
+group or legacy login keychain. The private key stays with Apple's service.
 
 ## Provider connection control
 

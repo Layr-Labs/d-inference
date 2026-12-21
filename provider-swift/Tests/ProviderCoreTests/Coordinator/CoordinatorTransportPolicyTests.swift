@@ -12,9 +12,11 @@ import Testing
                       "ws://user@wss://api.darkbloom.dev", " wss://api.darkbloom.dev/ws/provider",
                       "api.darkbloom.dev/ws/provider", "localhost:8080", "ftp://api.darkbloom.dev", ""])
     func releaseRefusesAnyURLThatWouldConnectWithoutTLS(url: String) {
-        #expect(CoordinatorTransportPolicy.refusal(forServingURL: url, environment: .prod) != nil, "\(url)")
-        #expect(throws: CoordinatorTransportPolicy.Refusal.self) {
-            try CoordinatorTransportPolicy.requireTLS(forServingURL: url, environment: .prod)
+        for environment in [BuildEnvironment.prod, .pentest] {
+            #expect(CoordinatorTransportPolicy.refusal(forServingURL: url, environment: environment) != nil, "\(url)")
+            #expect(throws: CoordinatorTransportPolicy.Refusal.self) {
+                try CoordinatorTransportPolicy.requireTLS(forServingURL: url, environment: environment)
+            }
         }
     }
 
@@ -41,7 +43,9 @@ import Testing
     }
 
     @Test func theReleaseDefaultIsTLS() {
-        #expect(CoordinatorTransportPolicy.refusal(forServingURL: BuildEnvironment.prod.coordinatorWebSocketURL,
-                                                   environment: .prod) == nil)
+        for environment in [BuildEnvironment.prod, .pentest] {
+            #expect(CoordinatorTransportPolicy.refusal(forServingURL: environment.coordinatorWebSocketURL,
+                                                       environment: environment) == nil)
+        }
     }
 }

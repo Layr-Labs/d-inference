@@ -3,8 +3,10 @@ import Foundation
 import ProviderCore
 
 // How a single-Mac `darkbloom start` serves (`[local]`): only its owner, the Darkbloom network, or both. A mode flag
-// decides it, and is saved; otherwise the saved choice; otherwise the default, Both with Darkbloom never paused
-// (`me_first = false`), which is saved too. No start asks, in a terminal or not. So the background service always
+// decides it, and is saved; otherwise the saved choice; otherwise in debug builds the default, Both with Darkbloom
+// never paused (`me_first = false`), which is saved too. In release builds single-Mac serving refuses Both mode before
+// saving, draining, or replacing a service, so a fresh start or saved Both requires choosing `--local` or `--network`
+// while preserving any saved choice. No start asks, in a terminal or not. So the background service always
 // serves the saved choice, `restart` and `update` bring that back (`SavedChoiceService`), and a later default never
 // changes a Mac that has one. Only `--local --here`, one terminal session, a service's own child, and a start beside
 // `--solo` (on a Mac in a pair `[local]` holds the pair's settings; every flag there is for that start only) save

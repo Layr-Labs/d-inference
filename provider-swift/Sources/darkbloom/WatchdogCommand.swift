@@ -114,18 +114,17 @@ struct Watchdog: AsyncParsableCommand {
         }
         let liveness = WatchdogProbe.probeProvider(now: now)
         let daemonState = DaemonStateFile.read()
+        let launchSnapshotProcess = LaunchAgent.launchSnapshot()?.process
         let providerActive = WatchdogProbe.providerActive(
             processRunning: liveness.running,
             daemonState: daemonState,
-            now: now
+            now: now,
+            launchSnapshotProcess: launchSnapshotProcess
         )
-        // Only trust the daemon-state PID when its live kernel start time still
-        // matches what the daemon recorded; a reused PID (e.g. a manual
-        // `darkbloom update` holding the lock) falls back to the launchd
-        // snapshot so the watchdog never force-kills an unrelated live process.
+        // Attribute a stale lock to the same launchd job used for the liveness check.
         let providerIdentity = WatchdogProbe.providerIdentity(
             daemonState: daemonState,
-            launchSnapshotProcess: LaunchAgent.launchSnapshot()?.process
+            launchSnapshotProcess: launchSnapshotProcess
         )
         let state = WatchdogStateStore.read()
         // Ignore a downSince left over from a previous boot (fresh window per outage).

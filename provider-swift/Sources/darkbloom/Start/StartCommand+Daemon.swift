@@ -18,9 +18,11 @@ extension Start {
         runtimeCapabilities: Set<ProviderRuntimeCapability>,
         scheduleEdit: (current: ScheduleSettings, draft: ScheduleSettings)? = nil,
         bootSecuritySnapshot: BootSecuritySnapshot = .live(),
-        serving resolved: StartServing? = nil
+        serving resolved: StartServing? = nil,
+        enforcedReleaseNetwork: Bool = ServiceLaunchCheck.enforcedInThisBuild
     ) async throws {
         let serving = resolved ?? servingFromFlags
+        try Self.refuseBothModeCoResidencyIfEnforced(serving, enforced: enforcedReleaseNetwork)
         // Run critical checks before downloading models or prompting.
         try runPreflightChecks(snapshot: snapshot, bootSecurity: bootSecuritySnapshot)
 
@@ -39,49 +41,59 @@ extension Start {
             })
         let selectedModelIDs = selection.hostedModels
 
-        // Do not persist the schedule until model selection has succeeded.
-        // Reload under the config lock so unrelated edits survive the wizard.
-        if let scheduleEdit {
-            try scheduleEdit.draft.save(configPath: snapshot.configPath.path, expected: scheduleEdit.current)
-        }
-        // How this Mac serves, likewise saved only once model selection has succeeded.
-        try saveServingChoice(serving)
-
-        // Idle-memory policy: asked on the same interactive path as the model
-        // picker (never for --model/--all/relaunch), with the CURRENT policy as
-        // the Enter default. `--idle-timeout` already answered it in `run()`.
         var idleMinutes = config.backend.idleTimeoutMins
-        if model.isEmpty, !all, idleTimeout == nil {
-            idleMinutes = try promptIdleUnloadPolicy(
-                current: idleMinutes,
-                selectedModelIDs: selectedModelIDs,
-                snapshot: snapshot)
-        }
+        _ = try await Self.installDaemonWithEnforcement(
+            resolve: { serving },
+            enforced: enforcedReleaseNetwork,
+            save: { serving in
+                // Do not persist the schedule until model selection has succeeded.
+                // Reload under the config lock so unrelated edits survive the wizard.
+                if let scheduleEdit {
+                    try scheduleEdit.draft.save(configPath: snapshot.configPath.path, expected: scheduleEdit.current)
+                }
+                // How this Mac serves, likewise saved only once model selection has succeeded.
+                try saveServingChoice(serving)
+            },
+            drain: { _ in
+                // Idle-memory policy: asked on the same interactive path as the model
+                // picker (never for --model/--all/relaunch), with the CURRENT policy as
+                // the Enter default. `--idle-timeout` already answered it in `run()`.
+                if model.isEmpty, !all, idleTimeout == nil {
+                    idleMinutes = try promptIdleUnloadPolicy(
+                        current: idleMinutes,
+                        selectedModelIDs: selectedModelIDs,
+                        snapshot: snapshot)
+                }
 
-        // Resolve selection before closing admission; a cancelled picker never
-        // disturbs the existing provider. Keep the update lease through install.
-        try Task.checkCancellation()
-        let look = DarkbloomCommandLook.forCommand()
-        let replacement = try await look.working("Draining accepted requests") {
-            try await ServiceDrain.prepare(options: drain, state: ServiceDrain.soloProviderState(), withConfigurationChange: { setup in
-                try ProviderModelSelection.withReplacement(selectedModelIDs, configPath: snapshot.configPath,
-                    fallbackConfig: config, body: setup)
-            })
-        }
-        defer { replacement.release() }
-        let endpoint = serving.launchAgentEndpoint
-        try await look.working("Starting the provider service") {
-            try await Self.completeDaemonReplacement(autopilot: enableAutopilot,
-                models: selection.autopilotModels ?? selectedModelIDs,
-                configPath: configOptions.config) {
-                try LaunchAgent.installAndStart(
-                    coordinatorURL: coordinatorURL,
-                    models: selectedModelIDs,
-                    configPath: configPath,
-                    localEndpoint: endpoint
-                )
+                // Resolve selection before closing admission; a cancelled picker never
+                // disturbs the existing provider. Keep the update lease through install.
+                try Task.checkCancellation()
+                let look = DarkbloomCommandLook.forCommand()
+                let replacement = try await look.working("Draining accepted requests") {
+                    try await ServiceDrain.prepare(options: drain, state: ServiceDrain.soloProviderState(), withConfigurationChange: { setup in
+                        try ProviderModelSelection.withReplacement(selectedModelIDs, configPath: snapshot.configPath,
+                            fallbackConfig: config, body: setup)
+                    })
+                }
+                return { replacement.release() }
+            },
+            install: { serving in
+                let look = DarkbloomCommandLook.forCommand()
+                let endpoint = serving.launchAgentEndpoint
+                try await look.working("Starting the provider service") {
+                    try await Self.completeDaemonReplacement(autopilot: enableAutopilot,
+                        models: selection.autopilotModels ?? selectedModelIDs,
+                        configPath: configOptions.config) {
+                        try LaunchAgent.installAndStart(
+                            coordinatorURL: coordinatorURL,
+                            models: selectedModelIDs,
+                            configPath: configPath,
+                            localEndpoint: endpoint
+                        )
+                    }
+                }
             }
-        }
+        )
 
         let autoRestartOn = config.provider.autoRestart
         Self.armRecoveryWatchdog(autoRestart: autoRestartOn, configPath: snapshot.configPath)
@@ -109,6 +121,25 @@ extension Start {
         print("  \(BuildEnvironment.current.cliName) stop     Stop the provider")
         print("  \(BuildEnvironment.current.cliName) restart  Restart with the current selection")
         print("  \(BuildEnvironment.current.cliName) status   Check status")
+    }
+
+    /// Resolves and validates the serving mode before any config persistence, provider drain, or service replacement.
+    /// In release builds (`enforced`), single-Mac `Both` mode is refused before `save`, `drain`, or `install` run.
+    @discardableResult
+    static func installDaemonWithEnforcement(
+        resolve: () throws -> StartServing,
+        enforced: Bool = ServiceLaunchCheck.enforcedInThisBuild,
+        save: (StartServing) throws -> Void,
+        drain: (StartServing) async throws -> (() -> Void),
+        install: (StartServing) async throws -> Void
+    ) async throws -> StartServing {
+        let serving = try resolve()
+        try refuseBothModeCoResidencyIfEnforced(serving, enforced: enforced)
+        try save(serving)
+        let releaseDrain = try await drain(serving)
+        defer { releaseDrain() }
+        try await install(serving)
+        return serving
     }
 
     /// Arms the crash-recovery watchdog (relaunches ~5 min after a crash; `stop` disarms, `auto_restart = false` opts

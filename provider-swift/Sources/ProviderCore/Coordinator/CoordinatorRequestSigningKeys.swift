@@ -18,6 +18,9 @@ enum CoordinatorRequestSigningKeys {
         // key_id 7c638fff1a85dd4a, logged by the DevNet coordinators at startup.
         case .dev: Pin(publicKeys: ["wyhB/FIT7Nk4Mg2CVK2rBDpv730sGR6mG3AtgjaUg9s="], requireSignature: false)
         case .staging: Pin(publicKeys: [], requireSignature: false)
+        // The pen-test coordinators sign nothing: their request-signing key
+        // container holds no key (darkbloom-platform deploy/k8s/pentest).
+        case .pentest: Pin(publicKeys: [], requireSignature: false)
         }
     }
 }

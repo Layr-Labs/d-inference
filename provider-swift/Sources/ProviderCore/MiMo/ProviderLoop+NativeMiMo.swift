@@ -272,11 +272,23 @@ extension ProviderLoop {
         try requireNativeMiMoPublication(modelID: modelID, load: load)
         _ = try GPUEnforcement.requireMetal()
         MLXMemoryGuard.configureOnce()
+        let vaultedArtifacts = try VerifiedModelArtifacts.capture(from: directory)
+        let requireVerifiedArtifacts = ServiceLaunchCheck.enforcedInThisBuild
         let container = try await ModelContainerLoading.loadServingContainer(
-            from: directory, modelID: modelID, nativeMiMoLoad: load)
+            from: directory, modelID: modelID, nativeMiMoLoad: load,
+            verifiedArtifacts: vaultedArtifacts, requireVerifiedArtifacts: requireVerifiedArtifacts)
         // The corrected core already holds this same raw container before its
         // return; no untracked alias or substitute container is manufactured.
         let newcomer = EngineV2NewcomerBox(container)
+        if requireVerifiedArtifacts {
+            do {
+                try vaultedArtifacts.verifyMatchesDirectory(directory)
+            } catch {
+                await newcomer.releaseAfterExternalResources()
+                clearCacheAfterConfirmedNativeOwnership()
+                throw error
+            }
+        }
         try Task.checkCancellation()
         try requireNativeMiMoPublication(modelID: modelID, load: load)
         let modelArtifactSHA256: String?
@@ -319,7 +331,8 @@ extension ProviderLoop {
         guard KVHeadroomProbe.hasServeableKVHeadroom(activationReserveBytes: resolvedActivationReserveBytes) else {
             throw InferenceError.modelLoadFailed("Native MiMo slot has insufficient measured KV headroom")
         }
-        let tokenizer = await container.tokenizerHandle(modelType: "mimo_v2", directory: directory)
+        let tokenizer = await container.tokenizerHandle(
+            modelType: "mimo_v2", directory: directory, verifiedArtifacts: vaultedArtifacts)
         try requireNativeMiMoPublication(modelID: modelID, load: load)
         await acquireResliceGate()
         guard let transaction = load.transaction else { releaseResliceGate(); throw MiMoV26ServingLoadError.nativeOwnerMismatch }

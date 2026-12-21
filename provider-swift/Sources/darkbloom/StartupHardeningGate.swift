@@ -9,6 +9,10 @@ import ProviderCore
 enum StartupHardeningGate {
     static let diagnostics: Set<String> = ["doctor", "verify", "status", "logs", "--version", "--help", "-h", "help"]
 
+    static func allowsSecretReads(_ outcome: ProcessStartupHardening.Outcome? = ProcessStartupHardening.outcome) -> Bool {
+        outcome?.isClean == true
+    }
+
     static func admits(_ arguments: [String], outcome: ProcessStartupHardening.Outcome) -> Bool {
         guard !outcome.isClean else { return true }
         // A bare invocation prints the root help.

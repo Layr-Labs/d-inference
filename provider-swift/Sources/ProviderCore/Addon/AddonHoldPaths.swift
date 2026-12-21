@@ -8,6 +8,14 @@ public struct AddonHoldPaths: Sendable, Equatable {
     /// Test-only override of the socket path.
     public static let socketOverrideVariable = "DARKBLOOM_ADDON_SOCKET"
 
+    public static var allowsSocketOverrideInThisBuild: Bool {
+        #if DEBUG
+        true
+        #else
+        false
+        #endif
+    }
+
     /// Newline-delimited JSON control socket (`addon.sock`).
     public var socket: URL
     /// Persisted active holds (`addon-hold.json`).
@@ -27,9 +35,10 @@ public struct AddonHoldPaths: Sendable, Equatable {
     /// setup never observes the real machine lock or hold record.
     public static func production(
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        home: URL = FileManager.default.homeDirectoryForCurrentUser
+        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        allowsSocketOverride: Bool = allowsSocketOverrideInThisBuild
     ) -> AddonHoldPaths {
-        if let override = environment[socketOverrideVariable], !override.isEmpty {
+        if allowsSocketOverride, let override = environment[socketOverrideVariable], !override.isEmpty {
             let socket = URL(fileURLWithPath: override)
             return AddonHoldPaths(runtimeDirectory: socket.deletingLastPathComponent(), socket: socket)
         }

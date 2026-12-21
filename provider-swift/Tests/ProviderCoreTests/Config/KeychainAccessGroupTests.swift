@@ -19,6 +19,7 @@ import Testing
         #expect(KeychainAccessGroup.keyGroup(environment: .prod) == "SLDQ2GJ6TL.io.darkbloom.provider.keys.e2")
         #expect(KeychainAccessGroup.keyGroup(environment: .dev) == "SLDQ2GJ6TL.io.darkbloom.provider.dev.keys.e2")
         #expect(KeychainAccessGroup.keyGroup(environment: .staging) == "SLDQ2GJ6TL.io.darkbloom.provider.staging.keys.e2")
+        #expect(KeychainAccessGroup.keyGroup(environment: .pentest) == "SLDQ2GJ6TL.io.darkbloom.provider.pentest.keys.e2")
         #expect(KeychainAccessGroup.keyGroup(environment: .prod, epoch: 3) == "SLDQ2GJ6TL.io.darkbloom.provider.keys.e3")
         #expect(KeychainAccessGroup.currentKeys == KeychainAccessGroup.keyGroup(environment: .current))
         let groups = BuildEnvironment.allCases.flatMap { environment in

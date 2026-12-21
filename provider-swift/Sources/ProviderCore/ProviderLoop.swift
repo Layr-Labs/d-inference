@@ -253,7 +253,10 @@ public actor ProviderLoop {
     internal var autopilotSuccessorNeedsInventoryRefresh = false
     internal var autopilotInventoryModels: [String: ModelInfo]
     internal let keyPair: NodeKeyPair
+    internal let sepKeyManager: SEPEphemeralKeyManager?
     internal let signer: (any AttestationSigner)?
+    internal var codeAttestationResumePending = false
+    internal var registeredAPNsTokenPresent = false
     internal let attestationBuilder: AttestationBuilder?
     internal let stats: AtomicProviderStats
     internal var usageHistory = ProviderUsageHistory()
@@ -524,6 +527,14 @@ public actor ProviderLoop {
     internal var isLoadingAny: Bool = false
     internal var isShuttingDown: Bool = false
     internal var servingDrain = ProviderDrain()
+    /// Synchronized state for system sleep teardown: marks admission closed
+    /// without an actor hop and retains the single background cleanup task
+    /// even when the power callback's bounded wait expires.
+    internal let sleepTeardownState = SleepTeardownState()
+    /// Test seams, nil in production: substitute coordinator shutdown and MLX
+    /// cache reclamation in sleep-teardown tests without opening the GPU.
+    internal var sleepTeardownCoordinatorShutdownForTesting: (@Sendable () async -> Void)?
+    internal var sleepTeardownClearCacheForTesting: (@Sendable () -> Void)?
     /// Add-on holds (`ProviderLoop+AddonHold`): active holds and recent
     /// outcomes, the drain-and-unload driver, the lease monitor and the local
     /// socket. `addonHoldPaths` stays nil when no add-on service runs.
@@ -942,9 +953,22 @@ public actor ProviderLoop {
 
     /// Embedded qualification hosts and tests keep `run()` away from state shared with a
     /// real provider: the OOM marker and scan watermark in `~/.darkbloom`,
-    /// the whole SSD prefix-cache root, and the process-wide APNs bridge
-    /// (its startup token wait is 10 seconds). Normal serving enables these services.
+    /// the whole SSD prefix-cache root, and the process-wide APNs bridge.
+    /// Normal serving enables these services.
     internal var serveUsesHostServices = true
+
+    /// Whether an APNs relay producer is running for this serving process.
+    /// Tracked separately from `serveUsesHostServices` so a standard bundle
+    /// without `darkbloom-apns-relay` still runs host services without waiting
+    /// on APNs token delivery.
+    internal var serveHasAPNsRelay: Bool
+
+    /// Bridge between the APNs relay and the serving loop (injectable in tests).
+    internal var apnsBridge: APNsBridge = .shared
+
+    /// Background watcher waiting for a late APNs device token after
+    /// registration when an APNs relay is running. Cancelled on shutdown.
+    internal var apnsLateTokenTask: Task<Void, Never>?
 
     /// APNs code-identity push receipt/reply history beside the state file.
     internal var apnsPushHistory: APNsPushHistoryStore {
@@ -1116,11 +1140,13 @@ public actor ProviderLoop {
         // Scripted slot fixtures must not inherit the test host's RAM.
         kvBudgetForTesting: GlobalKVCacheBudget? = nil,
         nativeMiMoRegistryForTesting: MiMoV26NativeLoadRegistry? = nil,
-        logSinkForTesting: ProviderLogger.Sink? = nil
+        logSinkForTesting: ProviderLogger.Sink? = nil,
+        sepKeyManagerForTesting: SEPEphemeralKeyManager? = nil
     ) throws {
         self.logger = ProviderLogger(subsystem: BuildEnvironment.current.serviceLogSubsystem, category: "loop",
             sink: logSinkForTesting)
         self.loopConfig = config
+        self.serveHasAPNsRelay = config.apnsRelayAvailable
         self.regrowIdleUnloadEnabled = config.config.backend.regrowIdleUnload
         self.ordinaryServingModelIDs = Set(config.models.map(\.id))
         let enabledModels = config.config.backend.enabledModels
@@ -1165,8 +1191,13 @@ public actor ProviderLoop {
         }
         self.advertisedModels = advertised
         self.modelHashes = config.modelHashes
-        self.keyPair = NodeKeyPair.generate()
+        let generatedKeyPair = NodeKeyPair.generate()
+        self.keyPair = generatedKeyPair
         self.signer = attestationSigner
+        self.sepKeyManager = config.executionRole == .solo
+            ? (sepKeyManagerForTesting ?? SEPEphemeralKeyManager.live(
+                x25519PublicKey: generatedKeyPair.publicKeyBytes, signer: attestationSigner))
+            : nil
         self.attestationBuilder = signer.map { AttestationBuilder(identity: $0) }
         self.stats = AtomicProviderStats()
         self.state = ProviderState()

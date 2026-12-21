@@ -18,6 +18,7 @@ public struct WatchdogRecoveryService: Sendable {
         public var launchSnapshot: @Sendable () -> ProviderLaunchSnapshot?
         public var providerStillLoaded: @Sendable () -> Bool
         public var processAlive: @Sendable (Int32) -> Bool
+        public var readProcessIdentity: @Sendable (Int32) -> ProcessIdentity?
         public var terminateStaleLockOwner:
             @Sendable (UpdateProcessLock.Owner) -> Bool
         /// Safe-point tick budget check. Consulted ONLY between complete
@@ -67,6 +68,7 @@ public struct WatchdogRecoveryService: Sendable {
             },
             providerStillLoaded: @escaping @Sendable () -> Bool = { true },
             processAlive: @escaping @Sendable (Int32) -> Bool = daemonProcessAlive,
+            readProcessIdentity: @escaping @Sendable (Int32) -> ProcessIdentity? = ProcessIdentity.read,
             terminateStaleLockOwner:
                 @escaping @Sendable (UpdateProcessLock.Owner) -> Bool = { _ in false },
             isPastTickDeadline: @escaping @Sendable () -> Bool = { false },
@@ -83,6 +85,7 @@ public struct WatchdogRecoveryService: Sendable {
             self.launchSnapshot = launchSnapshot
             self.providerStillLoaded = providerStillLoaded
             self.processAlive = processAlive
+            self.readProcessIdentity = readProcessIdentity
             self.terminateStaleLockOwner = terminateStaleLockOwner
             self.isPastTickDeadline = isPastTickDeadline
             self.tripKVBackendGuard = tripKVBackendGuard
@@ -665,12 +668,13 @@ public struct WatchdogRecoveryService: Sendable {
         do {
             var state = try session.readState()
             let before = state
+            let snapshot = deps.launchSnapshot()
             // The previous watchdog may have exited after kickstart but
             // before persisting its launch receipt. Require comparable
             // evidence of a new launch; a health tick can precede kickstart.
             // Keep unproven intent available for a later observation.
             if let baseline = state.candidate?.launchIntent?.baseline,
-               let snapshot = deps.launchSnapshot(),
+               let snapshot,
                snapshot.label == baseline.label
             {
                 let runsAdvanced = if let previous = baseline.runs, let current = snapshot.runs {
@@ -689,11 +693,15 @@ public struct WatchdogRecoveryService: Sendable {
             }
             guard let candidate = state.candidate else { return .noCandidate }
             let freshMatchingHeartbeat: Bool
-            if let daemonState {
+            if let daemonState, let launchProcess = snapshot?.process {
                 freshMatchingHeartbeat = providerRunning
-                    && daemonState.version == candidate.release.version
+                    && daemonState.pid == launchProcess.pid
+                    && daemonState.processIdentity == launchProcess
+                    && deps.readProcessIdentity(launchProcess.pid) == launchProcess
+                    && daemonState.hasValidHeartbeatTimestamps(now: now)
                     && !daemonState.isStale(now: now)
-                    && deps.processAlive(daemonState.pid)
+                    && daemonState.version == candidate.release.version
+                    && deps.processAlive(launchProcess.pid)
             } else {
                 freshMatchingHeartbeat = false
             }
@@ -706,7 +714,9 @@ public struct WatchdogRecoveryService: Sendable {
                 healthySignal: freshMatchingHeartbeat,
                 processStartedAt: daemonState?.startedAt,
                 now: now,
-                stabilizationSeconds: stabilizationSeconds
+                stabilizationSeconds: stabilizationSeconds,
+                processIdentity: daemonState?.processIdentity,
+                heartbeatWrittenAt: daemonState?.writtenAt
             )
             if state != before {
                 try session.writeState(state)
@@ -729,7 +739,7 @@ public struct WatchdogRecoveryService: Sendable {
                let attemptStartedAt = candidate.attemptStartedAt
             {
                 let launchedAt = Self.startupWindowStart(attemptStartedAt: attemptStartedAt,
-                                                         runningProcess: deps.launchSnapshot()?.process,
+                                                         runningProcess: snapshot?.process,
                                                          runMarker: deps.providerRunMarker)
                 if now - launchedAt >= candidateStartupTimeoutSeconds {
                     return .inactiveCandidate(launchedAt: launchedAt)

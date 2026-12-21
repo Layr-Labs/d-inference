@@ -277,6 +277,7 @@ public enum ProviderMessage: Sendable, Equatable {
         /// The purpose-labelled attestation signing this provider offers
         /// (`AttestationSigningProtocol.advertised`); older providers omit it.
         public var attestationSigningProtocol: Int?
+        public var sepEphemeralKeyAgreement: SEPEphemeralKeyAdvertisement? = nil
 
         public init(
             hardware: HardwareInfo,
@@ -316,8 +317,10 @@ public enum ProviderMessage: Sendable, Equatable {
             terminalFieldsSealed: Int? = nil,
             blindProtocol: Int? = nil,
             requestSigning: ProviderRequestSigning? = nil,
-            attestationSigningProtocol: Int? = nil
+            attestationSigningProtocol: Int? = nil,
+            sepEphemeralKeyAgreement: SEPEphemeralKeyAdvertisement? = nil
         ) {
+            self.sepEphemeralKeyAgreement = sepEphemeralKeyAgreement
             self.attestationSigningProtocol = attestationSigningProtocol
             self.gemmaPromptContract = gemmaPromptContract
             self.terminalFieldsSealed = terminalFieldsSealed
@@ -400,6 +403,7 @@ public enum ProviderMessage: Sendable, Equatable {
         /// Omitted until the comparison ends, and when none runs (a connection
         /// without TLS, or a debug build pinned to a local test coordinator).
         public var coordinatorConnectionCheck: String?
+        public var sepEphemeralKeyAgreement: SEPEphemeralKeyAdvertisement? = nil
 
         public init(
             status: ProviderStatus,
@@ -419,8 +423,10 @@ public enum ProviderMessage: Sendable, Equatable {
             modelAutopilot: ModelAutopilotSnapshot? = nil,
             clusterSession: ClusterSessionStatus? = nil,
             busy: ProviderBusy? = nil,
-            coordinatorConnectionCheck: String? = nil
+            coordinatorConnectionCheck: String? = nil,
+            sepEphemeralKeyAgreement: SEPEphemeralKeyAdvertisement? = nil
         ) {
+            self.sepEphemeralKeyAgreement = sepEphemeralKeyAgreement
             self.clusterSession = clusterSession
             self.busy = busy
             self.coordinatorConnectionCheck = coordinatorConnectionCheck
@@ -1015,6 +1021,7 @@ extension ProviderMessage: Codable {
         case authToken = "auth_token"
         case templateHashes = "template_hashes"
         case privacyCapabilities = "privacy_capabilities"
+        case sepEphemeralKeyAgreement = "sep_ephemeral_key_agreement"
         case runtimeCapabilities = "runtime_capabilities"
         case privateOnly = "private_only"
         case apnsDeviceToken = "apns_device_token"
@@ -1187,6 +1194,7 @@ extension ProviderMessage: Codable {
             try container.encodeIfPresent(r.terminalFieldsSealed, forKey: .terminalFieldsSealed)
             try container.encodeIfPresent(r.blindProtocol, forKey: .blindProtocol)
             try container.encodeIfPresent(r.attestationSigningProtocol, forKey: .attestationSigningProtocol)
+            try container.encodeIfPresent(r.sepEphemeralKeyAgreement, forKey: .sepEphemeralKeyAgreement)
             try container.encodeIfPresent(r.requestSigning, forKey: .requestSigning)
             try Self.encodeBusy(r.busy, into: &container)
 
@@ -1218,6 +1226,7 @@ extension ProviderMessage: Codable {
             try container.encodeIfPresent(h.clusterSession, forKey: .clusterSession)
             try Self.encodeBusy(h.busy, into: &container)
             try container.encodeIfPresent(h.coordinatorConnectionCheck, forKey: .coordinatorConnectionCheck)
+            try container.encodeIfPresent(h.sepEphemeralKeyAgreement, forKey: .sepEphemeralKeyAgreement)
 
         case .serviceReservationReleased(let id):
             try container.encode(TypeValue.serviceReservationReleased, forKey: .type)
@@ -1481,7 +1490,9 @@ extension ProviderMessage: Codable {
                 blindProtocol: try container.decodeIfPresent(Int.self, forKey: .blindProtocol),
                 requestSigning: try container.decodeIfPresent(ProviderRequestSigning.self, forKey: .requestSigning),
                 attestationSigningProtocol: try container.decodeIfPresent(
-                    Int.self, forKey: .attestationSigningProtocol)
+                    Int.self, forKey: .attestationSigningProtocol),
+                sepEphemeralKeyAgreement: try container.decodeIfPresent(
+                    SEPEphemeralKeyAdvertisement.self, forKey: .sepEphemeralKeyAgreement)
             ))
 
         case .heartbeat:
@@ -1510,7 +1521,9 @@ extension ProviderMessage: Codable {
                 clusterSession: try container.decodeIfPresent(ClusterSessionStatus.self, forKey: .clusterSession),
                 busy: try Self.decodeBusy(from: container),
                 coordinatorConnectionCheck: try container.decodeIfPresent(
-                    String.self, forKey: .coordinatorConnectionCheck)
+                    String.self, forKey: .coordinatorConnectionCheck),
+                sepEphemeralKeyAgreement: try container.decodeIfPresent(
+                    SEPEphemeralKeyAdvertisement.self, forKey: .sepEphemeralKeyAgreement)
             ))
 
         case .serviceReservationReleased:

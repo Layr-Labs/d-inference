@@ -14,8 +14,152 @@ import MLXVLM
 import os
 #endif
 
+internal enum SleepTeardownOutcome: Sendable, Equatable {
+    case completed
+    case timedOut
+}
+
+/// Retains the single sleep teardown task across repeated power callbacks and
+/// records synchronous sleep initiation and completion waiters without actor hops.
+internal final class SleepTeardownState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var initiated = false
+    private var completed = false
+    private var task: Task<Void, Never>?
+    private var waiters: [ObjectIdentifier: DispatchSemaphore] = [:]
+
+    var isSleepInitiated: Bool { lock.withLock { initiated } }
+    var isCompleted: Bool { lock.withLock { completed } }
+
+    func startOrJoin(launch: () -> Task<Void, Never>) -> DispatchSemaphore? {
+        lock.withLock {
+            initiated = true
+            if completed { return nil }
+            if task == nil {
+                task = launch()
+            }
+            let waiter = DispatchSemaphore(value: 0)
+            waiters[ObjectIdentifier(waiter)] = waiter
+            return waiter
+        }
+    }
+
+    func removeWaiter(_ waiter: DispatchSemaphore) {
+        lock.withLock { _ = waiters.removeValue(forKey: ObjectIdentifier(waiter)) }
+    }
+
+    func markCompleted() {
+        let pending: [DispatchSemaphore] = lock.withLock {
+            completed = true
+            task = nil
+            let pending = Array(waiters.values)
+            waiters.removeAll()
+            return pending
+        }
+        for waiter in pending { waiter.signal() }
+    }
+
+    func activeTask() -> Task<Void, Never>? {
+        lock.withLock { task }
+    }
+}
+
 extension ProviderLoop {
     // MARK: - Memory protection
+
+    internal var systemSleepRelease: SystemSleepRelease? {
+        memoryPressureMonitor?.systemSleepRelease
+    }
+
+    @discardableResult
+    internal nonisolated func handleSystemWillSleep(timeout: Duration = .seconds(10)) -> SleepTeardownOutcome {
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        keyPair.wipe()
+        kvBudget.memoryOnlyPool.releaseAll(reason: .sleep)
+        localResponseTracker.closeForGood()
+        guard let waiter = sleepTeardownState.startOrJoin(launch: {
+            Task.detached(priority: .userInitiated) { [self] in
+                await self.performSleepTeardown()
+                self.sleepTeardownState.markCompleted()
+            }
+        }) else {
+            return .completed
+        }
+        let remaining = ContinuousClock.now.duration(to: deadline).components
+        let seconds = max(0, Double(remaining.seconds) + Double(remaining.attoseconds) / 1e18)
+        let result = waiter.wait(timeout: .now() + seconds)
+        sleepTeardownState.removeWaiter(waiter)
+        if result == .timedOut && !sleepTeardownState.isCompleted {
+            logger.warning("Provider request teardown exceeded the system sleep deadline; cleanup continues in background")
+            return .timedOut
+        }
+        return .completed
+    }
+
+    internal nonisolated func waitForSleepTeardownCompletionForTesting() async {
+        if let task = sleepTeardownState.activeTask() {
+            await task.value
+        }
+    }
+
+    internal nonisolated func sleepPrivacySnapshotForTesting() -> (
+        keyWiped: Bool,
+        localAdmissionClosed: Bool,
+        sleepInitiated: Bool,
+        sleepCompleted: Bool
+    ) {
+        let localClosed: Bool
+        do {
+            let lease = try localResponseTracker.admit()
+            lease.release()
+            localClosed = false
+        } catch {
+            localClosed = true
+        }
+        return (
+            keyWiped: keyPair.isWiped,
+            localAdmissionClosed: localClosed,
+            sleepInitiated: sleepTeardownState.isSleepInitiated,
+            sleepCompleted: sleepTeardownState.isCompleted
+        )
+    }
+
+    internal func setSleepTeardownHooksForTesting(
+        coordinatorShutdown: (@Sendable () async -> Void)? = nil,
+        clearCache: (@Sendable () -> Void)? = nil
+    ) {
+        sleepTeardownCoordinatorShutdownForTesting = coordinatorShutdown
+        sleepTeardownClearCacheForTesting = clearCache
+    }
+
+    internal func performSleepTeardown() async {
+        // Close admission before any await. Shutting down the client ends this
+        // serving run so a later process registers with a fresh endpoint key.
+        if !servingDrain.refusingForServiceChange { beginServingDrain(owner: .lifecycle) }
+        isShuttingDown = true
+        let localServer = localServerTask
+        stopLocalEndpoint()
+        let requests = Array(inflightTasks.values)
+        await cancelAllInflight(cause: .stoppedOnThisMac)
+        if let shutdownHook = sleepTeardownCoordinatorShutdownForTesting {
+            await shutdownHook()
+        } else {
+            await coordinatorClient?.shutdown()
+        }
+        for task in requests {
+            task.cancel()
+            await task.value
+        }
+        await localServer?.value
+        kvBudget.memoryOnlyPool.releaseAll(reason: .sleep)
+        CBv2RetainedKVSegments.requestRelease()
+        if let clearCacheHook = sleepTeardownClearCacheForTesting {
+            clearCacheHook()
+        } else if nativeMiMoAllowsReclamation() {
+            MLX.Memory.clearCache()
+        }
+        await ReleasedBufferWipe.flushAsync()
+    }
 
     /// Surface any prior-run OOM (consume marker + scrape crash logs → oom
     /// telemetry) and watch live memory pressure (reclaim cache + drop a marker
@@ -27,7 +171,7 @@ extension ProviderLoop {
     ) {
         do { try requireNativeMiMoProcessWorkAllowed() } catch { return }
         // Pin the MLX memory ceiling BEFORE any model weights are loaded (the
-        // first big allocation happens in ensureModelLoaded → loadModelContainer,
+        // first big allocation happens in ensureModelLoaded → ModelContainerLoading,
         // which runs after this). Idempotent; StandaloneServer invokes the same
         // guard directly before its first load. See MLXMemoryGuard.
         MLXMemoryGuard.configureOnce(log: { [logger] limits in
@@ -93,8 +237,17 @@ extension ProviderLoop {
             onLevel: { [lastMemoryPressureLevel] level in
                 lastMemoryPressureLevel.value = level
             })
+        monitor.systemSleepRelease = SystemSleepRelease { [weak self] in _ = self?.handleSystemWillSleep() }
         monitor.start()
         self.memoryPressureMonitor = monitor
+        switch HibernateModePosture.current() {
+        case .safeMemoryOnly:
+            logger.info("Sleep posture: hibernatemode 0")
+        case .hibernationImageEnabled(let mode):
+            logger.warning("Sleep posture: hibernatemode \(mode) can write RAM to disk")
+        case .unknown:
+            logger.warning("Sleep posture: hibernatemode is unknown")
+        }
         logger.info("Memory protection active (OOM detection + pressure monitor)")
     }
 

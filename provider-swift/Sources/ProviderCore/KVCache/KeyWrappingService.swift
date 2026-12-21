@@ -80,7 +80,7 @@ public final class InMemoryKeyWrappingService: KeyWrappingService, @unchecked Se
     }
 
     public func wrap(_ plaintext: Data) throws -> Data {
-        let sealed = try AES.GCM.seal(plaintext, using: key)
+        let sealed = try withDataIndependentTiming { try AES.GCM.seal(plaintext, using: key) }
         // `combined` is `nonce ‖ ciphertext ‖ tag` (12+N+16 bytes).
         // Force-unwrap is safe: `combined` is only nil when the
         // sealed box was created without a nonce, which `seal(_:using:)`
@@ -99,7 +99,7 @@ public final class InMemoryKeyWrappingService: KeyWrappingService, @unchecked Se
             throw KeyWrappingError.invalidCiphertext(String(describing: error))
         }
         do {
-            return try AES.GCM.open(box, using: key)
+            return try withDataIndependentTiming { try AES.GCM.open(box, using: key) }
         } catch {
             throw KeyWrappingError.authenticationFailed(String(describing: error))
         }

@@ -13,7 +13,11 @@ name: Release Provider Bundle (Swift)
 #                          or this release tooling (DBLM-771: staging tracks
 #                          main). A master push publishes no dev release.
 #   - workflow_dispatch  -> the chosen environment's lane: a manual staging
-#                          release or a prod recovery of a retained build. With
+#                          release, a prod recovery of a retained build, or a
+#                          pen-test release (environment pentest, dispatched
+#                          on dev: dev source signed as a dev release is,
+#                          uploaded only to the pen-test's bucket, no tag, no
+#                          GitHub release). With
 #                          validation_only, the dev lane builds a signed
 #                          validation artifact that it does not publish.
 #
@@ -38,6 +42,7 @@ run-name: >-
       (inputs.resume_run_id && format('prod provider release (resume run {0})', inputs.resume_run_id)) ||
       (inputs.validation_only && format('dev provider validation build -dev.{0} (not published)', github.run_number)) ||
       (inputs.environment == 'staging' && format('staging provider release -staging.{0} (manual)', github.run_number)) ||
+      (inputs.environment == 'pentest' && format('pentest provider release -pentest.{0} (manual)', github.run_number)) ||
       'prod provider release (manual)' }}
 
 on:
@@ -117,7 +122,8 @@ on:
         # resolve-provider-release.sh refuses prod without a source-matching tag.
         # There is no dev choice: dev releases come from the dev branch
         # (release-dev-branch.yml). validation_only selects the dev lane.
-        options: [staging, prod]
+        # pentest runs only on dev (resolve-provider-release.sh).
+        options: [staging, prod, pentest]
         default: staging
       version_override:
         description: 'Optional version string when running manually (otherwise derived from tag)'
@@ -132,6 +138,7 @@ on:
 permissions:
   contents: write   # gh release create (granted to the reusable workflow)
   actions: read     # download the unsigned artifact from this run
+  id-token: write   # stage-pentest OIDC (required on every release-provider.yml caller; all other jobs narrow it out)
 
 jobs:
   # SDK 27 qualification of the run's one lane (release-qualify.yml), before
@@ -149,14 +156,17 @@ jobs:
               !inputs.validation_only))) ||
            (github.ref_type == 'tag' ||
             (github.event_name == 'workflow_dispatch' && inputs.environment == 'prod' &&
-             !inputs.validation_only))) }}
+             !inputs.validation_only)) ||
+           (github.event_name == 'workflow_dispatch' && inputs.environment == 'pentest' &&
+            !inputs.validation_only)) }}
     permissions:
       contents: read
     uses: ./.github/workflows/release-qualify.yml
     with:
       environment: >-
         ${{ (github.event_name == 'workflow_dispatch' && inputs.validation_only && 'dev') ||
-            ((github.ref_type == 'tag' || inputs.environment == 'prod') && 'prod') || 'staging' }}
+            ((github.ref_type == 'tag' || inputs.environment == 'prod') && 'prod') ||
+            (inputs.environment == 'pentest' && 'pentest') || 'staging' }}
 
   # Each lane starts only after `qualify` passed, or on a resume, where
   # `qualify` is skipped.
@@ -226,4 +236,35 @@ jobs:
       resume_run_attempt: ${{ inputs.resume_run_attempt || '1' }}
       version_override: ${{ inputs.version_override || '' }}
       validation_only: ${{ inputs.validation_only || false }}
+    secrets: inherit
+
+  # Manual pen-test release, dispatched on dev: signs dev source with the real
+  # Developer ID in the GitHub environment dev, as a dev release does (no new
+  # copy of the signing secrets, no approval), then uploads only to
+  # the pen-test's bucket (release-provider.yml, job stage-pentest). It makes
+  # no tag, no GitHub release and no R2 object, and registers nothing: the
+  # pen-test's register Job registers it with the pen-test's own release key.
+  # In release-provider.yml only stage-pentest asks for an OIDC token (all
+  # other jobs declare narrower permissions without id-token), and every caller
+  # of release-provider.yml must grant the union of its jobs' permissions.
+  pentest:
+    needs: qualify
+    # A resume is prod's only: resolve-provider-release.sh refuses it for pentest.
+    if: >-
+      ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.environment == 'pentest' &&
+          !inputs.validation_only &&
+          (needs.qualify.result == 'success' || (inputs.resume_run_id && needs.qualify.result == 'skipped')) }}
+    permissions:
+      contents: write
+      actions: read
+      id-token: write
+    concurrency:
+      group: release-pentest
+      cancel-in-progress: false
+    uses: ./.github/workflows/release-provider.yml
+    with:
+      environment: pentest
+      # resolve-provider-release.sh refuses an override for pentest.
+      version_override: ${{ inputs.version_override || '' }}
+      validation_only: false
     secrets: inherit

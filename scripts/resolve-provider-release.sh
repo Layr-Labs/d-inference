@@ -34,9 +34,19 @@ if [ "${GITHUB_EVENT_NAME:-}" = push ] && [ "${GITHUB_REF_TYPE:-}" = branch ]; t
   validation_only=false
   RELEASE_VERSION_OVERRIDE=
 elif [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] && [ "${GITHUB_REF_TYPE:-}" = branch ] && [ "${GITHUB_REF:-}" = refs/heads/dev ]; then
+  # A dispatch on dev publishes a dev release, or a pen-test release. The
+  # pen-test release takes the dev lane's path (dev source, signed in the dev
+  # environment) and goes only to the pen-test's bucket. It takes its version
+  # from the source and is never a validation build.
   case "$release_environment" in
     dev) dev_push=true ;;
-    *) echo "::error::Dev branch releases publish dev only (got ${release_environment:-<empty>})" >&2; exit 1 ;;
+    pentest)
+      if [ -n "${RELEASE_VERSION_OVERRIDE:-}" ] || [ "$validation_only" != false ]; then
+        echo '::error::A pen-test release takes its version from the source and is never a validation build' >&2
+        exit 1
+      fi
+      ;;
+    *) echo "::error::Dev branch releases publish dev or pentest only (got ${release_environment:-<empty>})" >&2; exit 1 ;;
   esac
   validation_only=false
   RELEASE_VERSION_OVERRIDE=
@@ -44,11 +54,21 @@ fi
 # dev, prod and staging are the three environments (DBLM-771). prod requires a
 # source-matching tag; staging comes from a master push or a dispatch; dev comes
 # from a dev push, or from master only as a signed validation build that is
-# never published.
+# never published. pentest, the pen-test environment, comes only from a
+# dispatch on dev: its lane signs dev source in the dev environment, as a dev
+# release does, and uploads to the pen-test's bucket only (release-provider.yml,
+# job stage-pentest).
 case "$release_environment" in
-  dev|prod|staging) ;;
-  *) echo '::error::Release environment must be dev, prod or staging' >&2; exit 1 ;;
+  dev|prod|staging|pentest) ;;
+  *) echo '::error::Release environment must be dev, prod, staging or pentest' >&2; exit 1 ;;
 esac
+if [ "$release_environment" = pentest ]; then
+  if [ "${GITHUB_EVENT_NAME:-}" != workflow_dispatch ] || [ "${GITHUB_REF_TYPE:-}" != branch ] ||
+     [ "${GITHUB_REF:-}" != refs/heads/dev ]; then
+    echo '::error::A pen-test release requires workflow_dispatch on dev' >&2
+    exit 1
+  fi
+fi
 case "$validation_only" in
   true|false) ;;
   *) echo '::error::validation_only must be true or false' >&2; exit 1 ;;
@@ -65,6 +85,10 @@ if [ "$release_environment" = dev ] && [ "$validation_only" != true ] && [ "$dev
 fi
 if [ "$GITHUB_REF_TYPE" = tag ] && [[ "$GITHUB_REF_NAME" == *-dev.* ]]; then
   echo '::error::-dev tags are unsupported; dev releases come from dev branch pushes' >&2
+  exit 1
+fi
+if [ "$GITHUB_REF_TYPE" = tag ] && [[ "$GITHUB_REF_NAME" == *-pentest.* ]]; then
+  echo '::error::-pentest tags are unsupported; pen-test releases come from workflow_dispatch with environment=pentest' >&2
   exit 1
 fi
 if [ "$GITHUB_REF_TYPE" = tag ] && [[ "$GITHUB_REF_NAME" == *-staging.* ]]; then
@@ -104,6 +128,14 @@ if [ "$release_environment" = staging ]; then
     exit 1
   fi
   release_version="${release_version}-staging.${GITHUB_RUN_NUMBER}"
+fi
+if [ "$release_environment" = pentest ]; then
+  # Every pen-test build carries a pentest marker that SemVer orders by run number.
+  if [[ ! "${GITHUB_RUN_NUMBER:-}" =~ ^[1-9][0-9]*$ ]]; then
+    echo '::error::A pen-test release requires GITHUB_RUN_NUMBER' >&2
+    exit 1
+  fi
+  release_version="${release_version}-pentest.${GITHUB_RUN_NUMBER}"
 fi
 # Validate before writing workflow outputs, including manual version overrides.
 ./scripts/check-release-version.sh "$release_version"

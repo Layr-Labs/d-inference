@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import ProviderAppAttest
 import ProviderCore
@@ -32,6 +33,26 @@ struct ReportAppAttestEvidenceTests {
 
         #expect(ReportAppAttestEvidence.authToken(invokingHome: home, environment: [:]) == "canonical-test-token")
         #expect(try String(contentsOf: canonical, encoding: .utf8) == "canonical-test-token\n")
+    }
+
+    @Test func sudoReportReadsIssuerBesideTheInvokingUsersToken() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("report-auth-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let token = "invoking-user-token"
+        let issuer = "https://issuer.example/v1/device/token"
+        let hash = SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
+        let metadata = #"{"tokenHash":"\#(hash)","coordinatorURL":"\#(issuer)"}"#
+        let canonical = BuildEnvironment.current.installDirectory(home: home).appendingPathComponent("auth_token")
+        let override = home.appendingPathComponent("other-auth")
+        for path in [canonical, override] {
+            let sidecar = path.appendingPathExtension("issuer.json")
+            try writeToken(metadata, at: sidecar)
+            let environment = path == override ? ["DARKBLOOM_AUTH_TOKEN_PATH": override.path] : [:]
+            #expect(ReportAppAttestEvidence.authTokenIssuer(for: token, invokingHome: home, environment: environment) == issuer)
+            #expect(ReportAppAttestEvidence.authTokenIssuer(for: "other", invokingHome: home, environment: environment) == nil)
+            #expect(try String(contentsOf: sidecar, encoding: .utf8) == metadata)
+            #expect(!FileManager.default.fileExists(atPath: path.path))
+        }
     }
 
     @Test func sudoReportLeavesAnAbsentTokenAbsent() throws {

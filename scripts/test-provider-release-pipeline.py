@@ -77,7 +77,8 @@ def caller_lanes():
     return {
         'dev': CALLER.split('\n  dev:\n', 1)[1].split('\n  staging:\n', 1)[0],
         'staging': CALLER.split('\n  staging:\n', 1)[1].split('\n  prod:\n', 1)[0],
-        'prod': CALLER.split('\n  prod:\n', 1)[1],
+        'prod': CALLER.split('\n  prod:\n', 1)[1].split('\n  pentest:\n', 1)[0],
+        'pentest': CALLER.split('\n  pentest:\n', 1)[1],
     }
 
 
@@ -140,7 +141,7 @@ class ReleasePipelineTests(unittest.TestCase):
         self.assertIn('      validation_only: true\n', lanes['dev'])
         # The dispatch offers no dev environment and no run name for a dev release.
         options = CALLER.split('      environment:\n', 1)[1].split('      version_override:', 1)[0]
-        self.assertIn('        options: [staging, prod]\n        default: staging\n', options)
+        self.assertIn('        options: [staging, prod, pentest]\n        default: staging\n', options)
         self.assertNotIn("inputs.environment == 'dev'", CALLER)
         self.assertNotIn('dev provider release', CALLER)
         for name in ('dev', 'staging', 'prod'):
@@ -160,7 +161,7 @@ class ReleasePipelineTests(unittest.TestCase):
         self.assertNotRegex(CALLER, r'(?m)^\s+steps:')
         for job in ('resolve-env:', 'build-and-release:', 'stage-release:', 'publish-release:'):
             self.assertNotIn('\n  ' + job, CALLER)
-        self.assertEqual(CALLER.count('uses: ./.github/workflows/release-provider.yml'), 3)
+        self.assertEqual(CALLER.count('uses: ./.github/workflows/release-provider.yml'), 4)
 
     def test_each_release_lane_starts_only_after_its_qualification_or_on_a_resume(self):
         # Each caller has one `qualify` job, which calls release-qualify.yml
@@ -189,14 +190,14 @@ class ReleasePipelineTests(unittest.TestCase):
         # this is not a resume; each lane runs on its own condition and only
         # after qualification passed (or skipped on a resume).
         triggers = {}
-        for name in ('dev', 'staging', 'prod'):
+        for name in ('dev', 'staging', 'prod', 'pentest'):
             lane = condition(lanes[name])
             self.assertTrue(lane.startswith('!cancelled() && '), lane)
             self.assertTrue(lane.endswith(' && ' + QUALIFIED), lane)
             triggers[name] = lane.removeprefix('!cancelled() && ').removesuffix(' && ' + QUALIFIED)
         self.assertEqual(condition(swift['qualify']),
                          "!inputs.resume_run_id && ((" + triggers['dev'] + ") || (" + triggers['staging'] +
-                         ") || " + triggers['prod'] + ")")
+                         ") || " + triggers['prod'] + " || (" + triggers['pentest'] + "))")
 
     def test_staging_lane_is_gated_off_until_the_infra_var_is_set(self):
         # A master push publishes staging only when the STAGING_ENABLED repo
@@ -975,7 +976,8 @@ class ReleasePipelineTests(unittest.TestCase):
                          "${{ needs.resolve-env.outputs.publish == 'true' && "
                          "((needs.resolve-env.outputs.environment == 'dev' && vars.DEV_CLUSTER_RUNTIME_ENABLED == 'true') || "
                          "(needs.resolve-env.outputs.environment == 'staging' && vars.STAGING_CLUSTER_RUNTIME_ENABLED == 'true') || "
-                         "(needs.resolve-env.outputs.environment == 'prod' && vars.PROD_CLUSTER_RUNTIME_ENABLED == 'true')) }}")
+                         "(needs.resolve-env.outputs.environment == 'prod' && vars.PROD_CLUSTER_RUNTIME_ENABLED == 'true') || "
+                         "(needs.resolve-env.outputs.environment == 'pentest' && vars.PENTEST_CLUSTER_RUNTIME_ENABLED == 'true')) }}")
         for variable in ('DEV', 'STAGING', 'PROD'):
             self.assertEqual(RELEASE.count(f'vars.{variable}_CLUSTER_RUNTIME_ENABLED'), 1)
         self.assertEqual(RELEASE.count('CLUSTER_RUNTIME_SEND: >-'), 1)
@@ -1266,23 +1268,26 @@ class ReleasePipelineTests(unittest.TestCase):
                 .replace('steps.pick.outputs.publish', 'publish').replace('&&', 'and').replace('||', 'or')
             return eval(python, {'__builtins__': {}}, {'environment': environment_name, 'publish': publish})
 
-        # dev for a dev-branch release, staging for staging, and prod for a
+        # dev for a dev-branch release and a pen-test release, staging for staging, and prod for a
         # production release, the validation build and anything unexpected.
         expression = folded('deployment')
         self.assertEqual(expression,
                          "${{ (steps.pick.outputs.environment == 'dev' && steps.pick.outputs.publish == 'true' && 'dev') || "
+                         "(steps.pick.outputs.environment == 'pentest' && steps.pick.outputs.publish == 'true' && 'dev') || "
                          "(steps.pick.outputs.environment == 'staging' && 'staging') || 'prod' }}")
-        table = {('dev', 'true'): 'dev', ('dev', 'false'): 'prod', ('staging', 'true'): 'staging',
+        table = {('dev', 'true'): 'dev', ('dev', 'false'): 'prod', ('pentest', 'true'): 'dev',
+                 ('pentest', 'false'): 'prod', ('staging', 'true'): 'staging',
                  ('staging', 'false'): 'staging', ('prod', 'true'): 'prod', ('prod', 'false'): 'prod',
                  ('', ''): 'prod', ('other', 'true'): 'prod', ('dev', ''): 'prod'}
         for (environment_name, publish), expected in table.items():
             with self.subTest(environment=environment_name, publish=publish):
                 self.assertEqual(evaluate(expression, environment_name, publish), expected)
         # The build environment: prod-build only for a publishing production
-        # lane; dev, staging, the validation build and anything unexpected as
-        # their deployment environment.
+        # lane; dev, a pen-test release (dev), staging, the validation build
+        # and anything unexpected as their deployment environment.
         build_expression = folded('build_environment')
-        table = {('dev', 'true'): 'dev', ('dev', 'false'): 'prod', ('staging', 'true'): 'staging',
+        table = {('dev', 'true'): 'dev', ('dev', 'false'): 'prod', ('pentest', 'true'): 'dev',
+                 ('pentest', 'false'): 'prod', ('staging', 'true'): 'staging',
                  ('staging', 'false'): 'staging', ('prod', 'true'): 'prod-build', ('prod', 'false'): 'prod',
                  ('', ''): 'prod', ('other', 'true'): 'prod', ('dev', ''): 'prod', ('prod', ''): 'prod'}
         for (environment_name, publish), expected in table.items():

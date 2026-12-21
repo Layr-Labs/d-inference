@@ -109,6 +109,23 @@ struct RunningRequestProgressTests {
         #expect(samples.first?.sinceAdmission == .seconds(60))
     }
 
+    @Test func remoteSamplesNeverReachTheDaemonFileOrTheRateHistory() throws {
+        let remote = Sample(id: "remote", model: "remote-model", sinceAdmission: .seconds(12),
+                            sinceFirstToken: .seconds(10), outputTokens: 333, isRemoteConsumer: true)
+        let local = Self.sample("local", admitted: 5, firstToken: 4, tokens: 40)
+        var tracker = RunningRequestProgressTracker()
+        let requests = tracker.update([remote, local], now: 100)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("daemon-redaction-\(UUID()).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        DaemonStateFile.write(.init(pid: 7, version: "test", writtenAt: 100, startedAt: 1,
+                                    runningRequests: requests), to: url)
+        #expect(DaemonStateFile.read(from: url)?.runningRequests?.map(\.outputTokens) == [40])
+        let text = try String(contentsOf: url, encoding: .utf8)
+        #expect(!text.contains("remote-model"))
+        let allowed = tracker.update([remote], now: 101, includeRemoteConsumers: true)
+        #expect(allowed.first?.tokensPerSecond == 33.3)
+    }
+
     @Test func theLoopWritesTheListEvenWhenNothingRuns() async throws {
         let hardware = HardwareInfo(machineModel: "Mac17,6", chipName: "Apple M5 Max",
             chipFamily: .m5, chipTier: .max, memoryGb: 128, memoryAvailableGb: 128,
@@ -119,6 +136,18 @@ struct RunningRequestProgressTests {
                 backend: .init(), coordinator: .init(heartbeatIntervalSecs: 60))),
             attestationSigner: nil)
         await loop.refreshRunningRequests(now: 1)
-        #expect(await loop.currentDaemonState().runningRequests == [])
+        let backend = await loop.state
+        backend.setModelAutopilotCapacity(.init(
+            slots: [.init(model: Self.model, state: "ready", numRunning: 31, numWaiting: 12,
+                          activeTokens: 52, maxTokensPotential: 128)],
+            gpuMemoryActiveGb: 0, gpuMemoryPeakGb: 0, gpuMemoryCacheGb: 0, totalMemoryGb: 128), snapshot: nil)
+        let snapshot = await loop.currentDaemonState()
+        #expect(snapshot.runningRequests == [])
+        #expect(snapshot.capacity != nil)
+        #expect(snapshot.capacity?.modelActivity == nil)
+        #expect(snapshot.capacity?.activityObservedAt == nil)
+        let excluded = await loop.evictionExclusionRecords([Self.model: [.requestsInFlight(31)]])
+        #expect(excluded.first?.requestsInFlight == nil)
+        #expect(excluded.first?.summary.contains("serving requests") == true)
     }
 }

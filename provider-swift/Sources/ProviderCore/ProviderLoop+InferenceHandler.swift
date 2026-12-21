@@ -30,7 +30,7 @@ extension ProviderLoop {
     /// the early gate is stale across the `await` between them. Each helper is
     /// synchronous + actor-isolated, so the authoritative call is atomic with the
     /// registration that follows (no suspension in between).
-    internal var isDraining: Bool { servingDrain.refusing }
+    internal var isDraining: Bool { servingDrain.refusing || sleepTeardownState.isSleepInitiated }
 
     /// Coordinator admission: sends the 503 reroute and returns true if the
     /// request must be dropped because we're draining — for the update
@@ -499,16 +499,16 @@ extension ProviderLoop {
         // cache context the request is served with is settled once the slot's
         // model type is known (`ToolCallHistoryNullCache`). A blind request's
         // scope is the signed account scope, narrowed by the client's salt;
-        // the client's own `_darkbloom_cache` is not read.
+        // sealed prefix-cache metadata cannot change that scope.
         let plannedCache = blindFrame.map {
             RemotePrefixCacheContext(
                 cacheScope: BlindBodyCheck.cacheScope(
                     signed: $0.signature.payload.cacheScope, salt: blindTerms?.cacheSalt),
                 cacheReceiptNonce: nil, repeatedPrefixTokens: nil)
         } ?? frameCache.applying(sealed: inbound.extensions.sealedPrefixCache)
-        // Unlike the scope, the policy needs no matching nonce (it can only
-        // narrow), and a plaintext frame hint narrows it further.
-        let cachePolicy = (blindFrame == nil ? inbound.extensions.cachePolicy : .default).narrowed(by: frameCachePolicy)
+        // Honor the sealed cache policy on every request. The frame hint can
+        // only narrow that policy.
+        let cachePolicy = inbound.extensions.cachePolicy.narrowed(by: frameCachePolicy)
         RequestCachePolicyCounters.shared.recordRequest(cachePolicy)
         profile.mark(.parsed)
 

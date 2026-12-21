@@ -29,6 +29,120 @@ public enum TemplateRenderCheck {
 
     // MARK: - Template discovery
 
+    /// Parsed value of the `chat_template` key in `chat_template.json` or `tokenizer_config.json`.
+    public enum ChatTemplateJSONValue: Sendable, Equatable {
+        public struct NamedTemplate: Sendable, Equatable {
+            public let name: String?
+            public let template: String
+
+            public init(name: String?, template: String) {
+                self.name = name
+                self.template = template
+            }
+        }
+
+        case single(String)
+        case named([NamedTemplate])
+
+        /// Non-empty template strings carried by this value, in declaration order.
+        public var templateStrings: [String] {
+            switch self {
+            case .single(let template):
+                return template.isEmpty ? [] : [template]
+            case .named(let entries):
+                return entries.compactMap { $0.template.isEmpty ? nil : $0.template }
+            }
+        }
+
+        /// JSON-compatible value matching `tokenizer_config.json["chat_template"]`
+        /// for `swift-transformers` `Config`.
+        public var rawJSONObject: Any {
+            switch self {
+            case .single(let template):
+                return template as NSString
+            case .named(let entries):
+                return entries.map { entry -> [NSString: Any] in
+                    var dict: [NSString: Any] = ["template": entry.template as NSString]
+                    if let name = entry.name {
+                        dict["name"] = name as NSString
+                    }
+                    return dict
+                }
+            }
+        }
+
+        /// Primary template string for paths that take a single literal template.
+        public var primaryTemplateString: String? {
+            switch self {
+            case .single(let template):
+                return template.isEmpty ? nil : template
+            case .named(let entries):
+                if let defaultEntry = entries.first(where: { $0.name == "default" && !$0.template.isEmpty }) {
+                    return defaultEntry.template
+                }
+                return entries.first(where: { !$0.template.isEmpty })?.template
+            }
+        }
+    }
+
+    /// Parse a plain-text `chat_template.jinja` payload.
+    /// Throws `VerifiedModelArtifacts.Failure.unreadableArtifact` on invalid UTF-8,
+    /// and returns `nil` when the file is empty or whitespace-only.
+    public static func parseChatTemplateJinja(
+        data: Data, artifactName: String = "chat_template.jinja"
+    ) throws -> String? {
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw VerifiedModelArtifacts.Failure.unreadableArtifact(artifactName)
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
+    }
+
+    /// Parse the `chat_template` field from a `chat_template.json` or `tokenizer_config.json`
+    /// payload. Returns `nil` when the key is absent or JSON `null`; throws
+    /// `VerifiedModelArtifacts.Failure.unreadableArtifact` on invalid JSON or an unsupported shape.
+    public static func parseChatTemplateJSON(
+        data: Data, artifactName: String = "chat_template.json"
+    ) throws -> ChatTemplateJSONValue? {
+        let rawObject: Any
+        do {
+            rawObject = try JSONSerialization.jsonObject(with: data)
+        } catch {
+            throw VerifiedModelArtifacts.Failure.unreadableArtifact(artifactName)
+        }
+        guard let json = rawObject as? [String: Any] else {
+            throw VerifiedModelArtifacts.Failure.unreadableArtifact(artifactName)
+        }
+        guard let value = json["chat_template"], !(value is NSNull) else {
+            return nil
+        }
+        if let template = value as? String {
+            return .single(template)
+        }
+        if let entries = value as? [Any] {
+            var parsed: [ChatTemplateJSONValue.NamedTemplate] = []
+            parsed.reserveCapacity(entries.count)
+            for entry in entries {
+                guard let dict = entry as? [String: Any],
+                      let template = dict["template"] as? String
+                else {
+                    throw VerifiedModelArtifacts.Failure.unreadableArtifact(artifactName)
+                }
+                let name: String?
+                if let rawName = dict["name"], !(rawName is NSNull) {
+                    guard let nameString = rawName as? String else {
+                        throw VerifiedModelArtifacts.Failure.unreadableArtifact(artifactName)
+                    }
+                    name = nameString
+                } else {
+                    name = nil
+                }
+                parsed.append(.init(name: name, template: template))
+            }
+            return .named(parsed)
+        }
+        throw VerifiedModelArtifacts.Failure.unreadableArtifact(artifactName)
+    }
+
     /// Collect every chat-template STRING the runtime could use from a model
     /// snapshot directory, in the runtime's precedence order
     /// (swift-transformers `Hub.swift`): `chat_template.jinja` (plain text),
@@ -45,8 +159,8 @@ public enum TemplateRenderCheck {
 
         // 1. chat_template.jinja — plain-text Jinja file.
         let jinjaURL = snapshotDir.appendingPathComponent("chat_template.jinja")
-        if let text = try? String(contentsOf: jinjaURL, encoding: .utf8),
-            !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if let data = try? Data(contentsOf: jinjaURL),
+            let text = try? parseChatTemplateJinja(data: data, artifactName: "chat_template.jinja") {
             sources.append(text)
         }
 
@@ -67,23 +181,9 @@ public enum TemplateRenderCheck {
     /// missing, unparseable, or carries no usable template.
     private static func chatTemplateValues(fromJSONFile url: URL) -> [String] {
         guard let data = try? Data(contentsOf: url),
-            let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-            let value = json["chat_template"]
+            let parsed = try? parseChatTemplateJSON(data: data, artifactName: url.lastPathComponent)
         else { return [] }
-
-        if let template = value as? String {
-            return template.isEmpty ? [] : [template]
-        }
-        if let entries = value as? [Any] {
-            return entries.compactMap { entry in
-                guard let dict = entry as? [String: Any],
-                    let template = dict["template"] as? String,
-                    !template.isEmpty
-                else { return nil }
-                return template
-            }
-        }
-        return []
+        return parsed.templateStrings
     }
 
     // MARK: - Render check

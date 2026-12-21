@@ -110,7 +110,8 @@ struct ScheduledWindowSelection {
             autopilotInventory: verified.filter {
                 $0.weightHash?.isEmpty == false && (inventoryIDs.contains($0.id) || isVerifiedCached($0))
             } + cached,
-            autopilotPendingCandidates: autopilot.hasConsent ? startup.autopilotPendingCandidates : nil
+            autopilotPendingCandidates: autopilot.hasConsent ? startup.autopilotPendingCandidates : nil,
+            apnsRelayAvailable: startup.apnsRelayAvailable
         )
     }
 

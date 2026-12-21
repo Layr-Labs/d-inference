@@ -18,7 +18,7 @@ public struct BlindRequestRegistration: Sendable {
     static func pinnedKeys(for environment: BuildEnvironment) -> [CoordinatorRequestSigningPin] {
         let keys: [(publicKey: String, expiresAtMs: Int64)]
         switch environment {
-        case .prod, .dev, .staging: keys = []
+        case .prod, .dev, .staging, .pentest: keys = []
         }
         return keys.compactMap { CoordinatorRequestSigningPin(base64PublicKey: $0.publicKey, expiresAtMs: $0.expiresAtMs) }
     }

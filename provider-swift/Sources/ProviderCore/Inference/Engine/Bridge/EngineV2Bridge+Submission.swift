@@ -1291,6 +1291,7 @@ extension EngineV2Bridge {
             profile: profile,
             prefillReceipt: prefillReceipt,
             darkbloomRequestId: MeFirstDarkbloomRequest.id,
+            isLocalRequest: EngineV2RequestUsageSignal.localRequest != nil && MeFirstDarkbloomRequest.id == nil,
             priority: cbv2Request.priority
         )
         consumePrefillReceipt(id: id, receipt: prefillReceipt)

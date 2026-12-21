@@ -1,6 +1,6 @@
 # Native block-generation adapter
 
-> Last updated: 2026-10-31
+> Last updated: 2026-12-09
 
 This page explains the native block engine and its provider bridge boundary.
 DiffusionGemma uses explicit native-container ownership through ordinary slot
@@ -121,6 +121,16 @@ resize and retirement. Usage reports the actual skipped prefill tokens as an
 in-memory snapshot hit, never as zero-copy paged residency or an SSD hit.
 
 ### Prepared media identity and boundaries
+
+The provider requires readable integral image dimensions and charges the header
+pixels before raster decode. Video admission uses the largest coded, natural
+or transformed frame across the video tracks. The shared
+`ISOBMFFDisplayMatrices` evaluator composes track and movie display transforms,
+rounds bounds outward at fractional pixel edges and refuses malformed or
+perspective matrices. When a video has multiple tracks, the admission bound
+covers every association between the container transforms and the dimensions
+returned by the SDK. Qwen's leader and worker use the same pixel accounting
+before preprocessing.
 
 `MultiModelBatchSchedulerEngine.streamChatCompletion` binds native media to the
 evaluated features, ordered span kinds/geometry, attention and position policy

@@ -1,6 +1,6 @@
 # Release A Provider Version
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-15
 
 Build, sign, notarize and publish an explicitly authorized provider artifact.
 The pipeline registers its exact official identity through the external platform
@@ -152,7 +152,7 @@ environment or reads a secret.
 | `prod-build` | Signing and staging of a production release and of its recovery (`build-and-release`, `stage-release`); no required reviewers | `refs/heads/master`, tags `v*` | None yet: the jobs read the repository-level secrets, as `prod`'s do today. Its own copies, when they move: the five Apple secrets, `PROD_R2_*` and `PROD_COORDINATOR_URL` (or the unprefixed ones), never `PROD_RELEASE_KEY` or `RELEASE_KEY`, which only publication in `prod` uses |
 | `prod` | Publication of a production release and recovery; the signed validation build (`validation_only`); `provider-signing-validation.yml` (job `signing`); the desktop release (jobs `sign`, `sign-dmg`, `publish`) | `refs/heads/master`, tags `v*`, tags `desktop-v*` | The five Apple secrets; `PROD_*` or the unprefixed publication secrets |
 | `staging` | Staging release | `refs/heads/master` | The five Apple secrets; `STAGING_*` |
-| `dev` | Dev-branch release | `refs/heads/dev` | The five Apple secrets; `DEV_*` |
+| `dev` | Dev-branch release; the signing of a pen-test release (`environment=pentest`) | `refs/heads/dev` | The five Apple secrets; `DEV_*` |
 
 The five Apple secrets are `APPLE_CERTIFICATE_P12`,
 `APPLE_CERTIFICATE_PASSWORD`, `PROVISIONING_PROFILE_BASE64`, `APPLE_ID` and
@@ -501,29 +501,29 @@ values:
 
 <!-- BEGIN provider identity: generated from provider-swift/identity/provider-identity.json by scripts/generate-provider-identity.py; do not edit -->
 
-| Field | Production | Dev | Staging |
-|---|---|---|---|
-| `coordinatorHTTPURL` | `https://api.darkbloom.dev` | `https://api.dev.darkbloom.dev` | `https://api.staging.darkbloom.dev` |
-| `coordinatorWebSocketURL` | `wss://api.darkbloom.dev/ws/provider` | `wss://api.dev.darkbloom.dev/ws/provider` | `wss://api.staging.darkbloom.dev/ws/provider` |
-| `modelCDNURL` | `https://models.darkbloom.ai` | `https://models.darkbloom.ai` | `https://models.darkbloom.ai` |
-| `cliName` | `darkbloom` | `darkbloom-dev` | `darkbloom-staging` |
-| `enclaveName` | `darkbloom-enclave` | `darkbloom-enclave-dev` | `darkbloom-enclave-staging` |
-| `appBundleName` | `Darkbloom.app` | `Darkbloom Dev.app` | `Darkbloom Staging.app` |
-| `appDisplayName` | `Darkbloom` | `Darkbloom Dev` | `Darkbloom Staging` |
-| `installDirectoryName` | `.darkbloom` | `.darkbloom-dev` | `.darkbloom-staging` |
-| `configDirectoryName` | `.config/darkbloom` | `.config/darkbloom-dev` | `.config/darkbloom-staging` |
-| `legacyConfigDirectoryNames` | `.config/eigeninference` | none | none |
-| `launchAgentLabel` | `io.darkbloom.provider` | `io.darkbloom.provider.dev` | `io.darkbloom.provider.staging` |
-| `watchdogAgentLabel` | `io.darkbloom.watchdog` | `io.darkbloom.watchdog.dev` | `io.darkbloom.watchdog.staging` |
-| `clusterServiceLabelPrefix` | `io.darkbloom.cluster-service.` | `io.darkbloom.cluster-service.dev.` | `io.darkbloom.cluster-service.staging.` |
-| `logSubsystem` | `com.darkbloom.provider` | `com.darkbloom.provider.dev` | `com.darkbloom.provider.staging` |
-| `serviceLogSubsystem` | `dev.darkbloom.provider` | `dev.darkbloom.provider.dev` | `dev.darkbloom.provider.staging` |
-| `defaultLocalPort` | `8000` | `8001` | `8002` |
-| `clusterPortOffset` | `0` | `10` | `20` |
-| `keychainServicePrefix` | `io.darkbloom` | `io.darkbloom.dev` | `io.darkbloom.staging` |
-| `encryptedCacheNamespace` | `darkbloom` | `darkbloom-dev` | `darkbloom-staging` |
-| `modelRevisionRef` | `main` | `darkbloom-dev` | `darkbloom-staging` |
-| `releaseVersionMarker` | versions without it | `-dev.` | `-staging.` |
+| Field | Production | Dev | Staging | Pen-test |
+|---|---|---|---|---|
+| `coordinatorHTTPURL` | `https://api.darkbloom.dev` | `https://api.dev.darkbloom.dev` | `https://api.staging.darkbloom.dev` | `https://api.pentest.darkbloom.dev` |
+| `coordinatorWebSocketURL` | `wss://api.darkbloom.dev/ws/provider` | `wss://api.dev.darkbloom.dev/ws/provider` | `wss://api.staging.darkbloom.dev/ws/provider` | `wss://api.pentest.darkbloom.dev/ws/provider` |
+| `modelCDNURL` | `https://models.darkbloom.ai` | `https://models.darkbloom.ai` | `https://models.darkbloom.ai` | `https://cdn.pentest.darkbloom.dev` |
+| `cliName` | `darkbloom` | `darkbloom-dev` | `darkbloom-staging` | `darkbloom-pentest` |
+| `enclaveName` | `darkbloom-enclave` | `darkbloom-enclave-dev` | `darkbloom-enclave-staging` | `darkbloom-enclave-pentest` |
+| `appBundleName` | `Darkbloom.app` | `Darkbloom Dev.app` | `Darkbloom Staging.app` | `Darkbloom Pentest.app` |
+| `appDisplayName` | `Darkbloom` | `Darkbloom Dev` | `Darkbloom Staging` | `Darkbloom Pentest` |
+| `installDirectoryName` | `.darkbloom` | `.darkbloom-dev` | `.darkbloom-staging` | `.darkbloom-pentest` |
+| `configDirectoryName` | `.config/darkbloom` | `.config/darkbloom-dev` | `.config/darkbloom-staging` | `.config/darkbloom-pentest` |
+| `legacyConfigDirectoryNames` | `.config/eigeninference` | none | none | none |
+| `launchAgentLabel` | `io.darkbloom.provider` | `io.darkbloom.provider.dev` | `io.darkbloom.provider.staging` | `io.darkbloom.provider.pentest` |
+| `watchdogAgentLabel` | `io.darkbloom.watchdog` | `io.darkbloom.watchdog.dev` | `io.darkbloom.watchdog.staging` | `io.darkbloom.watchdog.pentest` |
+| `clusterServiceLabelPrefix` | `io.darkbloom.cluster-service.` | `io.darkbloom.cluster-service.dev.` | `io.darkbloom.cluster-service.staging.` | `io.darkbloom.cluster-service.pentest.` |
+| `logSubsystem` | `com.darkbloom.provider` | `com.darkbloom.provider.dev` | `com.darkbloom.provider.staging` | `com.darkbloom.provider.pentest` |
+| `serviceLogSubsystem` | `dev.darkbloom.provider` | `dev.darkbloom.provider.dev` | `dev.darkbloom.provider.staging` | `dev.darkbloom.provider.pentest` |
+| `defaultLocalPort` | `8000` | `8001` | `8002` | `8003` |
+| `clusterPortOffset` | `0` | `10` | `20` | `30` |
+| `keychainServicePrefix` | `io.darkbloom` | `io.darkbloom.dev` | `io.darkbloom.staging` | `io.darkbloom.pentest` |
+| `encryptedCacheNamespace` | `darkbloom` | `darkbloom-dev` | `darkbloom-staging` | `darkbloom-pentest` |
+| `modelRevisionRef` | `main` | `darkbloom-dev` | `darkbloom-staging` | `darkbloom-pentest` |
+| `releaseVersionMarker` | versions without it | `-dev.` | `-staging.` | `-pentest.` |
 
 <!-- END provider identity -->
 
@@ -596,14 +596,10 @@ These surfaces are shared, and an operator must know about them:
   install's LaunchAgent. Both installs read the same shell exports, so an export
   that is meant for one install also reaches the other the next time it is
   started from that shell.
-- APNs (known limitation, pending a test with two installs on one Mac). Both
-  installs have the bundle identifier `io.darkbloom.provider`, so they register
-  the same push topic and receive the same device token
-  (`provider-swift/Sources/darkbloom/ProviderAppKitHost.swift`,
-  `provider-swift/Sources/ProviderCore/Apns/APNsBridge.swift`). apsd delivers each push to
-  one process. A production code-identity challenge can therefore reach the dev
-  process on the legacy path without App Attest. A separate dev bundle
-  identifier and provisioning profile are necessary to remove this limitation.
+- Legacy APNs uses the optional relay described in
+  [Provider Encryption And Privacy](../architecture/security/encryption.md#legacy-apns-relay).
+  Separately provisioned relays using the same app identity share a push topic.
+  Coordinate the App ID and profile when qualifying more than one install.
 - Unified memory. `doctor` warns when the other install's provider process is
   running, from that install's daemon state file. Model-fit estimates do not
   include the other install's models, so two serving providers can cause jetsam.
@@ -670,6 +666,89 @@ asserts the host is below macOS 27, verifies hashes/notarization and requires
 the environment line plus all four runtime-smoke markers. Retention is 14 days.
 Verify artifact identity before isolated model/restart tests; build success does
 not establish persistence, real Apple functionality or fleet readiness.
+
+#### Pen-Test Build Identity
+
+`pentest` is a fourth build environment, listed in the identity table above.
+It exists for the pen-test environment of darkbloom-platform (its pen-test
+environment runbook) and for the
+vendor's Macs that join it during the test window (David, 2026-12-12). It
+has:
+
+- its own install identity: `darkbloom-pentest`, `Darkbloom Pentest.app`,
+  `~/.darkbloom-pentest`, launchd labels `io.darkbloom.provider.pentest` and
+  `io.darkbloom.watchdog.pentest`, port `8003`, cluster port offset `30`,
+  keychain prefix `io.darkbloom.pentest` and key group
+  `SLDQ2GJ6TL.io.darkbloom.provider.pentest.keys.e2`;
+- its own coordinator `wss://api.pentest.darkbloom.dev/ws/provider`, which the
+  coordinator TLS pin enforces: the build refuses `api.darkbloom.dev` and every
+  other host (`host_not_pinned`);
+- its own model CDN `https://cdn.pentest.darkbloom.dev`. It reads no production
+  CDN;
+- no request-signing key (`CoordinatorRequestSigningKeys`,
+  `BlindRequestRegistration`): request signing is off at the pen-test, as on
+  production, and out of scope for this test (David, 2026-12-12). So the
+  build also serves no blind requests, as production does not;
+- production's serving rules (`BuildEnvironment.keepsProductionServingRules`):
+  it serves only over TLS and opens no SSH route to the other Mac of a pair,
+  as a production build does.
+
+The bundle identifier, the App ID `SLDQ2GJ6TL.io.darkbloom.provider`, the
+Developer ID and the App Attest environment (`production`) are the same as for
+every other environment.
+
+A `X.Y.Z-pentest.N` version selects this identity
+(`scripts/provider_release_identity.py`, `scripts/install.sh`). Only a dispatch
+on `dev` makes one. It follows the path of a dev release: it builds the current
+`dev` commit and signs in the `dev` GitHub environment, with no approval:
+
+```bash
+gh workflow run release-swift.yml --ref dev -f environment=pentest
+```
+
+master's source gate (`scripts/provider_release_resume/api.py`) admits
+`pentest` only on a dispatch at the current `dev` commit.
+`scripts/resolve-provider-release.sh` refuses `pentest` on any other trigger,
+`master` included, with `version_override` or with `validation_only`. The
+version is `ProviderCore.version` plus `-pentest.<run number>`. The lane:
+
+1. Qualifies the source with SDK 27 (`release-qualify.yml`), as every lane does.
+2. Builds, signs, notarizes and staples the app in the `dev` GitHub
+   environment, as a dev release does. No environment holds a new copy of the
+   Apple secrets.
+3. Uploads the exact signed bundle and its registration body to the pen-test's
+   Cloud Storage bucket `darkbloom-pentest-cdn` (job `stage-pentest`):
+   `releases/v<version>/artifacts/<bundle SHA-256>/darkbloom-bundle-macos-arm64.tar.gz`
+   and `releases/v<version>/registration.json`. The job holds no secret. It
+   gets a short-lived GitHub OIDC token, which the pen-test's identity
+   provider `github-d-inference-pentest` exchanges for a federated token. The
+   bucket grants that federated identity itself (direct Workload Identity
+   Federation): no service account is impersonated, so no service account's
+   IAM changes. The identity may only create objects under `releases/` in
+   that bucket. Because GitHub Actions checks reusable-workflow permissions
+   statically at startup, every caller of `release-provider.yml`
+   (`release-swift.yml` and `release-dev-branch.yml`) grants `id-token: write`,
+   while every other job inside `release-provider.yml` narrows its job
+   permissions without `id-token`. The Terraform root `pentest` of
+   darkbloom-platform makes the bucket, the provider and the grant.
+
+The lane makes no tag, no GitHub release and no R2 object, and it registers
+nothing (`stage-release` and `publish-release` do not run;
+`scripts/provider-release-publication.py` refuses R2, registration and GitHub
+for `pentest`). The pen-test's register Job registers the release with the
+pen-test's own release key, which stays in the pen-test's Secret Manager. No
+production key signs or registers a pen-test build, so production's catalog
+never holds it.
+
+The pen-test's bucket is private: only the pen-test group and the pen-test
+coordinator can read it. A member of the group copies the bundle with
+`gcloud storage cp` and installs it from that file with
+`DARKBLOOM_BUNDLE_FILE` ([installation](../provider/installation.md)). The
+file gets the same hash and signature checks as a download. The pen-test
+runbook in darkbloom-platform has the commands.
+
+After the test window, revoke the build at the pen-test coordinator (the
+pen-test runbook in darkbloom-platform has the step).
 
 #### Dev-Branch Lane (Dev Only)
 
@@ -1130,10 +1209,22 @@ compares the strings case-insensitively, so `True` counts too):
 | `DEV_CLUSTER_RUNTIME_ENABLED` | dev branch (`release-dev-branch.yml`) | The payload is byte for byte the same as without this feature; a failure of the facts step only warns (`continue-on-error`) and the release continues | `prepare --cluster-runtime <file>` adds the block; a failure of the facts step fails the release before staging and registration |
 | `STAGING_CLUSTER_RUNTIME_ENABLED` | staging (`release-swift.yml`, master push) | as above | as above |
 | `PROD_CLUSTER_RUNTIME_ENABLED` | prod (`release-swift.yml`, tag) | as above | as above |
+| `PENTEST_CLUSTER_RUNTIME_ENABLED` | pen-test (`release-swift.yml`, dispatch on `dev` with `environment=pentest`) | as above | as above |
 
 Staging publication is refused today ("Unknown publication environment": no
 staging coordinator yet), so `STAGING_CLUSTER_RUNTIME_ENABLED` takes effect once
-staging publishes. `validate` (in `prepare`, `stage` and `publish`) accepts a valid block in any
+staging publishes.
+
+Keep `PENTEST_CLUSTER_RUNTIME_ENABLED` unset. A pen-test release does not
+follow `PROD_CLUSTER_RUNTIME_ENABLED`. The facts step reads the `config.json`
+of each candidate model from the model CDN of the environment, with no
+credentials. The pen-test CDN (`https://cdn.pentest.darkbloom.dev`) is a
+private bucket that only the pen-test group and the pen-test coordinator can
+read, so the step cannot compute the facts there. With the variable unset, a
+pen-test release registers without `cluster_runtime`, and a failure of the facts
+step only gives a warning. The pen-test does not need pair serving.
+
+`validate` (in `prepare`, `stage` and `publish`) accepts a valid block in any
 environment and refuses an invalid one, and one whose derived IDs
 (`release/<version>/<model>/s<1|2>`, `<approval ID>/grant` for a model with a
 grant, and `<approval ID>/q<n>` for each parity qualification) exceed 128
@@ -1367,7 +1458,7 @@ link keys in the keychain group of its key epoch,
 `KeychainAccessGroup.keyEpoch` in
 `provider-swift/Sources/ProviderBuildEnvironment/KeychainAccessGroup.swift`;
 `scripts/prepare-app-attest-entitlements.py` reads it there and signs the CLI
-with `keychain-access-groups` exactly the shared group, the epoch's group and,
+with `keychain-access-groups` ordered as the current epoch's group, the shared group and,
 from epoch 3 on, the previous epoch's group, only so that its keys can be
 deleted. The provisioning profile grants `SLDQ2GJ6TL.*`, so a new group needs
 no Apple change; the release lanes refuse a profile without that grant.
@@ -1375,7 +1466,10 @@ no Apple change; the release lanes refuse a profile without that grant.
 securityd hands a key only to a process whose signed entitlements name its
 group, and a build's signature never changes, so no build of an earlier epoch
 can open a later epoch's keys (threat T-073). Epoch 1 was the shared group,
-which every Darkbloom-signed build holds.
+which every Darkbloom-signed build holds. The App Attest shadow record and
+local router account key also write exclusively to the current epoch's group.
+On a miss they can migrate an older shared-group or login-keychain item and
+remove the older copy after a successful write.
 
 **Raise the epoch** (one line, and the tests that pin it) in the release that
 closes a way for the provider's operator to run code in, or read the keychain or
@@ -1539,15 +1633,38 @@ compiles the Metal kernels. It checks the version, and a separate runner downloa
 the unsigned artifact by its artifact id and digest and verifies it before
 signing (`scripts/provider-signing-validation.py`).
 
+Both build workflows run `scripts/provider-signing-validation.py binary-policy`
+on the staged unsigned app before archiving it and again after unpacking
+before credentials are loaded. The command requires the executable named in
+`Info.plist` and the cluster worker. It uses `otool -L`
+to check the thin arm64 executables and refuses AppKit, HIToolbox, Carbon,
+GPUToolsCapture and MetalTools framework dependencies. The exact
+`Contents/Helpers/darkbloom-apns-relay` path is exempt from the link check.
+Shipping a relay for legacy APNs requires provisioning, enforcement of the
+serving parent's signing identity, and physical registration qualification.
+The standard release workflow stages the CLI and existing helpers.
+
+For an isolated Enhanced Security measurement, pass `--strict-guard-objects`,
+`--checked-allocations-soft-mode`, or both to
+`scripts/prepare-app-attest-entitlements.py`. Use the same flags for
+`--verify` and the signing validator's `cli-entitlements` or
+`bundle-entitlements` check. Bundle validation applies the requested settings
+to every executable it checks. The production configuration retains
+`com.apple.security.hardened-process.no-guard-objects` and leaves
+`com.apple.security.hardened-process.checked-allocations.soft-mode` absent.
+Changing either setting in release signing requires physical measurement.
+
 Unpacking caps compressed and declared total member bytes at 2 GiB, individual
 members at 512 MiB and count at 16,384. Unsafe links/paths, duplicate normalized
 paths including case aliases, mismatched bundle/executable/version identity and
-incorrect entitlements are refused. Profile validation checks team, the `SLDQ2GJ6TL.*`
+incorrect entitlements are refused. The release app contains boolean
+`MetalCaptureEnabled=false` in `Contents/Info.plist`. Staging, unpack and
+bundle-entitlement validation check the setting. Profile validation checks team, the `SLDQ2GJ6TL.*`
 keychain group grant, production APNs, expiry and any declared application identifiers; either identifier
 key, when present, must cover the provider. Conflicting/malformed declarations fail.
 
 The signer uses the existing Apple secrets, checks the signed CLI's keychain groups
-(exactly the shared group, then the [key epoch](#key-epoch)'s for its environment),
+(the current [key epoch](#key-epoch)'s group first, then the shared group),
 APNs and disabled debug-task entitlement, checks that every executable in the app
 is signed by the Developer ID with the hardened runtime, that entitlement off and
 no hardened-runtime exception entitlement

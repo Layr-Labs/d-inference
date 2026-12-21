@@ -29,6 +29,7 @@ struct Doctor: AsyncParsableCommand {
     var hardware = false
 
     mutating func run() async throws {
+        let allowSecretReads = StartupHardeningGate.allowsSecretReads()
         if clearBackendGuard {
             try Self.runClearBackendGuard()
             return
@@ -44,10 +45,10 @@ struct Doctor: AsyncParsableCommand {
         let coordinatorURL = coordinator ?? snapshot.config.coordinator.url
         let daemonState = DaemonStateFile.read()
         let daemonRunning = doctorDaemonProcessMatches(daemonState: daemonState)
-        let pair = ClusterPairSummary.local()
+        let pair = ClusterPairSummary.local(allowSecretReads: allowSecretReads)
         // How this Mac serves you comes first; on a Mac set to Only me the Darkbloom network's checks don't apply.
         let localAPI = await DoctorLocalAPI.live(config: snapshot.config, daemonState: daemonState,
-                                                 daemonRunning: daemonRunning, pair: pair)
+                                                 daemonRunning: daemonRunning, pair: pair, allowSecretReads: allowSecretReads)
         let networkChecks = localAPI.runsNetworkChecks(coordinatorOverride: coordinator)
         var checks = buildDoctorChecks(snapshot: snapshot, bootSecurity: bootSecurity, servesDarkbloom: networkChecks)
         // The running service's own hold (a sandbox is per process, so it can differ from this command's checks).
@@ -57,13 +58,16 @@ struct Doctor: AsyncParsableCommand {
         if networkChecks {
             checks.append(contentsOf: await buildCoordinatorDoctorChecks(
                 snapshot: snapshot,
-                coordinatorOverride: coordinator
+                coordinatorOverride: coordinator,
+                allowSecretReads: allowSecretReads
             ))
         } else {
             checks.append(DoctorLocalAPI.networkNotNeeded)
         }
         // A Mac paired for a cluster: the cluster's own checks too (none on a single Mac).
-        checks.append(contentsOf: await buildClusterDoctorChecks(configPath: configOptions.config))
+        if allowSecretReads {
+            checks.append(contentsOf: await buildClusterDoctorChecks(configPath: configOptions.config))
+        }
 
         // Operator-facing diagnosis: trust reason, SE key, model fit, runtime,
         // billing, version — the "why am I / aren't I earning?" answers.
@@ -79,7 +83,7 @@ struct Doctor: AsyncParsableCommand {
         print("Coordinator: \(coordinatorURL)")
         print("Model CDN: \(ModelDownloader.resolveCDNURL())")
         print(Self.daemonLine(running: daemonRunning, paired: pair.paired, unsure: pair.pairingUnreadable))
-        if let line = await Self.clusterLine(config: configOptions.config) { print(line) }
+        if allowSecretReads, let line = await Self.clusterLine(config: configOptions.config) { print(line) }
 
         // §16.5: did this box serve the KV backend it was configured for,
         // and is the snapshot that answer comes from still being refreshed?
@@ -140,7 +144,11 @@ struct Doctor: AsyncParsableCommand {
             print("")
             print("Support")
             print("  coordinator: \(coordinatorHTTPBase(coordinatorURL))")
-            print("  auth token: \(AuthTokenStore.load() == nil ? "missing" : "present")")
+            if allowSecretReads {
+                print("  auth token: \(AuthTokenStore.load() == nil ? "missing" : "present")")
+            } else {
+                print("  auth token: skipped (metadata-only diagnostics: startup hardening did not succeed)")
+            }
             print("  pid file: \(ProcessLifecycle.defaultPIDFile().path)")
         }
 
@@ -380,7 +388,7 @@ func buildDoctorChecks(
     checks.append(.init(
         name: "rdma",
         status: rdmaDisabled ? .pass : .warn,
-        detail: rdmaDisabled ? "disabled" : "enabled; allowed for RDMA-aware runtimes"
+        detail: rdmaDisabled ? "disabled" : "disabled status could not be confirmed"
     ))
 
     checks.append(.init(
@@ -431,7 +439,8 @@ func buildDoctorChecks(
 
 func buildCoordinatorDoctorChecks(
     snapshot: RuntimeSnapshot,
-    coordinatorOverride: String?
+    coordinatorOverride: String?,
+    allowSecretReads: Bool = true
 ) async -> [DoctorCheck] {
     let base = coordinatorHTTPBase(coordinatorOverride ?? snapshot.config.coordinator.url)
     var checks: [DoctorCheck] = []
@@ -444,12 +453,17 @@ func buildCoordinatorDoctorChecks(
     let lastReported = state?.lastReportedProviderAuthorization(
         coordinatorURL: coordinatorOverride ?? snapshot.config.coordinator.url, now: now)
 
-    let linked = AuthTokenStore.load() != nil
-    checks.append(.init(
-        name: "account link",
-        status: linked ? .pass : .warn,
-        detail: !linked ? "not logged in; run \(BuildEnvironment.current.cliName) login" : "auth token present"
-    ))
+    if allowSecretReads {
+        let linked = AuthTokenStore.load() != nil
+        checks.append(.init(
+            name: "account link",
+            status: linked ? .pass : .warn,
+            detail: linked ? "auth token present" : "not logged in; run \(BuildEnvironment.current.cliName) login"
+        ))
+    } else {
+        checks.append(.init(name: "account link", status: .warn,
+                            detail: "skipped (metadata-only diagnostics: startup hardening did not succeed)"))
+    }
 
     if let profile = retiredMDMProfileCheck(checkMDMEnrollment()) { checks.append(profile) }
 

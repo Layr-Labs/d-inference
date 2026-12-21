@@ -173,6 +173,9 @@ enum SSDBlockStore {
     static let fileIVLength = 12
     static let nonceLength = 12
     static let gcmTagLength = 16
+    static let exactWrappedDEKBytes = nonceLength + 32 + gcmTagLength
+    static let defaultMaximumMetadataBytes = 1_024 * 1_024
+    static let defaultMaximumScanHeaderBytes = 16 * 1_024 * 1_024
     static let chunkInfoPrefix = "dbkv-chunk-v3"
     static let fileExtension = "dbk3"
     /// Same hostile-length bound as the v1 parser.
@@ -280,18 +283,21 @@ enum SSDBlockStore {
     /// re-verified at adoption time by the full authenticated `read`.
     static func readMetadataOnly(
         from url: URL,
-        maximumMetadataBytes: Int = maxHeaderFieldBytes,
-        maximumWrappedDEKBytes: Int = maxHeaderFieldBytes,
-        beforeOperation: (@Sendable (SSDActiveIOOperation) -> Void)? = nil
+        maximumMetadataBytes: Int = defaultMaximumMetadataBytes,
+        maximumWrappedDEKBytes: Int = exactWrappedDEKBytes,
+        beforeOperation: (@Sendable (SSDActiveIOOperation) -> Void)? = nil,
+        beforeRead: ((Int) throws -> Void)? = nil
     ) throws -> SSDBlockMetadata {
         try readHeaderOnly(from: url, maximumMetadataBytes: maximumMetadataBytes,
-                           maximumWrappedDEKBytes: maximumWrappedDEKBytes, beforeOperation: beforeOperation).metadata
+                           maximumWrappedDEKBytes: maximumWrappedDEKBytes, beforeOperation: beforeOperation,
+                           beforeRead: beforeRead).metadata
     }
 
     /// `readMetadataOnly` plus the public file IV, equally unauthenticated.
     static func readHeaderOnly(
-        from url: URL, maximumMetadataBytes: Int = maxHeaderFieldBytes, maximumWrappedDEKBytes: Int = maxHeaderFieldBytes,
-        beforeOperation: (@Sendable (SSDActiveIOOperation) -> Void)? = nil
+        from url: URL, maximumMetadataBytes: Int = defaultMaximumMetadataBytes, maximumWrappedDEKBytes: Int = exactWrappedDEKBytes,
+        beforeOperation: (@Sendable (SSDActiveIOOperation) -> Void)? = nil,
+        beforeRead: ((Int) throws -> Void)? = nil
     ) throws -> ParsedHeader {
         guard isSafeBlockURL(url), isRealRegularFile(url) else {
             throw SSDBlockStoreError.ioFailure("unsafe block path")
@@ -300,7 +306,7 @@ enum SSDBlockStore {
             at: url, beforeOperation: beforeOperation)
         defer { try? handle.close() }
         return try readHeader(from: handle, maximumMetadataBytes: maximumMetadataBytes,
-                              maximumWrappedDEKBytes: maximumWrappedDEKBytes)
+                              maximumWrappedDEKBytes: maximumWrappedDEKBytes, beforeRead: beforeRead)
     }
 
     // MARK: Temp sweep
@@ -435,8 +441,8 @@ enum SSDBlockStore {
     }
 
     static func readHeader(
-        from handle: FileHandle, maximumMetadataBytes: Int = maxHeaderFieldBytes,
-        maximumWrappedDEKBytes: Int = maxHeaderFieldBytes,
+        from handle: FileHandle, maximumMetadataBytes: Int = defaultMaximumMetadataBytes,
+        maximumWrappedDEKBytes: Int = exactWrappedDEKBytes,
         beforeRead: ((Int) throws -> Void)? = nil
     ) throws -> ParsedHeader {
         try handle.seek(toOffset: 0)
@@ -453,7 +459,7 @@ enum SSDBlockStore {
         }
         let fileIV = prefix.subdata(in: 8..<20)
         let wrappedLen = Int(readUInt32LE(prefix, at: 20))
-        guard wrappedLen >= 0, wrappedLen <= min(maxHeaderFieldBytes, maximumWrappedDEKBytes) else {
+        guard wrappedLen == exactWrappedDEKBytes, wrappedLen <= maximumWrappedDEKBytes else {
             throw SSDBlockStoreError.malformedHeader("wrapped DEK length \(wrappedLen) out of bounds")
         }
         let wrappedDEK = try readExactly(wrappedLen, from: handle, what: "wrapped DEK", beforeRead: beforeRead)

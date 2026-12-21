@@ -75,6 +75,15 @@ public final class LocalRouter: Sendable {
         FileHandle.standardError.write(Data(("local router: " + line + "\n").utf8))
     }
 
+    private static func effectiveClientRoute(_ saved: LocalSettings.Route, request: Request? = nil) -> LocalSettings.Route {
+        let directLocal = !LocalHTTPClient.fromAnotherMachine && LocalHTTPClient.paidNetworkFallbackPermitted
+            && (request.map {
+                LocalHTTPClient.isDirectLocalCaller($0, peerIsAnotherMachine: LocalHTTPClient.fromAnotherMachine,
+                                                    hasNetworkPeer: LocalHTTPClient.hasNetworkPeer)
+            } ?? true)
+        return LocalRouterPolicy.route(saved, fromAnotherMachine: !directLocal)
+    }
+
     // MARK: - Inference
 
     /// This Mac first: its engine's answer, streamed or not, is returned as it is with one header added, unless this
@@ -111,7 +120,7 @@ public final class LocalRouter: Sendable {
         let effective = config.effectiveRoute()
         guard let key = effective.accountKey else {
             guard let wanted = effective.routeNeedingKey else { return local }
-            return needsAccountKey(local, model: Self.model(in: body), route: wanted)
+            return needsAccountKey(local, model: Self.model(in: body), route: wanted, request: request)
         }
         let saved = effective.route
         if local.status == .notFound,
@@ -119,8 +128,8 @@ public final class LocalRouter: Sendable {
             (local, reachedDeadline) = answer
             guard LocalRouterPolicy.passesOn(localStatus: local.status), !reachedDeadline else { return local }
         }
-        let route = LocalRouterPolicy.route(saved, fromAnotherMachine: LocalHTTPClient.fromAnotherMachine)
-        if route != saved { log("the request came from another machine, which never uses the paid network") }
+        let route = Self.effectiveClientRoute(saved, request: request)
+        if route != saved { log("paid network fallback requires a direct local client") }
         return try await passOn(body: body, clientHeaders: request.headers, upstreamPath: upstreamPath,
                                 route: route, key: key, local: local)
     }
@@ -162,19 +171,9 @@ public final class LocalRouter: Sendable {
         switch route {
         case .thisMac:
             return local  // Not reached: `effectiveRoute` gives a key only to a route that dials out.
-        case .myMacs:
-            // A `self` hop that could only come back to this Mac is not sent: the coordinator can't leave one Mac
-            // out of a `self` request, and would queue it here, where it can't be taken now, for 120 s.
-            if let model, await selfHopWouldReturnHere(model: model, key: key) {
-                log("this Mac can't take the request and is the only one of your Macs serving its model; not passed on")
-                return thisMacOnly(local, model: model)
-            }
-            log("this Mac answered \(local.status.code); passing the request on (self)")
-            switch try await send(.mine) {
-            case .answer(let response): return response
-            case .refusal(let upstream, let bytes): return relayError(upstream, body: bytes, hop: .mine, key: key)
-            }
         case .myMacsFirst:
+            guard LocalHTTPClient.paidNetworkFallbackPermitted, !LocalHTTPClient.fromAnotherMachine,
+                  !LocalHTTPClient.hasReverseProxyHeaders(clientHeaders) else { fallthrough }
             // `prefer`: the coordinator takes the owner's Macs first, then the network, among the Macs that can take
             // the request now; a busy Mac of the owner's doesn't hold it while another Mac can take it.
             log("this Mac answered \(local.status.code); passing the request on (prefer)")
@@ -203,6 +202,18 @@ public final class LocalRouter: Sendable {
                     return relayError(upstream, body: bytes, hop: .mine, key: key)
                 }
                 return relayError(network.upstream, body: network.bytes, hop: .prefer, key: key)
+            }
+        case .myMacs:
+            // A `self` hop that could only come back to this Mac is not sent: the coordinator can't leave one Mac
+            // out of a `self` request, and would queue it here, where it can't be taken now, for 120 s.
+            if let model, await selfHopWouldReturnHere(model: model, key: key) {
+                log("this Mac can't take the request and is the only one of your Macs serving its model; not passed on")
+                return thisMacOnly(local, model: model)
+            }
+            log("this Mac answered \(local.status.code); passing the request on (self)")
+            switch try await send(.mine) {
+            case .answer(let response): return response
+            case .refusal(let upstream, let bytes): return relayError(upstream, body: bytes, hop: .mine, key: key)
             }
         }
     }
@@ -260,7 +271,7 @@ public final class LocalRouter: Sendable {
     func waitsHereForMemory(model: String) async -> Bool {
         let effective = config.effectiveRoute()
         guard let key = effective.accountKey else { return true }
-        switch LocalRouterPolicy.route(effective.route, fromAnotherMachine: LocalHTTPClient.fromAnotherMachine) {
+        switch Self.effectiveClientRoute(effective.route) {
         case .thisMac:
             return true
         case .myMacsFirst:
@@ -396,14 +407,13 @@ public final class LocalRouter: Sendable {
     /// This Mac's refusal, said plainly, when `wanted` would pass the request on but no account key is saved: the
     /// saved `my-macs` or `my-macs-first`, or the route a key gave until `route key --remove`. It keeps this Mac's
     /// status and `Retry-After`. The log says it once, until a key is read again; neither names the key.
-    private func needsAccountKey(_ local: Response, model: String?, route wanted: LocalSettings.Route) -> Response {
+    private func needsAccountKey(_ local: Response, model: String?, route wanted: LocalSettings.Route, request: Request) -> Response {
+        let route = Self.effectiveClientRoute(wanted, request: request)
         let cli = BuildEnvironment.current.cliName
         if config.keyCache.missingKeyNoted() {
-            log("a request this Mac can't take stays on this Mac: reaching \(Self.reach(wanted)) needs an account key, "
+            log("a request this Mac can't take stays on this Mac: reaching \(Self.reach(route)) needs an account key, "
                 + "and none is saved (`\(cli) route key` saves one)")
         }
-        // A client on another machine never uses the paid network, so it is told of your other Macs only.
-        let route = LocalRouterPolicy.route(wanted, fromAnotherMachine: LocalHTTPClient.fromAnotherMachine)
         let refusal = local.status == .notFound ? "This Mac doesn't serve \(model ?? "the requested model")"
             : "This Mac can't take this request right now"
         var response = Self.errorResponse(local.status, message: "\(refusal), and reaching \(Self.reach(route)) needs an "
@@ -431,8 +441,7 @@ public final class LocalRouter: Sendable {
         var upstream: [(ownedBy: String, entries: [LocalRouterModelEntry])] = []
         var catalog: LocalRouterCatalog?
         let effective = config.effectiveRoute()
-        // Only what this client can reach: no network model for one on another machine.
-        let route = LocalRouterPolicy.route(effective.route, fromAnotherMachine: LocalHTTPClient.fromAnotherMachine)
+        let route = Self.effectiveClientRoute(effective.route, request: request)
         if let key = effective.accountKey {
             async let catalogRead = self.catalog()
             async let mine = upstreamModels(view: .mine, key: key)

@@ -547,8 +547,19 @@ public struct DaemonState: Codable, Sendable, Equatable {
     /// cycles (the daemon rewrites every ~half-heartbeat), so this comfortably
     /// distinguishes "running" from "wedged". A stale-but-present file still
     /// carries useful last-known trust.
-    public func isStale(now: Double, maxAge: Double = 90) -> Bool {
-        ageSeconds(now: now) > maxAge
+    public static let maxFutureClockSkewSeconds: Double = 30
+
+    public func isStale(
+        now: Double, maxAge: Double = 90, maxFutureSkew: Double = DaemonState.maxFutureClockSkewSeconds
+    ) -> Bool {
+        !writtenAt.isFinite || !now.isFinite || writtenAt - now > maxFutureSkew || now - writtenAt > maxAge
+    }
+
+    public func hasValidHeartbeatTimestamps(
+        now: Double, maxFutureSkew: Double = DaemonState.maxFutureClockSkewSeconds
+    ) -> Bool {
+        now.isFinite && writtenAt.isFinite && startedAt.isFinite
+            && writtenAt - now <= maxFutureSkew && startedAt - now <= maxFutureSkew
     }
 
     public func uptimeSeconds(now: Double) -> Double { max(0, now - startedAt) }

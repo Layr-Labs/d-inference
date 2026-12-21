@@ -3,20 +3,29 @@
 
 Signing and publication are separate jobs. Rerunning publication never signs or
 rebuilds. The coordinator validates the exact build and enforces revocation.
+
+A pen-test release (environment pentest) goes only to the pen-test's Cloud
+Storage bucket (`stage-pentest`): the bundle and the exact registration body.
+It never goes to R2, to a coordinator or to GitHub Releases. The pen-test's
+register Job (darkbloom-platform deploy/k8s/pentest) registers it with the
+pen-test's release key, which stays in the pen-test's Secret Manager.
 """
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
 
 from provider_release_github import publish_github_release
 from provider_release_artifact import BUNDLE, checked_payload as artifact_payload, download, sha256
+from provider_release_identity import DOCUMENT as IDENTITY, environment as release_environment, identity
 
 
 class ReadinessPending(RuntimeError):
@@ -58,6 +67,18 @@ CLUSTER_DERIVED_ID_MAXIMUM_BYTES = 128
 # limit (MaxReleaseRegisterBodyBytes, applied as http.MaxBytesReader applies
 # it); a larger body would be refused only at publish, after staging.
 COORDINATOR_REGISTRATION_MAXIMUM_BYTES = 64 * 1024
+
+# The pen-test serves its release bundles and its models from one CDN (David,
+# 2026-12-12), so a pen-test release's origin is the pen-test build's model CDN
+# (provider-identity.json). The bucket behind it: darkbloom-platform
+# deploy/terraform/pentest makes it and its upload identity, and the route cdn
+# of deploy/k8s/pentest/gateway-extra.yaml serves it as that origin.
+PENTEST_ORIGIN = IDENTITY['environments']['pentest']['modelCDNURL'].rstrip('/')
+PENTEST_BUCKET = 'darkbloom-pentest-cdn'
+# The environments whose payload carries the complete native identity
+# (require_app_attest_qualification): production, and the pen-test, which tests
+# production's rules.
+QUALIFIED_ENVIRONMENTS = {'prod', 'pentest'}
 
 
 def is_digest(value):
@@ -197,11 +218,13 @@ def release_source(env):
 
 
 def validate(payload, env):
-    if env["ENV_PREFIX"] not in {"dev", "prod"}:
+    if env["ENV_PREFIX"] not in {"dev", "prod", "pentest"}:
         raise ValueError("Unknown publication environment")
+    if (env["ENV_PREFIX"] == "pentest") != (env['R2_PUBLIC_URL'].rstrip('/') == PENTEST_ORIGIN):
+        raise ValueError("A pen-test release uses the pen-test origin only, and no other release uses it")
     expected = {'version': env['VERSION'], 'source_commit': release_source(env),
                 'ci_run_id': env.get('RELEASE_SIGNING_RUN_ID') or env['GITHUB_RUN_ID'], 'platform': 'macos-arm64', 'backend': 'mlx-swift',
-                'require_app_attest_qualification': env['ENV_PREFIX'] == 'prod'}
+                'require_app_attest_qualification': env['ENV_PREFIX'] in QUALIFIED_ENVIRONMENTS}
     for key, value in expected.items():
         if payload.get(key) != value:
             raise ValueError(f'Publication identity mismatch: {key}')
@@ -254,7 +277,7 @@ def prepare(root, bundle, env, cluster_runtime=None):
         'metallib_hash': env['METALLIB_HASH'], 'code_directory_hash': env['CODE_DIRECTORY_HASH'],
         'source_commit': release_source(env), 'ci_run_id': env['GITHUB_RUN_ID'],
         # Shipped wire name: require complete native identity, not a hardware test.
-        'require_app_attest_qualification': env['ENV_PREFIX'] == 'prod',
+        'require_app_attest_qualification': env['ENV_PREFIX'] in QUALIFIED_ENVIRONMENTS,
         'changelog': release_changelog(env),
     }
     payload['url'] = env['R2_PUBLIC_URL'].rstrip('/') + '/' + object_key(payload)
@@ -321,7 +344,14 @@ def coordinator(env, path, payload=None):
         raise RuntimeError(f'Coordinator refused publication/readiness (HTTP {exc.code}); no latest aliases advanced') from exc
 
 
+def refuse_pentest(env, step):
+    if env['ENV_PREFIX'] == 'pentest':
+        raise ValueError(f'A pen-test release has no {step}: stage-pentest uploads it to the pen-test bucket, '
+                         'and the pen-test register Job registers it')
+
+
 def upload(root, key, env):
+    refuse_pentest(env, 'R2 upload')
     subprocess.run(['aws', 's3', 'cp', str(root / BUNDLE), f"s3://{env['R2_BUCKET']}/{key}",
                     '--endpoint-url', env['R2_ENDPOINT'], '--only-show-errors'], check=True)
 
@@ -334,8 +364,43 @@ def checked_payload(root, env):
 
 
 def stage(root, env):
+    refuse_pentest(env, 'R2 stage')
     payload = checked_payload(root, env)
     upload(root, object_key(payload), env)
+
+
+def pentest_objects(payload):
+    """The pen-test bucket objects of a release: (object name, local file name)."""
+    return [(object_key(payload), BUNDLE),
+            (f"releases/v{payload['version']}/registration.json", 'registration.json')]
+
+
+def stage_pentest(root, env):
+    """Upload a pen-test release to the pen-test bucket only, create-only: the
+    bundle, then the exact registration body that the pen-test register Job
+    sends. gcloud runs with the lane's federated identity, which may only create
+    objects under releases/ in that bucket."""
+    if env['ENV_PREFIX'] != 'pentest':
+        raise ValueError('stage-pentest takes a pen-test release only')
+    payload = checked_payload(root, env)
+    body = registration_body(payload)
+    (root / 'registration.json').write_bytes(body)
+    # A parallel composite upload deletes its parts at the end, which the
+    # create-only upload account may not do: upload each object in one piece.
+    gcloud_env = dict(os.environ, CLOUDSDK_STORAGE_PARALLEL_COMPOSITE_UPLOAD_ENABLED='False')
+    for name, local in pentest_objects(payload):
+        subprocess.run(['gcloud', 'storage', 'cp', '--no-clobber', '--quiet', str(root / local),
+                        f'gs://{PENTEST_BUCKET}/{name}'], check=True, env=gcloud_env, stdout=sys.stderr)
+    # --no-clobber keeps an object that exists. A retry of this job finds its
+    # own bytes there; a second signing of the same version (a rerun of the
+    # whole run) would find the first one's, so the registration must be ours.
+    staged = subprocess.run(['gcloud', 'storage', 'cat', f'gs://{PENTEST_BUCKET}/{pentest_objects(payload)[1][0]}'],
+                            check=True, capture_output=True).stdout
+    if staged != body:
+        raise ValueError(f"The pen-test bucket already holds another registration of v{payload['version']}; "
+                         'dispatch a new run for a new version')
+    # The register Job refuses any registration.json whose SHA-256 is not this one.
+    return hashlib.sha256(body).hexdigest()
 
 
 def await_latest(env, payload):
@@ -365,6 +430,7 @@ def await_latest(env, payload):
 
 
 def publish(root, env):
+    refuse_pentest(env, 'registration from the lane')
     payload = checked_payload(root, env)
     if env['ENV_PREFIX'] == 'prod':
         from provider_release_resume.api import GitHub, verify_source, verify_tag
@@ -385,10 +451,18 @@ def publish(root, env):
         publish_github_release(root, BUNDLE, payload['bundle_hash'], env, is_latest)
 
 
+def pentest_urls(version):
+    """The pen-test release's metadata, as KEY=VALUE lines for $GITHUB_ENV: the
+    pen-test CDN and the coordinator that the pen-test build pins."""
+    if release_environment(version) != 'pentest':
+        raise ValueError('Not a pen-test release version: ' + version)
+    return {'r2_public_url': PENTEST_ORIGIN, 'coordinator_url': identity(version)['coordinatorHTTPURL']}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=['prepare', 'download', 'stage', 'publish'])
-    parser.add_argument('--directory', type=Path, required=True)
+    parser.add_argument('operation', choices=['prepare', 'download', 'stage', 'stage-pentest', 'pentest-urls', 'publish'])
+    parser.add_argument('--directory', type=Path)
     parser.add_argument('--bundle', type=Path)
     parser.add_argument('--artifact-id')
     parser.add_argument('--artifact-digest')
@@ -396,6 +470,12 @@ def main():
     parser.add_argument('--cluster-runtime', type=Path,
                         help='prepare: the cluster runtime facts of the final signed app, sent as cluster_runtime')
     args = parser.parse_args()
+    if args.operation == 'pentest-urls':
+        for key, value in pentest_urls(os.environ['VERSION']).items():
+            print(f'{key}={value}')
+        return
+    if args.directory is None:
+        parser.error(f'{args.operation} requires --directory')
     if args.cluster_runtime is not None and args.operation != 'prepare':
         parser.error('--cluster-runtime is a prepare option')
     if args.operation == 'download':
@@ -405,6 +485,8 @@ def main():
         if args.bundle is None:
             parser.error('prepare requires --bundle')
         prepare(args.directory, args.bundle, os.environ, args.cluster_runtime)
+    elif args.operation == 'stage-pentest':
+        print(stage_pentest(args.directory, os.environ))
     else:
         globals()[args.operation](args.directory, os.environ)
 

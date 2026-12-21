@@ -39,10 +39,11 @@ extension EngineV2Bridge {
 
     /// The requests the engine is answering now, from the counters above:
     /// what `darkbloom status` lists while an answer runs.
-    func runningRequestSamples(model: String, now: ContinuousClock.Instant = .now)
+    func runningRequestSamples(model: String, now: ContinuousClock.Instant = .now, unifiedServing: Bool = false)
         -> [RunningRequestProgressTracker.Sample]
     {
-        Self.runningRequestSamples(active: active, probes: modelCalibration.requests.keys, model: model, now: now)
+        Self.runningRequestSamples(active: active, probes: modelCalibration.requests.keys,
+                                   model: model, now: now, unifiedServing: unifiedServing)
     }
 
     /// Request IDs of a pair's warmup canary (`ProviderLoop.runClusterPairWarmup`).
@@ -54,13 +55,14 @@ extension EngineV2Bridge {
     /// like requests while the Mac is otherwise idle.
     static func runningRequestSamples(
         active: [String: ActiveRequestState], probes: Dictionary<String, ModelCalibrationPolicy.Cell>.Keys,
-        model: String, now: ContinuousClock.Instant
+        model: String, now: ContinuousClock.Instant, unifiedServing: Bool = false
     ) -> [RunningRequestProgressTracker.Sample] {
         active.compactMap { id, state in
             guard !probes.contains(id), !id.hasPrefix(pairWarmupRequestPrefix) else { return nil }
             return RunningRequestProgressTracker.Sample(
                 id: id, model: model, sinceAdmission: now - state.submittedAt,
-                sinceFirstToken: state.firstTokenAt.map { now - $0 }, outputTokens: state.completionTokens)
+                sinceFirstToken: state.firstTokenAt.map { now - $0 }, outputTokens: state.completionTokens,
+                isRemoteConsumer: unifiedServing && !state.isLocalRequest)
         }
     }
 

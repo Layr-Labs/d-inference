@@ -1,10 +1,19 @@
 # Test Provider And Native Contracts
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-09
 
 Run isolated Swift, native-resource, public-fixture and landing tests here.
 Backend integration and cross-implementation qualification are platform-owned.
 Never point tests at production or overwrite a running provider's state.
+
+Run `swift test --package-path provider-swift --filter APNsRelayTests`
+for the local socket boundary. The suite uses fixed payloads and checks the
+socket permissions, peer PID, frame rejection and teardown. The relay sources
+and suite can also compile together as a standalone Swift 6 test package.
+`python3 scripts/test-provider-signing-validation.py` checks the binary policy
+using real arm64 framework links on macOS. Registered APNs delivery requires
+an independently signed and provisioned helper in a GUI session.
+
 
 `ClusterAPIParityTests` runs real loopback standalone and distributed HTTP
 handlers over fabricated engines for seven model-family fixtures. It compares
@@ -137,6 +146,16 @@ ignored-hangup behavior and exercise signal handling across process replacement.
 No model weights or live provider state are needed.
 
 ## Startup Hardening
+
+From the repository root, run the isolated subprocess tests:
+
+```bash
+swift test --package-path libs/darkbloom-process-hardening
+```
+
+The test probe re-executes itself with a scrubbed environment, checks Mach
+exception ports and core limits across exec, and verifies normal exit statuses
+for the handled fatal signals. These tests use no live provider state.
 
 `provider-swift/Tests/DarkbloomCLITests/StartupHardeningTests.swift` checks the
 built `darkbloom` (daemon, Only me and worker-owner entry points),
@@ -1869,6 +1888,18 @@ prints the XPC services launchd started for its own process
 after decoding one image of every `InProcessImageTypes` type, and expects
 `com.apple.coremedia.videodecoder` after HEIC or AVIF where the Mac encodes
 them (`docs/threat-model.yaml`, T-063). It reads only its own pid domain.
+
+The `metal-capture-guard-fixture` executable target
+(`provider-swift/Tests/MetalCaptureGuardFixture/`) runs the live Metal capture
+guard (`MetalCaptureGuard.verifyNativeMetalDevice`) in its own process with the
+loaded-image rule of the build environment its argument names, and prints the
+result as JSON. `MetalCaptureGuardLiveTests` starts it without the parent's
+`MTL_*` and `METAL_*` settings. With the pen-test rule, a plain process must
+pass with `MetalTools` loaded, and `MTL_CAPTURE_ENABLED=1` and
+`MTL_DEBUG_LAYER=1` must refuse. With the prod, dev and staging rule, a plain
+process must refuse because `MetalTools` is loaded. The suite needs a native
+Apple-silicon GPU and is skipped in a virtual machine, so CI skips it. Run it
+on a real Mac with exclusive GPU access.
 
 The `boot-settings-collector-fixture` executable target
 (`provider-swift/Tests/BootSettingsCollectorFixture/`) runs the serve loop's

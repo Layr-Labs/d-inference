@@ -145,7 +145,7 @@ public final class ClusterPairingStore: @unchecked Sendable {
     /// (`bindLocked`). From then on 0.10.12's key files are not moved in any more: a record and a key file that
     /// something other than this store put here never become a pairing. The mark holds no secret; the last
     /// unpairing's sweep keeps it.
-    static let boundMarkAccount = "pairing-records-bound"
+    static let boundMarkAccount = ClusterKeychainEdgeSecretVault.boundMarkerAccount
     static let boundMark = ClusterEdgeSecretItem(secret: Data(count: 32), binding: "darkbloom_cluster_pairings_bound_v1")
 
     // MARK: - Reading
@@ -370,16 +370,23 @@ public final class ClusterPairingStore: @unchecked Sendable {
         }
     }
 
-    /// Whether the store's mark is there; a locked or failing Keychain throws.
+    /// Promote older marks to the dedicated service before a pairing sweep can
+    /// delete the legacy item.
     private func markedBound(_ vault: any ClusterEdgeSecretVault) throws -> Bool {
-        try readItem(Self.boundMarkAccount, in: vault) != nil
+        switch vault.readMigrationBoundMarker() {
+        case .found: return true
+        case .failed(let failure): throw Self.error(failure)
+        case .absent:
+            guard try readItem(Self.boundMarkAccount, in: vault) != nil else { return false }
+            try markBound(vault)
+            return true
+        }
     }
 
-    /// Adds the store's mark (`boundMarkAccount`); one there already stays.
     private func markBound(_ vault: any ClusterEdgeSecretVault) throws {
-        switch vault.add(peerPin: Self.boundMarkAccount, Self.boundMark) {
+        switch vault.writeMigrationBoundMarker(Self.boundMark) {
         case .done: auditLocked("records_bound", [:])
-        case .exists, .failed(.notEntitled): break
+        case .exists: break
         case .absent: throw ClusterPairingStoreError.keychainUnavailable(errSecItemNotFound)
         case .failed(let failure): throw Self.error(failure)
         }
@@ -462,6 +469,10 @@ public final class ClusterPairingStore: @unchecked Sendable {
     /// What `commit` replaced, so `rollback` can put it back.
     public struct Commit: Sendable {
         let peerPin: String
+        let committedRecord: ClusterPairingRecord
+        let committedRecordItem: ClusterEdgeSecretItem
+        let committedBinding: String
+        let committedRecordsDigest: Data
         let previousRecords: ClusterPairingRecords?
         let previousSecret: Data?
         /// The secret went into the vault, where `previousItem` was before.
@@ -514,19 +525,23 @@ public final class ClusterPairingStore: @unchecked Sendable {
         records.pairings.removeAll { $0.peerPin == record.peerPin }
         records.pairings.append(record)
         records.pairings.sort { $0.peerPin < $1.peerPin }
-        let token = Commit(peerPin: record.peerPin, previousRecords: previous, previousSecret: previousSecret,
+        let encoded = try Self.encode(records)
+        let token = Commit(peerPin: record.peerPin, committedRecord: record,
+                           committedRecordItem: Self.recordItem(record), committedBinding: Self.binding(of: record),
+                           committedRecordsDigest: Data(SHA256.hash(data: encoded)),
+                           previousRecords: previous, previousSecret: previousSecret,
                            inVault: home.inVault, previousItem: home.item, previousRecordItem: previousRecordItem)
         do {
             switch home {
             case .keychain(let vault, let item):
-                try store(ClusterEdgeSecretItem(secret: outcome.edgeSecret, binding: Self.binding(of: record)),
+                try store(ClusterEdgeSecretItem(secret: outcome.edgeSecret, binding: token.committedBinding),
                           peerPin: record.peerPin, in: vault, previous: item, overwrite: true)
-                try store(Self.recordItem(record), peerPin: Self.recordAccount(peerPin: record.peerPin), in: vault,
+                try store(token.committedRecordItem, peerPin: Self.recordAccount(peerPin: record.peerPin), in: vault,
                           previous: previousRecordItem, overwrite: true)
             case .file:
                 try writePrivate(Data((Self.hex(outcome.edgeSecret) + "\n").utf8), to: secretURL)
             }
-            try writePrivate(try Self.encode(records), to: recordsFile)
+            try writePrivate(encoded, to: recordsFile)
             if token.inVault { removeLegacySecret(secretURL) }
             if marks, case .keychain(let vault, _) = home { try? markBound(vault) }
         } catch {
@@ -542,11 +557,26 @@ public final class ClusterPairingStore: @unchecked Sendable {
         return token
     }
 
-    /// Puts back what `commit` replaced (the other Mac did not finish).
+    /// Puts back what `commit` replaced while its exact records and vault
+    /// bindings still hold (the other Mac did not finish).
     public func rollback(_ token: Commit) {
         lock.withLock {
-            _ = try? withSecretsLock { _ in restoreLocked(token) }
-            auditLocked("rollback", ["peer_pin": String(token.peerPin.prefix(16))])
+            let restored = (try? withSecretsLock { held in
+                guard held, try requireDirectory(create: false),
+                      let bytes = try readPrivate(recordsFile, maximum: 1 << 20),
+                      Data(SHA256.hash(data: bytes)) == token.committedRecordsDigest,
+                      try JSONDecoder().decode(ClusterPairingRecords.self, from: bytes)
+                          .pairing(peerPin: token.peerPin) == token.committedRecord else { return false }
+                if token.inVault {
+                    guard let vault, case .found(let item) = vault.read(peerPin: token.peerPin),
+                          item.binding == token.committedBinding,
+                          vault.read(peerPin: Self.recordAccount(peerPin: token.peerPin)) == .found(token.committedRecordItem)
+                    else { return false }
+                }
+                restoreLocked(token)
+                return true
+            }) ?? false
+            auditLocked(restored ? "rollback" : "rollback_skipped", ["peer_pin": String(token.peerPin.prefix(16))])
         }
     }
 
@@ -585,15 +615,21 @@ public final class ClusterPairingStore: @unchecked Sendable {
                 if records.pairings.isEmpty { unlink(recordsFile.path) } else { try writePrivate(try Self.encode(records), to: recordsFile) }
                 removeLegacySecret(secretFile(peerPin: peerPin))
                 if let vault {
-                    // The sweep only under the lock: a process stopped inside `commit` may hold an item it just stored.
-                    let sweep = records.pairings.isEmpty && held
+                    // A sweep requires both the lock and a marker outside the
+                    // legacy service. If securing it fails, delete only this peer.
+                    var sweep = records.pairings.isEmpty && held
+                    if sweep {
+                        do {
+                            if try !markedBound(vault) { try markBound(vault) }
+                        } catch {
+                            sweep = false
+                        }
+                    }
                     switch sweep ? vault.deleteAll() : vault.delete(peerPin: peerPin) {
                     case .done, .exists, .absent, .failed(.notEntitled): break
                     case .failed: auditLocked("link_key_not_deleted", ["peer_pin": String(peerPin.prefix(16))])
                     }
                     if !sweep { _ = vault.delete(peerPin: Self.recordAccount(peerPin: peerPin)) }
-                    // The sweep took the store's mark too: a store that was bound stays bound.
-                    if sweep { try? markBound(vault) }
                 }
                 auditLocked("unpaired", ["peer_pin": String(peerPin.prefix(16))])
                 return record

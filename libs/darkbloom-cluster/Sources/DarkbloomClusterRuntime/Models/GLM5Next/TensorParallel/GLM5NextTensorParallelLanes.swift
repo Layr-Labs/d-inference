@@ -503,8 +503,7 @@ final class GLM5NextTensorParallelLaneRank: GLM5NextTensorParallelLaneNative {
         if leave.finish != nil, let at = lane.stored.last {
             runtime.persistPrefix(lane.request.promptTokenIDs, opened: lane.opened, boundary: at)
         }
-        log("darkbloom-tensor-parallel-request-v1 rank=\(rank) request=\(lane.request.requestID.uuidString.lowercased())"
-            + " lane=1 prompt=\(lane.request.promptTokenIDs.count) reused=\(lane.opened.start)"
+        log("darkbloom-tensor-parallel-request-v1 rank=\(rank) lane=1 reused=\(lane.opened.start)"
             + " stored=\(lane.stored.map(String.init).joined(separator: "_")) prefix_entries=\(runtime.prefix.count) prefix_bytes=\(runtime.prefix.bytesInUse)"
             + " output=\(kept) finish=\(leave.finish?.rawValue ?? (leave.abort != nil ? "aborted" : "cancelled"))"
             + " sampled=\(lane.sampler == nil ? 0 : 1)"

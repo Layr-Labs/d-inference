@@ -6,6 +6,12 @@ set -euo pipefail
 # Darkbloom Provider Installer (Swift CLI release v0.5.0+)
 # Usage: curl -fsSL <coordinator base URL>/install.sh | bash
 #
+# To install a bundle that you copied by hand (for example from a private
+# bucket) instead of downloading it, set DARKBLOOM_BUNDLE_FILE to its path:
+#   curl -fsSL <coordinator base URL>/install.sh | DARKBLOOM_BUNDLE_FILE=<path> bash
+# The file must be the coordinator's latest release: it gets the same SHA-256
+# and code signature checks as a download.
+#
 # This script:
 #   1. Fetches the latest signed release from the coordinator that served it
 #      and selects the provider identity from the release version
@@ -29,7 +35,7 @@ COORD_URL="${COORD_URL:-__DARKBLOOM_COORD_URL__}"
 # production installer removes that url instead of writing one.
 PRODUCTION_COORD_URL="https://api.darkbloom.dev"
 PROFILES="/usr/bin/profiles"
-# Every release (production, dev and staging) is signed with the same Developer
+# Every release (production, dev, staging and pen-test) is signed with the same Developer
 # ID, so every version string is held to this requirement. It names the signing
 # certificate as well as the team: every Developer ID certificate of the team
 # carries the same Team ID. The certificate list is
@@ -40,8 +46,9 @@ DARKBLOOM_FAN_HELPER_REQUIREMENT='anchor apple generic and identifier "io.darkbl
 FAN_HELPER_REQUIREMENT="$DARKBLOOM_FAN_HELPER_REQUIREMENT"
 INSTALL_TEST_MODE=0
 
-# A dev release (version X.Y.Z-dev.N) or a staging release (X.Y.Z-staging.N)
-# installs as its own provider beside the production provider. The identities
+# A dev release (version X.Y.Z-dev.N), a staging release (X.Y.Z-staging.N) or
+# a pen-test release (X.Y.Z-pentest.N) installs as its own provider beside the
+# production provider. The identities
 # share no name and no path, so one install never reads, moves or deletes
 # another's files. Nothing may use these names or paths before this function runs.
 select_provider_identity() {
@@ -63,6 +70,11 @@ select_provider_identity() {
             PROVIDER_LABEL="Darkbloom Staging"
             CLI_NAME="darkbloom-staging"
             ENCLAVE_NAME="darkbloom-enclave-staging"
+            ;;
+        pentest.*)
+            PROVIDER_LABEL="Darkbloom Pentest"
+            CLI_NAME="darkbloom-pentest"
+            ENCLAVE_NAME="darkbloom-enclave-pentest"
             ;;
         *)
             PROVIDER_LABEL="Darkbloom"
@@ -494,12 +506,13 @@ retired_darkbloom_profile_installed() {
     case "$CLI_NAME" in
         darkbloom-dev) own="api.dev.darkbloom.dev" ;;
         darkbloom-staging) own="api.staging.darkbloom.dev" ;;
+        darkbloom-pentest) own="api.pentest.darkbloom.dev" ;;
         *) own="api.darkbloom.dev" ;;
     esac
     [ -n "$host" ] || return 1
     [ "$host" = "$own" ] && return 0
     case "$host" in
-        api.darkbloom.dev|api.dev.darkbloom.dev|api.staging.darkbloom.dev) return 1 ;;
+        api.darkbloom.dev|api.dev.darkbloom.dev|api.staging.darkbloom.dev|api.pentest.darkbloom.dev) return 1 ;;
         *.darkbloom.dev|*.darkbloom.ai) return 0 ;;
     esac
     return 1
@@ -604,7 +617,16 @@ echo "→ [2/5] Downloading $PROVIDER_LABEL v${VERSION}..."
 mkdir -p "$INSTALL_DIR" "$BIN_DIR"
 
 TARBALL="${TMPDIR:-/tmp}/$CLI_NAME-bundle.tar.gz"
-curl -f#L "$BUNDLE_URL" -o "$TARBALL"
+if [ -n "${DARKBLOOM_BUNDLE_FILE:-}" ]; then
+    if [ ! -f "$DARKBLOOM_BUNDLE_FILE" ]; then
+        echo "  ✗ DARKBLOOM_BUNDLE_FILE is not a file: $DARKBLOOM_BUNDLE_FILE"
+        exit 1
+    fi
+    echo "  Using the local bundle $DARKBLOOM_BUNDLE_FILE instead of a download."
+    cp "$DARKBLOOM_BUNDLE_FILE" "$TARBALL"
+else
+    curl -f#L "$BUNDLE_URL" -o "$TARBALL"
+fi
 
 ACTUAL_HASH=$(shasum -a 256 "$TARBALL" | cut -d' ' -f1)
 if [ "$ACTUAL_HASH" != "$BUNDLE_HASH" ]; then

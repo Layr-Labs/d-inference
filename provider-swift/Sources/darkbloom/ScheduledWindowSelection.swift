@@ -75,15 +75,6 @@ struct ScheduledWindowSelection {
         }
         let cachedIDs = cachedHashes.keys.sorted().filter { !combinedIDs.contains($0) && resolveLocalPath($0) != nil }
 
-        // Capture BEFORE scan's weight hashing, as in attachWeightHashes. A
-        // concurrent file change must force re-hashing, never bless stale bytes.
-        var fingerprints: [String: String] = [:]
-        for id in combinedIDs + cachedIDs {
-            if let snapshot = resolveLocalPath(id),
-                let fingerprint = WeightHasher.snapshotFingerprint(snapshotDir: snapshot) {
-                fingerprints[id] = fingerprint
-            }
-        }
         let verified = try resolveModels(combinedIDs, startup.runtimeCapabilities)
         let cached = cachedIDs.compactMap { id in
             (try? resolveModels([id], startup.runtimeCapabilities))?.first { $0.id == id && isVerifiedCached($0) }
@@ -104,7 +95,6 @@ struct ScheduledWindowSelection {
             runtimeHashes: startup.runtimeHashes,
             runtimeCapabilities: startup.runtimeCapabilities,
             modelHashes: hashes,
-            modelHashFingerprints: fingerprints,
             localEndpoint: startup.localEndpoint,
             configPath: path,
             autopilotInventory: verified.filter {

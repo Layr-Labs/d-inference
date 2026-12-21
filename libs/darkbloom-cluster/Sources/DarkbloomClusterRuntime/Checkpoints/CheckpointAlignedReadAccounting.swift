@@ -77,12 +77,11 @@ struct CheckpointAlignedReadPlan {
     static let maximumScratchAllocationBytes = maximumScratchRequestBytes + alignmentBytes
     let selectedStart: Int, selectedEnd: Int, alignedStart: Int, alignedEnd: Int, scratchBytes: Int
 
-    init(fileSize: Int, offset: Int, count: Int) throws {
+    init(fileSize: Int, offset: Int, count: Int, alignment a: Int = alignmentBytes) throws {
         guard fileSize >= 0, offset >= 0, offset <= fileSize, count > 0, count <= fileSize - offset else {
             throw ProbeError("Aligned checkpoint selected range is out of range")
         }
         selectedStart = offset; selectedEnd = offset + count
-        let a = Self.alignmentBytes
         alignedStart = offset - offset % a
         let remainder = selectedEnd % a, padding = remainder == 0 ? 0 : a - remainder
         let end = selectedEnd.addingReportingOverflow(padding)

@@ -125,7 +125,8 @@ enum EngineV2VLMTextExtraction {
         let configURL = modelDirectory.appendingPathComponent("config.json")
         let configData: Data
         do {
-            configData = try Data(contentsOf: configURL)
+            // The bytes the slot's verified read hashed, as the factory read them.
+            configData = try weightFileContents(of: configURL)
         } catch {
             throw EngineV2VLMTextExtractionError.invalidConfig(
                 "read \(configURL.path): \(error)")

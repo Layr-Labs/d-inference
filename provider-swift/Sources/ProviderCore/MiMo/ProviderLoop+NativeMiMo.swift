@@ -256,23 +256,31 @@ extension ProviderLoop {
         try load.recheck()
     }
 
+    /// The plan was read before the verified read: its configuration, index
+    /// and manifest must be the bytes that read verified under those names.
+    private func requireNativeMiMoPlanVerified(modelID: String, load: MiMoV26ServingLoad) throws {
+        guard let entries = verifiedWeightFiles[modelID]?.files.entries else { return }
+        for (name, sha256) in load.planMetadataSHA256.sorted(by: { $0.key < $1.key })
+        where entries[name]?.sha256 != sha256 {
+            let message = "Model '\(modelID)' \(name) changed after its load plan was read — not loaded"
+            recordModelLoadError(model: modelID, message: message)
+            throw InferenceError.modelLoadFailed(message)
+        }
+    }
+
     private func prepareNativeMiMoSlot(modelID: String, directory: URL, load: MiMoV26ServingLoad,
                                        preparation: SpecDecPreparation) async throws {
         guard engineV2SlotHooks == nil else { throw MiMoV26ServingLoadError.nativeOwnerMismatch }
         let started = ContinuousClock.now
         try requireNativeMiMoPublication(modelID: modelID, load: load)
-        let reusableSSD = PrefixCachePolicy.isMiMoCompletePrefixEnabled(modelId: modelID)
-        let artifactIdentityRequired = reusableSSD
-            || ServingPerformanceProfiles.requiresArtifactHash(modelID: modelID)
-        let before = try await captureWeightHash(modelId: modelID, modelPath: directory,
-                                                 requireFreshCryptographicHash: artifactIdentityRequired)
-        if !artifactIdentityRequired { await publishWeightHash(modelId: modelID, snapshot: before) }
+        let verifiedDigest = try await readVerifiedWeights(modelId: modelID, modelPath: directory)
+        try requireNativeMiMoPlanVerified(modelID: modelID, load: load)
         if let beforeModelLoad { await beforeModelLoad(modelID) }
         try Task.checkCancellation()
         try requireNativeMiMoPublication(modelID: modelID, load: load)
         _ = try GPUEnforcement.requireMetal()
         MLXMemoryGuard.configureOnce()
-        let vaultedArtifacts = try VerifiedModelArtifacts.capture(from: directory)
+        let vaultedArtifacts = try VerifiedModelArtifacts.captureVerified(from: directory)
         let requireVerifiedArtifacts = ServiceLaunchCheck.enforcedInThisBuild
         let container = try await ModelContainerLoading.loadServingContainer(
             from: directory, modelID: modelID, nativeMiMoLoad: load,
@@ -291,40 +299,8 @@ extension ProviderLoop {
         }
         try Task.checkCancellation()
         try requireNativeMiMoPublication(modelID: modelID, load: load)
-        let modelArtifactSHA256: String?
-        let cacheHash: String?
-        if artifactIdentityRequired {
-            let after = try await captureWeightHash(modelId: modelID, modelPath: directory,
-                                                    requireFreshCryptographicHash: true)
-            switch Self.reusableSSDWeightHashDecision(preLoadHash: before.hash, postLoadHash: after.hash) {
-            case .eligible(let value):
-                await publishWeightHash(modelId: modelID, snapshot: after)
-                modelArtifactSHA256 = value
-                cacheHash = reusableSSD ? value : nil
-            case .unavailable:
-                await markWeightHashUnavailable(modelId: modelID)
-                modelArtifactSHA256 = nil
-                cacheHash = nil
-            case .changed:
-                throw InferenceError.modelLoadFailed("Native MiMo slot artifact changed during loading")
-            }
-        } else {
-            // Same existing non-SSD fingerprint/hash policy; this detached task
-            // is joined immediately and does no native/model construction.
-            var loadedArtifactHash = before.hash
-            let fingerprint = await Task.detached(priority: .utility) {
-                WeightHasher.snapshotFingerprint(snapshotDir: directory)
-            }.value
-            try Task.checkCancellation()
-            if before.fingerprint == nil || fingerprint != before.fingerprint {
-                let after = try await captureWeightHash(modelId: modelID, modelPath: directory,
-                                                        requireFreshCryptographicHash: true)
-                await publishWeightHash(modelId: modelID, snapshot: after)
-                loadedArtifactHash = after.hash
-            }
-            modelArtifactSHA256 = loadedArtifactHash
-            cacheHash = nil
-        }
+        let modelArtifactSHA256 = await publishLoadedWeights(modelId: modelID, digest: verifiedDigest)
+        let cacheHash = PrefixCachePolicy.isMiMoCompletePrefixEnabled(modelId: modelID) ? modelArtifactSHA256 : nil
         let sizing = await container.sizing(modelPath: directory, defaultMaxTokens: Self.schedulerDefaultMaxTokens)
         try requireNativeMiMoPublication(modelID: modelID, load: load)
         clearCacheAfterConfirmedNativeOwnership()
@@ -577,6 +553,7 @@ extension ProviderLoop {
         }
         if modelSlots[modelID].flatMap({ Self.nativeMiMoLoad(in: $0.modelContainer) }) === load {
             modelSlots.removeValue(forKey: modelID)
+            dropVerifiedWeights(modelID)
         }
         nativeMiMoCandidates.removeValue(forKey: modelID)
         let result = await transaction.retire()
@@ -592,6 +569,7 @@ extension ProviderLoop {
         defer { pendingSurvivorRegrowth.removeValue(forKey: regrowth) }
         if modelSlots[modelID].flatMap({ Self.nativeMiMoLoad(in: $0.modelContainer) }) === load {
             modelSlots.removeValue(forKey: modelID)
+            dropVerifiedWeights(modelID)
         }
         nativeMiMoCandidates.removeValue(forKey: modelID)
         if let bridge, await engineV2Runtime.bridge(forModel: modelID) === bridge {

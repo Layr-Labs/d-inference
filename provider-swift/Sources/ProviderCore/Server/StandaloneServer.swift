@@ -2174,11 +2174,11 @@ public actor StandaloneServer {
             let modelArtifactSHA256: String?
             let cacheEligibleWeightHash: String?
             if artifactIdentityRequired {
-                switch ProviderLoop.reusableSSDWeightHashDecision(
+                switch ProviderLoop.loadWeightHashDecision(
                     preLoadHash: preLoadArtifactHash,
                     postLoadHash: postLoadArtifactHash
                 ) {
-                case .eligible(let bracketed):
+                case .matched(let bracketed):
                     modelArtifactSHA256 = bracketed
                     cacheEligibleWeightHash = reusableSSDRequested ? bracketed : nil
                 case .unavailable:

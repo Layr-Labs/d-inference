@@ -1,6 +1,6 @@
 # KV cache layouts and prefix caching
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-14
 
 How the provider lays out a request's KV cache, how it decides whether a
 previously computed prefix can be reused, and where reusable state lives:
@@ -178,8 +178,10 @@ The factory retains verified artifact/runtime identity, tenant, dtype, store,
 loaded-owner and memory-budget checks. Missing reusable state serves cold.
 The native connected loader and standalone load-hash policy use the same
 MiMo-specific activation decision, so an opt-out does not request fresh hash
-reads solely for cache construction. Independent attestation, artifact and
-fingerprint-change verification still apply.
+reads solely for cache construction. Independent attestation and artifact
+verification still apply, and the connected loader reads the full weight digest
+before every load and binds the load's reads to it
+([loaded weight digests](security/attestation.md#loaded-weight-digests)).
 
 A sampled MiMo request (temperature above 0, the catalog default) never
 speculates, because the MiMo head has no target-prefix acceptance. The head
@@ -587,7 +589,8 @@ never use them.
 Standalone loading retains the pre/post weight-load hash bracket for dense
 Qwen complete-checkpoint eligibility. Only a known configuration lacking both
 attention and complete-checkpoint reuse skips the SSD-only bracket. Unknown
-configurations retain it; connected attestation retains its existing bracket.
+configurations retain it; the connected provider verifies the bytes every load
+reads ([loaded weight digests](security/attestation.md#loaded-weight-digests)).
 The verified aggregate passes through slot construction without a new model
 hash (`PrefixCachePolicy+LoadHash.swift`, `StandaloneServer.swift`).
 

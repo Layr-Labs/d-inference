@@ -288,37 +288,29 @@ private let weightHashLogger = Logger(label: "darkbloom.WeightHasher")
 /// instead of reading its weights before the load reads them again; other
 /// models, and every changed snapshot, are hashed in full.
 func attachWeightHashes(to models: [ModelInfo], verifiedWeightHashesFile: URL? = nil) -> (
-    [ModelInfo], hashes: [String: String], fingerprints: [String: String]
+    [ModelInfo], hashes: [String: String]
 ) {
     var hashes: [String: String] = [:]
-    var fingerprints: [String: String] = [:]
     let withHashes = models.map { model -> ModelInfo in
         var updated = model
         guard let snapshotDir = ModelScanner.resolveLocalPath(modelID: model.id) else {
             return updated
         }
-        // Fingerprint BEFORE hashing: if files change in between, the stale
-        // fingerprint forces a re-hash at first model load (safe direction).
-        // The reverse order could pair a fingerprint of newer bytes with a
-        // hash of older ones and silently skip that re-hash.
-        let fingerprint = WeightHasher.snapshotFingerprint(snapshotDir: snapshotDir)
         if let hash = registrationWeightHash(
             for: model, snapshotDir: snapshotDir, verifiedWeightHashesFile: verifiedWeightHashesFile)
         {
             updated.weightHash = hash
             hashes[model.id] = hash
-            if let fingerprint {
-                fingerprints[model.id] = fingerprint
-            }
         }
         return updated
     }
-    return (withHashes, hashes, fingerprints)
+    return (withHashes, hashes)
 }
 
 /// One model's registration hash: a matching verified record for a model the
 /// managed load verifies, otherwise a full hash (recorded for such models).
-/// Record identities are captured before hashing, like the fingerprint.
+/// Record identities are captured before hashing, so a change during the
+/// read leaves a record that no longer matches.
 func registrationWeightHash(
     for model: ModelInfo, snapshotDir: URL, verifiedWeightHashesFile: URL?,
     computeHash: (URL, String) -> String? = { WeightHasher.computeHash(snapshotDir: $0, modelID: $1) }

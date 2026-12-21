@@ -9,7 +9,8 @@ struct AutopilotPlacementFixture {
     static let inventory = "placement-inventory"
     static let spare = "placement-spare"
     static let all = [ordinary, inventory, spare]
-    static let weightHash = String(repeating: "a", count: 64)
+    /// Registered for every model: the digest of the stub snapshots its loads read.
+    static let weightHash = ModelLoadingSandbox.stubSnapshotDigest
 
     let loop: ProviderLoop
     let engines: [String: InertStubEngine]

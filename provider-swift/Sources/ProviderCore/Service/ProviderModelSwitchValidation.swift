@@ -5,7 +5,6 @@ import Foundation
 public enum ProviderModelSwitchValidation {
     internal struct Result: Sendable {
         let models: [ModelInfo]
-        let fingerprints: [String: String]
     }
 
     /// Only the result wait is cancellable: an OS read already in progress may
@@ -19,7 +18,7 @@ public enum ProviderModelSwitchValidation {
         let worker = Task.detached(priority: .utility) {
             do {
                 let selection = try scanSnapshots(modelIDs, capabilities: capabilities,
-                    resolveSnapshot: resolveSnapshot, hashSnapshot: hashSnapshot, captureFingerprints: true)
+                    resolveSnapshot: resolveSnapshot, hashSnapshot: hashSnapshot)
                 continuation.yield(selection)
                 continuation.finish()
             } catch {
@@ -40,19 +39,17 @@ public enum ProviderModelSwitchValidation {
         hashSnapshot: @Sendable (URL, String) -> String? = { WeightHasher.computeHash(snapshotDir: $0, modelID: $1) }
     ) throws -> [ModelInfo] {
         try scanSnapshots(modelIDs, capabilities: capabilities,
-            resolveSnapshot: resolveSnapshot, hashSnapshot: hashSnapshot, captureFingerprints: false).models
+            resolveSnapshot: resolveSnapshot, hashSnapshot: hashSnapshot).models
     }
 
     private static func scanSnapshots(
         _ modelIDs: [String], capabilities: Set<ProviderRuntimeCapability>,
         resolveSnapshot: @Sendable (String) -> URL?,
-        hashSnapshot: @Sendable (URL, String) -> String?,
-        captureFingerprints: Bool
+        hashSnapshot: @Sendable (URL, String) -> String?
     ) throws -> Result {
         guard !modelIDs.isEmpty, Set(modelIDs).count == modelIDs.count else {
             throw ModelSelectionFailure("Select at least one model, without duplicate IDs.")
         }
-        var fingerprints: [String: String] = [:]
         let models = try modelIDs.map { id in
             try Task.checkCancellation()
             try ModelRuntimeRequirements.requireEligible(modelID: id, available: capabilities)
@@ -66,16 +63,12 @@ public enum ProviderModelSwitchValidation {
             guard model.estimatedMemoryGb.isFinite, model.estimatedMemoryGb > 0 else {
                 throw ModelSelectionFailure("Model '\(id)' has no valid load estimate or verified weight hash.")
             }
-            // Capture before hashing: a change during the read must invalidate
-            // the next load's cache, not pair new metadata with an older hash.
-            let fingerprint = captureFingerprints ? WeightHasher.snapshotFingerprint(snapshotDir: path) : nil
             guard let hash = hashSnapshot(path, id), !hash.isEmpty else {
                 throw ModelSelectionFailure("Model '\(id)' has no valid load estimate or verified weight hash.")
             }
             model.weightHash = hash
-            if let fingerprint { fingerprints[id] = fingerprint }
             return model
         }
-        return Result(models: models, fingerprints: fingerprints)
+        return Result(models: models)
     }
 }

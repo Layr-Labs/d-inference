@@ -101,7 +101,13 @@ export const maxActionBytes = 16_384;
 // Each action's own fields. A `?` field may be absent or null, which the runtime reads alike.
 type Kind = 'text' | 'texts' | 'flag' | 'number' | 'schedule' | 'windows';
 type Fields = Record<string, Kind | `${Kind}?`>;
-const startFields: Fields = { models: 'texts', local: 'flag?', endpoint: 'flag?' };
+const startFields: Fields = {
+  models: 'texts',
+  local: 'flag?',
+  endpoint: 'flag?',
+  network: 'flag?',
+  solo: 'flag?',
+};
 const actionFields: Record<Action['action'], Fields> = {
   start: startFields,
   switch: startFields,
@@ -132,6 +138,22 @@ const actionFields: Record<Action['action'], Fields> = {
   autopilot_resume: {},
   autopilot_disable: {},
   autopilot_models: {},
+  cluster_leave: {},
+  sandbox_pause: {},
+  sandbox_resume: {},
+  sandbox_uninstall: {},
+  sandbox_setup: {
+    linux_slots: 'number?',
+    macos_slots: 'number?',
+    disks: 'texts?',
+    wait_ready: 'flag?',
+  },
+  waitlist_join: { feature: 'text' },
+  route: { route: 'text' },
+  route_key: { key: 'text' },
+  local_settings: { me_first: 'flag', me_first_idle_minutes: 'number' },
+  tool_setup: { tool: 'text' },
+  update_rollback: {},
 };
 const scheduleFields: Fields = { enabled: 'flag', windows: 'windows' };
 const windowFields: Fields = { days: 'texts', start: 'text', end: 'text' };

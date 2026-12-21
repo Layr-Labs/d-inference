@@ -147,12 +147,17 @@ export class ClusterSessionRelay {
   }
 
   async start(start: unknown): Promise<ClusterSession> {
-    return checked(await this.backend.request<unknown>('cluster/session', sessionStart(start)));
+    return checked(
+      await this.backend.request<unknown>('cluster/session', JSON.stringify(sessionStart(start))),
+    );
   }
 
   async answer(answer: unknown): Promise<ClusterSession> {
     return checked(
-      await this.backend.request<unknown>('cluster/session/answer', sessionAnswer(answer)),
+      await this.backend.request<unknown>(
+        'cluster/session/answer',
+        JSON.stringify(sessionAnswer(answer)),
+      ),
     );
   }
 

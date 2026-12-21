@@ -34,7 +34,7 @@ function stream() {
 }
 
 // The main process's Backend, reduced to the request the relay makes.
-function backendWith(request: (resource: string, body?: unknown) => Promise<unknown>) {
+function backendWith(request: (resource: string, body?: string) => Promise<unknown>) {
   return { request: vi.fn(request) } as unknown as Backend & {
     request: ReturnType<typeof vi.fn>;
   };
@@ -143,18 +143,20 @@ describe('ClusterSessionRelay', () => {
     await expect(relay.start({ kind: 'local', model: 'glm-5.3-flash' })).resolves.toEqual(
       session(),
     );
-    expect(backend.request).toHaveBeenLastCalledWith('cluster/session', {
-      kind: 'local',
-      model: 'glm-5.3-flash',
-    });
+    expect(backend.request).toHaveBeenLastCalledWith(
+      'cluster/session',
+      JSON.stringify({ kind: 'local', model: 'glm-5.3-flash' }),
+    );
     await relay.answer({ question: 'q-1', choice: 1 });
-    expect(backend.request).toHaveBeenLastCalledWith('cluster/session/answer', {
-      question: 'q-1',
-      choice: 1,
-    });
+    expect(backend.request).toHaveBeenLastCalledWith(
+      'cluster/session/answer',
+      JSON.stringify({ question: 'q-1', choice: 1 }),
+    );
+    await relay.answer({ cancel: true });
+    expect(backend.request).toHaveBeenLastCalledWith('cluster/session/answer', '{"cancel":true}');
     await relay.current();
     expect(backend.request).toHaveBeenLastCalledWith('cluster/session');
-    expect(backend.request).toHaveBeenCalledTimes(3);
+    expect(backend.request).toHaveBeenCalledTimes(4);
   });
 
   it('sends nothing for a refused start or answer', async () => {

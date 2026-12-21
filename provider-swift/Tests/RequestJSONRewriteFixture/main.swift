@@ -1,9 +1,11 @@
-// Test-only: runs one of the provider's request-body rewrites, named by its argument, on the body read from
-// standard input, and prints what it did: `unchanged`, `rewritten`, `decoded`, `prepared`, `refused` or `opaque`
-// (`RequestJSONRewriteFixtureTests`). Each rewrite parses the body with Foundation and writes it back out; a
-// value Foundation's writer cannot write raises an Objective-C exception that ends this process, not the test
-// run. Release builds name their products, so none builds or ships it.
+// Test-only: runs one of the provider's request-body rewrites, or the SDK's JSON tool-call parser on generated
+// text, named by its argument, on the bytes read from standard input, and prints what it did: `unchanged`,
+// `rewritten`, `decoded`, `prepared`, `refused`, `opaque`, `call` or `none` (`RequestJSONRewriteFixtureTests`).
+// Each parses the bytes with Foundation and writes the result back out; a value Foundation's writer cannot write
+// raises an Objective-C exception that ends this process, not the test run. Release builds name their products,
+// so none builds or ships it.
 import Foundation
+import MLXLMCommon
 @testable import ProviderCore
 
 let body = FileHandle.standardInput.readDataToEndOfFile()
@@ -34,6 +36,9 @@ case "response-conversation":
     case .prepared: result = "prepared"
     case .previousResponseNotFound: result = "refused"
     }
+case "parse-json-tool-call":
+    let parser = JSONToolCallParser(startTag: "<tool_call>", endTag: "</tool_call>")
+    result = parser.parse(content: String(decoding: body, as: UTF8.self), tools: nil) == nil ? "none" : "call"
 default:
     FileHandle.standardError.write(Data("usage: request-json-rewrite-fixture <rewrite> < body.json\n".utf8))
     exit(2)

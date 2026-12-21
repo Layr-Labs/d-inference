@@ -1,8 +1,9 @@
 import Foundation
 import Testing
 
-/// The provider's request-body rewrites, each run by the `request-json-rewrite-fixture` helper in a child
-/// process on a body that holds a negative number literal past the double range. Foundation's parser reads
+/// The provider's request-body rewrites, and the SDK's JSON tool-call parser on generated text, each run by the
+/// `request-json-rewrite-fixture` helper in a child process on bytes that hold a negative number literal past
+/// the double range. Foundation's parser reads
 /// that literal as -infinity, and its JSON writer raises an Objective-C exception for it, which Swift cannot
 /// catch: a rewrite that writes the value ends the child (and this test fails) instead of the test run. Each
 /// rewrite must exit normally and refuse the body or leave it as sent; with a large finite number in the same
@@ -23,6 +24,8 @@ struct RequestJSONRewriteFixtureTests {
         + tools + "}"
     private static let refChat = #"{"model":"m","messages":[{"role":"user","content":"hi"}],"# + refTools + "}"
     private static let responses = #"{"model":"m","input":[{"type":"message","role":"user","content":"hi","x":NUMBER}]}"#
+    /// Generated text: a JSON tool call whose arguments hold NUMBER.
+    private static let generatedCall = #"<tool_call>{"name":"f","arguments":{"x":NUMBER}}</tool_call>"#
 
     private static let overflow = "-1e400"
     private static let finite = "-1.7976931348623157e308"
@@ -35,6 +38,7 @@ struct RequestJSONRewriteFixtureTests {
         ("resolve-local-batch-refs", "[" + refChat + "]", "unchanged", "rewritten"),
         ("decode-chat", chat, "refused", "decoded"),
         ("response-conversation", responses, "opaque", "prepared"),
+        ("parse-json-tool-call", generatedCall, "none", "call"),
     ])
     func rewrite(name: String, template: String, withOverflow: String, withFinite: String) throws {
         #expect(try Self.run(name, template.replacingOccurrences(of: "NUMBER", with: Self.overflow)) == withOverflow)

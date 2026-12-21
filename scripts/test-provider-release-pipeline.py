@@ -1365,7 +1365,7 @@ class ReleasePipelineTests(unittest.TestCase):
                     required[scope] = level
                 if scope == 'id-token' and level != 'none':
                     id_token_jobs.append(jname)
-        self.assertEqual(id_token_jobs, ['stage-pentest'])
+        self.assertEqual(id_token_jobs, ['publish-release', 'stage-pentest'])
         self.assertEqual(required, {'contents': 'write', 'actions': 'read', 'id-token': 'write'})
 
         for fname, text in (('release-swift.yml', CALLER), ('release-dev-branch.yml', DEV_CALLER)):

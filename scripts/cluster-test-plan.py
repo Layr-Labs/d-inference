@@ -130,7 +130,8 @@ QWEN_TP_MTP_GPU_TESTS = (
 # of Gemma suites holds no other suite.
 GEMMA_SUITES = (
     "Gemma4BatchArithmeticAgreementTests", "Gemma4BatchDecodeTests", "Gemma4NativeContextTests",
-    "Gemma4StagePagedSyntheticTests", "Gemma4TensorParallelPrefixTests", "Gemma4TensorParallelRuntimeTests",
+    "Gemma4StagePagedSyntheticTests", "Gemma4TensorParallelAssistantChunkTests", "Gemma4TensorParallelAssistantLoadTests",
+    "Gemma4TensorParallelPrefixTests", "Gemma4TensorParallelRuntimeTests", "Gemma4TensorParallelSpeculationTests",
     "Gemma4TensorParallelTests", "GemmaPrefillArithmeticTests", "GemmaPrefixChunkTests", "ResidentAdmissionGemma4Tests",
 )
 GEMMA_TENSOR_PARALLEL_SUITES = ("Gemma4TensorParallelTests",)

@@ -165,7 +165,7 @@ class NativeGPUTestRouting(unittest.TestCase):
         result, calls = self.run_script('run-provider-tests.sh', PROVIDER_COVERAGE_DIR=str(profiles))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(len(calls), 10)
-        self.assertEqual({row['profile'] for row in calls}, {f'{profiles}/%p-%m.profraw'})
+        self.assertEqual({row['profile'] for row in calls}, {f'{profiles}/%4m.profraw'})
         # swift test --enable-code-coverage would delete earlier profiles.
         self.assertTrue(all('--enable-code-coverage' not in row['args'] for row in calls))
         self.assertTrue(profiles.is_dir())

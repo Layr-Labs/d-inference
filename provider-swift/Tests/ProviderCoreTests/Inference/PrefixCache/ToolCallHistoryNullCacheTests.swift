@@ -7,9 +7,8 @@ import Testing
 
 @testable import ProviderCore
 
-/// An earlier tool call's null arguments reach the model as `null` on every
-/// served family, and a coordinator request whose prompt that changes is
-/// served without the prompt cache (`ToolCallHistoryNullCache`).
+/// Local requests preserve nulls. Coordinator history stays cold even when
+/// the compatibility renderer agrees with the sidecar.
 @Suite("Tool-call history nulls")
 struct ToolCallHistoryNullCacheTests {
     private static let nullArguments =
@@ -121,19 +120,41 @@ struct ToolCallHistoryNullCacheTests {
     // MARK: - Prompt input
 
     /// The serving path's template input, read back through `tojson`.
-    private static func renderedHistoryArguments(modelType: String) throws -> String {
+    private static func renderedHistoryArguments(modelType: String, controls: ChatTemplateControls? = nil) throws -> String {
         let body = try Self.body(arguments: Self.nullArguments)
         let request = try ProviderLoop.decodeOpenAIRequest(body)
         let input = try ProviderPromptContractPipeline.normalizedInput(
             prepared: ToolChoicePromptPolicy.prepare(request, modelType: modelType),
             request: request, modelType: modelType,
-            templateControls: ProviderLoop.extractChatTemplateControls(from: body))
+            templateControls: controls ?? ProviderLoop.extractChatTemplateControls(from: body))
         let probe = try Template(
             "{%- for m in messages -%}{%- if m.tool_calls is defined -%}{%- for tc in m.tool_calls -%}"
                 + "{{ tc.function.arguments | tojson }};{%- endfor -%}{%- endif -%}{%- endfor -%}",
             with: .init(lstripBlocks: true, trimBlocks: true))
         return try probe.render(["messages": try Jinja.Value(any: input.messages)])
             .replacingOccurrences(of: ", ", with: ",").replacingOccurrences(of: ": ", with: ":")
+    }
+
+    @Test func coordinatorHistoryAndRollback() throws {
+        let local = ChatTemplateControls()
+        for controls in [local.servingCoordinatorRequest(planned: true),
+                         local.servingCoordinatorRequest(planned: false, counted: true),
+                         local.servingCoordinatorRequest(planned: false, gemmaPromptContract: 1)] {
+            let rendered = try Self.renderedHistoryArguments(modelType: "qwen3_5", controls: controls)
+            #expect(!rendered.contains("null") && !rendered.contains("deadline"))
+            #expect(rendered.contains(#""rows":[[false,"Total"]]"#))
+            #expect(rendered.contains(#""data":[{}]"#))
+            for family in ["qwen4_moe", "glm5_next", "flint", "mimo_v2"] {
+                let original = try Self.renderedHistoryArguments(modelType: family)
+                #expect(try Self.renderedHistoryArguments(modelType: family, controls: controls) == original)
+            }
+        }
+        let future = local.servingCoordinatorRequest(planned: true, contractPreservesToolNulls: true)
+        #expect(try Self.renderedHistoryArguments(modelType: "qwen3_5", controls: future).contains("null"))
+        let key = CoordinatorToolNulls.environmentKey
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
+        #expect(CoordinatorToolNulls.isEnabled([:]))
+        for off in ["0", " OFF ", "no", "false"] { #expect(!CoordinatorToolNulls.isEnabled([key: off])) }
     }
 
     /// Families on the shared sanitizer: the nulls used to be dropped (keys

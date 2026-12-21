@@ -61,6 +61,9 @@ public struct ChatTemplateControls: Sendable, Equatable {
     /// (`GemmaPromptContract`); nil renders version 1, as before.
     private(set) var gemmaPromptContract: Int?
     private(set) var unplannedGemmaParts = false
+    /// Set from the authenticated frame, before any cold-cache fallback.
+    /// Local requests have no coordinator normalization contract.
+    private(set) var dropToolNulls = false
     /// The coordinator asked this request to answer at once
     /// (`InferenceRequest.answerPrefill`, `Inkling2AnswerPrefill`). Only the
     /// authenticated coordinator frame sets it, never a body.
@@ -145,16 +148,19 @@ public struct ChatTemplateControls: Sendable, Equatable {
     /// request, and its plan renders them the same way. An unplanned request
     /// whose body the coordinator key-sorted renders Qwen4's declarations in
     /// their restored order (`ToolOrderRestore`).
-    func servingCoordinatorRequest(planned: Bool, counted: Bool = false, restoresToolOrder: Bool = ToolOrderRestore.enabled) -> Self {
+    func servingCoordinatorRequest(planned: Bool, counted: Bool = false, restoresToolOrder: Bool = ToolOrderRestore.enabled,
+        contractPreservesToolNulls: Bool = false, nullCompatibility: Bool = CoordinatorToolNulls.enabled) -> Self {
+        var copy = self
+        // Both v9 and v10 drop nulls on the shared renderer. Only a future
+        // negotiated contract can opt in, never a field in the caller's JSON.
+        copy.dropToolNulls = nullCompatibility && !contractPreservesToolNulls
         guard planned else {
-            var copy = self
             copy.unplannedGemmaParts = !counted && Gemma4SystemPartsRender.enabled
             guard restoresToolOrder, templateJSON.declarationsKeySorted else { return copy }
             copy.templateJSON.restoresDeclarationOrder = true
             return copy
         }
-        guard templateJSON != .init() else { return self }
-        var copy = self
+        guard templateJSON != .init() else { return copy }
         copy.templateJSON = .init(declarations: templateJSON.declarations)
         return copy
     }

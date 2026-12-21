@@ -205,7 +205,8 @@ extension ProviderLoop {
         // null / Optional leaves) so this recount matches what was prefilled
         // and doesn't itself throw on a null-bearing request.
         let fixContext = ChatTemplateFixContext(
-            modelId: request.model, modelType: modelType)
+            modelId: request.model, modelType: modelType,
+            dropToolNulls: templateControls.dropsSharedToolNulls(modelType: modelType))
         guard let ids = try? tokenizer.inner.applyChatTemplate(
             messages: ChatTemplateFixes.normalizeMessages(messages, context: fixContext),
             tools: ChatTemplateFixes.normalizeTools(

@@ -8,13 +8,33 @@ import Foundation
 import MLXLMCommon
 import MLXLMServer
 
+enum CoordinatorToolNulls {
+    static let environmentKey = "DARKBLOOM_COORDINATOR_TOOL_NULL_COMPAT"
+    static let enabled = isEnabled(ProcessInfo.processInfo.environment)
+
+    static func isEnabled(_ environment: [String: String]) -> Bool {
+        let raw = environment[environmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return !["0", "false", "no", "off"].contains(raw ?? "")
+    }
+}
+
+extension ChatTemplateControls {
+    func dropsSharedToolNulls(modelType: String?) -> Bool {
+        dropToolNulls && ToolCallHistoryNullCache.rendersThroughSharedSanitizer(
+            modelType: modelType, managedSuper: false)
+    }
+}
+
 struct ChatTemplateFixContext: Sendable {
     let modelId: String?
     let modelType: String?
 
-    init(modelId: String? = nil, modelType: String? = nil) {
+    let dropToolNulls: Bool
+
+    init(modelId: String? = nil, modelType: String? = nil, dropToolNulls: Bool = false) {
         self.modelId = modelId
         self.modelType = modelType
+        self.dropToolNulls = dropToolNulls
     }
 }
 
@@ -41,7 +61,7 @@ enum ChatTemplateFixes {
             try validateGenericToolHistory(messages)
             return MuseGlimmerTemplateFix.normalizeMessages(messages)
         }
-        let sanitized = sanitizeJinjaMessages(messages)
+        let sanitized = sanitizeJinjaMessages(messages, dropToolNulls: context.dropToolNulls)
         var normalized = Qwen35TemplateFix.applies(to: context)
             ? Qwen35TemplateFix.normalizeMessages(sanitized)
             : sanitized
@@ -166,7 +186,9 @@ enum ChatTemplateFixes {
             // Both templates write a schema's `null` as a value.
             return metadataScoped?.map(FlintTemplateNormalization.object)
         }
-        guard let sanitized = sanitizeTools(metadataScoped) else { return nil }
+        // Only sanitize the render copy. Schema validation still sees the caller's declaration.
+        guard let sanitized = context.dropToolNulls ? metadataScoped?.map(sanitizeJinjaObject) : sanitizeTools(metadataScoped)
+        else { return nil }
         if GPTOSSHarmonyTemplateFix.applies(to: context) {
             return GPTOSSHarmonyTemplateFix.normalizeTools(sanitized)
         }

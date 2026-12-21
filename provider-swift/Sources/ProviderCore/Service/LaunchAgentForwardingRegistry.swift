@@ -670,6 +670,7 @@ public enum LaunchAgentForwardingRegistry {
         // Qwen4's tool declarations from a coordinator-sorted body render in
         // their restored member order; `0` renders them sorted (`ToolOrderRestore`).
         ToolOrderRestore.environmentKey,
+        CoordinatorToolNulls.environmentKey,
         // The heartbeat's token budget prices the target auxiliary buffers the
         // engine's admission charges; `0` prices the bridge's own rate
         // (`TruthfulAuxBudget`).

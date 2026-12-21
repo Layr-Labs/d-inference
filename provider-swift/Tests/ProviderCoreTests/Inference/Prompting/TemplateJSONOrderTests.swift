@@ -85,6 +85,41 @@ struct TemplateJSONOrderTests {
             == Self.transformers)
     }
 
+    @Test func coordinatorOrderingCannotReintroduceToolNulls() throws {
+        let raw = String(decoding: Self.body(asking: true), as: UTF8.self)
+            .replacingOccurrences(of: #""default":null"#, with: #""default":null,"enum":[null,"yes"]"#)
+        let inbound = try ProviderLoop.decodeInboundChatRequest(Data(raw.utf8))
+        let local = inbound.extensions.templateControls
+        func render(_ controls: ChatTemplateControls, family: String = "qwen3_5") throws -> String {
+            let input = try ProviderPromptContractPipeline.templateInput(
+                prepared: ToolChoicePromptPolicy.prepare(inbound.request, modelType: family),
+                request: inbound.request, modelType: family, templateControls: controls)
+            #expect(input.tools == nil)
+            let tools = try #require(input.additionalContext?["tools"] as? Value)
+            let template = try Template("{{ tools | tojson }};{{ messages[1].tool_calls[0].function.arguments | tojson }}",
+                with: .init(lstripBlocks: true, trimBlocks: true))
+            return try template.render(["tools": tools, "messages": try Value(any: input.messages)])
+                .replacingOccurrences(of: " ", with: "")
+        }
+        let original = try render(local)
+        #expect(original.contains(#""default":null,"enum":[null,"yes"]"#))
+        #expect(original.contains(#""note":null"#))
+        #expect(original.contains(#""flags":[true,null,2]"#))
+        let expected = original.replacingOccurrences(of: #""default":null,"#, with: "")
+            .replacingOccurrences(of: #""note":null,"#, with: "")
+            .replacingOccurrences(of: "[null,", with: "[")
+            .replacingOccurrences(of: "true,null,2", with: "true,2")
+        #expect(expected.contains(#""pax":{"last":"Li","first":"Mia"}"#))
+        let native = try render(local, family: "qwen4_moe")
+        for counted in [false, true] {
+            let remote = local.servingCoordinatorRequest(planned: false, counted: counted)
+            #expect(try render(remote) == expected)
+            #expect(try render(remote, family: "qwen4_moe") == native)
+            let rollback = local.servingCoordinatorRequest(planned: false, counted: counted, nullCompatibility: false)
+            #expect(try render(rollback) == original)
+        }
+    }
+
     @Test func otherRequestsRenderAsBefore() throws {
         let before = try render(Self.body(asking: false))
         #expect(before != Self.transformers)
@@ -127,10 +162,12 @@ struct TemplateJSONOrderTests {
     @Test func onlyAnUnplannedCoordinatorRequestAsks() throws {
         let asked = try ProviderLoop.decodeInboundChatRequest(Self.body(asking: true)).extensions.templateControls
         #expect(TemplateJSONOrder.asks(asked.templateJSON, environment: [:]))
-        var unplanned = asked
-        unplanned.unplannedGemmaParts = Gemma4SystemPartsRender.enabled
-        #expect(asked.servingCoordinatorRequest(planned: false) == unplanned)
-        #expect(asked.servingCoordinatorRequest(planned: false, counted: true) == asked)
+        let unplanned = asked.servingCoordinatorRequest(planned: false)
+        #expect(unplanned.unplannedGemmaParts == Gemma4SystemPartsRender.enabled)
+        #expect(unplanned.templateJSON == asked.templateJSON)
+        let counted = asked.servingCoordinatorRequest(planned: false, counted: true)
+        #expect(counted.templateJSON == asked.templateJSON)
+        #expect(!counted.unplannedGemmaParts && counted.dropToolNulls)
         let planned = asked.servingCoordinatorRequest(planned: true)
         // Only the declarations as sent stay, which a caller-JSON family renders on every request.
         #expect(asked.templateJSON.declarations?.count == 1)

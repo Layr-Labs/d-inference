@@ -57,23 +57,19 @@ struct ProductionPromptParityTests {
                     withJSONObject: fixture.providerBody.foundationObject())
                 // Exercise the actual service entry point before tokenization: it can
                 // inject response-format instructions into the engine request.
-                func tokens(_ body: Data) async throws -> [Int] {
+                func tokens(_ body: Data, local: Bool = false) async throws -> [Int] {
                     let request = try ProviderLoop.decodeOpenAIRequest(body)
+                    let controls = ProviderLoop.extractChatTemplateControls(from: body)
                     let generationRequest = try await PromptPreparationCaptureEngine.capture(request)
                     return try ProviderPromptContractPipeline.tokenize(
                         prepared: ToolChoicePromptPolicy.prepare(generationRequest, modelType: modelType),
                         request: generationRequest,
                         tokenizer: tokenizer,
                         modelType: modelType,
-                        templateControls: ProviderLoop.extractChatTemplateControls(from: body)
+                        templateControls: (local ? controls : controls.servingCoordinatorRequest(planned: true))
                             .resolvingPromptDate())
                 }
-                // Provider-rendered and uncacheable: an earlier tool call's null
-                // arguments render here as `null`, while this contract
-                // (normalization v9) drops them. Such a body is served without the
-                // prompt cache, so no receipt names its prompt; the vectors stay
-                // the contract for the same body with those nulls dropped by the
-                // production sanitizer.
+                // Keep the cold fallback even though v9/v10 rendering now agrees.
                 // The classification is the serving decision itself.
                 let request = try ProviderLoop.decodeOpenAIRequest(providerBody)
                 let served = ToolCallHistoryNullCache.servingContext(
@@ -123,7 +119,7 @@ struct ProductionPromptParityTests {
                     #expect(original == routed || rawSchema.servedCold || renderTypeChanged,
                             "\(model.modelID)/\(fixture.id): the original tools render a different prompt")
                 }
-                var contractBody = served.servedCold ? try Self.v9HistoryArguments(providerBody) : providerBody
+                var contractBody = providerBody
                 if renderTypeChanged { contractBody = try Self.v9TypedDeclarations(contractBody) }
                 if rawSchema.servedCold {
                     contractBody = ToolSchemaNormalization.ensureParameterTypes(in: contractBody)
@@ -133,7 +129,9 @@ struct ProductionPromptParityTests {
                     #expect(served.context.receiptNonce == nil && served.context.scope == nil
                             && !served.context.cacheEnabled,
                             "\(model.modelID)/\(fixture.id): a history null must be served without the prompt cache")
-                    let rendered = try await tokens(providerBody)
+                    let dropped = try await tokens(Self.v9HistoryArguments(providerBody))
+                    #expect(try await tokens(providerBody) == dropped)
+                    let rendered = try await tokens(providerBody, local: true)
                     #expect(rendered != fixture.tokenIDs,
                             "\(model.modelID)/\(fixture.id): the history null no longer changes the prompt")
                 }
@@ -231,7 +229,8 @@ struct ProductionPromptParityTests {
                     request: generationRequest,
                     tokenizer: tokenizer,
                     modelType: modelType,
-                    templateControls: controls.askingGemmaPromptContract(contract, enabled: true),
+                    templateControls: controls.servingCoordinatorRequest(planned: true)
+                        .askingGemmaPromptContract(contract, enabled: true),
                     promptCacheScope: promptCacheScope)
             }
             let contract1 = try tokens(contract: nil)

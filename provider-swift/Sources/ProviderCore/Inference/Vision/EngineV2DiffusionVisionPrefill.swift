@@ -66,7 +66,8 @@ extension EngineV2VisionPrefill {
                     "native image/video inputs require user or tool-result messages")
             }
         }
-        let context = ChatTemplateFixContext(modelId: request.model, modelType: "diffusion_gemma")
+        let context = ChatTemplateFixContext(modelId: request.model, modelType: "diffusion_gemma",
+            dropToolNulls: templateControls.dropToolNulls)
         let tools = ChatTemplateFixes.normalizeTools(
             request.tools?.map { $0.toolSpec() }, context: context, declared: templateControls.declaredTools)
         try ChatTemplateFixes.validateGenericToolHistory(request.messages.map { $0.templateMessageDict() })

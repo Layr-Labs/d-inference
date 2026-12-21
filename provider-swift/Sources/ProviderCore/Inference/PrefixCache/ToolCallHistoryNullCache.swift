@@ -1,10 +1,8 @@
 import MLXLMServer
 import ProviderCoreFoundation
 
-/// An earlier tool call whose arguments carry a JSON null renders that null
-/// on the shared chat-template path (`sanitizeMessageForJinja`), while the
-/// prompt contract the coordinator plans and counts with (normalization v9)
-/// renders it without. Such a request is served without the coordinator's
+/// Keep the historical cold fallback independent of the v9/v10 render policy,
+/// including during rollback. Such a request is served without the coordinator's
 /// prompt cache: no lookup, no receipt, no cache usage and no checkpoint write,
 /// so no receipt ever names a prompt the coordinator did not plan. Every other
 /// request keeps its planned cache context.

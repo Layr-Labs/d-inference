@@ -1,6 +1,7 @@
 // Copyright © 2026 Eigen Labs.
 
 import Foundation
+import Jinja
 import MLXLMCommon
 import MLXLMServer
 import Testing
@@ -96,6 +97,28 @@ struct ToolCallSchemaGuardTests {
             #expect(ToolCallSchemaGuard.check(Self.call(["name": .null, "age": .null]), prepared: prepared,
                                               modelType: "gemma4_text") == .pass(Self.call(["name": .null, "age": .null])))
         }
+    }
+
+    @Test func coordinatorRenderingLeavesTheDraft7SchemaIntact() throws {
+        let body = Self.body(#"{"type":"object","properties":{"x":{"type":["string","null"],"default":null,"enum":[null,"yes"]}},"required":["x"]}"#)
+        let inbound = try ProviderLoop.decodeInboundChatRequest(body)
+        let prepared = try Self.prepared(body, modelType: "qwen3_5")
+        let local = inbound.extensions.templateControls
+        func rendered(_ controls: ChatTemplateControls) throws -> String {
+            let input = try ProviderPromptContractPipeline.templateInput(prepared: prepared,
+                request: inbound.request, modelType: "qwen3_5", templateControls: controls)
+            return try Template("{{ tools | tojson }}").render(["tools": try Jinja.Value(any: #require(input.tools))])
+                .replacingOccurrences(of: " ", with: "")
+        }
+        for controls in [local.servingCoordinatorRequest(planned: true), local.servingCoordinatorRequest(planned: false, counted: true)] {
+            let text = try rendered(controls)
+            #expect(!text.contains("default"))
+            #expect(text.contains(#""enum":["yes"]"#))
+            #expect(text.contains(#""type":["string","null"]"#))
+        }
+        #expect(try rendered(local).contains(#""default":null"#))
+        let call = Self.call(["x": .null])
+        #expect(ToolCallSchemaGuard.check(call, prepared: prepared, modelType: "qwen3_5") == .pass(call))
     }
 
     @Test func aDeclaredNullUnionStillAdmitsNull() throws {

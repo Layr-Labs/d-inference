@@ -15,6 +15,7 @@ struct KillSwitchForwardingTests {
     /// On by default; `0`, `false`, `no` or `off` restores the earlier path.
     static let allowlisted = [
         // Provider.
+        "DARKBLOOM_COORDINATOR_TOOL_NULL_COMPAT",
         "DARKBLOOM_TOOL_ORDER_RESTORE", "DARKBLOOM_TRUTHFUL_AUX_BUDGET", "DARKBLOOM_EXCEEDS_NODE_REASON",
         "DARKBLOOM_QWEN4_TRUTHFUL_LISTING",
         "DARKBLOOM_LOGPROB_RAW_BYTES", "DARKBLOOM_LOGPROB_BYTE_FALLBACK", "DARKBLOOM_TOOL_SCHEMA_TRISTATE", "DARKBLOOM_FLINT_SURROGATE_PAIRS",

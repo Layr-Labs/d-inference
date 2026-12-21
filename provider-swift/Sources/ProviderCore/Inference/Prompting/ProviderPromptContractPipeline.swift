@@ -143,7 +143,8 @@ enum ProviderPromptContractPipeline {
             modelType: modelType, templateControls: templateControls)
         let ordered = TemplateJSONOrder.apply(messages: input.messages, tools: input.tools,
             additionalContext: input.additionalContext, request: request,
-            evidence: templateControls.templateJSON, modelType: modelType)
+            evidence: templateControls.templateJSON, modelType: modelType,
+            dropToolNulls: templateControls.dropsSharedToolNulls(modelType: modelType))
         return NormalizedInput(messages: ordered.messages, tools: ordered.tools,
             additionalContext: ordered.additionalContext)
     }
@@ -254,7 +255,7 @@ enum ProviderPromptContractPipeline {
             modelId: request.model, modelType: modelType)?.map { $0.toolSpec() }
         let context = ChatTemplateFixContext(
             modelId: request.model,
-            modelType: modelType)
+            modelType: modelType, dropToolNulls: templateControls.dropsSharedToolNulls(modelType: modelType))
         let additionalContext: [String: any Sendable]?
         if isMiMo {
             additionalContext = try MiMoV26TemplateFix.additionalContext(request: request, controls: templateControls)

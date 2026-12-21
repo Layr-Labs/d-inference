@@ -216,7 +216,7 @@ struct MTPFloorAssistantLoader: ProviderMTPAssistantLoading {
     ) async throws -> ProviderMTPAssistantHandle {
         counter?.increment()
         return ProviderMTPAssistantHandle(
-            owner: NSObject(), drafter: MTPFloorDrafter())
+            owner: Module(), drafter: MTPFloorDrafter())
     }
 }
 

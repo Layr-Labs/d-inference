@@ -86,6 +86,9 @@ struct ProductionProviderMTPAssistantLoader: ProviderMTPAssistantLoading {
             do {
                 let drafter = try Inkling2DSparkDrafter.load(directory: artifact.directory, target: inkling)
                 return ProviderMTPAssistantHandle(owner: drafter, drafter: drafter)
+            } catch Inkling2DSparkError.target(let detail) {
+                // Layer visits, width or token ranges that do not match this target.
+                throw ProviderMTPAssistantLoadError.targetIncompatible(detail)
             } catch {
                 throw ProviderMTPAssistantLoadError.loadFailed(String(describing: error))
             }

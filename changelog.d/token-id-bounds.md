@@ -21,6 +21,10 @@
   fewer rows than that vocabulary or whose output head is wider.
 - A speculative-decoding assistant with its own token tables must cover the
   target's ids and draft none past them, or the model serves without it. The
+  Inkling 2 DSpark drafter's `markov_w1` table must have a row for every id the
+  target samples, and its vocabulary must fit inside the target's output; this
+  holds for a drafter from the catalog or the local cache as well as one beside
+  the checkpoint. An assistant whose tables cannot be inspected is refused. The
   Gemma 4 assistant loads from the bytes checked against its digests, read
   once, and refuses a `token_ordering` that is not a permutation of its
   vocabulary (mlx-swift-lm).

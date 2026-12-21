@@ -2978,7 +2978,8 @@ checkpoints, and billing retains the engine's actual matched/saved token counts
 
 A slot's `TokenizerHandle` keeps `artifactHashes`: the SHA-256 of each file
 the load captured and built the tokenizer from (`VerifiedModelArtifacts.fileDigests`:
-configuration, tokenizer, tokenizer configuration and chat template). Single-Mac
+configuration, tokenizer, tokenizer configuration, chat template, and the
+preprocessor and generation configurations when present). Single-Mac
 loads (`TokenizerHandle.serving`), cluster pairs (`pairServing`), native MiMo and
 diffusion containers (`ProviderModelContainer.tokenizerHandle`) and the managed
 Nemotron Super owner (`NemotronSuperSlotOwner`) set them. The attestation challenge

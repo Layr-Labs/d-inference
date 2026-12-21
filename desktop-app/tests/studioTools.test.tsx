@@ -93,7 +93,7 @@ it('keeps the key reveal and the example that works as copied', async () => {
   expect(api.read).toHaveBeenCalledExactlyOnceWith('endpoint-key');
   await act(async () => fireEvent.click(screen.getByRole('button', { name: /Copy example/ })));
   const copied = api.copy.mock.calls[0][0] as string;
-  expect(copied).toContain('curl http://127.0.0.1:8001/v1/chat/completions');
+  expect(copied).toContain("curl 'http://127.0.0.1:8001/v1/chat/completions'");
   expect(copied).toContain('"model":"gpt-oss-20b"');
   expect(copied).toContain('Authorization: Bearer <your-local-api-key>');
   expect(copied).not.toContain('dk-local-test');

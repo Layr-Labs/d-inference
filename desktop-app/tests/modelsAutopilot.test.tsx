@@ -319,7 +319,7 @@ it('allows 1-click download of an eligible local-only model without enrolling it
   renderModels({ ...state, models: [...state.models, glimmer] });
   const glimmerRow = row('Muse Glimmer 30B');
   expect(glimmerRow).toHaveTextContent('Local only');
-  expect(glimmerRow).toHaveTextContent('Not on the Darkbloom network. Runs in Local only.');
+  expect(glimmerRow).toHaveTextContent('Not on the Darkbloom network. Runs with Only me.');
   expect(within(glimmerRow).queryByRole('button', { name: /Keep/ })).not.toBeInTheDocument();
   expect(within(glimmerRow).queryByRole('button', { name: /Add to pool/ })).not.toBeInTheDocument();
   await act(async () =>

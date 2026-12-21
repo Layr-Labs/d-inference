@@ -196,7 +196,7 @@ private struct MTPFactoryRecordingLoader: ProviderMTPAssistantLoading {
         recorder.record(target)
         if let failure { throw failure }
         return ProviderMTPAssistantHandle(
-            owner: NSObject(), drafter: MTPFactoryDrafter())
+            owner: Module(), drafter: MTPFactoryDrafter())
     }
 }
 
@@ -629,6 +629,12 @@ struct ProviderMTPFactoryTests {
 
 private final class MTPTableTarget: Module, LanguageModel {
     @ModuleInfo(key: "embed_tokens") var embedTokens = Embedding(embeddingCount: 16, dimensions: 4)
+    @ModuleInfo(key: "lm_head") var lmHead: Linear?
+
+    init(head: Int? = nil) {
+        _lmHead.wrappedValue = head.map { Linear(4, $0, bias: false) }
+    }
+
     func prepare(_ input: LMInput, cache: [KVCache], state: LMOutput.State?, prefill: PrefillParameters) throws
         -> PrepareResult {
         .tokens(input.text)
@@ -646,6 +652,14 @@ private final class MTPTableAssistant: Module {
     }
 }
 
+/// An owner that states its own token tables instead of holding them as modules.
+private final class MTPStatedTableOwner: CBv2MTPAssistantTokenTableProviding {
+    let cbv2AssistantTokenTables: CBv2TokenTables
+    init(rows: Int, drafts: Int) {
+        cbv2AssistantTokenTables = CBv2TokenTables(directRowCounts: [rows], logitsWidth: drafts)
+    }
+}
+
 extension ProviderMTPFactoryTests {
     @Test("an assistant's own token tables must cover the target's ids and draft none past them")
     func assistantTokenTables() throws {
@@ -656,10 +670,29 @@ extension ProviderMTPFactoryTests {
         try check(MTPTableAssistant(rows: 16, head: nil))
         try check(MTPTableAssistant(rows: 20, head: 16))
         // Embedded heads hold no tables of their own and use the target's.
-        try check(NSObject())
+        try check(Module())
         try check(Linear(4, 4))
         #expect(throws: ProviderMTPAssistantLoadError.self) { try check(MTPTableAssistant(rows: 15, head: nil)) }
         #expect(throws: ProviderMTPAssistantLoadError.self) { try check(MTPTableAssistant(rows: 16, head: 17)) }
+        // The target samples 16 ids (its tied head): stated tables need a row for each, and
+        // drafts must be among them.
+        try check(MTPStatedTableOwner(rows: 16, drafts: 16))
+        try check(MTPStatedTableOwner(rows: 20, drafts: 12))
+        #expect(throws: ProviderMTPAssistantLoadError.self) { try check(MTPStatedTableOwner(rows: 15, drafts: 15)) }
+        #expect(throws: ProviderMTPAssistantLoadError.self) { try check(MTPStatedTableOwner(rows: 20, drafts: 17)) }
+        #expect(throws: ProviderMTPAssistantLoadError.self) { try check(MTPStatedTableOwner(rows: 16, drafts: 0)) }
+        // An owner that neither is a module nor states its tables shows nothing to check.
+        #expect(throws: ProviderMTPAssistantLoadError.self) { try check(NSObject()) }
+
+        // A target with 16 input rows that samples only 12 ids: drafts must be among those 12.
+        func checkNarrow(_ owner: AnyObject) throws {
+            try ProviderMTPAssistantHandle(owner: owner, drafter: MTPFactoryDrafter())
+                .requireTokenTables(fitting: MTPTableTarget(head: 12))
+        }
+        try checkNarrow(MTPTableAssistant(rows: 16, head: 12))
+        try checkNarrow(MTPStatedTableOwner(rows: 12, drafts: 12))
+        #expect(throws: ProviderMTPAssistantLoadError.self) { try checkNarrow(MTPTableAssistant(rows: 16, head: 16)) }
+        #expect(throws: ProviderMTPAssistantLoadError.self) { try checkNarrow(MTPStatedTableOwner(rows: 16, drafts: 13)) }
     }
 
     @Test("an assistant loads from the bytes checked against the digests that admitted it")

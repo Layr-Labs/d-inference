@@ -3709,10 +3709,18 @@ retire a cancelled lane within 30 s, which withdraws the pair's capacity.
 | Nemotron 3.5 Lightning (`nemotron_h`) | Embedded head (`NemotronH35MTPAssistant`, request-stateful) | Explicit `mtp_mode = "on"` only: the MTP artifact must retain the embedded module and declare it, and the non-MTP artifact remains target-only. Under `auto` it serves plain decode, which commits every 100 operations with no input-size bound (`NemotronH35DecodeCommandBuffers`). The head speculates for one row only (`maximumSpeculativeBatch` 1) and charges about 45 KB of head state per context token, so beside it a second request halved decode and the slot's token budget was about an eighth of its KV. Plain decode keeps the same outputs for a single request at temperature 0, and its complete checkpoints keep the native rows they stored beside the head. On an M3 Ultra the gain is largest with several rows at once; at one row and the artifact's default temperature 1.0 it stays about even, text the head predicted very well runs up to about 30% slower, and a row decoding beside a long prefill runs at about half the head's rate The head's private paged pool is granted what the pool's segments charge for its row (`PagedKVPool.segmentedRowReservationBytes`); before, its first step failed with `capacityExhausted` from 165,849 tokens of prompt plus output, in bands, and at every length from 176,121. |
 | Gemma 4 | Separate assistant checkpoint (`Gemma4AssistantDraftModel`, stateless) | Defaults to `auto` for exact `gemma-4-26b-qat-4bit`; other Gemma IDs require `on`. `SpecDecArtifactFunnel` resolves the catalog-declared `spec_dec` artifact, with `mtp_drafter_path` as a directory override |
 
-An assistant that holds its own token tables must have a row for every id the
-target admits and a head no wider than that
+An assistant that holds its own token tables must agree with the target's
 (`ProviderMTPAssistantHandle.requireTokenTables`), or the slot falls back to
-target-only; the embedded heads use the target's tables. The Gemma 4 assistant
+target-only (`assistant_target_incompatible`). An assistant module's tables need
+a row for every id the target admits and a head no wider than the target's.
+Tables an assistant states (`CBv2MTPAssistantTokenTableProviding`) need a row
+for every id the target samples, and its drafts must be ids the target samples:
+the Inkling 2 DSpark drafter looks up its own `markov_w1` table with the
+target's sampled token and then with its drafts. Its loader
+(`Inkling2DSparkDrafter.load`) refuses the same mismatch first, and `EngineV2`
+runs a drafter whose stated tables do not fit as plain decode. An owner that is
+neither a module nor states its tables is refused. The embedded heads use the
+target's tables. The Gemma 4 assistant
 loads from the `config.json` and safetensors bytes
 `SpecDecStore.readVerifiedFiles` reads once and checks against the digests that
 admitted it, not from a second read of the directory. Its load refuses a

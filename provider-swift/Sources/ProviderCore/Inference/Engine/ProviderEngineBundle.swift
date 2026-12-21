@@ -153,19 +153,39 @@ final class ProviderMTPAssistantHandle: @unchecked Sendable {
         }
     }
 
-    /// An assistant that holds its own token tables must agree with the target's: it has a
-    /// row for every id the target admits and drafts no id the target cannot embed. One
-    /// that holds none embeds and projects through the target's tables.
+    /// An assistant that holds its own token tables must agree with the target's.
+    /// - Tables the owner or drafter states (`CBv2MTPAssistantTokenTableProviding`, such as
+    ///   the Inkling 2 DSpark drafter's `markov_w1`, looked up with the target's sampled token
+    ///   and then with drafts) need a row for every id the target samples, and drafts must be
+    ///   ids the target samples.
+    /// - A module owner's tables need a row for every id the target admits and a head no
+    ///   wider than the target's. A module that holds none uses the target's tables.
+    /// - An owner that is not a module and states nothing is refused: nothing shows which
+    ///   tables it indexes.
     func requireTokenTables(fitting target: any LanguageModel) throws {
-        guard let assistant = lock.withLock({ owner }) as? Module,
-            let tables = CBv2TokenTables.of(assistant)
-        else { return }
-        guard let targetRows = CBv2TokenTables.of(target)?.rowCount, let rows = tables.rowCount,
-            rows >= targetRows, tables.logitsWidth > 0, tables.logitsWidth <= targetRows
-        else {
-            throw ProviderMTPAssistantLoadError.bindFailed(
-                "the assistant's token tables do not match the target's")
+        let (owner, drafter) = lock.withLock { (owner, storedDrafter) }
+        let mismatch = ProviderMTPAssistantLoadError.bindFailed(
+            "the assistant's token tables do not match the target's")
+        let targetTables = CBv2TokenTables.of(target)
+        let holders: [AnyObject?] = [owner, drafter]
+        let stated = holders.compactMap {
+            ($0 as? any CBv2MTPAssistantTokenTableProviding)?.cbv2AssistantTokenTables
         }
+        for tables in stated {
+            guard let width = targetTables?.logitsWidth, tables.assistantFits(targetLogitsWidth: width)
+            else { throw mismatch }
+        }
+        guard let module = owner as? Module else {
+            guard !stated.isEmpty else {
+                throw ProviderMTPAssistantLoadError.bindFailed("the assistant states no token tables")
+            }
+            return
+        }
+        guard let tables = CBv2TokenTables.of(module) else { return }
+        guard let targetTables, let targetRows = targetTables.rowCount, let rows = tables.rowCount,
+            rows >= targetRows, tables.logitsWidth > 0,
+            tables.logitsWidth <= min(targetRows, targetTables.logitsWidth)
+        else { throw mismatch }
     }
 
     func release() {

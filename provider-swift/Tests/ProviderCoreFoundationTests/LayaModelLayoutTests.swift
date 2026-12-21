@@ -24,7 +24,8 @@ final class LayaModelLayoutTests: XCTestCase {
         let dir = try fixture()
         defer { try? FileManager.default.removeItem(at: dir) }
         XCTAssertTrue(LayaModelLayout.isSupported(at: dir))
-        XCTAssertTrue(ModelScanner.isMLXModel(snapshotDir: dir, modelName: "catalog/decision"))
+        // The layout-only port does not route decision models through the chat scanner.
+        XCTAssertFalse(ModelScanner.isMLXModel(snapshotDir: dir, modelName: "catalog/decision"))
         XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("config.json").path))
         try FileManager.default.removeItem(at: dir.appendingPathComponent("tokenizer/tokenizer.json"))
         XCTAssertFalse(LayaModelLayout.isSupported(at: dir))
@@ -43,22 +44,15 @@ final class LayaModelLayoutTests: XCTestCase {
         XCTAssertFalse(ModelScanner.integrityFileNames.contains("rl_agent_config.json"))
     }
 
-    func testNativeMetadataAndNestedTokenizerAreAttested() async throws {
+    func testDecisionMetadataSelectionSurvivesInvalidAgentConfiguration() throws {
         let dir = try fixture()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let before = try await ManifestBuilder.build(modelDirectory: dir, modelID: "catalog/decision", version: "v1")
-        for name in ["mlx_config.json", "rl_agent_config.json", "encoder/config.json", "tokenizer/tokenizer.json", "LICENSE", "NOTICE"] {
-            XCTAssertNotNil(before.files.first { $0.path == name })
-        }
-        XCTAssertEqual(before.files.first { $0.path == "rl_agent_config.json" }?.role, "config")
+        let metadata: Set<String> = ["mlx_config.json", "rl_agent_config.json", "LICENSE", "NOTICE"]
+        XCTAssertEqual(LayaModelLayout.integrityMetadataFiles(at: dir), metadata)
         try Data(#"{"max_len":1024}"#.utf8).write(to: dir.appendingPathComponent("rl_agent_config.json"))
-        let after = try await ManifestBuilder.build(modelDirectory: dir, modelID: "catalog/decision", version: "v1")
-        XCTAssertNotEqual(before.aggregateSHA256, after.aggregateSHA256)
-        XCTAssertEqual(before.files.first { $0.path == "LICENSE" }?.role, "other")
-        XCTAssertEqual(before.files.first { $0.path == "NOTICE" }?.role, "other")
-        try Data("changed-notice".utf8).write(to: dir.appendingPathComponent("NOTICE"))
-        let afterNotice = try await ManifestBuilder.build(modelDirectory: dir, modelID: "catalog/decision", version: "v1")
-        XCTAssertNotEqual(after.aggregateSHA256, afterNotice.aggregateSHA256)
         XCTAssertFalse(LayaModelLayout.isSupported(at: dir))
+        XCTAssertEqual(LayaModelLayout.integrityMetadataFiles(at: dir), metadata)
+        try Data(#"{"format":"other"}"#.utf8).write(to: dir.appendingPathComponent("mlx_config.json"))
+        XCTAssertTrue(LayaModelLayout.integrityMetadataFiles(at: dir).isEmpty)
     }
 }

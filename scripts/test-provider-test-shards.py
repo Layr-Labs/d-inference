@@ -300,6 +300,8 @@ class CountAndAuditTests(unittest.TestCase):
         # The test process's own output can arrive between XCTest's last two lines.
         noisy = XCTEST_STDOUT.replace("12:26:47.783.\n", "12:26:47.783.\nflushed\noutput\nof\na test\n")
         self.assertEqual(self.counts(report, noisy), {"swift_testing": 4, "xctest": 3})
+        multi = noisy + XCTEST_STDOUT + "Test Suite 'Selected tests' passed at x\n Executed 0 tests"
+        self.assertEqual(self.counts(report, multi), {"swift_testing": 4, "xctest": 6})
         with self.assertRaisesRegex(ValueError, "zero tests"):
             self.counts(swift_testing_report(), "Test Suite 'Selected tests' passed at x\n Executed 0 tests")
 

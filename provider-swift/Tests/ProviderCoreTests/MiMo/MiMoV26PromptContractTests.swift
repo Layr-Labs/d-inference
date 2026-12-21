@@ -129,10 +129,8 @@ final class MiMoV26PromptContractTests: XCTestCase {
         // shared sanitizer used to drop them, so the other family's render
         // differed; it now keeps them as MiMo always has, and the renders agree.
         XCTAssertEqual(oldIDs, fixture.token_ids, "another family's history-call nulls must render as MiMo's do")
-        // Outside call arguments the shared sanitizer still drops nulls (here a
-        // tool parameter schema's `default`). The same schema without the null
-        // renders identically for both families, so the null alone makes the
-        // other family's render differ from MiMo's, which keeps it.
+        // Both local paths retain a schema default of null. Its absence must
+        // remain distinguishable from an explicitly null default.
         func schemaIDs(_ modelType: String, schemaDefault value: MLXLMCommon.JSONValue?) throws -> [Int] {
             var unit: [String: MLXLMCommon.JSONValue] = ["type": .string("string")]
             if let value { unit["default"] = value }
@@ -148,7 +146,8 @@ final class MiMoV26PromptContractTests: XCTestCase {
         }
         XCTAssertEqual(try schemaIDs("llama", schemaDefault: nil), try schemaIDs("mimo_v2", schemaDefault: nil),
                        "without a null the two families must render this schema alike")
-        XCTAssertNotEqual(try schemaIDs("llama", schemaDefault: .null), try schemaIDs("mimo_v2", schemaDefault: .null),
-                          "MiMo must not inherit another family's null removal")
+        let withNull = try schemaIDs("mimo_v2", schemaDefault: .null)
+        XCTAssertEqual(try schemaIDs("llama", schemaDefault: .null), withNull)
+        XCTAssertNotEqual(try schemaIDs("mimo_v2", schemaDefault: nil), withNull)
     }
 }

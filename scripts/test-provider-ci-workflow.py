@@ -327,6 +327,10 @@ class ProviderCIWorkflowTests(unittest.TestCase):
         # (console, Swift Testing xUnit cases or None for no report, swift exit, gate exit)
         cases = (
             ("Executed 1 test, with 0 failures", "", 0, 0),
+            ("Test Suite 'Selected tests' passed at x\n Executed 2 tests, with 0 failures\n"
+             "Test Suite 'Selected tests' passed at y\n Executed 0 tests, with 0 failures", "", 0, 0),
+            ("Test Suite 'Selected tests' passed at x\n Executed 2 tests, with 1 test skipped and 0 failures\n"
+             "Test Suite 'Selected tests' passed at y\n Executed 1 test, with 0 failures", "", 0, 1),
             ("Test run with 1 test passed", passed, 0, 0),
             ("Test run with 0 tests passed", "", 0, 1),
             ("Executed 1 test, with 1 test skipped and 0 failures", "", 0, 1),

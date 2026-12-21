@@ -96,9 +96,15 @@ struct TemplateJSONOrderTests {
                 request: inbound.request, modelType: family, templateControls: controls)
             #expect(input.tools == nil)
             let tools = try #require(input.additionalContext?["tools"] as? Value)
-            let template = try Template("{{ tools | tojson }};{{ messages[1].tool_calls[0].function.arguments | tojson }}",
+            // Use the tokenizer's bound filters. Bare swift-jinja tojson sorts keys.
+            let source = "{{ tools | tojson }};{{ messages[1].tool_calls[0].function.arguments | tojson }}"
+            let template = try Template(HFTemplateFilters.bindingFilters(in: source, modelType: family, environment: [:]),
                 with: .init(lstripBlocks: true, trimBlocks: true))
-            return try template.render(["tools": tools, "messages": try Value(any: input.messages)])
+            var context: [String: Value] = ["tools": tools, "messages": try Value(any: input.messages)]
+            for (key, value) in input.additionalContext ?? [:] { context[key] = try Value(any: value) }
+            for (key, value) in HFTemplateFilters.bindingContext(modelType: family, environment: [:]) ?? [:]
+            where context[key] == nil { context[key] = try Value(any: value) }
+            return try template.render(context)
                 .replacingOccurrences(of: " ", with: "")
         }
         let original = try render(local)

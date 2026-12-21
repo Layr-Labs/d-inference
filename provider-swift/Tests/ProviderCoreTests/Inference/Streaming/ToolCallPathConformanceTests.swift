@@ -429,29 +429,19 @@ struct ToolCallPathConformanceTests {
         (#"refused (tool_noncompliance: diverged) | tool_calls, get_weather{"city":"Rome"}"#, [
             "Gemma 4 / required / repeatedArgument", "Gemma 4 / named / repeatedArgument",
             "Gemma 4 text / required / repeatedArgument", "Gemma 4 text / named / repeatedArgument",
-            "Qwen 3.5 and 3.8 dense / required / repeatedArgument",
-            "Qwen 3.5 and 3.8 dense / named / repeatedArgument",
-            "Qwen 3.5 and 3.6 MoE / required / repeatedArgument", "Qwen 3.5 and 3.6 MoE / named / repeatedArgument",
-            "Bonsai 2 / auto / repeatedArgument", "Bonsai 2 / required / repeatedArgument",
-            "Bonsai 2 / named / repeatedArgument",
         ]),
         // An `auto` frame its parser refuses. Streamed, it is refused after
         // its name left. Withheld, the router does not count a Nemotron or
         // GLM `auto` parse failure as one (`hasNativeToolFailure`,
         // `GLM5ToolSuffix`), and the frame is returned as answer text.
         ("refused (tool_noncompliance: malformed) | stop, no call, the frame as text", [
-            "Nemotron 3.5 Lightning / auto / repeatedArgument", "GLM-5.3-Flash / auto / repeatedArgument",
+            "GLM-5.3-Flash / auto / repeatedArgument",
         ]),
         // An `auto` call the model stopped inside. Streamed, the open call
         // is refused. Withheld, the unfinished frame is returned as answer text.
         ("refused (tool_noncompliance: unterminated) | stop, no call, the frame as text", [
             "Bonsai 2 / auto / endInsideFrame", "Nemotron 3.5 Lightning / auto / endInsideFrame",
             "GLM-5.3-Flash / auto / endInsideFrame",
-        ]),
-        // An `auto` call the token limit cut. Both end `length` without a
-        // finished call; withheld, the unfinished frame is returned as answer text.
-        ("length, no call | length, no call, the frame as text", [
-            "Bonsai 2 / auto / cut", "Nemotron 3.5 Lightning / auto / cut",
         ]),
         // MiMo refuses both, but a withheld `auto` frame as a generation
         // failure, not the model's noncompliance.
@@ -577,15 +567,26 @@ struct ToolCallPathConformanceTests {
     /// served.
     static let refusedBeforeOutput = Set(singlePath.filter { $0.value == .refused }.keys)
 
-    @Test("guarded clients withhold calls and agree across the whole output matrix", arguments: families)
+    @Test("guarded clients use the declared exposure paths and reject invalid calls", arguments: families)
     func guardedPaths(family: Family) async {
         for choice in Choice.allCases {
             for scenario in Scenario.allCases {
                 let a = await Self.serve(family, choice, scenario, clientStreams: true)
                 let b = await Self.serve(family, choice, scenario, clientStreams: false)
                 let cell = Self.cell(family, choice, scenario)
-                #expect(a == b, "\(cell): \(a) / \(b)")
-                #expect(a.streamsCalls != true && b.streamsCalls != true, "\(cell)")
+                // Guarded auto is held. Forced grammars and framed owners can
+                // still expose deltas to a streaming client.
+                let streamsForced: Set<ServedModelType> = [
+                    .gemma4, .gemma4Text, .gptOSS, .prismHadamardQwen35, .mimoV2, .nemotronH, .nemotronHOmni,
+                ]
+                let expected: Paths = Self.refusedBeforeOutput.contains(Self.pair(family, choice)) ? .refused
+                    : choice != .auto && streamsForced.contains(family.type) ? .compared : .withheldOnly
+                #expect(Self.paths(streaming: a, notStreaming: b) == expected, "\(cell)")
+                if let pinned = Self.knownDivergences[cell], family.dialect == .gemma {
+                    #expect("\(a) | \(b)" == pinned, "\(cell)")
+                } else {
+                    #expect(a == b, "\(cell): \(a) / \(b)")
+                }
                 if scenario == .schemaBreak || scenario == .undeclaredFunction {
                     #expect(a.calls.isEmpty && b.calls.isEmpty, "\(cell)")
                 }
@@ -642,11 +643,9 @@ struct ToolCallPathConformanceTests {
         // (`NativeToolStreamRouter.hasNativeToolFailure`), so Lightning
         // returns the frame as answer text.
         ("stop, no call, the frame as text | refused (tool_noncompliance: native_output)", [
-            "streamed / auto / malformed", "withheld / auto / malformed", "withheld / auto / repeatedArgument",
+            "streamed / auto / malformed", "withheld / auto / malformed",
             "withheld / auto / endInsideFrame",
         ]),
-        // At a cut Super drops the unfinished frame; Lightning returns it as text.
-        ("length, no call, the frame as text | length, no call", ["withheld / auto / cut"]),
     ].flatMap { outcomes, cells in cells.map { ($0, outcomes) } })
 
     @Test("rollback: Lightning's and Super's owners end the same Nemotron output alike, except the listed cells", .toolCallSchemaGuardOff)

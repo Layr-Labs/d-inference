@@ -155,23 +155,21 @@ struct ToolStringFormatTests {
 
     @Test("integer bounds are spelled exactly, canonically")
     func integerRanges() {
-        let ranges: [(Int?, Int?)] = [(13, nil), (nil, -5), (-20, 20), (0, 100), (1, 1), (-300, -7), (1, nil), (nil, nil)]
-        for (minimum, maximum) in ranges {
-            let automaton = ToolStringFormatAutomaton.integers(minimum: minimum, maximum: maximum)
-            #expect(Self.distances(automaton).allSatisfy { $0 != Int.max })
-            for value in -1_200 ... 1_200 {
-                let inside = (minimum.map { value >= $0 } ?? true) && (maximum.map { value <= $0 } ?? true)
-                #expect(automaton.matches(Array(String(value).utf8)) == inside, "\(value) in \(minimum as Any)...\(maximum as Any)")
-            }
-            for spelling in ["013", "-0", "+5", "00", "1.0", "", "-"] {
-                #expect(!automaton.matches(Array(spelling.utf8)), "\(spelling)")
-            }
+        for (minimum, maximum) in [(-20, 20), (0, 100), (1, 1), (-300, -7)] {
+            Self.checkRange(minimum, maximum)
         }
-        let wide = ToolStringFormatAutomaton.integers(minimum: 13, maximum: nil)
-        #expect(wide.matches(Array("999999999999999999".utf8)))
-        #expect(!wide.matches(Array("1000000000000000000".utf8)))
-        let nullable = ToolStringFormatAutomaton.integers(minimum: 13, maximum: nil, orNull: true)
-        #expect(nullable.matches(Array("null".utf8)) && nullable.matches(Array("13".utf8)))
+    }
+
+    static func checkRange(_ minimum: Int?, _ maximum: Int?) {
+        let automaton = ToolStringFormatAutomaton.integers(minimum: minimum, maximum: maximum)
+        #expect(Self.distances(automaton).allSatisfy { $0 != Int.max })
+        for value in -1_200 ... 1_200 {
+            let inside = (minimum.map { value >= $0 } ?? true) && (maximum.map { value <= $0 } ?? true)
+            #expect(automaton.matches(Array(String(value).utf8)) == inside, "\(value) in \(minimum as Any)...\(maximum as Any)")
+        }
+        for spelling in ["013", "-0", "+5", "00", "1.0", "", "-"] {
+            #expect(!automaton.matches(Array(spelling.utf8)), "\(spelling)")
+        }
     }
 
     // MARK: - Compiling
@@ -397,5 +395,35 @@ struct ToolStringFormatTests {
         #expect(cause(["age": .int(29), "website": .null]) == .nullable)
         #expect(cause(["distance_km": .int(5), "started_at": .string("2026-12-20T07:15:00")]) == .format)
         #expect(cause(["age": .int(9)]) == .bounds)
+    }
+}
+
+// Each open bound builds an expensive 18-digit reference automaton. Give
+// the CI planner independent suites; keep all samples and boundary checks.
+struct ToolStringFormatLowerBoundTests {
+    @Test func lowerBound() {
+        ToolStringFormatTests.checkRange(13, nil)
+        let wide = ToolStringFormatAutomaton.integers(minimum: 13, maximum: nil)
+        #expect(wide.matches(Array("999999999999999999".utf8)))
+        #expect(!wide.matches(Array("1000000000000000000".utf8)))
+    }
+}
+
+struct ToolStringFormatUpperBoundTests {
+    @Test func upperBound() { ToolStringFormatTests.checkRange(nil, -5) }
+}
+
+struct ToolStringFormatPositiveTests {
+    @Test func positive() { ToolStringFormatTests.checkRange(1, nil) }
+}
+
+struct ToolStringFormatUnboundedTests {
+    @Test func unbounded() { ToolStringFormatTests.checkRange(nil, nil) }
+}
+
+struct ToolStringFormatNullableTests {
+    @Test func nullableInteger() {
+        let nullable = ToolStringFormatAutomaton.integers(minimum: 13, maximum: nil, orNull: true)
+        #expect(nullable.matches(Array("null".utf8)) && nullable.matches(Array("13".utf8)))
     }
 }

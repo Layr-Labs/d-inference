@@ -253,10 +253,12 @@ def counts(swift_testing_report, stdout_log):
         raise ValueError(f"No stdout log {stdout_log}; the run did not finish") from None
     xctest = 0
     ends = [index for index, line in enumerate(lines) if XCTEST_RUN_END.search(line)]
-    if ends:
+    # SwiftPM may launch one XCTest process per target, including empty
+    # targets after the selected tests. Count each outer suite exactly once.
+    for start, stop in zip(ends, ends[1:] + [len(lines)]):
         # Not only the next line: the test process's own stdout can arrive in between.
-        executed = (re.search(r"Executed (\d+) tests?\b", line) for line in lines[ends[-1] + 1:])
-        xctest = next((int(match.group(1)) for match in executed if match), 0)
+        executed = (re.search(r"Executed (\d+) tests?\b", line) for line in lines[start + 1:stop])
+        xctest += next((int(match.group(1)) for match in executed if match), 0)
     result = {"swift_testing": len(list(root.iter("testcase"))), "xctest": xctest}
     if not result["swift_testing"] + result["xctest"]:
         raise ValueError("The selection executed zero tests; the gate did not run")

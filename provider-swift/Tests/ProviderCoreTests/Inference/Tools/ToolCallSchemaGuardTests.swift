@@ -114,7 +114,9 @@ struct ToolCallSchemaGuardTests {
             let text = try rendered(controls)
             #expect(!text.contains("default"))
             #expect(text.contains(#""enum":["yes"]"#))
-            #expect(text.contains(#""type":["string","null"]"#))
+            // Qwen's template normalizer expresses the union as nullable.
+            #expect(text.contains(#""type":"string""#))
+            #expect(text.contains(#""nullable":true"#))
         }
         #expect(try rendered(local).contains(#""default":null"#))
         let call = Self.call(["x": .null])

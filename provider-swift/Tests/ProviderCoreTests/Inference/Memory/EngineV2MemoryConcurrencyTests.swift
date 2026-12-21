@@ -202,6 +202,12 @@ struct EngineV2MemoryConcurrencyTests {
         let admitted = await bridge.submitTokenized(promptTokens: [1], request: request,
             requestId: "after-growth", cacheEnabled: false)
         #expect(await errors(in: admitted).isEmpty)
+        // Terminal delivery can precede the second pump releasing its identity.
+        // The first submission remains blocked at the gate throughout retirement.
+        let deadline = ContinuousClock.now + .seconds(5)
+        while await bridge._testPendingSubmissionCount() > 1, ContinuousClock.now < deadline {
+            await Task.yield()
+        }
         #expect(await bridge._testPendingSubmissionCount() == 1)
         await bridge.updateKVBytesCapacity(2 * gib)
         #expect(await !bridge.acquireServiceAllowance(requestID: "still-pending"))
@@ -209,6 +215,7 @@ struct EngineV2MemoryConcurrencyTests {
         await bridge.cancel(requestId: "pending")
         await gate.release()
         _ = await errors(in: pending.value)
+        #expect(await bridge.awaitRequestsReleased())
         #expect(await bridge._testPendingSubmissionCount() == 0)
         #expect(await bridge.acquireServiceAllowance(requestID: "after-cancel"))
         await bridge.releaseServiceAllowance(requestID: "after-cancel")

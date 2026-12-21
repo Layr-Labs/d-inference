@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-15
+> Last updated: 2026-12-21
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -7404,16 +7404,27 @@ evidence, not a change to the normal final-row contract or the near-tie rule
    some threads return early, so every thread reaches the clear; a return
    before the clear exits the whole threadgroup before it uses threadgroup
    memory. Every mlx-swift-lm custom kernel that stages request data in a
-   threadgroup array clears it the same way, with a shared helper prepended to
-   the kernel's header: paged attention, the continuous-batching sampling
-   kernels and the model kernels, their NAX variants included. The clears do
-   not change outputs. Outside this rule are MLX's NAX kernels, which run only
-   on M5-class GPUs, and the mlx-swift-lm kernels whose threadgroup arrays hold
-   only weights or seeded calibration rows —
+   threadgroup array zeroes it after its last use, before the threadgroup
+   exits: paged attention, the continuous-batching sampling kernels and the
+   model kernels, their NAX variants included. One barrier comes first, so no
+   thread still reads it; none follows, because the threadgroup keeps its
+   memory until its last thread exits. Where an existing barrier already
+   follows every use, or one thread is the last reader of an element, the
+   clear has no barrier of its own, and
+   `libs/mlx-swift-lm/scripts/threadgroup_allowlist.json` records why.
+   `libs/mlx-swift-lm/scripts/check_threadgroup.py` and
+   `libs/mlx-swift-lm/scripts/check-inkling-scratch.py` check every
+   declaration. The clears do not change outputs. Outside this rule are MLX's NAX kernels,
+   which run only on M5-class GPUs, and the mlx-swift-lm kernels whose
+   threadgroup arrays hold only weights or seeded calibration rows —
    `libs/mlx-swift/Source/Cmlx/mlx/mlx/backend/metal/kernels/utils.h`
    (`clear_threadgroup_memory`),
    `libs/mlx-swift-lm/Libraries/MLXLMCommon/ThreadgroupScratch.swift`
-   (`threadgroup_clear`, `threadgroup_zero_span`).
+   (`threadgroup_clear`, `threadgroup_zero_arrays`, `threadgroup_zero_span`),
+   `libs/mlx-swift-lm/Libraries/MLXLMCommon/KernelScratch.swift`
+   (`KernelScratch.clear`),
+   `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Inkling2/Inkling2Scratch.swift`
+   (`threadgroup_clear_exit`, `threadgroup_zero_exit`).
 
 ## Failure modes
 

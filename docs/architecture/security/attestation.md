@@ -1,6 +1,6 @@
 # Provider Attestation
 
-> Last updated: 2026-12-20
+> Last updated: 2026-12-21
 
 Provider attestation binds keys and reported runtime identity to an approved
 process. It does not prove model correctness, physical uniqueness, certified
@@ -240,8 +240,8 @@ read only as the file that snapshot's read verified under the same path below
 its directory. Where a symbolic link points never selects a reader. A Hugging
 Face link into the blob store reads as the snapshot's own file. A link or name
 the read skipped, such as a hidden file, is refused, never served from another
-snapshot's verified bytes. Two registrations of one directory must agree on a
-file's bytes. The tokenizer and configuration bytes the load captures are read
+snapshot's verified bytes. Two registrations of one directory, or of
+directories nested in one another, must agree on a file's bytes. The tokenizer and configuration bytes the load captures are read
 the same way. A file changed after the read fails the read that would load it,
 whether during the load or later, when a model loads a part on first use (a
 lazily built vision tower, an MTP head) or an engine rebuild reads its
@@ -255,6 +255,22 @@ through the descriptor it was measured with; that descriptor and verified
 copies of the few chunks that consecutive reads share are kept only until the
 load completes, and a later read reopens the file and checks it again.
 
+A load also chooses which weight files to read from the verified read, not
+from the directory as it is when the loader looks (`WeightFileSnapshots` in the
+SDK fork). The loader takes the shards named by the read's own
+`model.safetensors.index.json`, or the conventional names among the read's
+files when it verified no index, and reads each one, header included, only
+through its verified reader. A component that loads on first use reads the
+same readers. A verified index or shard that cannot be read fails the load; the
+loader never falls back to listing the directory. Loaders that list a folder of
+`safetensors` files (Flint, the Gemma 4 assistant and standalone Qwen MTP
+heads) take the list from the read the same way when the folder is in a
+registered snapshot. So replacing the snapshot folder or a folder above it
+after the read, for example with a link to other weights, leaves the verified
+weights in use, and the next load reads the replacement and refuses it unless
+its digest is accepted. A directory outside every registered snapshot, as in
+the standalone server, is listed and read as before.
+
 A model with no accepted digest, such as an off-catalog local model, is still
 read in full and reports what it measured; if its files cannot be read, it loads
 unverified and reports no digest. GLM-5.3-Flash managed loads verify each
@@ -266,7 +282,9 @@ plans from its configuration, index and conversion manifest before the verified
 read, so the read must give those files the same SHA-256 the plan used.
 
 The Qwen4 per-layer embedding table, when served from disk, is memory-mapped
-and copied row by row on every forward pass. The verified read also records
+and copied row by row on every forward pass. It is mapped only when its path
+still names the file the verified read measured (the same device and inode);
+otherwise the load fails before it reports a digest. The verified read also records
 the SHA-256 of each 4 KiB block of that table's tensors, aligned to the file:
 32 bytes per 4 KiB, about 8 MB per GB of table. Each gather copies every block
 its rows touch from the mapping into process memory, checks it, and only then

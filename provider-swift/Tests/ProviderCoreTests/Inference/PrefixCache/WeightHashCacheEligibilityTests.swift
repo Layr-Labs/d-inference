@@ -388,6 +388,69 @@ struct WeightHashCacheEligibilityTests {
         await loop.dropVerifiedWeights(Self.modelID)
     }
 
+    @Test("a weight load of a registered directory or a folder in it chooses from the verified files")
+    func registeredSnapshotGivesTheVerifiedFiles() async throws {
+        let (root, snapshot) = try makeLinkedSnapshot("snapshot")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let loop = try await makeLoop(modelHash: nil)
+        #expect(try WeightFileSnapshots.snapshot(for: snapshot) == nil)
+        _ = try await loop.readVerifiedWeights(modelId: Self.modelID, modelPath: snapshot)
+
+        let verified = try #require(try WeightFileSnapshots.snapshot(for: snapshot))
+        #expect(verified.fileNames == ["config.json", "model.safetensors", "vision/tower.safetensors"])
+        let source = try verified.source(named: "model.safetensors")
+        var bytes = Data(count: source.byteCount)
+        try bytes.withUnsafeMutableBytes { try source.read(into: $0, at: 0) }
+        #expect(bytes == Data("linked-weights".utf8))
+        // The link's target is the file the read measured; the path is checked against it.
+        var status = stat()
+        #expect(stat(root.appendingPathComponent("blobs/weights-blob").path, &status) == 0)
+        #expect((source as? any WeightFileDigestSource)?.measuredFile == WeightFileIdentity(status))
+        #expect(throws: (any Error).self) { _ = try verified.source(named: "README.md") }
+
+        // A folder in the snapshot sees its own files, named below it.
+        let vision = try #require(try WeightFileSnapshots.snapshot(for: snapshot.appendingPathComponent("vision")))
+        #expect(vision.fileNames == ["tower.safetensors"])
+        // A file added after the read is not offered, and the folders above the
+        // snapshot and the blob store are not registered.
+        try Data("added".utf8).write(to: snapshot.appendingPathComponent("model-added.safetensors"))
+        #expect(try WeightFileSnapshots.snapshot(for: snapshot)?.fileNames.contains("model-added.safetensors") == false)
+        #expect(try WeightFileSnapshots.snapshot(for: snapshot.deletingLastPathComponent()) == nil)
+        #expect(try WeightFileSnapshots.snapshot(for: root.appendingPathComponent("blobs")) == nil)
+
+        await loop.dropVerifiedWeights(Self.modelID)
+        #expect(try WeightFileSnapshots.snapshot(for: snapshot) == nil)
+    }
+
+    @Test("a path in snapshots nested in one another is read only when both verified the same bytes")
+    func nestedSnapshotsMustAgree() async throws {
+        let outer = try makeSnapshot("outer")
+        defer { try? FileManager.default.removeItem(at: outer) }
+        let inner = outer.appendingPathComponent("sub", isDirectory: true)
+        try FileManager.default.createDirectory(at: inner, withIntermediateDirectories: true)
+        let shared = inner.appendingPathComponent("model.safetensors")
+        try Data("weights-outer".utf8).write(to: shared)
+        let loop = try await makeLoop(modelHash: nil)
+        _ = try await loop.readVerifiedWeights(modelId: "\(Self.modelID)-outer", modelPath: outer)
+        #expect(try weightFileContents(of: shared) == Data("weights-outer".utf8))
+
+        // The file changes, and a second model registers the nested folder: its
+        // read verified other bytes for the path than the outer snapshot did.
+        try Data("weights-inner".utf8).write(to: shared)
+        _ = try await loop.readVerifiedWeights(modelId: "\(Self.modelID)-inner", modelPath: inner)
+        #expect(throws: VerifiedWeightFileError.unverified(path: shared.path)) {
+            _ = try WeightFileSources.source(for: shared)
+        }
+        // A load of the nested folder still reads its own snapshot's verified bytes.
+        let nested = try #require(try WeightFileSnapshots.snapshot(for: inner))
+        let source = try nested.source(named: "model.safetensors")
+        var bytes = Data(count: source.byteCount)
+        try bytes.withUnsafeMutableBytes { try source.read(into: $0, at: 0) }
+        #expect(bytes == Data("weights-inner".utf8))
+        await loop.dropVerifiedWeights("\(Self.modelID)-inner")
+        await loop.dropVerifiedWeights("\(Self.modelID)-outer")
+    }
+
     @Test("two registered snapshots are each read from their own verified files, in either load order")
     func twoSnapshotsReadTheirOwnFiles() async throws {
         let eight = try makeQuantizedSnapshot("eight", bits: 8)

@@ -184,34 +184,20 @@ struct FlintTemplateReplayTests {
     }
 
     @Test(arguments: [nil, "llama", "Flint", " flint ", "flint_mtp"] as [String?])
-    func otherArchitecturesKeepGenericNullSanitization(modelType: String?) throws {
+    func otherArchitecturesKeepHistoryAndSchemaNulls(modelType: String?) throws {
         // Keep the Flint-looking request.model fixed to prove selection is by
         // exact architecture. The Flint fixture is only a render probe here;
         // this does not assert which template another model serves.
         let prompt = try render(request(), modelType: modelType)
         let frame = try between("<tool_call>capture", "</tool_call>", in: prompt)
-        // Nulls in an earlier call's arguments are kept as the call was made;
-        // the parameter schema below still drops them.
+        // Both the earlier arguments and the declared schema retain JSON nulls.
         #expect(frame.components(separatedBy: "<arg_key>").count - 1 == 4)
         #expect(try json(argument("nullable", in: frame)) == json("null"))
         #expect(try json(argument("positions", in: frame)) == json("[null,1,null,2,null]"))
         #expect(try json(argument("nested", in: frame)) == json(#"{"leaf":null,"items":[1,null,2]}"#))
         #expect(try Data(argument("raw", in: frame).utf8) == Data(" \t[null, 雪]\n ".utf8))
-        let sanitizedSchema = try json(#"""
-            {
-                "type": "object",
-                "properties": {
-                    "nullable": {"type": ["string", "null"], "enum": ["null", "雪"]},
-                    "positions": {
-                        "type": "array", "items": {"type": ["integer", "null"]}, "default": [1, 2]
-                    },
-                    "nested": {"type": "object", "default": {}},
-                    "raw": {"type": "string"}
-                }
-            }
-            """#)
         #expect(try renderedFunction(in: prompt) == .object([
-            "name": .string("capture"), "parameters": sanitizedSchema,
+            "name": .string("capture"), "parameters": json(Self.schema),
         ]))
     }
 }

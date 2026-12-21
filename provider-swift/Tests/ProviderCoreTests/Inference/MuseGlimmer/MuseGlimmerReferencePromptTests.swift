@@ -125,7 +125,7 @@ struct MuseGlimmerReferencePromptTests {
         + "the final non-whitespace character must be \"}\"."
     private static let noTool = "Do not call any tool. Answer the user directly without emitting a tool call."
 
-    @Test("on by default, with a DEBUG-only kill switch never forwarded to release daemons")
+    @Test("on by default; forwarded reference switches only change debug builds")
     func killSwitch() {
         #expect(MuseGlimmerReferencePrompt.enabled(environment: [:]))
         #expect(MuseGlimmerReferencePrompt.enabled(environment: [MuseGlimmerReferencePrompt.environmentKey: "1"]))
@@ -140,8 +140,8 @@ struct MuseGlimmerReferencePromptTests {
             #expect(MuseGlimmerToolCallReading.enabled(environment: [MuseGlimmerToolCallReading.environmentKey: off]))
         }
         #endif
-        #expect(!LaunchAgent.inferencePassthroughEnvKeys.contains(MuseGlimmerReferencePrompt.environmentKey))
-        #expect(!LaunchAgent.inferencePassthroughEnvKeys.contains(MuseGlimmerToolCallReading.environmentKey))
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(MuseGlimmerReferencePrompt.environmentKey))
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(MuseGlimmerToolCallReading.environmentKey))
         #expect(MuseGlimmerReferencePrompt.appendsInstructions(modelType: Self.modelType, enabled: true))
         #expect(!MuseGlimmerReferencePrompt.appendsInstructions(modelType: Self.modelType, enabled: false))
         #expect(!MuseGlimmerReferencePrompt.appendsInstructions(modelType: "gpt_oss", enabled: true))

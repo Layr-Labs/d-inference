@@ -10,6 +10,13 @@ import Testing
 struct ClusterApprovalRequestTests {
     static let ownID = "owner/acct/fixture/qwen/s1/0123456789ab"
 
+    private func issue(_ token: String, for url: String) throws -> URL {
+        let root = ProviderTokenOriginTests.useTokenPathOfItsOwn()
+        try #require(AuthTokenStore.tokenPath() == root.appendingPathComponent("auth_token"))
+        try AuthTokenStore.save(token, coordinatorURL: url)
+        return root
+    }
+
     private func coordinator() async throws -> (MockCoordinator, String) {
         let mock = MockCoordinator()
         let base = try await mock.start()
@@ -83,7 +90,14 @@ struct ClusterApprovalRequestTests {
     // MARK: - The request
 
     @Test func aSetupWithoutAnApprovalAsksWithItsInstalledVersionModelArtifactAndSchedule() async throws {
+        await #expect(processExitsWith: .success) { try await Self().checkSetup() }
+    }
+
+    // Keep the mock coordinator's issuer record in a child-only token store.
+    private func checkSetup() async throws {
         let (mock, url) = try await coordinator()
+        let root = try issue("account-token", for: url)
+        defer { try? FileManager.default.removeItem(at: root) }
         let macs = try ClusterApprovalMacs(coordinatorURL: url)
         try installApp(macs.leader, version: "0.10.5-dev.branch.42")
         mock.setClusterApprovalRequests(status: 201, body: try reply(macs.modelApproval(id: Self.ownID)))
@@ -103,7 +117,13 @@ struct ClusterApprovalRequestTests {
     }
 
     @Test func anOwnerApprovalNearItsEndIsDeletedThenAskedForAgain() async throws {
+        await #expect(processExitsWith: .success) { try await Self().checkRenewal() }
+    }
+
+    private func checkRenewal() async throws {
         let (mock, url) = try await coordinator()
+        let root = try issue("t", for: url)
+        defer { try? FileManager.default.removeItem(at: root) }
         let macs = try ClusterApprovalMacs(coordinatorURL: url)
         try installApp(macs.leader, version: "0.10.5-dev.branch.42")
         let facts = try macs.facts()
@@ -174,7 +194,13 @@ struct ClusterApprovalRequestTests {
     }
 
     @Test func nothingIsSentWithoutACredentialAVersionOrAnHTTPSCoordinator() async throws {
+        await #expect(processExitsWith: .success) { try await Self().checkMissingFields() }
+    }
+
+    private func checkMissingFields() async throws {
         let (mock, url) = try await coordinator()
+        let root = try issue("t", for: url)
+        defer { try? FileManager.default.removeItem(at: root) }
         mock.setClusterApprovalRequests(status: 201, body: Data("{}".utf8))
         for token in [nil, ""] as [String?] {
             let outcome = await ask(url, token: token)
@@ -185,6 +211,8 @@ struct ClusterApprovalRequestTests {
         // No Info.plist beside the setup's helpers: no version, so no request.
         let macs = try ClusterApprovalMacs(coordinatorURL: url)
         let saved = try macs.saved(macs.leader), now = Date().timeIntervalSince1970
+        #expect(await ClusterApprovalRequest.ensure(saved, providerConfiguration: macs.leader.provider, now: now, token: "other")
+            == .notSent("this Mac is not linked to the configured coordinator"))
         #expect(await ClusterApprovalRequest.ensure(saved, providerConfiguration: macs.leader.provider, now: now, token: "t")
             == .notSent("the installed app's version could not be read"))
         // A provider configuration that cannot be read (here a folder) names no coordinator.
@@ -205,7 +233,13 @@ struct ClusterApprovalRequestTests {
     // MARK: - The account's own approvals
 
     @Test func theAccountsOwnApprovalsJoinThePublicList() async throws {
+        await #expect(processExitsWith: .success) { try await Self().checkCombinedList() }
+    }
+
+    private func checkCombinedList() async throws {
         let (mock, url) = try await coordinator()
+        let root = try issue("account-token", for: url)
+        defer { try? FileManager.default.removeItem(at: root) }
         let macs = try ClusterApprovalMacs(coordinatorURL: url)
         let operatorRow = macs.approval(), own = macs.modelApproval(id: Self.ownID)
         mock.setClusterApprovals(body: try ClusterApprovalMacs.body([operatorRow]))
@@ -218,12 +252,18 @@ struct ClusterApprovalRequestTests {
         #expect(mock.snapshot().ownerApprovalAuthorizations.count == 1)
         // A public 404 with own approvals: the own approvals.
         mock.setClusterApprovals(body: nil)
-        #expect(await ClusterApprovalFetch.fetch(providerConfiguration: macs.leader.provider, token: "t") == .approvals([own]))
+        #expect(await ClusterApprovalFetch.fetch(providerConfiguration: macs.leader.provider, token: "account-token") == .approvals([own]))
         await mock.shutdown()
     }
 
     @Test func anAccountWithoutOwnApprovalsLeavesThePublicAnswerAsItIs() async throws {
+        await #expect(processExitsWith: .success) { try await Self().checkPublicList() }
+    }
+
+    private func checkPublicList() async throws {
         let (mock, url) = try await coordinator()
+        let root = try issue("t", for: url)
+        defer { try? FileManager.default.removeItem(at: root) }
         let macs = try ClusterApprovalMacs(coordinatorURL: url)
         let operatorRow = macs.approval()
         for status in [401, 403, 404] {
@@ -237,7 +277,13 @@ struct ClusterApprovalRequestTests {
     }
 
     @Test func aFailedHalfIsTheAnswer() async throws {
+        await #expect(processExitsWith: .success) { try await Self().checkFailedHalf() }
+    }
+
+    private func checkFailedHalf() async throws {
         let (mock, url) = try await coordinator()
+        let root = try issue("t", for: url)
+        defer { try? FileManager.default.removeItem(at: root) }
         let macs = try ClusterApprovalMacs(coordinatorURL: url)
         mock.setClusterApprovals(body: try ClusterApprovalMacs.body([macs.approval()]))
         mock.setOwnerApprovals(status: 500, body: Data("{}".utf8))

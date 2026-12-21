@@ -336,8 +336,8 @@ struct ToolArgumentNullRenderTests {
         #expect(qwen.components(separatedBy: "args_value is none").count == 2)
         #expect(renderingToolArgumentNulls(qwen) == qwen)
         #expect(renderingToolArgumentNulls("{{ x }}") == "{{ x }}")
-        // Only the shared path applies them: the plain normalization (used by
-        // the managed Nemotron Super contract) leaves the blocks as served.
-        #expect(!normalizeSwiftJinjaTemplate(Self.qwenXMLCall).contains("args_value is none"))
+        let normalized = normalizeSwiftJinjaTemplate(Self.qwenXMLCall)
+        #expect(normalized.components(separatedBy: "args_value is none").count == 2)
+        #expect(renderingToolArgumentNulls(normalized) == normalized)
     }
 }

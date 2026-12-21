@@ -49,13 +49,17 @@ struct TurnContinuationStoreBridgeTests {
         let backend = try PagedKVBackend(layerKinds: model.kinds, config: .init(
             capacityBytes: 128 << 20, dtype: .float32, maxPrefillChunk: 256,
             segmentSizeBytes: 64 << 10, layerDTypes: [.float32]))
+        // The production factory only supplies continuation cells for a
+        // canonical grid. The engine and the store must agree on its stride.
+        var scheduler = CBv2SchedulerConfig(
+            maxConcurrentRequests: 1, maxBatchedTokensPerStep: 256,
+            prefillChunkSize: 256, maxWaiting: 4, enablePrefixCache: true)
+        scheduler.canonicalPrefillGridTokens = 256
         let engine = EngineV2(
             model: model, layerKinds: model.kinds, backend: backend,
             cacheProvider: CBv2LayerCacheBank(layerKinds: model.kinds),
             detokenizerFactory: CBv2TextDetokenizerFactory(tokenizer: tokenizer),
-            schedulerConfig: .init(
-                maxConcurrentRequests: 1, maxBatchedTokensPerStep: 256,
-                prefillChunkSize: 256, maxWaiting: 4, enablePrefixCache: true),
+            schedulerConfig: scheduler,
             completePrefixCache: store)
         return EngineV2Bridge(
             engine: engine, modelId: "fixture-model", tokenizer: TokenizerHandle(tokenizer),

@@ -32,10 +32,13 @@ import Testing
     let full = fullInferenceProfile()
     #expect(full.visionFeatureCacheHits == 1024)
     #expect(full.visionEncoderImages == 1024)
-    #expect(full.saturatedToWireRanges() == full)
+    var wire = full
+    wire.engine?.finishReason = .stop
+    #expect(full.saturatedToWireRanges() == wire)
+    #expect(wire.saturatedToWireRanges() == wire)
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
-    let data = try encoder.encode(full)
+    let data = try encoder.encode(wire)
     #expect(data.count <= 4096)
     let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
     #expect(json["vision_feature_cache_hits"] as? Int == 1024)

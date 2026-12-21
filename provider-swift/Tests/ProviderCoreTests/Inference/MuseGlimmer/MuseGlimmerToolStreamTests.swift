@@ -291,7 +291,7 @@ struct MuseGlimmerToolStreamTests {
         }
     }
 
-    @Test("auto without strict: each call the strict parser rejects is returned as generated, as vLLM returns it")
+    @Test("auto without strict: validate after reasoning and preserve the original calls under rollback")
     func autoCallsAsGenerated() async throws {
         // The strict parser's rejections, each a 500 before, and an integral float both parsers read alike.
         let cases: [(String, [[String: Any]], String, [String: MLXLMCommon.JSONValue])] = [
@@ -314,7 +314,20 @@ struct MuseGlimmerToolStreamTests {
         ]
         for (label, tools, name, arguments) in cases {
             let output = " to=self<|message|>Call.<|eom|>" + Self.call(name, written[label]!)
-            let outcome = try await stream(try Fixture(tools: tools), output)
+            let guarded = try await stream(try Fixture(tools: tools), output)
+            let expected: [[String: MLXLMCommon.JSONValue]] = switch label {
+            case "integral float for an integer": [arguments]
+            case "extra parameter under additionalProperties false": [["city": .string("Paris")]]
+            case "invalid JSON for an array": [["city": .string("Paris"), "tags": .array([.string("[a, b")])]]
+            default: []
+            }
+            #expect(guarded.calls.map(\.function.name) == expected.map { _ in name }, "\(label)")
+            #expect(guarded.calls.map(\.function.arguments) == expected, "\(label)")
+            #expect(guarded.content.isEmpty && guarded.info?.stopReason == "stop", "\(label)")
+            expectNoFraming(guarded)
+            let outcome = try await ToolCallSchemaGuard.$enabled.withValue(false) {
+                try await stream(try Fixture(tools: tools), output)
+            }
             #expect(outcome.calls.map { $0.function.name } == [name], "\(label)")
             #expect(outcome.calls.first?.function.arguments == arguments, "\(label)")
             #expect(outcome.content.isEmpty, "\(label)")

@@ -122,8 +122,9 @@ struct MuseGlimmerHardwareRequirementTests {
             #expect(Self.detect(hardware(.m5, .ultra, memoryGb: memory)).contains(.museGlimmer),
                     "M5 Ultra \(memory) GiB should report muse_glimmer_v1")
         }
-        #expect(Self.detect(hardware(.m5, .ultra, memoryGb: 512))
-            == [.appleM5, .mlxNAX, .modelRevisions, .cachePolicy, .glm5Next, .museGlimmer])
+        var expected: Set<ProviderRuntimeCapability> = [.appleM5, .mlxNAX, .modelRevisions, .cachePolicy, .glm5Next, .museGlimmer]
+        if ModelDownloader.chunkDownloadsEnabled { expected.insert(.r2Chunks) }
+        #expect(Self.detect(hardware(.m5, .ultra, memoryGb: 512)) == expected)
 
         // Non-M5-Ultra Macs (including 128 GiB M4 Max, 128/256 GiB M5 Max, 256 GiB M3 Ultra)
         // and M5 Ultra <96 GiB MUST NOT emit muse_glimmer_v1 on registration/attestation.

@@ -127,7 +127,10 @@ struct TemplateJSONOrderTests {
     @Test func onlyAnUnplannedCoordinatorRequestAsks() throws {
         let asked = try ProviderLoop.decodeInboundChatRequest(Self.body(asking: true)).extensions.templateControls
         #expect(TemplateJSONOrder.asks(asked.templateJSON, environment: [:]))
-        #expect(asked.servingCoordinatorRequest(planned: false) == asked)
+        var unplanned = asked
+        unplanned.unplannedGemmaParts = Gemma4SystemPartsRender.enabled
+        #expect(asked.servingCoordinatorRequest(planned: false) == unplanned)
+        #expect(asked.servingCoordinatorRequest(planned: false, counted: true) == asked)
         let planned = asked.servingCoordinatorRequest(planned: true)
         // Only the declarations as sent stay, which a caller-JSON family renders on every request.
         #expect(asked.templateJSON.declarations?.count == 1)

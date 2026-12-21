@@ -230,7 +230,7 @@ struct GLMClusterTensorParallelMediaTests {
             }
             #expect(message.hasPrefix("engine_v2 media prefill construction failed (media=image): "))
             let failure = ProviderLoop.sanitizedInferenceFailure(from: error, phase: .streamStart)
-            #expect(failure.statusCode == 503 && failure.code == .capacity && failure.errorReason == .capacityBusy)
+            #expect(failure.statusCode == 503 && failure.code == .capacity && failure.errorReason == .mediaPreparationRefused)
         }
         #expect(owner.lastRequest == nil)
         let event = try #require(refusals.events.first)

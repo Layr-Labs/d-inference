@@ -115,7 +115,7 @@ struct ClusterAppConsoleCommandTests {
             #expect(thrown as? ExitCode == .failure)
             let cli = ClusterPairSummary.cli
             let said = pipes.said { $0.last?.contains("cluster local") == true }
-            #expect(said.suffix(2) == ["  Join it: \(cli) waitlist cluster", "  Serving on your own Macs only needs no approval: \(cli) cluster local"])
+            #expect(said.suffix(2) == ["  Join it: \(cli) waitlist cluster", "  To use the pair just for yourself, run `\(cli) cluster local` (no approval needed)."])
             #expect(!pipes.said.contains("  \u{25B8} Yes"))
         }
     }

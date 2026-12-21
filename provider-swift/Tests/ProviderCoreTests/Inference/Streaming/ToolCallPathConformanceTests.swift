@@ -535,7 +535,7 @@ struct ToolCallPathConformanceTests {
             "a listed cell does not compare the two paths")
     }
 
-    @Test("where the two clients take different paths, the paths end alike, except the listed cells",
+    @Test("rollback: where the two clients take different paths, the paths end alike, except the listed cells", .toolCallSchemaGuardOff,
           arguments: families)
     func streamedAndWithheldAgree(family: Family) async {
         for choice in Choice.allCases where Self.paths(family, choice) == .compared {
@@ -558,7 +558,7 @@ struct ToolCallPathConformanceTests {
 
     /// Not an agreement of two paths: one path serves both clients, and the
     /// client's own `stream` changes nothing else about the response.
-    @Test("where both clients take one path, it is the listed one and serves them alike", arguments: families)
+    @Test("rollback: where both clients take one path, it is the listed one and serves them alike", .toolCallSchemaGuardOff, arguments: families)
     func singlePathPairsTakeTheListedPath(family: Family) async {
         for choice in Choice.allCases {
             let listed = Self.paths(family, choice)
@@ -576,6 +576,22 @@ struct ToolCallPathConformanceTests {
     /// Forced choices a family refuses before any output, never counted as
     /// served.
     static let refusedBeforeOutput = Set(singlePath.filter { $0.value == .refused }.keys)
+
+    @Test("guarded clients withhold calls and agree across the whole output matrix", arguments: families)
+    func guardedPaths(family: Family) async {
+        for choice in Choice.allCases {
+            for scenario in Scenario.allCases {
+                let a = await Self.serve(family, choice, scenario, clientStreams: true)
+                let b = await Self.serve(family, choice, scenario, clientStreams: false)
+                let cell = Self.cell(family, choice, scenario)
+                #expect(a == b, "\(cell): \(a) / \(b)")
+                #expect(a.streamsCalls != true && b.streamsCalls != true, "\(cell)")
+                if scenario == .schemaBreak || scenario == .undeclaredFunction {
+                    #expect(a.calls.isEmpty && b.calls.isEmpty, "\(cell)")
+                }
+            }
+        }
+    }
 
     @Test("a complete call is one finished call for both clients", arguments: families)
     func completeCallsFinish(family: Family) async {
@@ -604,7 +620,7 @@ struct ToolCallPathConformanceTests {
     /// Without `strict`, an `auto` call that breaks only its schema is the
     /// model's call: returned as generated, never its markup as text or a
     /// failure, whichever path serves it.
-    @Test("an `auto` call that breaks only its schema is returned to both clients, except by the listed families",
+    @Test("rollback: an `auto` call that breaks only its schema is returned to both clients, except by the listed families", .toolCallSchemaGuardOff,
           arguments: families)
     func schemaBreaksAreCalls(family: Family) async {
         for clientStreams in [true, false] {
@@ -633,7 +649,7 @@ struct ToolCallPathConformanceTests {
         ("length, no call, the frame as text | length, no call", ["withheld / auto / cut"]),
     ].flatMap { outcomes, cells in cells.map { ($0, outcomes) } })
 
-    @Test("Lightning's and Super's owners end the same Nemotron output alike, except the listed cells")
+    @Test("rollback: Lightning's and Super's owners end the same Nemotron output alike, except the listed cells", .toolCallSchemaGuardOff)
     func nemotronOwnersAgree() async throws {
         let lightning = try #require(Self.families.first { $0.type == .nemotronH })
         let superOwner = try #require(Self.families.first { $0.type == .nemotronHOmni })
@@ -670,7 +686,7 @@ struct ToolCallPathConformanceTests {
         ]),
     ].flatMap { outcome, families in families.map { ($0, outcome) } })
 
-    @Test("an `auto` call to an undeclared function ends as listed for each family")
+    @Test("rollback: an `auto` call to an undeclared function ends as listed for each family", .toolCallSchemaGuardOff)
     func undeclaredAutoCallsPerFamily() async {
         for family in Self.families {
             let served = await Self.serve(family, .auto, .undeclaredFunction, clientStreams: true)
@@ -706,7 +722,7 @@ struct ToolCallPathConformanceTests {
         "GLM-5.3-Flash / auto", "GLM-5.3-Flash / required", "GLM-5.3-Flash / named",
     ]
 
-    @Test("the call-end guard covers forced Qwen 3.5-family calls; the listed streamed cells have none")
+    @Test("rollback: the call-end guard covers forced Qwen 3.5-family calls; the listed streamed cells have none", .toolCallSchemaGuardOff)
     func callEndGuardCoverage() async throws {
         var listed = Self.streamedWithoutACallEndGuard
         for family in Self.families where family.owner == .scheduler {

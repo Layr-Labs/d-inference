@@ -170,7 +170,10 @@ struct RequestResumeTests {
         #expect(f.outbound.terminals("held") == 0, "no completion: its output is dropped, unpaid")
         var lost = EndedEarlyCounts()
         lost.connectionLost = 1
-        #expect(await f.loop.stats.endedEarly == lost, "cause connectionLost")
+        // Cancellation removes the task from the registry before the worker
+        // records its end cause. Wait for that separate completion signal.
+        let expected = lost
+        #expect(await resumeEventually { await f.loop.stats.endedEarly == expected }, "cause connectionLost")
         #expect(await f.loop.state.resumableRequests.isEmpty)
 
         try await f.dispatchReachingEngine("late", body: body, session: NodeKeyPair.generate())

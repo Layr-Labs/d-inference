@@ -407,7 +407,13 @@ struct TurnContinuationStreamTests {
         let result = await Self.run(
             [.chunk("Checking.\n"), .chunk(call), Self.stop()], recorder: recorder, withTools: true)
         let events = try result.get()
-        #expect(events.contains { if case .toolCallDelta = $0 { true } else { false } })
+        let calls = events.compactMap { event -> ToolCall? in
+            if case .toolCall(let call) = event { return call }
+            return nil
+        }
+        #expect(calls.map(\.function.name) == ["get_weather"])
+        #expect(calls.map(\.function.arguments) == [["location": .string("Paris")]])
+        #expect(!events.contains { if case .toolCallDelta = $0 { true } else { false } })
         let launches = await recorder.finishLaunches()
         #expect(launches == 0)
         #expect(recorder.replies.isEmpty)

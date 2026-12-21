@@ -163,7 +163,9 @@ struct PagedRecurrentBankSlotTests {
             "DARKBLOOM_PREFIX_CACHE_ALLOW_EPHEMERAL": "1",
             SSDPrefixCacheFactory.testRootEnvironmentKey: root.path,
         ]) { _, isolated in isolated }
-        if !memoryOptIn { environment[PrefixCachePolicy.memoryEnvironmentFlag] = "0" }
+        if !memoryOptIn || kvBackend == "contiguous" {
+            environment[PrefixCachePolicy.memoryEnvironmentFlag] = memoryOptIn ? "1" : "0"
+        }
         let bundle = try await EngineV2SlotFactory.makeProductionBundle(
             modelId: modelID, modelType: modelType, isVLM: false, modelDirectory: nil,
             container: ModelContainer(context: ModelContext(

@@ -274,12 +274,17 @@ struct GenerationLoopGuardCallSiteTests {
         return String(expression.dropFirst(prefix.count).dropLast(suffix.count))
     }
 
-    @Test("no production call leaves `loopGuard:` out or passes a bare nil")
+    @Test("only the one-token continuation omits `loopGuard:`; no call passes a bare nil")
     func everyProductionSubmissionNamesItsLoopGuard() throws {
         let sites = try Self.productionCalls(of: "submitTokenized")
         #expect(!sites.isEmpty, "found no submitTokenized call")
-        let omitted = sites.filter { $0.call.loopGuard == nil }.map(\.location)
-        #expect(omitted.isEmpty, "submitTokenized calls that name no loopGuard: \(omitted)")
+        let omitted = sites.filter { $0.call.loopGuard == nil }
+        let file = "EngineV2Bridge+TurnContinuation.swift"
+        #expect(omitted.map(\.file) == [file])
+        let source = try #require(try Self.productionSources().first { $0.file == file })
+        let code = SwiftCode(source.text).text.filter { !$0.isWhitespace }
+        #expect(code.contains("letrequest=ChatCompletionRequest(model:modelId,messages:[],temperature:0,max_tokens:1)"))
+        #expect(code.contains("submitTokenized(promptTokens:tokens,request:request,requestId:id,cacheScope:cacheScope,cacheEnabled:true)"))
         let bareNil = sites.filter { $0.call.loopGuard == "nil" }.map(\.location)
         #expect(bareNil.isEmpty, "submitTokenized calls that pass `loopGuard: nil`: \(bareNil)")
         // A literal nil handed to another function's `loopGuard:` reaches the
@@ -311,7 +316,10 @@ struct GenerationLoopGuardCallSiteTests {
         // An exemption held in a variable or passed through another function
         // would be out of this table's sight.
         let exemptSubmissions = named.values.flatMap(\.values).reduce(0, +)
-        #expect(try Self.productionCalls(of: "exempt").count == exemptSubmissions)
+        // The JSON answer coverage table also has an unrelated `.exempt(reason:)` case.
+        let calls = try Self.productionCalls(of: "exempt")
+        #expect(calls.filter { $0.file != "JSONAnswerCoverage.swift" }.count == exemptSubmissions)
+        #expect(try Self.loopGuardMatches(of: #"GenerationLoopGuardPolicy\s*\.\s*exempt\s*\("#).values.reduce(0, +) == exemptSubmissions)
         for route in Exemption.allCases {
             #expect(!route.reason.isEmpty, "\(route)")
         }
@@ -322,15 +330,19 @@ struct GenerationLoopGuardCallSiteTests {
     /// `submitTokenized` entry points; the callers of any other function with
     /// such a default are outside it, so that list stays closed: Super's text
     /// binding (`NemotronSuperLocalBinding.run`), whose production caller
-    /// passes the request plan's guard. The bridge's steps behind its entry
-    /// points (`submitTokenizedAttempt`, `runPump`, `pump`) have no default,
-    /// so the compiler holds the guard on its way to the pump.
-    @Test("only the bridge's entry points and Super's text binding default `loopGuard` to nil")
+    /// passes the request plan's guard. Both pump methods also have defaults;
+    /// check the two forwarding calls explicitly.
+    @Test("the defaulted guard parameters are pinned and both pump calls forward the guard")
     func defaultedLoopGuardParametersArePinned() throws {
         #expect(try Self.loopGuardMatches(of: #"loopGuard\s*:\s*GenerationLoopGuard\?\s*=\s*nil"#) == [
             "EngineV2Bridge+Submission.swift": 2,
+            "EngineV2Bridge+Events.swift": 2,
             "NemotronSuperLocalBinding.swift": 1,
         ])
+        for (name, file) in [("runPump", "EngineV2Bridge+Submission.swift"), ("pump", "EngineV2Bridge+Events.swift")] {
+            let calls = try Self.productionCalls(of: name).filter { $0.file == file }
+            #expect(calls.map(\.call.loopGuard) == ["loopGuard"])
+        }
     }
 
     @Test("the scan reads a call's own `loopGuard:` through comments, strings and nested calls")

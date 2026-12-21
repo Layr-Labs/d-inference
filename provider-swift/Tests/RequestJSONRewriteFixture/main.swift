@@ -34,7 +34,7 @@ case "response-conversation":
     switch LocalResponseConversation.prepare(body: body, conversation: { _ in nil }) {
     case .opaque: result = "opaque"
     case .prepared: result = "prepared"
-    case .previousResponseNotFound: result = "refused"
+    case .previousResponseNotFound, .continuationTooLarge: result = "refused"
     }
 case "parse-json-tool-call":
     let parser = JSONToolCallParser(startTag: "<tool_call>", endTag: "</tool_call>")

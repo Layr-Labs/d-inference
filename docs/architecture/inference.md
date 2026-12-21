@@ -5254,6 +5254,23 @@ its upfront `JSONNestingLimit.refuses` check, and
 `ToolSchemaNormalization.containsReservedMetadata` gates `JSONSerialization`
 behind a UTF-8 byte-substring prefilter (including `\u00` escape detection) so
 non-matching requests skip the parse. When normalization rewrites a body, it
+
+Every place the provider writes back out JSON it parsed with Foundation goes
+through `WritableJSON.data(withJSONObject:options:)`. That covers the tool-schema
+repair and `$ref` resolution, the chat repairs (`InboundChatNormalization`),
+the local API's Responses conversation and router rewrites, and the frame
+rewrites. `WritableJSON` checks the value with
+`JSONSerialization.isValidJSONObject` first. Foundation's parser reads a
+negative number literal past the range of a double, such as `-1e400`, as
+negative infinity, and `JSONSerialization.data` raises an Objective-C
+exception for it, and for NaN, non-JSON types and non-string keys, that `try?`
+does not catch. A repair that falls back keeps the body as sent, and the strict
+decoder then refuses the number; a throwing one refuses the body as
+`malformed_body`. The SDK's JSON tool-call parser checks the arguments it
+parses from generated text the same way, and a call it cannot write is no call
+(`provider-swift/Sources/ProviderCore/Protocol/WritableJSON.swift`).
+
+Tool-schema normalization (`ToolSchemaNormalization.ensureParameterTypes`)
 rewrites at most 100,000 schema nodes per request
 (`ToolSchemaNormalization.maxNormalizedNodes`). Each positional `{}` or boolean
 becomes a two-key map, so a few MiB of them rewrote into tens of MiB of JSON

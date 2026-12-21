@@ -400,13 +400,17 @@ let package = Package(
             path: "Tests/MetalCaptureGuardFixture"
         ),
 
-        // Test-only: runs one request-body rewrite on a body from standard input
-        // in its own process (`RequestJSONRewriteFixtureTests`), so a value that
-        // makes Foundation's JSON writer raise ends the child, not the test run.
+        // Test-only: runs one request-body rewrite, or the SDK's JSON tool-call
+        // parser, on bytes from standard input in its own process
+        // (`RequestJSONRewriteFixtureTests`), so a value that makes Foundation's
+        // JSON writer raise ends the child, not the test run.
         // Not a product, so no release build ships it.
         .executableTarget(
             name: "request-json-rewrite-fixture",
-            dependencies: ["ProviderCore"],
+            dependencies: [
+                "ProviderCore",
+                .product(name: "MLXLMCommon", package: "mlx-swift-lm"),
+            ],
             path: "Tests/RequestJSONRewriteFixture"
         ),
 

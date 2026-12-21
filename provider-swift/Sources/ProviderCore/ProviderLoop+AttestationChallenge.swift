@@ -28,6 +28,7 @@ extension ProviderLoop {
         nonce: String,
         timestamp: String,
         signingProtocol requested: Int?,
+        modelArtifactProtocol: Int? = nil,
         send: SendHandle
     ) {
         logger.info(.attestationChallengeReceived)
@@ -61,6 +62,10 @@ extension ProviderLoop {
             // weights. A model that has been idle-unloaded drops out
             // automatically here because it no longer has a slot.
             let loadedModelHashes = loadedModelHashesSnapshot()
+            // Only a coordinator that asks verifies them: signing them for
+            // one that does not would change the status it rebuilds.
+            let modelArtifactHashes = modelArtifactProtocol == ModelArtifactProtocol.v1
+                ? loadedModelArtifactHashesSnapshot() : [:]
 
             let response = try builder.buildChallengeResponse(
                 nonce: nonce,
@@ -70,7 +75,8 @@ extension ProviderLoop {
                 binaryHash: binaryHash,
                 activeModelHash: activeModelHash,
                 runtimeHashes: augmentRuntimeHashesWithMetallib(loopConfig.runtimeHashes),
-                modelHashes: loadedModelHashes
+                modelHashes: loadedModelHashes,
+                modelArtifactHashes: modelArtifactHashes
             )
 
             send.send(.attestationResponse(AttestationResponsePayload(
@@ -84,7 +90,8 @@ extension ProviderLoop {
                 binaryHash: response.binaryHash,
                 activeModelHash: response.activeModelHash,
                 templateHashes: response.templateHashes,
-                modelHashes: response.modelHashes
+                modelHashes: response.modelHashes,
+                modelArtifactHashes: response.modelArtifactHashes
             )))
 
             logger.info(.attestationResponseSent)
@@ -92,6 +99,18 @@ extension ProviderLoop {
             logger.error(.attestationSigningFailed)
             logger.error("Failed to sign attestation challenge: \(error)")
         }
+    }
+
+    /// The artifact digests of each model `loadedModelHashesSnapshot` reports:
+    /// the files its slot's tokenizer was built from
+    /// (`TokenizerHandle.artifactHashes`), for the slots that have them.
+    internal func loadedModelArtifactHashesSnapshot() -> [String: [String: String]] {
+        var result: [String: [String: String]] = [:]
+        for (modelId, slot) in modelSlots where !modelsUnloading.contains(modelId) {
+            let hashes = slot.tokenizer.artifactHashes
+            if !hashes.isEmpty { result[modelId] = hashes }
+        }
+        return result
     }
 
     // MARK: - Code-identity (APNs) challenge

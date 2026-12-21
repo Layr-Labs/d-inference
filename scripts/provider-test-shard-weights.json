@@ -1437,6 +1437,7 @@
 "ProviderCoreTests.ServeLoopColdLoadTests": 3.494,
 "ProviderCoreTests.ServeLoopConnectionTests": 6.882,
 "ProviderCoreTests.ServeLoopDispatchTests": 1.286,
+"ProviderCoreTests.ServeLoopModelArtifactTests": 1.5,
 "ProviderCoreTests.ServeLoopQueueBudgetTests": 0.353,
 "ProviderCoreTests.ServedErrorMatrixTests": 0.001,
 "ProviderCoreTests.ServiceLaunchCheckTests": 0.001,

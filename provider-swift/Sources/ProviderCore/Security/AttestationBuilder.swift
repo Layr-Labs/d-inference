@@ -88,6 +88,10 @@ public struct StatusCanonicalInput: Sendable, Equatable {
     public var activeModelHash: String?
     public var templateHashes: [String: String]
     public var modelHashes: [String: String]
+    /// `model_artifact_hashes` (`ModelArtifactProtocol.v1`): signed only when
+    /// not empty, which a challenge that did not ask for them leaves it, so
+    /// the canonical bytes stay those an older coordinator rebuilds.
+    public var modelArtifactHashes: [String: [String: String]]
 
     public init(
         nonce: String,
@@ -98,7 +102,8 @@ public struct StatusCanonicalInput: Sendable, Equatable {
         binaryHash: String? = nil,
         activeModelHash: String? = nil,
         templateHashes: [String: String] = [:],
-        modelHashes: [String: String] = [:]
+        modelHashes: [String: String] = [:],
+        modelArtifactHashes: [String: [String: String]] = [:]
     ) {
         self.nonce = nonce
         self.timestamp = timestamp
@@ -109,6 +114,7 @@ public struct StatusCanonicalInput: Sendable, Equatable {
         self.activeModelHash = activeModelHash
         self.templateHashes = templateHashes
         self.modelHashes = modelHashes
+        self.modelArtifactHashes = modelArtifactHashes
     }
 }
 
@@ -122,6 +128,7 @@ private struct StatusCanonicalPayload: Encodable {
     let activeModelHash: String?
     let templateHashes: [String: String]?
     let modelHashes: [String: String]?
+    let modelArtifactHashes: [String: [String: String]]?
 
     enum CodingKeys: String, CodingKey {
         case nonce
@@ -133,6 +140,7 @@ private struct StatusCanonicalPayload: Encodable {
         case activeModelHash = "active_model_hash"
         case templateHashes = "template_hashes"
         case modelHashes = "model_hashes"
+        case modelArtifactHashes = "model_artifact_hashes"
     }
 }
 
@@ -147,7 +155,8 @@ public enum StatusCanonical {
             binaryHash: nonEmpty(input.binaryHash),
             activeModelHash: nonEmpty(input.activeModelHash),
             templateHashes: input.templateHashes.isEmpty ? nil : input.templateHashes,
-            modelHashes: input.modelHashes.isEmpty ? nil : input.modelHashes
+            modelHashes: input.modelHashes.isEmpty ? nil : input.modelHashes,
+            modelArtifactHashes: input.modelArtifactHashes.isEmpty ? nil : input.modelArtifactHashes
         )
 
         // JSONEncoder's sortedKeys ordering matches Go's encoding/json bytewise
@@ -348,6 +357,7 @@ extension AttestationBuilder {
         activeModelHash: String? = nil,
         runtimeHashes: RuntimeHashes? = nil,
         modelHashes: [String: String] = [:],
+        modelArtifactHashes: [String: [String: String]] = [:],
         now: Date = Date()
     ) throws -> ProviderMessage.AttestationResponse {
         // First: a refused challenge signs nothing, the status below included.
@@ -366,7 +376,8 @@ extension AttestationBuilder {
             binaryHash: binaryHash,
             activeModelHash: activeModelHash,
             templateHashes: runtimeHashes?.templateHashes ?? [:],
-            modelHashes: modelHashes
+            modelHashes: modelHashes,
+            modelArtifactHashes: modelArtifactHashes
         ))
         let statusSignature = try identity.sign(signingProtocol.statusBytes(statusData)).base64EncodedString()
 
@@ -381,7 +392,8 @@ extension AttestationBuilder {
             binaryHash: binaryHash,
             activeModelHash: activeModelHash,
             templateHashes: runtimeHashes?.templateHashes ?? [:],
-            modelHashes: modelHashes
+            modelHashes: modelHashes,
+            modelArtifactHashes: modelArtifactHashes
         )
     }
 }

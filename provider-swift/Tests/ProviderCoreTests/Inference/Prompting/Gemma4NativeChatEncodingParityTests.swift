@@ -28,8 +28,7 @@
 // `Template.Options(lstripBlocks: true, trimBlocks: true)`.
 //
 // Pure CPU: no model weights, no GPU, no tokenization. 815 deterministic cases
-// live in `Fixtures/Gemma4/parity_corpus.json` (generator:
-// `~/.capy/work/t3-chat/generate_gemma4_parity_corpus.py`).
+// live in `Fixtures/Gemma4/parity_corpus.json`.
 
 import CoreFoundation
 import Crypto

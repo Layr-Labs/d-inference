@@ -215,6 +215,9 @@ public enum LaunchAgentForwardingRegistry {
             // `1` prepares Qwen4's media on a GPU stream of its own, `0` on the
             // engine's; unset, the GPU decides (on for an M5 Ultra only).
             FastImagePreparation.environmentKey: binary,
+            // `1` prepares the next image once the image prompt before it is
+            // read, `0` right away; unset, the GPU decides (M5 Ultra only).
+            ImagePromptsInTurn.environmentKey: binary,
             // `1` evaluates the images of a Gemma 4 request one at a time, `0`
             // in one run; unset, the GPU decides (on for an M5 Ultra only).
             GemmaImageByImage.environmentKey: binary,

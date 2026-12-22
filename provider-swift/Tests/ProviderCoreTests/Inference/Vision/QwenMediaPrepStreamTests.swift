@@ -449,6 +449,14 @@ struct QwenMediaPrepStreamTests {
         }
     }
 
+    @Test("DARKBLOOM_IMAGE_PROMPTS_IN_TURN is on by default on an M5 Ultra only, and reaches the provider job")
+    func imagePromptsInTurnSwitch() {
+        let key = ImagePromptsInTurn.environmentKey
+        #expect(ImagePromptsInTurn.isEnabled(environment: [:], gpu: "applegpu_g17d") == ImagePreparationDefault.onWhereMeasured)
+        #expect(!ImagePromptsInTurn.isEnabled(environment: [:], gpu: "applegpu_g17s"))
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: "0"]) == [key: "0"])
+    }
+
     @Test("DARKBLOOM_FAST_IMAGE_PREPARATION is on by default on an M5 Ultra only, and reaches the provider job")
     func fastImagePreparationSwitch() {
         let key = FastImagePreparation.environmentKey

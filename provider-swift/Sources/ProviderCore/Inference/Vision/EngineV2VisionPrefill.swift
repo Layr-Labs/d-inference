@@ -288,6 +288,9 @@ public enum EngineV2VisionPrefill {
         public let positionState: CBv2PositionState?
         /// Coarse request shape (image / video / mixed) for telemetry.
         public let mediaKind: EngineV2MediaKind
+        /// Held by the media input too, so that it lasts as long as the
+        /// request (`ImagePromptsInTurn`).
+        var turn: ImagePromptTurns.Turn?
 
         public init(
             promptTokens: [Int], spans: [CBv2ImageSpan], embeddings: [MLXArray],
@@ -337,7 +340,7 @@ public enum EngineV2VisionPrefill {
                 spans: spans, attention: attention,
                 positionState: positionState,
                 deepstackEmbeddings: deepstackProvider
-            ) { arrays }
+            ) { [turn] in withExtendedLifetime(turn) { arrays } }
         }
 
         /// Every MLX array the submission hands to the engine.

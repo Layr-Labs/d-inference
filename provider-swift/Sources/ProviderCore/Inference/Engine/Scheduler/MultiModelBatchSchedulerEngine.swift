@@ -922,6 +922,17 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 projectedBytes = reservation.bytes
                 kvTokens = reservation.kvTokens
             }
+            // Before the reservation: a request that waits for its turn holds none.
+            var imageTurn: ImagePromptTurns.Turn?
+            if engineV2Bridge != nil, container != nil, Qwen4SupportPolicy.isQwen4ModelType(modelType),
+                ImagePromptsInTurn.isEnabled() {
+                do {
+                    imageTurn = try await ImagePromptTurns.process.next()
+                } catch {
+                    await releaseBox.fire()
+                    throw error
+                }
+            }
             let mediaReserved = await mediaGate.reserve(
                 requestId: mediaReqId, mediaDecodeBytes: projectedBytes,
                 kvTokens: kvTokens)
@@ -984,7 +995,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                     try checkFirstContentDeadline()
                     profile?.mark(.promptPrepStart)
                     let visionPrepStart = SuspendingClock.now
-                    let visionPrepared: EngineV2VisionPrefill.PreparedSubmission
+                    var visionPrepared: EngineV2VisionPrefill.PreparedSubmission
                     if let diffusionContainer {
                         visionPrepared = try await EngineV2VisionPrefill.prepareDiffusion(container: diffusionContainer,
                             request: visionRequest, templateControls: templateControls)
@@ -1018,6 +1029,11 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                     // not safely cancellable. Reject immediately after it returns.
                     try checkFirstContentDeadline()
                     let visionRequestId = "req-\(UUID().uuidString.prefix(12))"
+                    if visionPrepared.promptTokens.count <= ImagePromptsInTurn.longestPrompt {
+                        imageTurn?.belongs(to: visionRequestId)
+                        visionPrepared.turn = imageTurn
+                    }
+                    imageTurn = nil
                     // Hash the evaluated media while its reservation still
                     // owns the preparation peak. Bind cache lookup to actual
                     // native features/positions, never a filename or URL.

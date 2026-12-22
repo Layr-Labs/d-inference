@@ -167,6 +167,7 @@ extension EngineV2Bridge {
                 // otherwise leave the first-token bookkeeping unset.
                 if !sawFirstToken, !tokens.isEmpty {
                     sawFirstToken = true
+                    ImagePromptTurns.process.sawFirstToken(of: id)
                     recordFirstToken(
                         id: id, emissionTokens: tokens.count, profileNow: lastDeltaAt)
                     // A distributed response's first-content budget is met by

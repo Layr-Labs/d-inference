@@ -64,6 +64,7 @@ extension PrefixCachePolicy {
         .subtracting([EngineV2VisionPrefill.mediaPrepStreamEnvironmentKey,
                       EngineV2VisionPrefill.gemmaMediaPrepStreamEnvironmentKey,
                       FastBase64Media.environmentKey, FastImagePreparation.environmentKey, GemmaImageByImage.environmentKey,
+                      ImagePromptsInTurn.environmentKey,
                       ImageResizeWarmup.environmentKey,
                       LaunchAgentForwardingRegistry.gemmaVisionFastPathKey,
                       SSDPrefixCachePolicy.terminalGeneratedCheckpointFlag])

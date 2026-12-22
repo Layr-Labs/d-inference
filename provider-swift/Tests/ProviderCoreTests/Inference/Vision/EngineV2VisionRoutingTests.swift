@@ -1146,6 +1146,41 @@ struct EngineV2VisionRoutingTests {
         #expect(outstanding == 0)
     }
 
+    @Test("a second Qwen4 image is reserved for and prepared after the first token of the one before it",
+          .enabled(if: ImagePromptsInTurn.isEnabled()))
+    func qwen4ImagePromptsTakeTurns() async throws {
+        let scripted = VisionScriptedEngine(script: .manual)
+        let (gate, budget) = makeBudgetedVisionGate()
+        let prepares = PrepareCallCounter()
+        let engine = makeRoutingEngine(
+            container: makeStubContainer(), bridge: makeBridge(engine: scripted),
+            plumbing: EngineV2VisionPlumbing(
+                prepare: { _, _, _ in
+                    prepares.increment()
+                    return makePreparedSubmission().submission
+                }, emitTelemetry: { _ in }),
+            modelType: "qwen4_moe", visionGate: gate)
+        let first = try await engine.streamChatCompletion(request: imageRequest())
+        let writer = try #require(scripted.manualContinuation)
+        #expect(prepares.count == 1)
+
+        let second = Task { try await engine.streamChatCompletion(request: imageRequest()) }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(prepares.count == 1)
+        #expect(await budget.outstandingReservedBytes() == 0)
+        writer.yield(.delta(text: "red", tokens: [5], logprobs: nil))
+        let next = try await second.value
+        #expect(prepares.count == 2)
+        #expect(scripted.submitted.count == 2)
+
+        for continuation in [writer, try #require(scripted.manualContinuation)] {
+            continuation.yield(.finished(reason: .stop, usage: CBv2Usage(promptTokens: 6, completionTokens: 1)))
+            continuation.finish()
+        }
+        #expect(try await collectContent(first) == "red")
+        _ = try await collectContent(next)
+    }
+
     @Test("typed client errors from preparation keep their 400, not a retryable 503")
     func typedClientErrorKeepsItsMapping() async throws {
         let engine = VisionScriptedEngine(script: .stream([]))

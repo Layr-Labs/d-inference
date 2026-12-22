@@ -288,6 +288,69 @@ struct OOMContainmentLoopTests {
         #expect(await refuses(loop))
     }
 
+    /// The coordinator ends an add-on hold at a draining heartbeat without
+    /// `busy_reason: addon`. Memory refusals keep the reason of a hold or an
+    /// owner pause that is on, and give none of their own.
+    @Test func aBusyReasonStaysWhileMemoryIsRefused() async throws {
+        let mock = MockCoordinator()
+        let url = try await mock.start()
+        defer { Task { await mock.shutdown() } }
+        let (loop, root) = try await makeLoop(enabled: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = await makeClient(loop, url: url.mockProviderWebSocketURL())
+        let (events, _) = await client.start()
+        defer { Task { await client.shutdown() } }
+        for await event in events { if case .connected = event { break } }
+        await loop.setCoordinatorClientForTesting(client)
+        await loop.enableMeFirst(idle: .seconds(60))
+        let addon = AddonHoldLoopTests.addon
+        let peer = AddonPeer(identifier: addon)
+        await loop.useAddonHoldForTesting(paths: nil, clock: AddonTestClock(1_000_000))
+        await loop.setAddonTestOutbound(SendHandle { _ in })
+        // Accepted work keeps the hold draining, so it never reaches its unload here.
+        await loop.acceptAddonTestRequest("accepted")
+
+        /// Every draining heartbeat so far, by reason, without repeats in a row.
+        func reasons(until count: Int) async throws -> [ProviderBusyReason?] {
+            @Sendable func distinct(_ heartbeats: [ProviderMessage.Heartbeat]) -> [ProviderBusyReason?] {
+                heartbeats.filter { $0.status == .draining }.map { $0.busy?.reason }
+                    .reduce(into: []) { if $0.last != .some($1) { $0.append($1) } }
+            }
+            let seen = try await mock.waitForSnapshot(timeout: .seconds(5)) { distinct($0.heartbeats).count >= count }
+            return distinct(try #require(seen).heartbeats)
+        }
+
+        guard case .hold(let holdID, _, _, _) = await loop.handleAddonIPC(
+            .hold(addon: addon, vmBytes: 1 << 30, leaseSeconds: 60), peer: peer) else {
+            Issue.record("the hold was refused")
+            return
+        }
+        #expect(try await reasons(until: 1) == [.addon])
+
+        await loop.startOOMContainment(
+            markerURL: root.appendingPathComponent("oom-marker"),
+            lastScanURL: root.appendingPathComponent("last-scan"), diagnosticReportsDirs: [],
+            journalURL: root.appendingPathComponent("journal.json"))
+        let monitor = try #require(await loop.memoryPressureMonitor)
+        defer { monitor.cancel() }
+        let before = try #require(try await mock.waitForSnapshot(timeout: .seconds(1)) { _ in true }).heartbeats.count
+        monitor.handle(.critical)
+        let told = try await mock.waitForSnapshot(timeout: .seconds(5)) { $0.heartbeats.count > before }
+        #expect(told?.heartbeats.last?.status == .draining)
+        #expect(told?.heartbeats.last?.busy?.addon == addon)
+        #expect(await refuses(loop))
+
+        // The hold really ends while memory is still refused: no reason left.
+        #expect(await loop.handleAddonIPC(.release(holdID: holdID), peer: peer) == .released)
+        #expect(try await reasons(until: 2) == [.addon, nil])
+        // The owner comes back to the Mac during the same refusal.
+        await loop.noteLocalUse(.start)
+        #expect(try await reasons(until: 3) == [.addon, nil, .owner])
+        #expect(await refuses(loop))
+        await loop.noteLocalUse(.end)
+        await loop.finishAddonTestRequest("accepted")
+    }
+
     #if DEBUG
     private func waitUntil(_ condition: @Sendable () async -> Bool) async -> Bool {
         let deadline = ContinuousClock.now + .seconds(5)

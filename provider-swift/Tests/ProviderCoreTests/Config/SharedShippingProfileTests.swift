@@ -124,6 +124,27 @@ struct SharedShippingProfileTests {
             == Self.installed)
     }
 
+    @Test func m5MaxCandidatesApplyOnlyOnRequest() throws {
+        let max = ("Apple M5 Max", "applegpu_g17s")
+        let on = [Defaults.m5MaxProfileKey: "1"]
+        for arguments in [Self.both, Self.start + ["--model", Self.a3b]] {
+            for environment in [[:], [Defaults.m5MaxProfileKey: "0"], [Defaults.m5MaxProfileKey: "yes"]] {
+                #expect(Self.profile(arguments, environment: environment, device: max) == nil, "\(environment)")
+            }
+            let candidate = try #require(Self.profile(arguments, environment: on, device: max))
+            #expect(candidate.isShared && candidate.slotSettings.isEmpty)
+            #expect(candidate.settings == Defaults.m5MaxCandidateSettings)
+        }
+        // Each is an M5 Ultra setting that reaches the A3B alone.
+        #expect(Defaults.m5MaxCandidateSettings.count == Defaults.m5MaxCandidateKeys.count)
+        #expect(Defaults.m5MaxCandidateKeys.allSatisfy { Defaults.shippingScope($0) == .process })
+        // The switch changes no other chip, and the whole-profile switch wins.
+        #expect(Self.profile(environment: on) == Self.profile())
+        #expect(Self.profile(environment: on.merging([Defaults.shippingProfileKey: "0"]) { $1 }, device: max) == nil)
+        #expect(Self.profile(environment: on, device: ("Apple M4 Max", "applegpu_g16s")) == nil)
+        #expect(LaunchAgent.passthroughEnvironment(from: on, injected: []) == on)
+    }
+
     @Test func aLocalQwen4CheckpointOfAnotherNameTakesNone() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("shared-profile-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }

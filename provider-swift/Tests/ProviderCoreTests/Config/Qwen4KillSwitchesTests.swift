@@ -35,6 +35,7 @@ struct Qwen4KillSwitchesTests {
     /// Switches with multiple exact restoring values: `4` restores
     /// 0.10.25's c4-off cap, `5` pins the SDK default, and `2` restores 0.10.26's solo-only cap.
     static let restoreWithOneOf: [String: [String]] = [
+        "DARKBLOOM_QWEN4_MTP_GRAMMAR_ALONE": ["1", "0", "false", "no", "off"],
         "DARKBLOOM_QWEN4_MIXED_PREFILL_LAYERS": ["0", "2"],
         "DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS": ["4", "5", "2"],
     ]
@@ -169,7 +170,8 @@ struct Qwen4KillSwitchesTests {
             for word in ["off", " OFF ", "false", "no"] {
                 let forwarded = LaunchAgent.passthroughEnvironment(
                     from: [key: word], qwen4ResidencyProjected: false)[key]
-                #expect(forwarded == (entry.restore == .offWord ? word : nil), "\(key)=\(word)")
+                let restores = entry.restore == .offWord || entry.restoringValues.contains(word)
+                #expect(forwarded == (restores ? word : nil), "\(key)=\(word)")
             }
             for word in ["on", " TRUE ", "yes"] {
                 let forwarded = LaunchAgent.passthroughEnvironment(
@@ -230,7 +232,8 @@ struct Qwen4KillSwitchesTests {
             }
             let opposite = entry.restoringValue == "1" ? "0" : "1"
             let other = ServingPerformanceProfiles.runtimeOverridesAreAbsent([entry.key: opposite])
-            #expect(other == (!entry.changesCapacity && entry.onByDefault), "\(entry.key)=\(opposite)")
+            let reviewed = entry.onByDefault || entry.restoringValues.contains(opposite)
+            #expect(other == (!entry.changesCapacity && reviewed), "\(entry.key)=\(opposite)")
         }
         // A key outside both prefixes never touched the profile.
         #expect(ServingPerformanceProfiles.runtimeOverridesAreAbsent(["DARKBLOOM_QWEN_GDN_FROZEN_TREE_WALK": "1"]))

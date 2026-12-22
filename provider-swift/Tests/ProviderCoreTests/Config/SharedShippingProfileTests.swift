@@ -58,7 +58,7 @@ struct SharedShippingProfileTests {
             #expect(Defaults.shippingScope(key) == .aloneOnly, "\(key)")
         }
         // Changes with the profile: a new Qwen4 setting is set for the process only if nothing else reads it.
-        #expect(scopes[.process]?.count == 78)
+        #expect(scopes[.process]?.count == 79)
         // Everything a refusal names as process-wide is out of the shared process's environment.
         for key in Defaults.processWideShippingKeys { #expect(Defaults.shippingScope(key) != .process, "\(key)") }
     }
@@ -155,6 +155,8 @@ struct SharedShippingProfileTests {
         #expect(settings.keys.allSatisfy { Defaults.shippingScope($0) != .aloneOnly })
         #expect(Set(settings.keys).isDisjoint(with: Defaults.m5MaxLeftOutKeys))
         #expect(settings[EngineV2Factory.qwen4A3BStripeKey] == nil)
+        // Not measured on an M5 Max.
+        #expect(settings["DARKBLOOM_QWEN4_MTP_GRAMMAR_ALONE"] == nil)
         // The switch changes no other chip.
         let off = [Defaults.m5MaxProfileKey: "0"]
         #expect(Self.profile(environment: off) == Self.profile())

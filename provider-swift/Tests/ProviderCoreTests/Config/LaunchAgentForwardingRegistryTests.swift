@@ -1175,7 +1175,8 @@ struct LaunchAgentForwardingRegistryTests {
             }
             for word in ["off", " OFF ", "false", "no"] {
                 let forwarded = Self.provider([kill.key: word])[kill.key]
-                #expect(forwarded == (kill.restore == .offWord ? word : nil), "\(kill.key)=\(word)")
+                let restores = kill.restore == .offWord || kill.restoringValues.contains(word)
+                #expect(forwarded == (restores ? word : nil), "\(kill.key)=\(word)")
             }
             for word in ["on", " TRUE ", "yes"] {
                 let forwarded = Self.provider([kill.key: word])[kill.key]

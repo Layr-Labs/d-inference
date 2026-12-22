@@ -18,8 +18,8 @@ no setting.
 | Environment switches | 274 |
 | `provider.toml` toggles | 5 |
 | Changes capacity | 19 |
-| On by default | 181 |
-| Off or per-model by default | 97 |
+| On by default | 180 |
+| Off or per-model by default | 98 |
 | Automatic | 1 |
 
 | Family | Environment | `provider.toml` |
@@ -198,7 +198,7 @@ capacity); `gemma4_serving_profile` classifies reviewed serving profiles;
 | `DARKBLOOM_QWEN4_MTP_DRAFT_VOCAB_CAP` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_MTP_EARLY_DRAFTS` | environment | qwen4 | environment_word | off_or_per_model | `0` (exact) | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_MTP_GRAMMAR` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
-| `DARKBLOOM_QWEN4_MTP_GRAMMAR_ALONE` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
+| `DARKBLOOM_QWEN4_MTP_GRAMMAR_ALONE` | environment | qwen4 | environment_word | off_or_per_model | `1`, `0`, `false`, `no`, `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_MTP_GRAMMAR_PAIR` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_MTP_HISTORY_COMPACT` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_MTP_IMAGE_ALONE` | environment | qwen4 | environment_word | off_or_per_model | `1` / `true` / `yes` / `on` | no | qwen4_kill_switch |

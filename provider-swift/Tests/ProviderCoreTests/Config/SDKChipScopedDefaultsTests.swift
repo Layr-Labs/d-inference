@@ -37,7 +37,7 @@ struct SDKChipScopedDefaultsTests {
         let settings = SDKFeatureDefaults.qwen4A3BUltraSettings
         let installed = Dictionary(uniqueKeysWithValues: settings.map { ($0.key, $0.value) })
         let rollbacks = Dictionary(uniqueKeysWithValues: settings.map { ($0.key, $0.rollback) })
-        #expect(settings.count == 91)
+        #expect(settings.count == 92)
         #expect(Set(settings.map(\.key)).count == settings.count)
         #expect(SDKFeatureDefaults.shippingProfiles["applegpu_g17d"] == installed)
         #expect(SDKFeatureDefaults.shippingProfiles["applegpu_g17s"] == SDKFeatureDefaults.m5MaxSettings)
@@ -53,6 +53,8 @@ struct SDKChipScopedDefaultsTests {
         #expect(installed["DARKBLOOM_QWEN4_QSA_B3_K_FIRST"] == "1")
         #expect(rollbacks["DARKBLOOM_QWEN4_QSA_B3_K_FIRST"] == "0")
         #expect(installed["DARKBLOOM_MTP_DEFER_RECURRENT_COMMIT"] == "1")
+        #expect(installed["DARKBLOOM_QWEN4_MTP_GRAMMAR_ALONE"] == "0")
+        #expect(rollbacks["DARKBLOOM_QWEN4_MTP_GRAMMAR_ALONE"] == "1")
         // The copy head and the n-gram table residency keep the SDK defaults.
         #expect(installed["DARKBLOOM_QWEN4_MTP_COPY_HEAD_WAIT"] == nil)
         #expect(installed[Qwen4NgramResidency.residencyEnvironmentKey] == nil)

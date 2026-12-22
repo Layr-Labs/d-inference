@@ -577,6 +577,23 @@ struct KillSwitchForwardingTests {
         }
     }
 
+    /// The M5 Ultra's profile lets a request that follows a grammar draft in
+    /// larger groups. An installed service can bring the rule back with `1`,
+    /// and every word that lifted it before the profile did still lifts it.
+    @Test func grammarAloneIsForwardedBothWays() {
+        let key = "DARKBLOOM_QWEN4_MTP_GRAMMAR_ALONE"
+        let entry = Qwen4KillSwitches.byKey[key]
+        #expect(entry?.restoringValue == "1")
+        #expect(entry?.changesCapacity == false)
+        #expect(entry?.onByDefault == false)
+        for value in ["1", "0", "false", "no", "off"] {
+            #expect(Self.forwarded(key, value) == value, "\(value)")
+        }
+        for value in ["", "2", "invalid"] {
+            #expect(Self.forwarded(key, value) == nil, "\(value)")
+        }
+    }
+
     /// Requests with images draft on an M5 Ultra. An installed service can go
     /// back to answering them without drafts, or to drafting only for one alone.
     @Test func imageRequestDraftsAreForwardedAtRestoringValuesOnly() {

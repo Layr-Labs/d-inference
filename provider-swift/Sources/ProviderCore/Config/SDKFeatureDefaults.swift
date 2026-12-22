@@ -391,6 +391,9 @@ public enum SDKFeatureDefaults {
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_FUSE_EMBED_NORMS", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_FUSE_FC_LOWGPR", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_FUSE_FINAL_HC_RESIDUAL", value: "1", rollback: "0"),
+        // A request that follows a grammar (tool call, JSON answer) drafts in a
+        // group of three or more too; `1` stops drafts for the whole group.
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_GRAMMAR_ALONE", value: "0", rollback: "1"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_NEXT_STATE", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_PAIR_DEDUP_HEAVY_FIRST", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_PAIR_FILL", value: "2", rollback: "0"),

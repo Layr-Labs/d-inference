@@ -186,6 +186,9 @@ public enum LaunchAgentForwardingRegistry {
             // On unless exactly `0`, which reads a model's files in full
             // before and after a local-only load.
             VerifiedLocalLoad.environmentKey: binary,
+            // On unless exactly `0`, which compiles each GPU kernel when a
+            // model load first uses it.
+            KernelWarmup.environmentKey: binary,
             "DARKBLOOM_CBV2_FAIR_SHARE_DECODE": .exactValues(["0", "1", "true", "false", "yes", "no", "on", "off"]),
             "DARKBLOOM_CBV2_FAIR_SHARE_MIN_TOKENS": .boundedInteger(1...8),
             "DARKBLOOM_CBV2_FAIR_SHARE_TARGET_ROUND_US": .boundedInteger(1000...1_000_000),

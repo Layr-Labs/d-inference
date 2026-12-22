@@ -207,6 +207,15 @@ let package = Package(
             publicHeadersPath: "include"
         ),
 
+        // Kernels to compile at the start of a model load (`KernelWarmup`),
+        // embedded in the executable by `#embed`.
+        .target(
+            name: "CKernelLists",
+            path: "Sources/CKernelLists",
+            exclude: ["qwen4-m5-ultra.jsonl.xz"],
+            publicHeadersPath: "include"
+        ),
+
         .target(
             name: "CSovereignHardware",
             path: "Sources/CSovereignHardware",
@@ -223,6 +232,7 @@ let package = Package(
         .target(
             name: "ProviderCore",
             dependencies: [
+                "CKernelLists",
                 "CSovereignHardware",
                 .product(name: "DarkbloomProcessHardening", package: "darkbloom-process-hardening"),
                 "DarkbloomSigningIdentity",

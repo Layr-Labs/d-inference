@@ -143,7 +143,7 @@ struct LaunchAgentForwardingRegistryTests {
         "DARKBLOOM_QWEN4_PLANE_HEAD_PAIR8",
         "DARKBLOOM_QWEN4_MTP_LIST_IDS",
         "DARKBLOOM_GLM5NEXT_PARALLEL_LOAD_CHECKS", "DARKBLOOM_GLM_SINGLE_READ_LOAD",
-        "DARKBLOOM_LOCAL_VERIFIED_LOAD",
+        "DARKBLOOM_LOCAL_VERIFIED_LOAD", "DARKBLOOM_KERNEL_WARMUP",
         "DARKBLOOM_QWEN4_GDN_PREFILL_SLIDE",
         "DARKBLOOM_QWEN4_M5_MAX_PROFILE",
         "DARKBLOOM_QWEN4_PREFILL_ROW_OWNED_ROUTE",
@@ -524,7 +524,7 @@ struct LaunchAgentForwardingRegistryTests {
 
     @Test(arguments: [
         "DARKBLOOM_GLM5NEXT_PARALLEL_LOAD_CHECKS", "DARKBLOOM_GLM_SINGLE_READ_LOAD",
-        "DARKBLOOM_LOCAL_VERIFIED_LOAD",
+        "DARKBLOOM_LOCAL_VERIFIED_LOAD", "DARKBLOOM_KERNEL_WARMUP",
     ])
     func loadRollbacksReachTheServingProcess(key: String) throws {
         // On by default; exactly `0` is the rollback.

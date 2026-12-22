@@ -2172,6 +2172,8 @@ public actor StandaloneServer {
             if glmPlan != nil { glmWeightBytes = pendingLoadBytes }
 
             try await v2TestHooks?.beforeWeightLoad?(modelId)
+            let kernelWarmup = KernelWarmup.start(modelID: modelId, modelType: modelInfo.modelType)
+            defer { kernelWarmup.finish() }
             let reusableSSDRequested = PrefixCachePolicy.requiresLoadHashBracket(
                 modelId: modelId, modelDirectory: modelPath)
             let artifactIdentityRequired = glmPlan != nil || reusableSSDRequested
@@ -2221,10 +2223,12 @@ public actor StandaloneServer {
                 glmLoad = try await GLM5NextManagedLoad.adopting(plan: glmPlan, budget: kvBudget,
                     permit: pendingLoad, artifactOwnership: glmOwnership)
             } else { glmLoad = nil }
-            let observer = WeightLoadObserver(didReadWeights: { [verifiedLoadTestHooks] files in
-                verifiedLoad?.didLoad(files)
-                verifiedLoadTestHooks?.afterWeights(modelPath)
-            })
+            let observer = WeightLoadObserver(
+                didReadWeights: { [verifiedLoadTestHooks] files in
+                    verifiedLoad?.didLoad(files)
+                    verifiedLoadTestHooks?.afterWeights(modelPath)
+                },
+                willTimeKernels: { kernelWarmup.waitUntilCompiled() })
             let newcomer = EngineV2NewcomerBox(
                 try await WeightLoadObserver.$current.withValue(observer) {
                     try await ModelContainerLoading.loadServingContainer(

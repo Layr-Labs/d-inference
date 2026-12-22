@@ -436,6 +436,8 @@ extension ProviderLoop {
             // here to slot install — covering the weight load, sizing, and
             // engine build the coordinator's cold-load routing pays for.
             let loadStartedAt = ContinuousClock.now
+            let kernelWarmup = KernelWarmup.start(modelID: modelId, modelType: modelInfo.modelType)
+            defer { kernelWarmup.finish() }
 
             // Read the weights on disk in full, check the digest against the
             // accepted digests and register the files, before any weight is
@@ -507,9 +509,13 @@ extension ProviderLoop {
                 }
                 glmNewcomer = newcomer
             } else {
-                newcomer = EngineV2NewcomerBox(try await ModelContainerLoading.loadServingContainer(
-                    from: modelPath, modelID: modelId, verifiedArtifacts: vaultedArtifacts,
-                    requireVerifiedArtifacts: requireVerifiedArtifacts))
+                let observer = WeightLoadObserver(willTimeKernels: { kernelWarmup.waitUntilCompiled() })
+                newcomer = EngineV2NewcomerBox(
+                    try await WeightLoadObserver.$current.withValue(observer) {
+                        try await ModelContainerLoading.loadServingContainer(
+                            from: modelPath, modelID: modelId, verifiedArtifacts: vaultedArtifacts,
+                            requireVerifiedArtifacts: requireVerifiedArtifacts)
+                    })
             }
             if requireVerifiedArtifacts {
                 do {

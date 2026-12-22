@@ -36,10 +36,9 @@ import Testing
         "DARKBLOOM_VERIFIED_WEIGHTS_FILE", "DARKBLOOM_WATCHDOG_STATE",
     ]
 
-    /// The variable every build but production's read, a signed DevNet or
-    /// staging build included, before it became a switch. It keeps that gate
-    /// (the environment axis).
-    static let nonProduction: Set<String> = ["DARKBLOOM_CLUSTER_DEVELOPER_SSH"]
+    /// The variables every build but production's reads, a signed DevNet or
+    /// staging build included (the environment axis).
+    static let nonProduction: Set<String> = ["DARKBLOOM_CLUSTER_DEVELOPER_SSH", "DARKBLOOM_KERNEL_RECORDING"]
 
     /// The switches production's release build honours, each an open
     /// maintainer decision (`DeveloperSwitch.EveryBuildReason.undecided`).
@@ -127,10 +126,10 @@ import Testing
     }
 
     /// A signed DevNet or staging build is a release build too. It honours
-    /// what production's does and the one variable gated on the environment,
-    /// by name. A second `nonProduction` switch is a variable signed builds
+    /// what production's does and the variables gated on the environment,
+    /// by name. Another `nonProduction` switch is a variable signed builds
     /// read, so it is pinned here by hand as well.
-    @Test func aSignedNonProductionBuildHonoursExactlyTheOpenDecisionsAndTheEnvironmentGatedSwitch() {
+    @Test func aSignedNonProductionBuildHonoursExactlyTheOpenDecisionsAndTheEnvironmentGatedSwitches() {
         let expected = Self.openDecisions.union(Self.nonProduction)
         for environment in BuildEnvironment.allCases where !environment.keepsProductionServingRules {
             let honoured = Self.honoured(by: BuildPosture(configuration: .release, environment: environment))

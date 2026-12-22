@@ -535,8 +535,8 @@ public enum LaunchAgentForwardingRegistry {
     /// step metadata cache; an on value enables each, unset keeps the parent.
     /// `DARKBLOOM_CERTIFIED_TOKENS` (default on; an off word restores the
     /// parent decoding for every model): the seam-wide certified-token rollback.
-    /// `DARKBLOOM_GEMMA4_NAX_GROUP32`: T3-KER's opt-in for the Gemma 4
-    /// row-mapped NAX group32 tile; unset or `0` keeps the parent kernel.
+    /// `DARKBLOOM_GEMMA4_NAX_GROUP32`: the Gemma 4 row-mapped NAX group32
+    /// tile, on by default on M5 Ultra; `0` keeps the parent kernel.
     /// `DARKBLOOM_GEMMA4_FUSED_NORMS` (SDK-read, once per process): exact `1`
     /// opts Gemma 4's decode-shaped forwards into the checked M5 kernels (norm
     /// chains, paged attention prologue, expert routing, GeGLU, expert sum);

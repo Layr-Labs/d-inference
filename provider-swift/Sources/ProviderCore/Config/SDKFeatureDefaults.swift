@@ -306,7 +306,16 @@ public enum SDKFeatureDefaults {
     /// oQ4e) with bit-identical tokens, so no chip caps it below the SDK default.
     static let qwen4CohortRowsKey = "DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS"
 
-    static let m5UltraOnly: [String] = gemmaFusedDecode
+    /// Gemma 4's row-mapped prompt kernel for experts stored in groups of 32
+    /// (`DARKBLOOM_GEMMA4_NAX_GROUP32`, read once per process by the SDK), the
+    /// layout of every expert in the 26B QAT build; without it only groups of 64
+    /// take that kernel. Measured on an M5 Ultra (signed 0.11.0, prefix caches
+    /// off, two starts each way, 2,700-token prompts): first token 7 % sooner at
+    /// one stream, 11 % at two, 17 to 20 % at four. The kernel's bytes match the
+    /// stock route (`Gemma4RowMappedNAXGroup32ProductionParityTests`).
+    static let gemmaGroup32Experts = "DARKBLOOM_GEMMA4_NAX_GROUP32"
+
+    static let m5UltraOnly: [String] = gemmaFusedDecode + [gemmaGroup32Experts]
 
     /// One shipping-profile setting: the value the profile sets and the value
     /// an operator sets to roll that one key back, which reaches an installed

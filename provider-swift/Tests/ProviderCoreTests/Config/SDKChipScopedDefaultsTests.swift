@@ -169,7 +169,7 @@ struct SDKChipScopedDefaultsTests {
     }
 
     @Test func ultraKeepsBothGemmaDefaultsAndOlderChipsKeepGlobalDefaults() {
-        let scoped = ["DARKBLOOM_GEMMA4_FUSED_NORMS", "DARKBLOOM_GEMMA_LAYER_SUBMIT"]
+        let scoped = ["DARKBLOOM_GEMMA4_FUSED_NORMS", "DARKBLOOM_GEMMA_LAYER_SUBMIT", "DARKBLOOM_GEMMA4_NAX_GROUP32"]
         #expect(SDKFeatureDefaults.m5UltraOnly == scoped)
         for key in scoped {
             #expect(!SDKFeatureDefaults.onByDefault.contains(key), "\(key)")
@@ -246,7 +246,7 @@ struct SDKChipScopedDefaultsTests {
         let maxDefaults = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Max")
         let child = SDKFeatureDefaults.plan(onByDefault: maxDefaults, environment: parent.set)
         #expect(child.set[SDKFeatureDefaults.qwen4CohortRowsKey] == nil)
-        #expect(child.unset == [GemmaLayerSubmission.environmentKey])
+        #expect(Set(child.unset) == [GemmaLayerSubmission.environmentKey, SDKFeatureDefaults.gemmaGroup32Experts])
     }
 
     @Test func theDefaultGemmaSwitchSetsTheMeasuredStrideAndZeroStillKillsIt() {

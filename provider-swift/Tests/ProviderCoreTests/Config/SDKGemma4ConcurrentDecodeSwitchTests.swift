@@ -47,13 +47,25 @@ struct SDKGemma4ConcurrentDecodeSwitchTests {
     @Test func theProviderSetsNoDefault() {
         let m5Ultra = SDKFeatureDefaults.plan(
             onByDefault: SDKFeatureDefaults.m5UltraOnly, environment: [:])
-        for key in Self.allForwardedKeys where !key.hasPrefix("DARKBLOOM_GEMMA4_CERTIFIED_HEAD") {
+        for key in Self.allForwardedKeys
+        where !key.hasPrefix("DARKBLOOM_GEMMA4_CERTIFIED_HEAD") && key != SDKFeatureDefaults.gemmaGroup32Experts {
             #expect(!SDKFeatureDefaults.onByDefault.contains(key), "\(key)")
             #expect(!SDKFeatureDefaults.injectableKeys.contains(key), "\(key)")
             #expect(!SDKFeatureDefaults.m5UltraOnly.contains(key), "\(key)")
             #expect(SDKFeatureDefaults.plan(environment: [:]).set[key] == nil, "\(key)")
             #expect(m5Ultra.set[key] == nil, "\(key)")
         }
+    }
+
+    @Test func group32ExpertsAreOnOnM5UltraAndZeroRollsThemBack() {
+        let key = SDKFeatureDefaults.gemmaGroup32Experts
+        let ultra = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Ultra")
+        let plan = SDKFeatureDefaults.plan(onByDefault: ultra, environment: [:])
+        #expect(plan.set[key] == "1" && plan.injected.contains(key))
+        #expect(LaunchAgent.passthroughEnvironment(from: plan.set)[key] == nil)
+        let rollback = SDKFeatureDefaults.plan(onByDefault: ultra, environment: [key: "0"])
+        #expect(rollback.set[key] == nil && !rollback.unset.contains(key))
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: "0"], injected: [])[key] == "0")
     }
 
     @Test func sdkInjectedDefaultsAreNotOperatorOverrides() {

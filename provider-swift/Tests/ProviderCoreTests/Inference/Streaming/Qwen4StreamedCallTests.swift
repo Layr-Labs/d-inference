@@ -42,9 +42,12 @@ struct Qwen4StreamFixture: Sendable {
             runsTokenConstraints: true)
     }
 
+    /// With streaming on, unless a test overrides it, whatever this process's switch says.
     func delivery(_ counters: Qwen4StreamedCallCounters = .init()) -> Qwen4StreamedCallCoverage.Delivery? {
-        Qwen4StreamedCallCoverage.delivery(prepared: prepared, request: request, constraint: constraint,
-                                           modelType: Self.modelType, counters: counters)
+        Qwen4StreamedCallCoverage.$override.withValue(Qwen4StreamedCallCoverage.override ?? true) {
+            Qwen4StreamedCallCoverage.delivery(prepared: prepared, request: request, constraint: constraint,
+                                               modelType: Self.modelType, counters: counters)
+        }
     }
 
     /// The events of a response, each call `delivery` streams leaving as fragments.
@@ -226,23 +229,39 @@ struct Qwen4StreamedCallTests {
         #expect(count(counters, .streamed) == 1 && count(counters, .held, .schema) == 1)
     }
 
-    /// A held call that breaks its schema never leaves. After a call that has
-    /// left it is dropped, and counted; with streaming off nothing has left, so
-    /// the whole response is refused and can be served again.
-    @Test func aHeldCallThatFailsAfterAStreamedOneIsDroppedAndCounted() async throws {
-        let model = "qwen4-dropped-call-test"
+    /// A held call that breaks its schema never leaves. Once anything has left
+    /// it is dropped and counted: a streamed call or, when every call is held,
+    /// text such as the line break Qwen4 writes between two calls. With nothing
+    /// sent the whole response is refused and can be served again.
+    @Test(arguments: ["\n", ""])
+    func aHeldCallThatFailsIsDroppedOnceAnythingHasLeft(between: String) async throws {
+        let model = "qwen4-dropped-call-test-\(between.count)"
         var fixture = try F(tools: Self.tools)
         fixture.prepared.guardModelID = model
-        let dropped = { ToolCallSchemaCounters.shared.snapshot.filter { $0.key.model == model && $0.key.action == .dropped }
-            .values.reduce(0, +) }
-        let text = F.pieces(Self.call + "\n" + F.frame("search", [("pattern", "a")]), 1)
+        let counted = { (action: ToolCallSchemaGuard.Action) in
+            ToolCallSchemaCounters.shared.snapshot.filter { $0.key.model == model && $0.key.action == action }
+                .values.reduce(0, +)
+        }
+        let text = F.pieces(Self.call + between + F.frame("search", [("pattern", "a")]), 1)
         let streamed = await fixture.serve(text, fixture.delivery())
-        #expect(streamed.error == nil && streamed.finishReason == "tool_calls")
+        #expect(streamed.error == nil && streamed.finishReason == "tool_calls" && streamed.content == between)
         #expect(streamed.calls.map(\.name) == ["edit"])
-        #expect(dropped() == 1)
-        let whole = await fixture.serve(text, .holds(.switchedOff))
-        #expect(whole.check == .schema && whole.toolDeltas.isEmpty)
-        #expect(dropped() == 1)
+        #expect(counted(.dropped) == 1 && counted(.refused) == 0)
+        // Without a delivery (as before streaming) and switched off: the same.
+        let held: [Qwen4StreamedCallCoverage.Delivery?] = [nil, .holds(.switchedOff)]
+        for (earlier, delivery) in held.enumerated() {
+            let whole = await fixture.serve(text, delivery)
+            #expect(whole.content == between)
+            if between.isEmpty {
+                #expect(whole.check == .schema && whole.toolDeltas.isEmpty)
+                #expect(counted(.dropped) == 1 && counted(.refused) == earlier + 1)
+            } else {
+                #expect(whole.error == nil && whole.finishReason == "tool_calls")
+                #expect(whole.calls.map(\.name) == ["edit"])
+                #expect(whole.calls.first?.arguments == streamed.calls.first?.arguments)
+                #expect(counted(.dropped) == earlier + 2 && counted(.refused) == 0)
+            }
+        }
     }
 
     // MARK: - Every way a call can end early
@@ -437,8 +456,10 @@ struct Qwen4StreamedCallTests {
             -> Qwen4StreamedCallCoverage.Delivery? {
             var prepared = fixture.prepared
             change(&prepared)
-            return Qwen4StreamedCallCoverage.delivery(prepared: prepared, request: fixture.request,
-                constraint: constraint, modelType: modelType)
+            return Qwen4StreamedCallCoverage.$override.withValue(true) {
+                Qwen4StreamedCallCoverage.delivery(prepared: prepared, request: fixture.request,
+                    constraint: constraint, modelType: modelType)
+            }
         }
         if case .holds(let reason)? = delivery({ $0.declaredTools = nil }, constraint: fixture.constraint) {
             #expect(reason == .noDeclarations)

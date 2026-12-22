@@ -498,8 +498,11 @@ private struct EngineV2BridgePumpReceiptTests {
         await bridge.shutdown()
     }
 
-    @Test("with the early terminal on, a seeded donor's response still waits for its checkpoint write")
-    func seededDonorKeepsTerminalAfterPublication() async throws {
+    /// Off, a seeded request reuses its engine ID, which stays fenced until the
+    /// checkpoint is published, so its terminal follows the write.
+    @Test("a seeded donor answers before its checkpoint write, and after it with the early terminal off",
+        arguments: [true, false])
+    func seededDonorAnswersBeforeItsWrite(early: Bool) async throws {
         let fixture = try SSDHybridCheckpointTestFixture()
         defer { fixture.remove() }
         let store = try fixture.makeStore(useGlobalBudget: false)
@@ -520,7 +523,7 @@ private struct EngineV2BridgePumpReceiptTests {
         let owned = engine(model: model, store: store)
         let bridge = makeBridge(
             engine: owned, modelId: "fixture-model", ssdHybridCheckpointStore: store,
-            terminalBeforeCheckpointPublication: true)
+            terminalBeforeCheckpointPublication: early)
         let stream = await bridge.submitTokenized(
             promptTokens: fixture.tokens, request: makeRequest(maxTokens: 1, seed: 7),
             requestId: "seeded-donor", cacheScope: "tenant-a",
@@ -534,10 +537,9 @@ private struct EngineV2BridgePumpReceiptTests {
         model.allowForward()
         let writing = await Task.detached { blockingWait(entered, seconds: 10) }.value
         #expect(writing)
-        // A seeded engine ID is reused right after its terminal, so the
-        // terminal must keep following publication.
-        let early = await Task.detached { blockingWait(finished, seconds: 0.5) }.value
-        #expect(!early, "a seeded donor answered before its checkpoint was durable")
+        let answered = await Task.detached { blockingWait(finished, seconds: early ? 5 : 0.5) }.value
+        #expect(answered == early)
+        #expect(store.stats().filesWritten == 0)
         for _ in 0 ..< 8 { resume.signal() }
         let recorded = await collection.value
         #expect(recorded.events.contains { if case .info = $0 { true } else { false } })

@@ -14,18 +14,18 @@ no setting.
 
 | Group | Count |
 |---|---|
-| Total entries | 278 |
-| Environment switches | 273 |
+| Total entries | 279 |
+| Environment switches | 274 |
 | `provider.toml` toggles | 5 |
 | Changes capacity | 19 |
-| On by default | 180 |
+| On by default | 181 |
 | Off or per-model by default | 97 |
 | Automatic | 1 |
 
 | Family | Environment | `provider.toml` |
 |---|---|---|
 | qwen4 | 215 | 0 |
-| gemma4 | 46 | 2 |
+| gemma4 | 47 | 2 |
 | mtp | 0 | 1 |
 | provider | 0 | 2 |
 | shared | 12 | 0 |
@@ -70,6 +70,7 @@ capacity); `gemma4_serving_profile` classifies reviewed serving profiles;
 | `DARKBLOOM_GEMMA4_NAX_GROUP32` | environment | gemma4 | environment_word | off | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA4_NAX_ROW_MAP` | environment | gemma4 | environment_word | on | `0`, `""` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA4_PARALLEL_ARGMAX` | environment | gemma4 | environment_word | off | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
+| `DARKBLOOM_GEMMA4_PREFILL_BLOCK_GROUP` | environment | gemma4 | environment_word | on | `0`, `1` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA_AUTO_CALL_CHECK` | environment | gemma4 | environment_word | on | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA_AUTO_CALL_RETRY` | environment | gemma4 | environment_word | on | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA_AUTO_TOOL_GRAMMAR` | environment | gemma4 | environment_word | off | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |

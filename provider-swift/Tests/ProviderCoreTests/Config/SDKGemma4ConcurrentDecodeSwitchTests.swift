@@ -23,6 +23,7 @@ struct SDKGemma4ConcurrentDecodeSwitchTests {
         "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_MULTI_ROW",
         "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_TEMPERATURE",
         "DARKBLOOM_GEMMA4_NAX_GROUP32",
+        "DARKBLOOM_GEMMA4_PREFILL_BLOCK_GROUP",
         "DARKBLOOM_GEMMA4_FUSED_EXPERT_REDUCTION",
     ]
     static let allForwardedKeys = keys + forwardedCrossBranchKeys
@@ -97,6 +98,7 @@ struct SDKGemma4ConcurrentDecodeSwitchTests {
                     "DARKBLOOM_GEMMA4_NAX_ROW_MAP", "DARKBLOOM_GEMMA_MTP_TWO_DRAFTS",
                     "DARKBLOOM_GEMMA4_MTP_COMMAND_BUFFERS",
                     "DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD_SORTED",
+                    "DARKBLOOM_GEMMA4_PREFILL_BLOCK_GROUP",
                     "DARKBLOOM_GEMMA4_FUSED_EXPERT_REDUCTION"] {
             #expect(ServingPerformanceProfiles.runtimeOverridesAreAbsent([key: "0"]), "\(key)=0")
             #expect(ServingPerformanceProfiles.runtimeOverridesAreAbsent([key: "1"]), "\(key)=1")

@@ -43,8 +43,9 @@ enum ImageResizeWarmup {
     }
 
     /// Returns when no photo is being resized, so a load can time kernels
-    /// without that work beside it. At once if nothing was started.
-    static func waitUntilResized() { running.wait() }
+    /// without that work beside it. At once if nothing was started, and after
+    /// five seconds even if macOS still has not finished.
+    static func waitUntilResized() { _ = running.wait(timeout: .now() + 5) }
 
     /// Without scaling, scaled a little, and scaled down, in sRGB and Display P3,
     /// upright and with an EXIF rotation.

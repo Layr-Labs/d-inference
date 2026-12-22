@@ -71,7 +71,7 @@ struct SharedShippingProfileTests {
         #expect(shared.slotSettings.keys.sorted()
             == Defaults.slotShippingKeys.union(Defaults.engineShippingKeys).sorted())
         #expect(shared.slotSettings.allSatisfy { Self.sharedValue($0.key) == $0.value })
-        // Only the step budget and the decode-only steps differ from the profile served alone.
+        // Only the step budget, the prompt chunk and the decode-only steps differ from the profile served alone.
         #expect(shared.slotSettings.filter { Self.installed[$0.key] != $0.value }
             == Defaults.sharedShippingValues(environment: [:]))
         let open: [[String]] = [Self.start, Self.start + ["--all"], ["/bin/darkbloom", "start", "--local", "--here"]]
@@ -368,11 +368,14 @@ struct SharedShippingProfileTests {
             return (slot(Self.a3b, "qwen4_moe"), slot(Self.gemma, "gemma4"))
         }
         let unset = slots([:])
-        for value in ["2112", "6208", "", "0", "2048", " 6208", "x"] {
-            let set = slots([key: value]), expected = value == "6208" ? "6208" : "2112"
+        let chunk = EngineV2Factory.qwen4A3BStripeKey
+        for value in ["2112", "4160", "6208", "", "0", "2048", " 6208", "x"] {
+            let set = slots([key: value]), expected = ["2112", "6208"].contains(value) ? value : "4160"
+            #expect(set.a3b[chunk] == (expected == "4160" ? "4096" : "2048"), "\(value)")
             #expect(set.a3b[own] == expected, "\(value)")
             #expect(EngineV2Factory.stepTokenBudget(abovePlainChunk: 512, environment: set.a3b) == Int(expected), "\(value)")
-            #expect(set.a3b.filter { $0.key != own } == unset.a3b.filter { $0.key != own }, "\(value)")
+            #expect(set.a3b.filter { ![own, chunk].contains($0.key) }
+                == unset.a3b.filter { ![own, chunk].contains($0.key) }, "\(value)")
             // Gemma's slot, which its scheduler, saved prompts and reviewed profile are decided from, is the same.
             #expect(set.gemma == unset.gemma && set.gemma[own] == nil && set.gemma[key] == nil, "\(value)")
             for slot in [set.a3b, set.gemma] {
@@ -416,7 +419,7 @@ struct SharedShippingProfileTests {
         let alone = try #require(Self.profile(Self.start + ["--model", Self.a3b]))
         #expect(alone.settings[key] == "2" && steps(slot(alone)) == 2)
         let shared = try #require(Self.profile())
-        for budget in [nil, "6208"] as [String?] {
+        for budget in [nil, "2112", "6208"] as [String?] {
             let profile = try #require(Self.profile(environment: budget.map { [Defaults.sharedStepTokensKey: $0] } ?? [:]))
             #expect(profile.slotSettings[key] == "1" && steps(slot(profile)) == 1)
             #expect(EngineV2Factory.qwen4DecodeHoldSpan(modelType: "qwen4_moe_text", environment: slot(profile)) == 4_096)

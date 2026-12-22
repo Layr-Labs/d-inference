@@ -52,24 +52,27 @@ extension SDKFeatureDefaults {
     static let sharedHoldSpanValues: Set<String> = ["2048", "4096"]
     static let sharedHoldSpanDefault = "4096"
 
-    /// The A3B's step budget in a shared process, in tokens: `2112`, the
-    /// default, holds one 2,048-token prompt chunk and 64 tokens for the
-    /// requests already writing. Prompts that arrive together then get their
-    /// first tokens one after another, and writers wait for one chunk at most.
-    /// `6208`, the profile's own value for the model served alone, holds three
-    /// chunks. Read once, at start, and hidden from every slot
-    /// (`slotEnvironment`), so setting it changes no other model.
+    /// The A3B's step budget in a shared process, in tokens, and with it its
+    /// prompt chunk (`sharedStepChunks`). `4160`, the default, reads one
+    /// 4,096-token chunk and leaves 64 tokens for the requests already writing,
+    /// as in 0.11.0: a prompt of up to 4,096 tokens is read in one step, so a
+    /// busy second model gets no step in between. `2112` does the same with
+    /// 2,048-token chunks; `6208`, the profile's own value for the model served
+    /// alone, holds three of those. Read once, at start, and hidden from every
+    /// slot (`slotEnvironment`), so setting it changes no other model.
     public static let sharedStepTokensKey = "DARKBLOOM_QWEN4_SHARED_STEP_TOKENS"
-    static let sharedStepTokensValues: Set<String> = ["2112", "6208"]
-    static let sharedStepTokensDefault = "2112"
+    static let sharedStepChunks = ["2112": "2048", "4160": "4096", "6208": "2048"]
+    static var sharedStepTokensValues: Set<String> { Set(sharedStepChunks.keys) }
+    static let sharedStepTokensDefault = "4160"
 
     /// The values a shared process takes instead of the profile's: its step
-    /// budget, and one decode-only step per hold span (`sharedHoldSpanKey`)
+    /// budget and prompt chunk, and one decode-only step per hold span (`sharedHoldSpanKey`)
     /// where the A3B served alone has two per chunk.
     static func sharedShippingValues(environment: [String: String]) -> [String: String] {
         let asked = environment[sharedStepTokensKey] ?? ""
-        return [EngineV2Factory.stepTokenBudgetKey:
-                    sharedStepTokensValues.contains(asked) ? asked : sharedStepTokensDefault,
+        let budget = sharedStepTokensValues.contains(asked) ? asked : sharedStepTokensDefault
+        return [EngineV2Factory.stepTokenBudgetKey: budget,
+                EngineV2Factory.qwen4A3BStripeKey: sharedStepChunks[budget] ?? "2048",
                 EngineV2Factory.qwen4DecodeStepsKey: "1"]
     }
 

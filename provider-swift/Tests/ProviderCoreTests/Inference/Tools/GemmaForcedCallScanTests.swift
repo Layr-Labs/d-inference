@@ -145,22 +145,26 @@ struct GemmaForcedCallScanTests {
         }
     }
 
-    /// The stall was the walk of every token by itself, for state after state.
-    @Test func theScanWalksNoTokenOfTheVocabularyByItself() throws {
+    /// The stall: after a `<` in a text field, which could open the closing
+    /// mark, nearly every token is still allowed but none stays in its state,
+    /// so the walk read each of them byte by byte. The scan walks only the
+    /// tokens it picks for the way out.
+    @Test func theFirstAngleBracketInATextWalksNoVocabulary() throws {
         func walks(scan: Bool) throws -> Int {
             let grammar = try Self.constraint(Self.search, scan: scan, maxTokens: 1_536)
             var state = grammar.initialState
-            for piece in ["<|tool_call>"] + "call:web_search{query:".map(String.init) + ["<|\"|>", "best", " mechanical"] {
+            for piece in ["<|tool_call>"] + "call:web_search{query:".map(String.init) + ["<|\"|>", "a", "<"] {
                 let token = try #require(ScanTestTokenizer().convertTokenToId(piece))
                 try #require(grammar.allowedTokenIDs(state: state, remainingTokens: 1_500).contains(token), "\(piece)")
                 state = try #require(grammar.nextState(state: state, tokenID: token))
             }
-            _ = grammar.allowedTokenIDs(state: state, remainingTokens: 1_500)
-            return grammar.tokenWalksForTesting
+            let before = grammar.tokenWalksForTesting
+            #expect(grammar.allowedTokenIDs(state: state, remainingTokens: 1_500).count > ScanTestTokenizer.pieces.count / 2)
+            return grammar.tokenWalksForTesting - before
         }
-        let vocabulary = ScanTestTokenizer.pieces.count
-        #expect(try walks(scan: false) > 20 * vocabulary)
-        #expect(try walks(scan: true) < vocabulary)
+        let walk = try walks(scan: false), scan = try walks(scan: true)
+        #expect(walk >= ScanTestTokenizer.pieces.count, "walk \(walk), scan \(scan), vocabulary \(ScanTestTokenizer.pieces.count)")
+        #expect(scan < 20, "walk \(walk), scan \(scan), vocabulary \(ScanTestTokenizer.pieces.count)")
     }
     #endif
 

@@ -1026,6 +1026,7 @@ struct NativeToolStreamRouter {
             if buffersCallDeltas { return try publishWhole(call, prepared: prepared, truncated: truncated) }
             guard let index = openCallIndex else { return [] }
             openCallIndex = nil
+            try qwen4Calls?.requireWholeCall()
             do {
                 try validate(call, prepared: prepared, truncated: truncated)
             } catch {

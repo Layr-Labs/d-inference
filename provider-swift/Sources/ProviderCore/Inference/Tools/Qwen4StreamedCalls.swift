@@ -86,14 +86,17 @@ final class Qwen4StreamedCalls: @unchecked Sendable {
         guard agrees else { throw failure(.frame) }
     }
 
+    /// The parser closed the open call: its own text must have. A frame closed
+    /// for the model where generation stopped (`QwenOpenCallClosurePolicy`) is
+    /// not the call it would have written, whatever its arguments look like.
+    func requireWholeCall() throws {
+        let (isWhole, agrees) = lock.withLock { (replay.lastCallIsWhole, replay.agrees) }
+        guard isWhole else { throw agrees ? parseFailure(.unterminated) : failure(.frame) }
+    }
+
     /// Before the end of `call` leaves: the whole call, checked.
     func finish(_ call: ToolCall, remainder: String, prepared: ToolChoicePromptPolicy.Prepared) throws {
-        let (arguments, isWhole, agrees) = lock.withLock {
-            ((sent ?? "") + remainder, replay.lastCallIsWhole, replay.agrees)
-        }
-        // A frame closed for the model where generation stopped
-        // (`QwenOpenCallClosurePolicy`) is not the call it would have written.
-        guard isWhole else { throw agrees ? parseFailure(.unterminated) : failure(.frame) }
+        let arguments = lock.withLock { (sent ?? "") + remainder }
         guard let held = try? call.function.encodedArguments(using: .openAIServer), held == Data(arguments.utf8)
         else { throw failure(.diverged) }
         guard case .pass = ToolCallSchemaGuard.check(call, prepared: prepared, modelType: prepared.guardModelType)

@@ -960,8 +960,8 @@ struct EngineV2TranslationTests {
         #expect(engine.submitted[3].cacheSalt == nil)
     }
 
-    @Test("the early terminal reaches the engine only for unseeded requests")
-    func earlyTerminalOptInSkipsSeededRequests() async {
+    @Test("the early terminal reaches the engine for seeded requests too, with a random stream of their own")
+    func earlyTerminalIncludesSeededRequests() async {
         for enabled in [false, true] {
             let engine = ScriptedCBv2Engine(script: .stream([
                 .finished(reason: .stop, usage: CBv2Usage(promptTokens: 2, completionTokens: 0))
@@ -970,11 +970,12 @@ struct EngineV2TranslationTests {
             _ = await record(await bridge.submitTokenized(
                 promptTokens: [1, 2], request: makeRequest(), requestId: "unseeded",
                 cacheScope: "tenant"))
-            // A seeded request reuses its stable engine ID right after its terminal.
+            // Its engine ID can outlive the answer, so a seeded request names its random stream instead.
             _ = await record(await bridge.submitTokenized(
                 promptTokens: [1, 2], request: makeRequest(seed: 7), requestId: "seeded",
                 cacheScope: "tenant"))
-            #expect(engine.submitted.map(\.terminalPrecedesCheckpointPublication) == [enabled, false])
+            #expect(engine.submitted.map(\.terminalPrecedesCheckpointPublication) == [enabled, enabled])
+            #expect(engine.submitted.map { $0.sampling.randomStream != nil } == [false, enabled])
         }
     }
 

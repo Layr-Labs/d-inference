@@ -143,8 +143,8 @@ public enum Qwen4KillSwitches {
         Switch("DARKBLOOM_QWEN4_MTP_ROW_WIDTHS", .offWord, capacity: true),
         Switch("DARKBLOOM_QWEN4_MTP_COHORT_DRAFTS", .offWord),
         Switch("DARKBLOOM_QWEN4_MTP_ORDINARY_HISTORY", .offWord),
-        // Requests with images draft from their first answer token; `0` keeps them, and any beside one, plain.
-        Switch("DARKBLOOM_QWEN4_MTP_IMAGE_REQUESTS", .offWord),
+        // Off unless `1`: requests with images draft from their first answer token. `0` keeps them, and any beside one, plain.
+        Switch("DARKBLOOM_QWEN4_MTP_IMAGE_REQUESTS", .offWord, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_MTP_CB_OPS", .zero),
         Switch("DARKBLOOM_QWEN4_MTP_DRAFT_VOCAB_CAP", .offWord),
         // Read by the provider (`SDKFeatureDefaults.applyMTPDefaults`), not the

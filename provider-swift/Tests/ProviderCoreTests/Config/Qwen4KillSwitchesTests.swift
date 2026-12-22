@@ -65,6 +65,9 @@ struct Qwen4KillSwitchesTests {
         "DARKBLOOM_QWEN4_PREFILL_MIRROR_CHARGED", "DARKBLOOM_QWEN4_PREFILL_MIRROR_NEEDS_ADMISSION",
         "DARKBLOOM_QWEN4_MTP_BACKLOG_TIGHT",
     ]
+    /// Off for every target: several requests with images at once decode more
+    /// slowly with it. A serving provider drops every value but the restoring one.
+    static let offByDefault: Set<String> = ["DARKBLOOM_QWEN4_MTP_IMAGE_REQUESTS"]
     static let perModelMTPDefaults: Set<String> = [
         "DARKBLOOM_QWEN4_MTP_CONTEXT_COPY", "DARKBLOOM_QWEN4_MTP_COST_REFRESH", "DARKBLOOM_QWEN4_MTP_PRIME_TOKENS",
         "DARKBLOOM_QWEN4_MTP_DRAFT_VOCAB", "DARKBLOOM_QWEN4_MTP_DRAFT_VOCAB_ALL", "DARKBLOOM_QWEN4_MTP_PREFOLD",
@@ -105,7 +108,7 @@ struct Qwen4KillSwitchesTests {
                 .union(Self.restoreWithOneOf.keys)
                 .union(["DARKBLOOM_QWEN4_BATCHED_QSA", "DARKBLOOM_QWEN4_PREFILL_MIRROR",
                         "DARKBLOOM_QWEN4_MIXED_PREFILL_LAYERS"])
-                .union(Self.addedNotOnForEveryTarget))
+                .union(Self.addedNotOnForEveryTarget).union(Self.offByDefault))
         #expect(Set(Qwen4KillSwitches.all.filter { $0.restore == .onWord }.map(\.key)) == Self.restoreWithOne)
         for (key, value) in Self.restoreWithExactValue {
             #expect(Qwen4KillSwitches.byKey[key]?.restore == .exactly(value), "\(key)")

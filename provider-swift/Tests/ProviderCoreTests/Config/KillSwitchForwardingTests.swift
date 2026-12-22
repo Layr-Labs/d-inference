@@ -577,14 +577,14 @@ struct KillSwitchForwardingTests {
         }
     }
 
-    /// Requests with images draft from their first answer token. An installed
-    /// service can go back to answering them without drafts.
+    /// Requests with images don't draft. A value that would turn it on is never
+    /// forwarded, nor kept by a serving provider.
     @Test func imageRequestDraftsAreForwardedOffOnly() {
         let key = "DARKBLOOM_QWEN4_MTP_IMAGE_REQUESTS"
         let entry = Qwen4KillSwitches.byKey[key]
         #expect(entry?.restoringValue == "0")
         #expect(entry?.changesCapacity == false)
-        #expect(entry?.onByDefault == true)
+        #expect(entry?.onByDefault == false)
         for value in ["0", "false", "no", " OFF "] {
             #expect(Self.forwarded(key, value) == value, "\(value)")
         }

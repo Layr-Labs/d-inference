@@ -577,6 +577,22 @@ struct KillSwitchForwardingTests {
         }
     }
 
+    /// Requests with images draft from their first answer token. An installed
+    /// service can go back to answering them without drafts.
+    @Test func imageRequestDraftsAreForwardedOffOnly() {
+        let key = "DARKBLOOM_QWEN4_MTP_IMAGE_REQUESTS"
+        let entry = Qwen4KillSwitches.byKey[key]
+        #expect(entry?.restoringValue == "0")
+        #expect(entry?.changesCapacity == false)
+        #expect(entry?.onByDefault == true)
+        for value in ["0", "false", "no", " OFF "] {
+            #expect(Self.forwarded(key, value) == value, "\(value)")
+        }
+        for value in ["", "1", "on", "invalid"] {
+            #expect(Self.forwarded(key, value) == nil, "\(value)")
+        }
+    }
+
     @Test func sparseSelectionAndCacheRollbacksNeverPersistOptIns() {
         for suffix in ["QSA_DECODE_SELECTOR", "QSA_SELECTOR_V2", "SPARSE_ROWS_BATCH",
                        "QSA_SCORE_BALANCE", "QSA_GATHER_V2", "MIRROR_BOUNDED", "INDEX_CAPACITY_V2",

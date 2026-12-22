@@ -418,6 +418,7 @@ connection, first.
 | `response_padding` | `int` | `Int?` | opt | `1`: the provider pads the response chunks of an `inference_request` that carries `response_padding: 1` ([response padding](#response-chunk-padding); `ResponseFramePadding`, `provider-swift/Sources/ProviderCore/Crypto/ResponseFramePadding.swift`). Older providers omit it; older coordinators ignore it |
 | `sealed_cache_scope` | `int` | `Int?` | opt | `1`: the provider reads the attempt's cache scope from the sealed `_darkbloom_cache` copy, and a release build serves the prefix cache only from it ([below](#sealed-cache-scope)). A coordinator sends such a provider the copy alone. Older providers omit it; older coordinators ignore it |
 | `attestation_signing_protocol` | `int` | `Int?` | opt | `1` (`AttestationSigningProtocol.advertised`): the provider signs its [`attestation_response`](#attestation_response) signatures behind purpose labels when a challenge asks for them (`signing_protocol`). Fixed for the connection. Older providers omit it; older coordinators ignore it |
+| `model_artifact_protocol` | `int` | `Int?` | opt | `1` (`ModelArtifactProtocol.v1`): the provider reports and signs `model_artifact_hashes` in its [`attestation_response`](#attestation_response) when a challenge asks for them (`model_artifact_protocol`). Older providers omit it; older coordinators ignore it and never ask |
 | `chunk_framing_protocol` | `int` | `Int?` | opt | `1` (`CompactChunkFraming.protocolVersion`): the provider offers compact binary [`inference_response_chunk`](#inference_response_chunk) frames, sent only with `DARKBLOOM_COMPACT_FRAMING=1` (`CompactChunkFraming.offeredProtocol`, `provider-swift/Sources/ProviderCore/Protocol/CompactChunkFraming.swift`). The coordinator grants it with `compact_framing` only when its own `EIGENINFERENCE_COMPACT_FRAMING=1` is on. Omitted by default and by older providers; with either switch off the JSON chunk frame is byte-for-byte unchanged |
 | `wire_protocol` | `int` | `Int?` | opt | `2` (`WireV2.protocolVersion`): the provider offers the negotiated [wire v2 streaming session](#wire-v2-streaming-session) by default (`DARKBLOOM_WIRE_V2=0`/`false`/`no`/`off` disables), accompanied by `wire_session_id` and `wire_session_public_key`. The coordinator grants it with `wire_v2` only when its own flag is on, a request-signing key is configured and the offer is valid. Omitted when disabled or by older providers |
 | `wire_session_id` | `string` | `String?` | opt | base64 (standard) of this connection's fresh 16-byte session id; only with `wire_protocol: 2` |
@@ -1307,6 +1308,7 @@ Go `AttestationResponseMessage` · Swift `AttestationResponse`. Reply to
 | `rdma_disabled`, `sip_enabled`, `secure_boot_enabled` | `*bool` | `Bool?` | opt | fresh posture at challenge time; Swift always sends all three, and an omitted value fails the challenge |
 | `binary_hash`, `active_model_hash` | `string` | `String?` | opt | SHA-256; `active_model_hash` is the current model slot's verified weight digest (`ProviderLoop.challengeModelHashes`) |
 | `template_hashes`, `model_hashes` | `map[string]string` | `[String: String]` | opt | Swift omits when empty; `model_hashes` maps each installed model slot to its verified weight digest, `""` when its load could not be verified, and omits unloaded models ([loaded weight digests](../architecture/security/attestation.md#loaded-weight-digests), `ProviderLoop.challengeModelHashes`) |
+| `model_artifact_hashes` | `map[string]map[string]string` | `[String: [String: String]]` | opt | Sent only when the challenge's `model_artifact_protocol` is `1`, and covered by `status_signature` (`StatusCanonical`, a nested object with sorted keys). For each loaded model of `model_hashes`, the lowercase SHA-256 of each file that its load captured and built the model's tokenizer from (`VerifiedModelArtifacts`: `config.json`, `tokenizer.json`, `tokenizer_config.json`, `chat_template.jinja`, `chat_template.json`, `preprocessor_config.json`, `generation_config.json`; `TokenizerHandle.artifactHashes`). A coordinator that asks compares them with its catalog's files of the revision whose weight hash the provider reports |
 
 ### `code_attestation_response`
 
@@ -2109,6 +2111,11 @@ purpose-labelled signatures for this connection (the provider registered
 `attestation_signing_protocol: 1`); absent from an older coordinator, which
 gets unlabelled signatures, as does an explicit `0`. The provider answers no
 challenge that names any other value.
+`model_artifact_protocol` (`int`, opt): `1` from a coordinator that verifies
+model artifact digests for this connection (the provider registered
+`model_artifact_protocol: 1`); the answer then carries `model_artifact_hashes`
+under its status signature. Absent from a coordinator that does not ask, whose
+status the provider signs without them.
 
 ### `code_attestation_resume_challenge`
 

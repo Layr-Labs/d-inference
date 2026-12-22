@@ -45,8 +45,6 @@ public enum ServingProcessEnvironment {
     /// The locale family (`LC_ALL`, `LC_CTYPE`, ...), alongside `LANG`.
     static let sessionPrefixes = ["LC_"]
 
-    static let settingsPrefix = "DARKBLOOM_"
-
     /// The settings that write request content (logits, token IDs, error text)
     /// to a file or the log. A build that enforces the serving gate removes
     /// them from a serving environment (`removesRequestDataSettings`), whether
@@ -154,7 +152,7 @@ public enum ServingProcessEnvironment {
             // At the value the process holds: the forwarder may canonicalize it (the
             // memory policy), but this process reads the same raw value.
             if governed.contains(key) { return forwarded[key] != nil }
-            if key.hasPrefix(settingsPrefix) { return true }
+            if key.hasPrefix("DARKBLOOM_") { return true }
             return honouredMLXKeys.contains(key)
         }
         return environment.filter { !kept($0.key, $0.value) }.keys.sorted()

@@ -111,6 +111,16 @@ func vlmDataFromDataURIBadBase64Throws() {
     }
 }
 
+@Test("DARKBLOOM_FAST_BASE64_MEDIA is on unless exactly 0, and reaches the provider job")
+func vlmFastBase64Switch() {
+    let key = FastBase64Media.environmentKey
+    #expect(key == "DARKBLOOM_FAST_BASE64_MEDIA")
+    #expect(FastBase64Media.isEnabled(environment: [:]))
+    #expect(FastBase64Media.isEnabled(environment: [key: "1"]))
+    #expect(!FastBase64Media.isEnabled(environment: [key: "0"]))
+    #expect(LaunchAgent.passthroughEnvironment(from: [key: "0"]) == [key: "0"])
+}
+
 @Test("dataFromDataURI gives the same bytes or the same error on both base64 paths")
 func vlmDataFromDataURIFastMatchesCharacterPath() {
     func outcome(_ uri: String, cap: Int, fast: Bool) -> String {

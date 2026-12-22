@@ -6821,7 +6821,8 @@ requests 1 %), so `auto` requests, which return calls as generated, are left as 
   stream the tower's command buffers queued behind the running rows' steps, and
   each step behind the tower's buffers submitted before it, so a busy Mac's media
   preparation took several times its idle time. A `Qwen35` wrapper (and its
-  MoE subclass) or a `Qwen4Exp` wrapper runs the processor and the tower inside
+  MoE subclass), or a `Qwen4Exp` wrapper where
+  `DARKBLOOM_FAST_IMAGE_PREPARATION` is on, runs the processor and the tower inside
   `Stream.withNewDefaultStream` (`EngineV2VisionPrefill.onMediaPrepStream`). That removes the shared queue's
   ordering; the two queues still share the GPU, memory and MLX's `evalLock`.
   Before the scope ends, every array of the submission is evaluated and the
@@ -6834,8 +6835,8 @@ requests 1 %), so `auto` requests, which return calls as generated, are left as 
   `QwenMediaPrepStreamTests`; and over 84 fresh starts on M5 Ultra and M5
   Max, for the same pixel input the tower-output hashes were identical with
   the option on and off, first use included). `Qwen4Exp` runs only the shared
-  tower code there, and by default only on an M5 Ultra: on an M5 Max, text beside
-  an image finished later (`DARKBLOOM_FAST_IMAGE_PREPARATION`). Families whose fused
+  tower code there, by default only on an M5 Ultra: on an M5 Max, text beside an
+  image finished later with it. Families whose fused
   kernels require the default stream (`MLXProcessStreams`), and
   `PrismHadamardQwen35` and `Qwen3VL`, keep the default stream. The
   Qwen 3.8 tensor-parallel owner already prepares its patches on a CPU stream

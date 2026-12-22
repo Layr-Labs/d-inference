@@ -1266,7 +1266,7 @@ public enum MediaIngest {
     /// the payload is percent-encoded UTF-8 text.
     static func dataFromDataURI(
         _ uri: String, maxMediaDecodedBytes: Int = Self.maxMediaDecodedBytes,
-        fast: Bool = FastImagePreparation.enabledInProcess
+        fast: Bool = FastBase64Media.enabledInProcess
     ) throws -> Data {
         guard let commaIndex = uri.firstIndex(of: ",") else {
             throw MediaError.malformedDataURI("missing ','")

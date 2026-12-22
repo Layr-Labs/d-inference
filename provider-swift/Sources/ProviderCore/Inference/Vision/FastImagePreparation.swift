@@ -3,10 +3,11 @@
 import Foundation
 import Metal
 
-/// The default of the image preparation switches: on for the GPU they were
-/// measured on, an M5 Ultra, and off for every other one. On an M5 Max, text
-/// beside an image finished later with them. The switch itself decides anywhere:
-/// `1` is on, `0` is off. Leaving it unset keeps the checkpoint identity.
+/// The default of the switches that move an image's GPU work: on for the GPU
+/// they were measured on, an M5 Ultra, and off for every other one. On an M5
+/// Max, text beside an image finished later with them. The switch itself decides
+/// anywhere: `1` is on, `0` is off. Deciding the default in code, not by setting
+/// the variable, keeps a Mac's saved prompts.
 enum ImagePreparationDefault {
     static let measuredGPU = "applegpu_g17d"
 
@@ -21,13 +22,27 @@ enum ImagePreparationDefault {
     }
 }
 
-/// Two steps of an image or video request before its prompt is read:
-/// - a base64 payload without whitespace is decoded from its bytes instead of
-///   character by character (`MediaIngest.dataFromDataURI`);
-/// - `Qwen4Exp` prepares media on a GPU stream of its own, as Qwen 3.5-family
-///   wrappers do (`EngineV2VisionPrefill.preparesOnOwnStream`).
+/// Decodes a base64 payload without whitespace from its bytes instead of
+/// character by character (`MediaIngest.dataFromDataURI`). Same bytes, same cap
+/// and errors; no GPU work.
+enum FastBase64Media {
+    /// On unless exactly `0`.
+    static let environmentKey = "DARKBLOOM_FAST_BASE64_MEDIA"
+
+    static func isEnabled(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        environment[environmentKey] != "0"
+    }
+
+    static let enabledInProcess = isEnabled()
+}
+
+/// `Qwen4Exp` prepares an image or video request's media on a GPU stream of its
+/// own, as Qwen 3.5-family wrappers do
+/// (`EngineV2VisionPrefill.preparesOnOwnStream`).
 enum FastImagePreparation {
-    /// `1` turns both on, `0` off; unset, `ImagePreparationDefault` decides.
+    /// `1` turns it on, `0` off; unset, `ImagePreparationDefault` decides.
     static let environmentKey = "DARKBLOOM_FAST_IMAGE_PREPARATION"
 
     static func isEnabled(
@@ -36,8 +51,6 @@ enum FastImagePreparation {
     ) -> Bool {
         ImagePreparationDefault.isOn(environment[environmentKey], gpu: gpu)
     }
-
-    static let enabledInProcess = isEnabled()
 }
 
 /// Gemma 4 evaluates a request's images one after another instead of in one

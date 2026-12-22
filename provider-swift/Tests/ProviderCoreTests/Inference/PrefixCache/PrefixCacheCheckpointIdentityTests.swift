@@ -248,7 +248,7 @@ struct PrefixCacheCheckpointIdentityTests {
     @Test("Media-preparation stream switches keep every checkpoint namespace", arguments: [
         EngineV2VisionPrefill.gemmaMediaPrepStreamEnvironmentKey,
         EngineV2VisionPrefill.mediaPrepStreamEnvironmentKey,
-        FastImagePreparation.environmentKey,
+        FastBase64Media.environmentKey, FastImagePreparation.environmentKey,
         GemmaImageByImage.environmentKey,
     ])
     func mediaPrepStreamSwitchesAreNotNumerics(key: String) throws {

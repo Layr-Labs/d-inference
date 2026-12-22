@@ -63,7 +63,7 @@ extension PrefixCachePolicy {
         .filter { !$0.hasPrefix("DARKBLOOM_MIMO_") }
         .subtracting([EngineV2VisionPrefill.mediaPrepStreamEnvironmentKey,
                       EngineV2VisionPrefill.gemmaMediaPrepStreamEnvironmentKey,
-                      FastImagePreparation.environmentKey, GemmaImageByImage.environmentKey,
+                      FastBase64Media.environmentKey, FastImagePreparation.environmentKey, GemmaImageByImage.environmentKey,
                       SSDPrefixCachePolicy.terminalGeneratedCheckpointFlag])
 
     private static func bindCheckpointSettings(

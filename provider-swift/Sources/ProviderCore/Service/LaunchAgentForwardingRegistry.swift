@@ -201,9 +201,11 @@ public enum LaunchAgentForwardingRegistry {
             // On unless exactly `0`, which starts each step of an engine build
             // when the build reaches it.
             EarlyEnginePreparation.environmentKey: binary,
-            // `1` decodes base64 media from its bytes and prepares Qwen4's
-            // media on a GPU stream of its own, `0` neither; unset, the GPU
-            // decides (on for an M5 Ultra only).
+            // On unless exactly `0`, which decodes base64 media character by
+            // character.
+            FastBase64Media.environmentKey: binary,
+            // `1` prepares Qwen4's media on a GPU stream of its own, `0` on the
+            // engine's; unset, the GPU decides (on for an M5 Ultra only).
             FastImagePreparation.environmentKey: binary,
             // `1` evaluates the images of a Gemma 4 request one at a time, `0`
             // in one run; unset, the GPU decides (on for an M5 Ultra only).

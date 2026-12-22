@@ -84,10 +84,10 @@
 //
 // STREAM NOTE: the engine's steps run on the process default GPU stream. With
 // `DARKBLOOM_TTFT_MEDIA_PREP_STREAM` on (the default), a Qwen 3.5-family
-// wrapper, and a Qwen4 one where `FastImagePreparation` is on (by default only
-// on an M5 Ultra), runs the processor and the tower on a GPU stream of their own
-// (`onMediaPrepStream`), and so does a Gemma 4 wrapper when
-// `DARKBLOOM_GEMMA_MEDIA_PREP_STREAM` opts it in (off by default), so
+// wrapper runs the processor and the tower on a GPU stream of their own
+// (`onMediaPrepStream`), and so does a Qwen4 wrapper where
+// `DARKBLOOM_FAST_IMAGE_PREPARATION` is on (by default on an M5 Ultra only) and
+// a Gemma 4 wrapper when `DARKBLOOM_GEMMA_MEDIA_PREP_STREAM` opts it in, so
 // its tower's command buffers are no longer ordered behind the running rows'
 // steps, nor theirs behind the tower's. The kernels and inputs are the same,
 // so the embeddings are expected to be too.

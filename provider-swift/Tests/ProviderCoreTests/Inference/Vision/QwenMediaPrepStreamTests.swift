@@ -431,7 +431,8 @@ struct QwenMediaPrepStreamTests {
         let own = try await fixture.prepare(environment: on)
         let again = try await fixture.prepare(environment: on)
         let shared = try await fixture.prepare(environment: [FastImagePreparation.environmentKey: "0"])
-        _ = try await fixture.prepare(environment: on.merging([EngineV2VisionPrefill.mediaPrepStreamEnvironmentKey: "0"]) { $1 })
+        _ = try await fixture.prepare(
+            environment: on.merging([EngineV2VisionPrefill.mediaPrepStreamEnvironmentKey: "0"]) { $1 })
         _ = try await fixture.prepare(environment: [:])
 
         #expect(fixture.processor.onProcessDefaultStream
@@ -461,8 +462,9 @@ struct QwenMediaPrepStreamTests {
             #expect(FastImagePreparation.isEnabled(environment: [key: "1"], gpu: gpu))
             #expect(!FastImagePreparation.isEnabled(environment: [key: "0"], gpu: gpu))
         }
-        #expect(LaunchAgent.passthroughEnvironment(from: [key: "0"]) == [key: "0"])
-        #expect(LaunchAgent.passthroughEnvironment(from: [key: "1"]) == [key: "1"])
+        for value in ["0", "1"] {
+            #expect(LaunchAgent.passthroughEnvironment(from: [key: value]) == [key: value])
+        }
     }
 
     @Test("DARKBLOOM_TTFT_MEDIA_PREP_STREAM is on by default and off only for the off words")

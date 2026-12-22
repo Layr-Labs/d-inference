@@ -62,6 +62,15 @@ extension EngineV2Factory {
             && !CBv2SchedulerConfig.prefillDecodePolicy(environment: environment).anyEnabled
     }
 
+    /// Arrival-order prefill reaches Qwen4-35B-A3B's own engine only. Its
+    /// forecast is bypassed with it (`ProductionBuild.readsPromptsInArrivalOrder`);
+    /// other models in the process keep theirs.
+    static func arrivalOrderShortPromptTokens(modelType: String?, environment: [String: String]) -> Int? {
+        guard let type = modelType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              qwen4DecodeStepsDefaultModelTypes.contains(type) else { return nil }
+        return CBv2SchedulerConfig.arrivalOrderShortPromptTokens(environment: environment)
+    }
+
     /// Absent selects the model default. An explicit value must exceed the plain
     /// chunk size; zero, malformed, or smaller values disable solo striping.
     public static func soloPrefillStripeTokens(
@@ -482,6 +491,8 @@ extension EngineV2Factory {
             requiresNarrowingFloor: isGemma4(model))
         config.maxConcurrentPartialPrefills =
             Self.maxConcurrentPartialPrefills(environment: environment)
+        config.arrivalOrderShortPromptTokens = Self.arrivalOrderShortPromptTokens(
+            modelType: qwen4ModelType(model), environment: environment)
         if isGemma4(model) {
             config.decodeStepsBetweenPrefillChunks = gemma4DecodeStepsBetweenChunks(environment: environment)
         }

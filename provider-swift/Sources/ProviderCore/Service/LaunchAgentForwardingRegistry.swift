@@ -1181,6 +1181,7 @@ public enum LaunchAgentForwardingRegistry {
         Qwen4ImageReservation.environmentKey,
         MediaIngest.qwen4ImageMaxTokensKey,
         "DARKBLOOM_QWEN4_DECODE_TEXT_POSITIONS",
+        "DARKBLOOM_CBV2_ARRIVAL_ORDER_PREFILL",
         "DARKBLOOM_CBV2_DECODE_FIXED_COST",
         "DARKBLOOM_CBV2_DECODE_PRIORITY",
         "DARKBLOOM_CBV2_DECODE_ROW_COST",

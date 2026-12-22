@@ -541,12 +541,12 @@ public enum LaunchAgentForwardingRegistry {
     /// parent decoding for every model): the seam-wide certified-token rollback.
     /// `DARKBLOOM_GEMMA4_NAX_GROUP32`: the Gemma 4 row-mapped NAX group32
     /// tile, on by default on M5 Ultra; `0` keeps the parent kernel.
-    /// `DARKBLOOM_GEMMA4_PREFILL_BLOCK_GROUP` (SDK-read, once per process): on GPUs
-    /// with accelerators, Gemma 4's prompts send equal attention blocks in groups,
-    /// 4 by default; `0` sends each on its own. Outputs keep their bits.
-    /// `DARKBLOOM_GEMMA4_FUSED_EXPERT_REDUCTION` (SDK-read, once per process): on
-    /// GPUs with accelerators, Gemma 4's prompts reduce their expert rows in one
-    /// launch by default; `0` restores the three passes. Outputs keep their bits.
+    /// `DARKBLOOM_GEMMA4_PREFILL_BLOCK_GROUP` (SDK-read, once per process): how
+    /// many equal attention blocks of Gemma 4's prompts go to the GPU in one launch,
+    /// 4 by default on M5 Ultra, 1 on other chips; `0` sends each on its own. Outputs keep their bits.
+    /// `DARKBLOOM_GEMMA4_FUSED_EXPERT_REDUCTION` (SDK-read, once per process): Gemma
+    /// 4's prompts reduce their expert rows in one launch, by default on M5 Ultra
+    /// only; `0` restores the three passes, `1` turns it on for other M5 chips. Outputs keep their bits.
     /// `DARKBLOOM_GEMMA4_FUSED_NORMS` (SDK-read, once per process): exact `1`
     /// opts Gemma 4's decode-shaped forwards into the checked M5 kernels (norm
     /// chains, paged attention prologue, expert routing, GeGLU, expert sum);

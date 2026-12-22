@@ -309,9 +309,11 @@ public enum SDKFeatureDefaults {
     /// Gemma 4's row-mapped prompt kernel for experts stored in groups of 32
     /// (`DARKBLOOM_GEMMA4_NAX_GROUP32`, read once per process by the SDK), the
     /// layout of every expert in the 26B QAT build; without it only groups of 64
-    /// take that kernel. Measured on an M5 Ultra (signed 0.11.0, prefix caches
-    /// off, two starts each way, 2,700-token prompts): first token 7 % sooner at
-    /// one stream, 11 % at two, 17 to 20 % at four. The kernel's bytes match the
+    /// take that kernel. Measured on an M5 Ultra (signed 0.11.0, assistant
+    /// attached, prefix caches off, two starts each way): first token 7 to 9 %
+    /// sooner on lone prompts of 800 to 12,000 tokens; whole request 1 to 5 %
+    /// faster alone, 3 % with two 2,700-token prompts at once and 5 % with four.
+    /// Greedy output of 30 lone prompts identical, and the kernel's bytes match the
     /// stock route (`Gemma4RowMappedNAXGroup32ProductionParityTests`).
     static let gemmaGroup32Experts = "DARKBLOOM_GEMMA4_NAX_GROUP32"
 

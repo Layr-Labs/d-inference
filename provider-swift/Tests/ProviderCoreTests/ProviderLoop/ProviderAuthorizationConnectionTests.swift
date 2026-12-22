@@ -161,6 +161,40 @@ import Testing
         #expect(await loop.coordinatorConnection?.certificateRefusal == nil)
     }
 
+    /// A private Mac serves only through its owner's permission. While it
+    /// drains, the coordinator reports `none` for it instead of `self_route`,
+    /// checked at each challenge. Neither path is a serving authorization
+    /// here, so the change neither re-registers the connection nor alters when
+    /// a repeated refusal does.
+    @Test func aPrivateMacsPathTurningNoneWhileItDrainsChangesNoReconnect() async throws {
+        let stateDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: stateDirectory) }
+        func status(_ path: String) -> ProviderAuthorizationStatus {
+            ProviderAuthorizationStatus(
+                appAttestAvailable: true, path: path,
+                reason: path == "none" ? "app_attest_qualification_required" : "owner_serving_authorized",
+                sessionID: "session", machineID: "")
+        }
+        /// Seconds until the first re-registration in two hours, with a status every `interval` seconds.
+        func reconnect(every interval: Int, _ path: (Int) -> String) async throws -> Double? {
+            let loop = try await Self.makeLoop(
+                stateURL: stateDirectory.appendingPathComponent("\(UUID().uuidString)/state.json"))
+            let t0 = Date().timeIntervalSince1970
+            await loop.noteCoordinatorConnection(connected: true, now: t0 - 3_600)
+            for second in stride(from: 0, through: 7_200, by: 5) {
+                if second % interval == 0 { await Self.refuse(loop, at: t0 + Double(second), status(path(second / interval))) }
+                await loop.superviseServingAuthorization(now: t0 + Double(second))
+                if let at = await loop.lastUnauthorizedReconnectAt { return at - t0 }
+            }
+            return nil
+        }
+        // A challenge every five minutes, draining at every other one.
+        #expect(try await reconnect(every: 300) { $0.isMultiple(of: 2) ? "self_route" : "none" } == nil)
+        let selfRoute = try await reconnect(every: 5) { _ in "self_route" }
+        #expect(selfRoute == UnauthorizedConnectionRecovery.unauthorizedThreshold)
+        #expect(try await reconnect(every: 5) { _ in "none" } == selfRoute)
+    }
+
     /// A legacy-verification Mac on the current coordinator: its only status
     /// is the registration refusal, and none follows when legacy verification
     /// authorizes the connection. An idle provider must never re-register it,

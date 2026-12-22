@@ -34,6 +34,33 @@ struct ProviderOnboardingPolicyTests {
         #expect(parseSerialNumberFromIOReg(output) == "TESTDEVICE01")
     }
 
+    @Test("attestation serial parsers reject malformed values in every output format")
+    func attestationSerialParsersRejectMalformedValues() {
+        for bad in ["", " ", "TEST DEVICE", "TEST\u{0}DEVICE", "TÉSTDEVICE", String(repeating: "A", count: 65)] {
+            let ioreg = """
+            +-o IOPlatformExpertDevice
+                "IOPlatformSerialNumber" = "\(bad)"
+            """
+            #expect(parseSerialNumberFromIOReg(ioreg) == nil, "\(bad.debugDescription)")
+            let profiler = """
+                Hardware Overview:
+                  Serial Number (system): \(bad)
+            """
+            #expect(parseSerialNumberFromSystemProfiler(profiler) == nil, "\(bad.debugDescription)")
+        }
+        #expect(parseSerialNumberFromIOReg("""
+        +-o IOPlatformExpertDevice
+            "IOPlatformSerialNumber" = " TESTDEVICE01 "
+        """) == "TESTDEVICE01")
+        #expect(parseSerialNumberFromIOReg("""
+        +-o IOPlatformExpertDevice
+            "IOPlatformSerialNumber" = "TESTDEVICE"
+            "IOPlatformSerialNumber" = "SECONDDEVICE"
+        """) == "TESTDEVICE")
+        let padded = "Hardware Overview:\n  Serial Number (system):  TESTDEVICE01 \n"
+        #expect(parseSerialNumberFromSystemProfiler(padded) == "TESTDEVICE01")
+    }
+
     @Test("attestation serial parser reads system_profiler output")
     func attestationSerialParserReadsSystemProfiler() {
         let output = """
@@ -46,6 +73,29 @@ struct ProviderOnboardingPolicyTests {
                   Serial Number (system): TESTDEVICE01
         """
         #expect(parseSerialNumberFromSystemProfiler(output) == "TESTDEVICE01")
+    }
+
+    @Test("attestation serial parser reads system_profiler's JSON report, in any language")
+    func attestationSerialParserReadsSystemProfilerJSON() {
+        func report(_ serial: String) -> Data {
+            Data(#"{"SPHardwareDataType":[{"_name":"hardware_overview","machine_name":"Mac Studio","serial_number":"\#(serial)"}]}"#.utf8)
+        }
+        #expect(parseSerialNumberFromSystemProfilerJSON(report("TESTDEVICE01")) == "TESTDEVICE01")
+        // A JSON string carries a newline escaped; a raw one would make the whole report invalid JSON.
+        #expect(parseSerialNumberFromSystemProfilerJSON(report(" TESTDEVICE01\\n")) == "TESTDEVICE01")
+        // The text report labels the serial in the Mac's language; the JSON key does not change.
+        let localizedText = """
+            硬體概覽：
+              序號（系統）： TESTDEVICE01
+        """
+        #expect(parseSerialNumberFromSystemProfiler(localizedText) == nil)
+        for bad in ["", " ", "TEST DEVICE", "TEST\u{0}DEVICE", "TÉSTDEVICE", String(repeating: "A", count: 65)] {
+            #expect(parseSerialNumberFromSystemProfilerJSON(report(bad)) == nil, "\(bad.debugDescription)")
+        }
+        for json in ["", "not json", "{}", #"{"SPHardwareDataType":[]}"#, #"{"SPHardwareDataType":[{}]}"#,
+                     #"{"SPHardwareDataType":[{"serial_number":7}]}"#] {
+            #expect(parseSerialNumberFromSystemProfilerJSON(Data(json.utf8)) == nil, "\(json)")
+        }
     }
 
     @Test("LocalDataCleanup.purge removes only requested files")

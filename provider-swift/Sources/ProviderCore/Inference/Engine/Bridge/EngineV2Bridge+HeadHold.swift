@@ -11,11 +11,11 @@ enum LocalHeadHold {
     @TaskLocal static var enabled = true
 }
 
-/// `DARKBLOOM_LOCAL_HEAD_HOLD_WAKE`: off by default. On (`1`, `on`, `true` or `yes`, any case), a held head's wait
-/// between looks also ends when the bridge records the request's first token or its end (`wakeHeadHold`), so the head
-/// goes out with the first token instead of at the hold's next look.
+/// `DARKBLOOM_LOCAL_HEAD_HOLD_WAKE`: on unless `0`, `off`, `false` or `no` (any case). A held head's wait between
+/// looks also ends when the bridge records the request's first token or its end (`wakeHeadHold`), so the head goes out
+/// with the first token instead of at the hold's next look.
 ///
-/// The looks double from 1 ms up to `queuePollInterval` and read the engine's published waiting count, which flips
+/// Without the wake: the looks double from 1 ms up to `queuePollInterval` and read the engine's published waiting count, which flips
 /// only after the step that admits the request has been launched. So a request whose admitting step publishes after
 /// the 31 ms look is released at the 63 ms one (the 127 ms one past that, and so on), with every token produced
 /// meanwhile in one burst: on sd2 the local API's first content arrived at ~49, ~83, ~150 or ~283 ms, by look.
@@ -23,11 +23,11 @@ enum LocalHeadHold {
 /// the memory 503 before any header. Every model on this Mac's local API; coordinator requests hold no head.
 enum LocalHeadHoldWake {
     static let environmentKey = "DARKBLOOM_LOCAL_HEAD_HOLD_WAKE"
-    private static let onWords: Set<String> = ["1", "on", "true", "yes"]
+    private static let offWords: Set<String> = ["0", "off", "false", "no"]
 
     static func isEnabled(environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
-        guard let raw = environment[environmentKey] else { return false }
-        return onWords.contains(raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        guard let raw = environment[environmentKey] else { return true }
+        return !offWords.contains(raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
     }
 }
 

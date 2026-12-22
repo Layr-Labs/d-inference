@@ -171,6 +171,14 @@ struct ProviderLogSite: Sendable, Equatable {
 /// Do not add associated values or `ExpressibleByStringLiteral` conformance:
 /// public log text must remain a closed vocabulary.
 enum ProviderOperationalMessage: String, CaseIterable, Sendable {
+    case formatMissSyntax = "Committed Chat response_format miss: syntax"
+    case formatMissFence = "Committed Chat response_format miss: fence"
+    case formatMissType = "Committed Chat response_format miss: type"
+    case formatMissRequired = "Committed Chat response_format miss: required"
+    case formatMissLength = "Committed Chat response_format miss: length"
+    case formatMissEnum = "Committed Chat response_format miss: enum"
+    case formatMissOther = "Committed Chat response_format miss: other"
+
     /// The published text. `{cli}` names this build's command
     /// (`BuildEnvironment.cliName`); no other substitution exists.
     var text: String {
@@ -240,6 +248,32 @@ enum ProviderOperationalMessage: String, CaseIterable, Sendable {
     case inklingToolFrameBodyTooLarge = "Inference failure: Inkling tool frame (body too large)"
     case inklingToolFrameUnterminated = "Inference failure: Inkling tool frame (unterminated)"
 
+    // Why Inkling 2's `auto` tool grammar served a request unconstrained, for
+    // the grammar's own gaps only (`InklingAutoToolGrammar.Decline`): the
+    // reason only, never the request. A request's own options and this Mac's
+    // thought budget decline without a line.
+    case inklingAutoGrammarDeclinedEngine = "Inkling auto tool calls served unconstrained (no token constraints)"
+    case inklingAutoGrammarDeclinedSchema = "Inkling auto tool calls served unconstrained (schema outside the subset)"
+    case inklingAutoGrammarDeclinedPromptBoundary = "Inkling auto tool calls served unconstrained (prompt boundary)"
+    case inklingAutoGrammarDeclinedVocabulary = "Inkling auto tool calls served unconstrained (vocabulary mismatch)"
+    case inklingAutoGrammarDeclinedFraming = "Inkling auto tool calls served unconstrained (tools do not frame)"
+    // A request whose functions outside the compiled subset are held to their
+    // schemas without the assertions the subset cannot spell (`InklingAutoToolWiden`).
+    case inklingAutoGrammarWidened = "Inkling auto tool calls held to a widened schema (assertions dropped)"
+    // A request whose functions outside the compiled subset keep only their
+    // declared names (`InklingAutoToolFreeArguments`).
+    case inklingAutoGrammarFreeArguments = "Inkling auto tool calls held to declared names only (free arguments)"
+    // A request whose functions' bounded integer ranges are held as choices
+    // (`InklingAutoToolBounds`).
+    case inklingAutoGrammarBounded = "Inkling auto tool calls held to integer ranges (bounds)"
+    // The Inkling 2 repeat-call guard ended a response at a repeated call
+    // (`InklingRepeatCallGuard`): one line per stop, nothing of the call.
+    case inklingRepeatCallStopped = "Inkling 2 repeat-call guard: ended the response at an identical consecutive call"
+    // An Inkling 2 same-tool rule ended a response at a call (`InklingSameToolGuard`):
+    // one line per stop with its reason word, nothing of the call.
+    case inklingSameToolUngroundedStopped = "Inkling 2 same-tool guard: ended the response at a call (ungrounded)"
+    case inklingSameToolCapStopped = "Inkling 2 same-tool guard: ended the response at a call (cap)"
+
     // Closed reasons for client refusals before the inference task or while
     // the prompt is prepared (`InferenceRefusalReason`).
     case refusalMissingSenderKey = "Inference failure: invalid request (missing sender key)"
@@ -277,6 +311,7 @@ enum ProviderOperationalMessage: String, CaseIterable, Sendable {
     case promptCacheSkippedToolCallNull = "Prompt cache skipped: an earlier tool call has a null argument; served cold"
     case promptCacheSkippedToolUnionType = "Prompt cache skipped: a tool parameter renders a different type; served cold"
     case promptCacheSkippedToolRawSchema = "Prompt cache skipped: a GPT-OSS tool schema renders as written; served cold"
+    case promptCacheSkippedUnsealedScope = "Prompt cache skipped: the cache scope was not sealed; served cold"
 
     // Why a resident model left memory (`ResidencyUnloadCause`): the cause only, never the model. Notice level,
     // so unified logging keeps them on disk and a support report carries them.
@@ -290,6 +325,13 @@ enum ProviderOperationalMessage: String, CaseIterable, Sendable {
     // Memory accounting.
     case superVideoChargesHeldPastDrainWait =
         "Super video frame read outlasted its drain wait; its memory charge returns when the read ends"
+
+    // Tool calls.
+    /// A GPT-OSS `auto` call named a function the request did not declare, so
+    /// the tool-call grammar released the rest of the answer
+    /// (`GPTOSSAutoToolConstraint`) and the stream refuses the call
+    /// (`undeclared_name`). Once per request; never the name.
+    case gptOSSAutoToolUndeclaredName = "GPT-OSS auto tool call named an undeclared function (grammar released)"
 
     // A single Mac's background update (`AutoUpdateController.Step`, `ProviderLoop.autoUpdateNotice`).
     case autoUpdateAvailable = "Auto-update: a newer release is available; staging it while serving"

@@ -103,8 +103,8 @@ enum Inkling2DepthWarmup {
     }
 
     /// Row `row`'s prompt of exactly `tokens` tokens, read cyclically from
-    /// `base` (a rendered calibration prompt) at an offset per row, so rows
-    /// differ and any length can be drawn from one render.
+    /// a short tokenized passage at an offset per row, so rows differ and
+    /// any requested length can be drawn from one encoding.
     static func prompt(from base: [Int], tokens: Int, row: Int) -> [Int] {
         guard !base.isEmpty, tokens > 0 else { return [] }
         let offset = (row * 31) % base.count

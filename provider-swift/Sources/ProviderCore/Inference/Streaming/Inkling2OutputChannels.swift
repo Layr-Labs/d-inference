@@ -336,7 +336,13 @@ struct Inkling2OutputChannels {
         case .partial:
             if final {
                 closeHeaderOnly(into: &pieces)
-                droppedBytes += pending.count - cursor
+                if callsAreText, cursor + 1 == pending.count {
+                    // A lone `<` at the end spells no marker: the answer goes
+                    // on with it, as after a `<` that opens none.
+                    pieces.append(.content("<"))
+                } else {
+                    droppedBytes += pending.count - cursor
+                }
                 state = .boundary
                 return pending.count
             }
@@ -475,10 +481,14 @@ struct Inkling2OutputChannels {
                 }
                 if answerFromHeader {
                     // Any marker ends it, unread: the boundary takes it, as after a dropped header.
-                    // A marker's prefix waits for its bytes, and at the end it is never text.
+                    // A marker's prefix waits for its bytes, and at the end it is never text,
+                    // except a lone `<`, which spells no marker yet.
                     let next = match(at: cursor)
                     if case .marker = next { close = (0, false); end = cursor; break }
-                    if case .partial = next { end = cursor; if final { close = (pending.count - cursor, false) }; break }
+                    if case .partial = next {
+                        if final, cursor + 1 == pending.count { cursor += 1; continue }
+                        end = cursor; if final { close = (pending.count - cursor, false) }; break
+                    }
                 }
             }
             cursor += 1
@@ -581,20 +591,50 @@ struct Inkling2OutputChannels {
     /// Exactly two keys, `name` and ONE of `args` / `arguments`, holding an
     /// object; anything else (both, neither, another key, arguments that are
     /// not an object) is `wrongShape`. Only a native call frame reaches this;
-    /// answer text shaped like a call stays text. Nesting is bounded before
-    /// this runs.
+    /// answer text shaped like a call stays text. The frame bounds nesting by
+    /// counting bytes as it streams. Foundation may read a body holding a NUL as
+    /// UTF-16 or UTF-32, which that count misreads, so `JSONNestingLimit` refuses it.
     static func parseCall(body: [UInt8], header: [UInt8]) -> Result<ToolCall, Inkling2ToolFrameFailure> {
-        guard let object = try? JSONSerialization.jsonObject(with: Data(body)) else {
+        let data = Data(body)
+        guard !JSONNestingLimit.refuses(data),
+            let object = try? JSONSerialization.jsonObject(with: data)
+        else {
             return .failure(.invalidJSON)
         }
-        guard let root = object as? [String: Any], root.count == 2,
+        guard let root = object as? NSDictionary, root.count == 2,
             let name = root["name"] as? String, !name.isEmpty,
-            let arguments = (root["args"] ?? root["arguments"]) as? [String: Any]
+            let raw = (root["args"] ?? root["arguments"]) as? NSDictionary,
+            let arguments = toolObject(raw)
         else { return .failure(.wrongShape) }
         if !header.isEmpty, String(decoding: header, as: UTF8.self) != name {
             return .failure(.nameMismatch)
         }
-        return .success(ToolCall(function: .init(name: name, arguments: arguments.mapValues { MLXLMCommon.JSONValue.from($0) })))
+        return .success(ToolCall(function: .init(name: name, arguments: arguments)))
+    }
+
+    /// Foundation preserves JSON keys with distinct scalar sequences. Two such
+    /// keys can compare equal in a Swift dictionary; refuse the frame before
+    /// conversion would silently drop one of the caller's argument values.
+    private static func toolObject(_ raw: NSDictionary) -> [String: MLXLMCommon.JSONValue]? {
+        var result: [String: MLXLMCommon.JSONValue] = [:]
+        for (key, child) in raw {
+            guard let name = key as? String, result[name] == nil, let value = toolValue(child) else { return nil }
+            result[name] = value
+        }
+        return result
+    }
+
+    private static func toolValue(_ raw: Any) -> MLXLMCommon.JSONValue? {
+        if let object = raw as? NSDictionary { return toolObject(object).map(MLXLMCommon.JSONValue.object) }
+        if let array = raw as? NSArray {
+            var values: [MLXLMCommon.JSONValue] = []
+            for child in array {
+                guard let value = toolValue(child) else { return nil }
+                values.append(value)
+            }
+            return .array(values)
+        }
+        return MLXLMCommon.JSONValue.from(raw)
     }
 
     // MARK: - Markers

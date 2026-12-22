@@ -10,13 +10,15 @@ import Foundation
 /// caller's schema (a missing `required` argument, an undeclared one, a value
 /// of another type) as a call (`GrammarOnlyToolParsing`), and an `auto` call
 /// without `strict` leaves as generated, so OpenRouter counts it against the
-/// endpoint (SchemaMismatch). While nothing of the response has left, such a
-/// call is refused instead, as model noncompliance (422 `tool_noncompliance`),
-/// so Darkbloom can retry the request on another Mac. The request's `auto`
-/// calls then leave whole when generation ends, checked, instead of streaming
-/// while they are written (`ToolStreamPreparation`), since a call whose name
-/// already left could no longer be refused. Once the response has started (an
-/// answer or reasoning left), calls leave as generated, as before.
+/// endpoint (SchemaMismatch). When `GemmaAutoToolGrammar` covers the request
+/// (opt-in for `gemma4`/`gemma4_text` with compilable tool schemas), the
+/// sampler holds each call to its declared name and compiled schema once
+/// `<|tool_call>` opens, so `ToolStreamPreparation` streams deltas while they
+/// are written without buffering until EOS. Requests declined by the auto-tool
+/// grammar (or when `DARKBLOOM_GEMMA_AUTO_TOOL_GRAMMAR=0`) keep complete-call
+/// withholding so a breaking call can still be refused before anything leaves,
+/// as model noncompliance (422 `tool_noncompliance`), and retried. Once the
+/// response has started (an answer or reasoning left), calls leave as generated.
 ///
 /// `DARKBLOOM_GEMMA_AUTO_CALL_CHECK`: unset or any other value checks; `0`,
 /// `off`, `false` or `no` (trimmed, any letter case) streams every `auto` call

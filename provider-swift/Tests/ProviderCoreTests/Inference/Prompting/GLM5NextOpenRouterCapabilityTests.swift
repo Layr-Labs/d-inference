@@ -314,6 +314,43 @@ struct GLM5NextOpenRouterCapabilityTests {
         }
     }
 
+    /// A marker-only system turn is dropped before the JSON instruction is
+    /// inserted, while the returned reasoning on the following assistant turn
+    /// still renders like `reasoning_content`.
+    @Test func jsonModeMarkerOnlySystemKeepsReturnedReasoning() async throws {
+        let thought = "Austin is sunny at 75F; answer with one object."
+        func prompt(markerOnlySystem: Bool, reasoning: [String: Any]) async throws -> String {
+            var assistant: [String: Any] = ["role": "assistant", "content": Self.austin]
+            assistant.merge(reasoning) { _, added in added }
+            var messages: [[String: Any]] = [
+                ["role": "user", "content": "Weather in Austin as JSON."], assistant,
+                ["role": "user", "content": "Again, as one JSON object."],
+            ]
+            if markerOnlySystem {
+                messages.insert(["role": "system",
+                    "content": "\n\n<total_tokens>9 tokens left</total_tokens>"], at: 0)
+            }
+            var body = Self.jsonObjectBody()
+            body["messages"] = messages
+            let prompts = PromptCapture()
+            let served = try await serve(body, output: ["Done.</think>", Self.austin], prompts: prompts)
+            #expect(served.error == nil && served.content == Self.austin)
+            return try #require(prompts.prompts.first)
+        }
+        let expected = try await prompt(
+            markerOnlySystem: false, reasoning: ["reasoning_content": thought])
+        for returned: [String: Any] in [
+            ["reasoning": thought],
+            ["reasoning_details": [["type": "reasoning.text", "text": thought]]],
+        ] {
+            let marked = try await prompt(markerOnlySystem: true, reasoning: returned)
+            #expect(marked == expected)
+            #expect(marked.contains("<think>\(thought)</think>"))
+            #expect(marked.contains("<|system|>You must respond with a single valid JSON object."))
+            #expect(!marked.contains("<total_tokens>"))
+        }
+    }
+
     /// Nothing unvalidated reaches the client: prose, a schema violation or a
     /// truncated value is a typed 422 after the streamed reasoning, with no
     /// content frame. Errors never quote output.
@@ -551,13 +588,8 @@ struct GLM5NextOpenRouterCapabilityTests {
         return pieces
     }
 
-    /// The same outputs to a client that streams. What fails before a call is
-    /// exposed is refused with nothing exposed, also a whole frame that
-    /// arrives and fails in one delta. A call that fails after its name left
-    /// (a schema violation at its close, a frame that never closes, text after
-    /// it) is refused in-band with its check and never finished. Text and
-    /// another function never leave. A frame that never parses (another
-    /// function) is the GLM parse failure on both paths (`native_output`).
+    /// The guard withholds the forced call through validation. Under rollback
+    /// a late refusal can follow a fragment; `started` describes that path.
     @Test(arguments: [
         ("required", ["PRIVATE: it is 72F in Boston."], ToolNoncomplianceCheck.forcedChoice, false),
         ("required", ["PRIVATE " + weatherCall], .forcedChoice, false),
@@ -572,7 +604,18 @@ struct GLM5NextOpenRouterCapabilityTests {
         choice: String, output: [String], check: ToolNoncomplianceCheck, started: Bool
     ) async throws {
         let forced = choice == "required" ? Self.requiredChoice : Self.namedChoice
-        let served = try await serve(try Self.forcedToolBody(forced, replacing: ["stream": true]), output: output)
+        let guarded = try await serve(try Self.forcedToolBody(forced, replacing: ["stream": true]), output: output)
+        #expect(guarded.content.isEmpty && guarded.finishReason == nil && guarded.toolCalls.isEmpty)
+        #expect(!guarded.order.contains("tool"))
+        let refusal = try #require(guarded.error)
+        #expect(ProviderLoop.mapInferenceErrorToStatus(refusal) == 422)
+        #expect(!String(describing: refusal).contains("PRIVATE"))
+        let expectedCheck: ToolNoncomplianceCheck = choice == "named" ? .nativeOutput : check
+        #expect(classifyToolNoncomplianceCheck(refusal) == expectedCheck)
+        // Rollback still exercises late failures after partial exposure.
+        let served = try await ToolCallSchemaGuard.$enabled.withValue(false) {
+            try await serve(try Self.forcedToolBody(forced, replacing: ["stream": true]), output: output)
+        }
         #expect(served.content.isEmpty && served.finishReason == nil)
         #expect(served.toolCalls.map(\.name) == (started ? ["get_current_weather"] : []))
         #expect(!served.toolCalls.contains { $0.arguments.contains("PRIVATE") })
@@ -598,7 +641,13 @@ struct GLM5NextOpenRouterCapabilityTests {
             replacing: ["stream": clientStreams])
         let served = try await serve(body, output: [String(Self.weatherCall.prefix(60))], finish: .length)
         #expect(served.error == nil && served.finishReason == "length", "\(String(describing: served.error))")
-        Self.expectCutCall(served, clientStreams: clientStreams)
+        Self.expectCutCall(served, clientStreams: false)
+        #expect(!served.order.contains("tool"))
+        let rollback = try await ToolCallSchemaGuard.$enabled.withValue(false) {
+            try await serve(body, output: [String(Self.weatherCall.prefix(60))], finish: .length)
+        }
+        #expect(rollback.error == nil && rollback.finishReason == "length")
+        Self.expectCutCall(rollback, clientStreams: clientStreams)
     }
 
     /// An `auto` call frame the budget cut is never published as text:
@@ -608,7 +657,14 @@ struct GLM5NextOpenRouterCapabilityTests {
         let served = try await serve(try Self.forcedToolBody("auto", replacing: ["stream": clientStreams]),
             output: [String(Self.weatherCall.prefix(60))], finish: .length)
         #expect(served.error == nil && served.finishReason == "length", "\(String(describing: served.error))")
-        Self.expectCutCall(served, clientStreams: clientStreams)
+        Self.expectCutCall(served, clientStreams: false)
+        #expect(!served.order.contains("tool"))
+        let rollback = try await ToolCallSchemaGuard.$enabled.withValue(false) {
+            try await serve(try Self.forcedToolBody("auto", replacing: ["stream": clientStreams]),
+                output: [String(Self.weatherCall.prefix(60))], finish: .length)
+        }
+        #expect(rollback.error == nil && rollback.finishReason == "length")
+        Self.expectCutCall(rollback, clientStreams: clientStreams)
     }
 
     private static func expectCutCall(_ served: ServedResponse, clientStreams: Bool) {
@@ -622,15 +678,19 @@ struct GLM5NextOpenRouterCapabilityTests {
         }
     }
 
-    /// A `strict` call that fails its check after the reasoning left, on the
-    /// coordinator path, which serves every request as a stream: the body's own
-    /// `stream` decides (`StrictToolCallPolicy`). A streaming client gets the
-    /// call as generated; one that does not stream keeps the typed refusal.
+    /// After reasoning starts the guard drops the invalid auto call for both
+    /// clients. Under rollback the client's stream setting decides exposure.
     @Test(arguments: [true, false])
     func strictCallAfterReasoningFollowsTheClientsStream(clientStreams: Bool) async throws {
         let body = try Self.forcedToolBody("auto", replacing: ["reasoning": ["enabled": true], "stream": clientStreams])
         let kelvin = Self.weatherCall.replacingOccurrences(of: "fahrenheit", with: "kelvin")
-        let served = try await serve(body, output: ["Checking.", "</think>", kelvin])
+        let guarded = try await serve(body, output: ["Checking.", "</think>", kelvin])
+        #expect(guarded.reasoning == "Checking." && guarded.content.isEmpty)
+        #expect(guarded.error == nil && guarded.finishReason == "stop")
+        #expect(guarded.toolCalls.isEmpty && !guarded.order.contains("tool"))
+        let served = try await ToolCallSchemaGuard.$enabled.withValue(false) {
+            try await serve(body, output: ["Checking.", "</think>", kelvin])
+        }
         #expect(served.reasoning == "Checking.")
         if clientStreams {
             #expect(served.error == nil && served.finishReason == "tool_calls", "\(String(describing: served.error))")
@@ -657,16 +717,14 @@ struct GLM5NextOpenRouterCapabilityTests {
         #expect(update.toolConstraintModels == [GLM5NextLocalQualification.modelID, Self.model].sorted())
     }
 
-    /// A JSON format beside tools governs the answer, not the calls, as the
-    /// service treats the other families: a JSON answer is withheld and
-    /// validated, and a call is exposed with any text generated beside it.
-    /// The request was refused with 400 before generation.
+    /// The service validates assistant text even beside a call. A call alone
+    /// needs no JSON answer; its arguments follow the tool declaration.
     @Test(arguments: ["auto", "required"])
     func jsonFormatWithToolsServesAValidatedAnswerOrACall(choice: String) async throws {
         let body = try Self.forcedToolBody(choice == "auto" ? "auto" : Self.requiredChoice,
             replacing: ["response_format": ["type": "json_object"]])
         let prompts = PromptCapture()
-        let preamble = choice == "auto" ? "Checking Boston.\n" : "\n"
+        let preamble = choice == "auto" ? #"{"checking":"Boston"}"# : "\n"
         let called = try await serve(body, output: [preamble, Self.weatherCall], prompts: prompts)
         #expect(called.error == nil && called.content == (choice == "auto" ? preamble : ""))
         #expect(called.toolCalls.map(\.name) == ["get_current_weather"] && called.finishReason == "tool_calls")
@@ -678,6 +736,12 @@ struct GLM5NextOpenRouterCapabilityTests {
         #expect(prompt.contains("<|system|>You must respond with a single valid JSON object."))
         #expect(prompt.contains("\"name\": \"get_current_weather\""))
         guard choice == "auto" else { return }
+        let mixed = try await serve(body, output: ["Checking Boston.\n", Self.weatherCall])
+        #expect(mixed.toolCalls.map(\.name) == ["get_current_weather"] && mixed.finishReason == nil)
+        let mixedError = try #require(mixed.error as? MLXOpenAIServiceError)
+        guard case .invalidResponseFormatOutput = mixedError else {
+            Issue.record("unexpected \(mixedError)"); return
+        }
         let answered = try await serve(body, output: ["\n", "```json\n" + Self.austin + "\n```"])
         #expect(answered.error == nil && answered.toolCalls.isEmpty)
         #expect(answered.content == Self.austin && answered.order == ["content"] && answered.finishReason == "stop")
@@ -735,7 +799,14 @@ struct GLM5NextOpenRouterCapabilityTests {
              [role, preamble, header] + fragments + [finish, "data: [DONE]"]),
             (Self.requiredChoice, ["\n", Self.weatherCall], [role, header] + fragments + [finish, "data: [DONE]"]),
         ] {
-            let served = try await serve(try Self.forcedToolBody(choice, replacing: ["stream": true]), output: output)
+            let guarded = try await serve(try Self.forcedToolBody(choice, replacing: ["stream": true]), output: output)
+            let whole = try await serve(try Self.forcedToolBody(choice, replacing: ["stream": false]), output: output)
+            #expect(guarded.error == nil && guarded.finishReason == "tool_calls")
+            #expect(guarded.order.filter { $0 == "tool" }.count == 1)
+            #expect(Self.stableFrames(guarded.frames) == Self.stableFrames(whole.frames))
+            let served = try await ToolCallSchemaGuard.$enabled.withValue(false) {
+                try await serve(try Self.forcedToolBody(choice, replacing: ["stream": true]), output: output)
+            }
             #expect(served.error == nil)
             #expect(Self.stableFrames(served.frames) == frames.map { $0 + "\n\n" })
             let arguments = try #require(try JSONSerialization.jsonObject(

@@ -169,8 +169,8 @@ struct QwenVideoTowerGateTests {
     /// the clip, 1,024 in one group.
     let clip = THW(32, 32, 32)
 
-    /// A buffer that holds one group's 16-plane scores (1,024² x 32 B, 32 MiB)
-    /// but not the clip's (32,768² x 32 B, 32 GiB).
+    /// The fused 72-wide heads need one mask plane: 2 MiB for a group,
+    /// but 2 GiB for the whole clip.
     var limits: VisionTowerBudget.Limits {
         VisionTowerBudget.Limits(
             maxBufferBytes: 64 << 20, attentionElementBytes: 2, headFactor: 1)
@@ -191,7 +191,7 @@ struct QwenVideoTowerGateTests {
     @Test("a group over the buffer is still refused")
     func refusesAnOversizedGroup() {
         let stub = SeamStub()
-        let wide = THW(2, 64, 64)  // 4,096 patches a group: 512 MiB of scores
+        let wide = THW(2, 64, 96)  // 6,144 patches a group: 72 MiB even with fused attention
         #expect(throws: EngineV2VisionPrefillError.self) {
             try MLX.withError { errors in
                 try EngineV2VisionPrefill.qwenPerVideoVisionFeatures(

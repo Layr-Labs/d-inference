@@ -489,11 +489,18 @@ struct QwenReasoningBeforeToolsTests {
                 // Reasoning leaves before the calls, and calls before the finish frame.
                 let firstTool = served.order.firstIndex(of: "tool") ?? served.order.count
                 #expect(!served.order[firstTool...].contains("reasoning"), "\(label)")
-                // A call still streams while it is generated, `auto` (thinking on
-                // or off) or forced (to this streaming client): its name and
-                // arguments leave in more than one fragment.
+                // The guard releases a validated call in one frame, even when
+                // the engine produced its name and arguments in fragments.
                 if expected.calls.count == 1, expected.streamsWhileGenerated, chunking != .whole {
-                    #expect(served.toolFrames > 1, "\(label)")
+                    #expect(served.toolFrames == 1, "\(label)")
+                    let rollback = try await ToolCallSchemaGuard.$enabled.withValue(false) {
+                        try await Self.serve(build, expected, chunks: chunks, stream: true)
+                    }
+                    #expect(rollback.toolFrames > 1 && rollback.error == nil, "\(label)")
+                    #expect(rollback.calls.map(\.name) == served.calls.map(\.name), "\(label)")
+                    for (call, want) in zip(rollback.calls, expected.calls) {
+                        #expect(Self.sameJSON(call.arguments, want.1), "\(label)")
+                    }
                 }
             }
         }

@@ -78,14 +78,14 @@ struct Inkling2AnswerPrefillTests {
         #expect(LaunchAgent.passthroughEnvironment(from: [:])[key] == nil)
     }
 
-    /// The tools switch reads like the main one, on its own key.
-    @Test func theToolsSwitchIsOnUnlessSetOff() {
+    @Test func autoToolsUseTheCatalogBoundaryUnlessExplicitlyPrefilled() {
         let key = Inkling2AnswerPrefill.toolsEnvironmentKey
-        #expect(Inkling2AnswerPrefill.override(environment: [:], key: key) == .on)
-        #expect(Inkling2AnswerPrefill.override(environment: [Inkling2AnswerPrefill.environmentKey: "0"], key: key) == .on)
-        for (raw, expected) in [("1", .on), ("0", .off), (" Off ", .off), ("no", .off), ("2", .on)]
-            as [(String, Inkling2AnswerPrefill.Override)] {
-            #expect(Inkling2AnswerPrefill.override(environment: [key: raw], key: key) == expected, "\(raw)")
+        #expect(Inkling2AnswerPrefill.override(environment: [:], key: key) == .off)
+        for raw in ["1", "True", " YES ", "on"] {
+            #expect(Inkling2AnswerPrefill.override(environment: [key: raw], key: key) == .on)
+        }
+        for raw in ["", "0", "false", "no", "off", "2"] {
+            #expect(Inkling2AnswerPrefill.override(environment: [key: raw], key: key) == .off)
         }
     }
 

@@ -112,6 +112,17 @@ public struct DistributedQwenMediaIngress: Sendable {
             }
         }
         let imageCounts = try counts(imageGrids), videoCounts = try counts(videoGrids)
+        // The processor writes exactly each item's tokens; any other count is a
+        // placeholder the request's own text carries, refused before any tower work.
+        for (kind, id, lengths) in [
+            (EngineV2VisionPrefill.SpanKind.image, c.imageTokenIndex, imageCounts),
+            (.video, c.videoTokenIndex, videoCounts),
+        ] {
+            let expected = lengths.reduce(0, +), found = tokens.count(where: { $0 == id })
+            guard found == expected else {
+                throw EngineV2VisionPrefillError.placeholderMismatch(kind: kind, expected: expected, found: found)
+            }
+        }
         let spans = try EngineV2VisionPrefill.carveSpans(tokens: tokens,
             imagePlaceholderId: c.imageTokenIndex, imageSpanLengths: imageCounts,
             videoPlaceholderId: c.videoTokenIndex, videoSpanLengths: videoCounts)
@@ -152,8 +163,8 @@ public struct DistributedQwenMediaIngress: Sendable {
                     span.length == range.count / 4 else {
                     throw EngineV2VisionPrefillError.unsupportedMedia("Qwen preparation exceeds admitted geometry")
                 }
-                if case .reject(let reason) = VisionTowerBudget.admit(grids: [grid], subject: "Qwen media", limits: limits) {
-                    throw EngineV2VisionPrefillError.towerBudgetExceeded(reason)
+                if case .reject(let owner, let reason) = VisionTowerBudget.admit(grids: [grid], subject: "Qwen media", limits: limits) {
+                    throw EngineV2VisionPrefillError.towerBudgetExceeded(owner, reason)
                 }
                 let stride = ClusterQwenMedia.patchWidth * MemoryLayout<Float>.stride
                 let lower = bytes.startIndex + range.lowerBound * stride

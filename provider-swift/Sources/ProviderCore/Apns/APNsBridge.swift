@@ -1,7 +1,10 @@
 import Foundation
 
-/// Process-wide handoff from the APNs relay to the serving loop, which owns
-/// attestation and the coordinator connection.
+/// Process-wide handoff from the APNs producer to the serving loop, which owns
+/// attestation and the coordinator connection. The producer is the CLI's AppKit
+/// host, whose app delegate owns the APNs callbacks on the main thread, or the
+/// optional relay. A singleton because AppKit constructs the delegate (no DI
+/// seam) and there is exactly one provider loop per process.
 public final class APNsBridge: @unchecked Sendable {
     public static let shared = APNsBridge()
 
@@ -45,8 +48,9 @@ public final class APNsBridge: @unchecked Sendable {
         return deviceToken
     }
 
-    /// Tracks whether an APNs relay producer is currently running. Setting
-    /// `false` ends any in-flight `awaitDeviceToken` wait promptly.
+    /// Tracks whether an APNs producer (the AppKit host's own registration or
+    /// the relay) is currently running. Setting `false` ends any in-flight
+    /// `awaitDeviceToken` wait promptly.
     public func setRelayAvailable(_ available: Bool) {
         lock.withLock { relayAvailable = available }
     }
@@ -57,7 +61,9 @@ public final class APNsBridge: @unchecked Sendable {
     }
 
     /// Awaits the device token, returning nil after `timeoutSeconds`, when the
-    /// task is cancelled, or when the relay reports itself unavailable.
+    /// task is cancelled, or when the producer reports itself unavailable. The
+    /// timeout matters: a headless / no-GUI / login-screen box never gets a
+    /// token, and must still register (un-attested) rather than hang at startup.
     public func awaitDeviceToken(timeoutSeconds: Double) async -> String? {
         await awaitDeviceToken(
             timeoutSeconds: timeoutSeconds,
@@ -89,7 +95,7 @@ public final class APNsBridge: @unchecked Sendable {
         return Task.isCancelled ? nil : currentDeviceToken()
     }
 
-    /// Installs the handler the relay invokes for each incoming push, then
+    /// Installs the handler the producer invokes for each incoming push, then
     /// flushes any pushes that arrived before it was installed.
     public func setPushHandler(_ handler: @escaping @Sendable ([String: Any]) -> Void) {
         lock.lock()

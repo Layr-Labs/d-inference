@@ -87,10 +87,13 @@ enum ToolChoiceEnforcementPolicy {
         // framed in the sampler (`InklingForcedToolConstraint`, with
         // `DARKBLOOM_INKLING_FORCED_TOOLS` off prompt-forced alone), and each
         // frame is checked when it closes.
+        // Muse Glimmer's calls leave only at the engine terminal, after its
+        // tool channel parsed and the call validated.
         if Qwen35TemplateFix.applies(to: modelContext) || nativeStructuredTarget(modelContext)
             || modelContext.modelType == "mimo_v2"
             || GLM5NextPromptPolicy.applies(modelType: modelContext.modelType)
-            || Inkling2PromptContract.applies(modelType: modelContext.modelType) {
+            || Inkling2PromptContract.applies(modelType: modelContext.modelType)
+            || MuseGlimmerModelPolicy.isModelType(modelContext.modelType) {
             return .structuredPostValidation
         }
         if GPTOSSForcedToolCalls.applies(to: modelContext) { return .harmonyFraming }
@@ -123,6 +126,11 @@ enum ToolChoiceEnforcementPolicy {
         // choice before any media work.
         if GLM5NextPromptPolicy.applies(modelType: model.modelType),
             GLM5NextCoordinatorServing.isManagedModelID(model.id) {
+            return true
+        }
+        // Muse Glimmer prompt-forces a required or named call and withholds
+        // every call until its tool channel parses and the call validates.
+        if MuseGlimmerModelPolicy.matches(modelId: model.id, modelType: model.modelType) {
             return true
         }
         if let admittedType = structuredForcedToolModelTypes[model.id] {
@@ -172,7 +180,8 @@ enum ToolChoiceEnforcementPolicy {
 
     /// Consumer routing is not a public qualification/catalog advertisement.
     static func usesNativeTextChannels(_ context: ChatTemplateFixContext) -> Bool {
-        context.modelType == "mimo_v2" || nativeStructuredTarget(context)
+        context.modelType == "mimo_v2" || MuseGlimmerModelPolicy.isModelType(context.modelType)
+            || nativeStructuredTarget(context)
     }
 
     /// Qwen 3.5, 3.6 and 3.8 text with tools keeps its legacy tool framing
@@ -238,6 +247,13 @@ enum ToolChoiceEnforcementPolicy {
                 }
                 return
             }
+            if MuseGlimmerModelPolicy.isModelType(modelContext?.modelType) {
+                guard format == .atem else {
+                    throw MultiModelBatchSchedulerEngineError.invalidToolPayload(
+                        "Muse Glimmer tool_choice requires the native ATEM parser")
+                }
+                return
+            }
             if GLM5NextPromptPolicy.applies(modelType: modelContext?.modelType) {
                 guard format == .glm5 else {
                     throw MultiModelBatchSchedulerEngineError.invalidToolPayload(
@@ -263,5 +279,27 @@ enum ToolChoiceEnforcementPolicy {
                     "inference-enforced structured tool_choice requires the native model's framed or XML tool parser")
             }
         }
+    }
+
+    /// The parsers that read a model type's own tool calls: `.qwen35` and
+    /// `.xmlFunction` (the catalog's `qwen3_coder`) for Qwen 3.5–3.8 and
+    /// native Qwen 4, `.gemma` for Gemma 4. Nil: the type keeps any parser it
+    /// is asked for.
+    private static func ownParsers(modelType: String?) -> Set<ToolCallFormat>? {
+        guard let type = modelType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
+            return nil
+        }
+        if type.hasPrefix("qwen3_5") || Qwen4SupportPolicy.isQwen4ModelType(type) {
+            return [.qwen35, .xmlFunction]
+        }
+        return type.hasPrefix("gemma4") ? [.gemma] : nil
+    }
+
+    /// Refuses a requested `tool_call_parser` that does not read the model's
+    /// own calls (`ownParsers`), whatever the `tool_choice`.
+    static func validateRequestedParser(_ format: ToolCallFormat, modelType: String?) throws {
+        guard let own = ownParsers(modelType: modelType), !own.contains(format) else { return }
+        throw MultiModelBatchSchedulerEngineError.invalidToolPayload(
+            "tool_call_parser must be one that reads this model's tool calls")
     }
 }

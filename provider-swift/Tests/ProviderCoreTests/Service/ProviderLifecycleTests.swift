@@ -432,7 +432,7 @@ private struct EmptyShadowKeys: ShadowKeyStorage {
 private let lifecycleEndpoint = Data(repeating: 7, count: 32).base64EncodedString()
 private let lifecycleKeyScope = "test:production:account:" + String(repeating: "a", count: 64)
 private let lifecycleShadowStatus = AppAttestStatus(osVersion: "27.2.0", osBuild: "test", appVersion: "0.10.7",
-                                                    chip: "test", binaryHash: String(repeating: "b", count: 64))
+                                                    chip: "test", binaryHash: String(repeating: "b", count: 64), servingMode: AppAttestServingMode.serve, coordinatorPeer: "coordinator.example")
 
 private func lifecycleShadowRequest(_ action: String, key: String? = nil) -> AppAttestShadowPayload {
     var request = AppAttestShadowPayload(action: action, session: Data(repeating: 3, count: 32).base64EncodedString())

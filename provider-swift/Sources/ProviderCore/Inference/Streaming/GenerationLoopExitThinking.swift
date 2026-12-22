@@ -26,6 +26,11 @@ public struct GenerationLoopExitThinking: Sendable {
     let closeToken: Int
     /// The prompt itself left the reasoning channel open.
     let startsInside: Bool
+    /// The output opens its thought only before any answer text, framing
+    /// whitespace aside, as the native channel splitter reads Qwen's `<think>`
+    /// (`NativeChannelSplitter`): a later `<think>` with no thought opened is
+    /// answer text, and so is every marker after it.
+    let opensOnlyBeforeAnswer: Bool
     /// Shared with the continuation: the row's tokens and the guard's request.
     let record: GenerationLoopExitRecord
     /// Where the continuation's stop strings apply when the exit itself opens
@@ -38,7 +43,8 @@ public struct GenerationLoopExitThinking: Sendable {
 
     init(
         openMarker: String, closeMarker: String, exitTokens: [Int], exitText: String, closeToken: Int? = nil,
-        startsInside: Bool, record: GenerationLoopExitRecord, answerStopScope: CBv2StopStringScope? = nil,
+        startsInside: Bool, opensOnlyBeforeAnswer: Bool = false, record: GenerationLoopExitRecord,
+        answerStopScope: CBv2StopStringScope? = nil,
         answerTokenLimit: Int = GenerationLoopExitThinkingPolicy.answerTokenLimit
     ) {
         self.openMarker = openMarker
@@ -47,6 +53,7 @@ public struct GenerationLoopExitThinking: Sendable {
         self.exitText = exitText
         self.closeToken = closeToken ?? exitTokens.first ?? -1
         self.startsInside = startsInside
+        self.opensOnlyBeforeAnswer = opensOnlyBeforeAnswer
         self.record = record
         self.answerStopScope = answerStopScope
         self.answerTokenLimit = answerTokenLimit
@@ -105,6 +112,9 @@ public final class GenerationLoopExitRecord: @unchecked Sendable {
 /// until its A/B; it takes its owner's own route (`NemotronSuperLocalBinding`),
 /// which continues the answer the same way. Inkling 2 Mini (`inkling2_loop`)
 /// has its markers (`inklingThought`) and is off by default until its A/B too.
+/// Muse Glimmer (`muse_glimmer`), whose Onyx reasoning message
+/// ` to=self<|message|>` … ends with `<|eom|>`, is listed and off by default
+/// until its A/B (`museOnyx`, and `museOnyxToAnswer` for a request without tools).
 ///
 /// `DARKBLOOM_LOOP_EXIT_THINKING`: unset, `1` or `on` keeps the default list;
 /// `0` or `off` turns it off; any other value is the comma-separated list of
@@ -112,6 +122,7 @@ public final class GenerationLoopExitRecord: @unchecked Sendable {
 /// parts that add a build to a family with proven builds (`keepsLength`).
 /// `DARKBLOOM_GPTOSS_FINAL_EXIT`: `0`, `off` or `false` keeps GPT-OSS's exit to
 /// requests that declare tools (#2070's exit alone); anything else leaves it on.
+/// It is GPT-OSS's switch only.
 enum GenerationLoopExitThinkingPolicy {
     static let environmentKey = "DARKBLOOM_LOOP_EXIT_THINKING"
 
@@ -127,19 +138,26 @@ enum GenerationLoopExitThinkingPolicy {
         var controls: [String] = []
         /// The continuation's stop scope when `after` opens the answer itself.
         var answerStopScope: CBv2StopStringScope?
+        /// The family's thought opens only before answer text
+        /// (`GenerationLoopExitThinking.opensOnlyBeforeAnswer`).
+        var opensOnlyBeforeAnswer = false
     }
 
-    /// The families whose thought this can end, by `model_type`.
-    static let markersByModelType: [String: Markers] = [
-        "gpt_oss": harmonyAnalysis,
-        "gemma4": .init(open: "<|channel>", close: "<channel|>"),
-        "gemma4_text": .init(open: "<|channel>", close: "<channel|>"),
-        "qwen3_5": qwenThink,
-        "qwen3_5_moe": qwenThink,
-        // Super's template writes `reasoning + "</think>" + content`: nothing around the marker.
-        "nemotron_h_omni": .init(open: "<think>", close: "</think>"),
-        "inkling2_loop": inklingThought,
-    ]
+    /// The families whose thought this can end, by `model_type`: every type
+    /// whose decision carries markers (`GenerationLoopGuardPolicy.decision(_:)`),
+    /// and Muse Glimmer, admitted by its exact identities rather than as a
+    /// served type (`EngineV2SupportedModels.isSupported(model:)`), with its
+    /// Onyx reasoning message (`museOnyx`), off by default.
+    static let markersByModelType: [String: Markers] = Dictionary(
+        uniqueKeysWithValues: ServedModelType.allCases.compactMap { type in
+            GenerationLoopGuardPolicy.decision(type).exit?.markers.map { (type.rawValue, $0) }
+        }).merging([MuseGlimmerModelPolicy.modelType: museOnyx]) { decided, _ in decided }
+
+    /// Gemma 4's thought channel, which one special token closes.
+    static let gemmaChannel = Markers(open: "<|channel>", close: "<channel|>")
+
+    /// Super's template writes `reasoning + "</think>" + content`: nothing around the marker.
+    static let superThink = Markers(open: "<think>", close: "</think>")
 
     /// Inkling 2's thought message (`<|content_thinking|>` … `<|end_message|>`).
     /// The exit ends that message and opens an answer message, as the model
@@ -169,23 +187,53 @@ enum GenerationLoopExitThinkingPolicy {
         controls: ["<|start|>", "<|channel|>", "<|message|>"],
         answerStopScope: GPTOSSHarmonyTemplateFix.insideFinalChannelStopScope)
 
+    /// Muse Glimmer's Onyx reasoning message (` to=self<|message|>` …
+    /// `<|eom|>`; the recipient follows the role in the header). The exit ends
+    /// that message and starts the next assistant message,
+    /// `<|eom|><|start|>assistant`, as the model does after its own reasoning:
+    /// the model then picks the recipient itself, ` to=user` for the answer or
+    /// a tool's name for a call. The open marker leaves out the space before
+    /// `to=`, so a header spelled without it is still followed.
+    static let museOnyx = Markers(
+        open: "to=self<|message|>", close: "<|eom|>", after: "<|start|>assistant",
+        controls: ["<|eom|>", "<|start|>"])
+
+    /// Muse Glimmer without tools: the same end of the reasoning, then the
+    /// answer's header, as GPT-OSS's final exit does (`harmonyAnalysisToFinal`):
+    /// without tools there is no call to pick, and a model left to pick may
+    /// reopen its reasoning. Its output starts inside the answer, so the
+    /// request's stops apply from its first token.
+    static let museOnyxToAnswer = Markers(
+        open: "to=self<|message|>", close: "<|eom|>", after: "<|start|>assistant to=user<|message|>",
+        controls: ["<|eom|>", "<|start|>", "<|message|>"],
+        answerStopScope: MuseGlimmerTemplateFix.insideAnswerStopScope)
+
     /// A family's exit for a request without tools, where it differs.
-    static let markersWithoutToolsByModelType: [String: Markers] = ["gpt_oss": harmonyAnalysisToFinal]
+    static let markersWithoutToolsByModelType: [String: Markers] = [
+        "gpt_oss": harmonyAnalysisToFinal,
+        MuseGlimmerModelPolicy.modelType: museOnyxToAnswer,
+    ]
 
     /// As the Qwen 3.5/3.6 template writes a closed thought:
-    /// `<think>\n…\n</think>\n\n` before the answer.
-    static let qwenThink = Markers(open: "<think>", close: "</think>", before: "\n", after: "\n\n")
+    /// `<think>\n…\n</think>\n\n` before the answer. The guard follows the
+    /// native channel splitter's rule for a `<think>` after answer text.
+    static let qwenThink = Markers(open: "<think>", close: "</think>", before: "\n", after: "\n\n",
+        opensOnlyBeforeAnswer: true)
 
-    static let defaultModelTypes: Set<String> = ["gemma4", "gemma4_text", "gpt_oss", "qwen3_5", "qwen3_5_moe"]
+    /// The model types whose decision turns the exit on, for every build or
+    /// for proven builds.
+    static let defaultModelTypes: Set<String> = Set(ServedModelType.allCases.filter {
+        GenerationLoopGuardPolicy.decision($0).exit?.isOnByDefault == true
+    }.map(\.rawValue))
 
     /// Families whose exit takes only some of their builds: the builds the GPU
     /// A/B proved, by catalog id, each with its own `model_type` (as
-    /// `EngineV2SamplingDefaults.qwen35CardModelTypes`).
-    static let provenBuilds: [String: String] = [
-        "Qwen3.5-9B": "qwen3_5",
-        "qwen3.5-35b-a3b": "qwen3_5_moe",
-        "qwen3.6-35b-a3b-vl-mtp-mxfp8": "qwen3_5_moe",
-    ]
+    /// `EngineV2SamplingDefaults.qwen35CardModelTypes`). Read from the
+    /// decisions that name proven builds.
+    static let provenBuilds: [String: String] = Dictionary(
+        uniqueKeysWithValues: ServedModelType.allCases.flatMap { type in
+            (GenerationLoopGuardPolicy.decision(type).exit?.provenBuildIDs ?? []).map { ($0, type.rawValue) }
+        })
 
     /// Whether this build's loops keep ending as `length` although its family
     /// is on: a family with proven builds (`provenBuilds`) takes the exit on
@@ -283,16 +331,18 @@ enum GenerationLoopExitThinkingPolicy {
             openMarker: markers.open, closeMarker: markers.close,
             exitTokens: exitTokens, exitText: exitText, closeToken: close,
             startsInside: endsInside(tail, open: markers.open, close: markers.close),
+            opensOnlyBeforeAnswer: markers.opensOnlyBeforeAnswer,
             record: GenerationLoopExitRecord(), answerStopScope: markers.answerStopScope)
     }
 
     /// The family's markers for this request: without tools, its own exit for
-    /// that case when it has one, and none when that exit is switched off.
+    /// that case when it has one, and none when GPT-OSS's switch turns that
+    /// exit off.
     static func exitMarkers(modelType: String, declaresTools: Bool, finalExit: Bool) -> Markers? {
         guard !declaresTools, let withoutTools = markersWithoutToolsByModelType[modelType] else {
             return markersByModelType[modelType]
         }
-        return finalExit ? withoutTools : nil
+        return finalExit || modelType != "gpt_oss" ? withoutTools : nil
     }
 
     /// Whether `text` leaves the channel open: its last marker opens it.

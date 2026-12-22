@@ -118,6 +118,39 @@ struct ToolSchemaNormalizationTests {
           }}}}]}
         """#.data(using: .utf8)!
         #expect(!ToolSchemaNormalization.containsReservedMetadata(in: propertyNameOnly))
+
+        // Prefilter must still catch JSON `\u00xx`-escaped spellings of the reserved key.
+        let unicodeEscapedForged = #"""
+        {"tools":[{"type":"function","function":{"name":"f",
+          "parameters":{"type":"object","properties":{
+            "value":{"type":"string","\u0078-darkbloom-original-boolean-schema":true}
+          }}}}]}
+        """#.data(using: .utf8)!
+        #expect(ToolSchemaNormalization.containsReservedMetadata(in: unicodeEscapedForged))
+
+        // Standalone callers passing UTF-16 JSON (accepted by JSONSerialization)
+        // must also be caught rather than bypassed by the UTF-8 byte prefilter.
+        let utf16Forged = #"""
+        {"tools":[{"type":"function","function":{"name":"f",
+          "parameters":{"type":"object","properties":{
+            "value":{"type":"string","x-darkbloom-original-boolean-schema":true}
+          }}}}]}
+        """#.data(using: .utf16)!
+        #expect(ToolSchemaNormalization.containsReservedMetadata(in: utf16Forged))
+
+        // Non-tool requests and ordinary tool requests without the reserved key
+        // fast-path out via the UTF-8 byte prefilter without invoking JSONSerialization.
+        let nonToolMention = #"""
+        {"model":"m","messages":[{"role":"user","content":"x-darkbloom-original-boolean-schema"}]}
+        """#.data(using: .utf8)!
+        #expect(!ToolSchemaNormalization.containsReservedMetadata(in: nonToolMention))
+
+        let ordinaryTools = #"""
+        {"model":"m","messages":[{"role":"user","content":"hi"}],
+         "tools":[{"type":"function","function":{"name":"f",
+           "parameters":{"type":"object","properties":{"q":{"type":"string"}}}}}]}
+        """#.data(using: .utf8)!
+        #expect(!ToolSchemaNormalization.containsReservedMetadata(in: ordinaryTools))
     }
 }
 

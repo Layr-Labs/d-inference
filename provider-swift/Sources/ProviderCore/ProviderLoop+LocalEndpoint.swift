@@ -12,6 +12,7 @@ import MLXLMCommon
 import MLXLMServer
 import MLXVLM
 import NIOCore
+import ProviderHardwareTelemetry
 #if canImport(os)
 import os
 #endif
@@ -126,6 +127,15 @@ extension ProviderLoop {
                 guard let self else { return [] }
                 return await self.mtpSlotMetricsSamplesForLocal()
             },
+            pressureSample: { [weak self] in
+                guard let self else { return nil }
+                return await self.pressureMetricsSampleForLocal()
+            },
+            admissionMetrics: { [weak self] in
+                guard let self else { return nil }
+                return await self.admissionMetricsSampleForLocal()
+            },
+            hardwareMetrics: HardwareTelemetryObserver.liveMetricsProvider(),
             responseTracker: localResponseTracker,
             onServerRunning: onServerRunning,
             modelTypeProvider: { [weak self] modelId in
@@ -226,7 +236,8 @@ extension ProviderLoop {
         } catch is ModelRuntimeIneligibleError {
             throw MultiModelBatchSchedulerEngineError.modelNotLoaded(modelId)
         } catch let err as InferenceError {
-            // Map load failures to the engine's typed errors (404 / 503).
+            // Map load failures to the engine's typed errors (404 / 503). A shipping-profile refusal
+            // (`ShippingProfileLoadRefusal`) passes through: the local API answers it 503 with its code.
             switch err {
             case .invalidModelDirectory, .noModelLoaded:
                 throw MultiModelBatchSchedulerEngineError.modelNotLoaded(modelId)

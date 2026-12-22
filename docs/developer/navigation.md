@@ -1,11 +1,13 @@
 # Repository Ownership And Navigation
 
-> Last updated: 2026-11-20
+> Last updated: 2026-12-20
 
 Use this map to find the provider/native owner before changing code. Centralized
 backend and web-application development belongs to a different repository.
 
 ## Workspace
+
+The root `AGENTS.md` summarizes checkout boundaries. Keep provider-local APIs and native execution here. Use isolated test state and synthetic accounts; release tools confer no production authority.
 
 Keep sibling `Darkbloom/d-inference` and `Darkbloom/darkbloom-platform`
 checkouts. Never nest them. Check remotes, branch and the full diff before pushing.

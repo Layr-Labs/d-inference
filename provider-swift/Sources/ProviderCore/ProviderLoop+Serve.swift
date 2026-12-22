@@ -20,6 +20,8 @@ extension ProviderLoop {
 
     public func run() async throws {
         defer { sepKeyManager?.teardown() }
+        // Before this process writes the daemon state: who owned each model.
+        captureAutopilotPriorOwned()
         nativePairConfigurationClosed = true
         if isClusterMember { try prepareClusterMemberControl() }
         defer {
@@ -108,7 +110,10 @@ extension ProviderLoop {
         // can perform the first normal cold target load. This never downloads
         // assistant bytes and fails open on timeout. A control-only member
         // serves no solo target, so it fetches no catalog and upgrades nothing.
-        if !isClusterMember { await prewarmSpecDecCatalog() }
+        if !isClusterMember {
+            warnAboutLocalOnlyMTPSettings()
+            await prewarmSpecDecCatalog()
+        }
         if Task.isCancelled || servingDrain.refusingForServiceChange {
             guard await shutdownBeforeRegistration() else {
                 throw InferenceError.modelLoadFailed("Native MiMo startup shutdown remains pending or requires process restart")
@@ -134,6 +139,9 @@ extension ProviderLoop {
         // cannot clobber the real ~/.darkbloom/loaded-models.json). A
         // control-only member never persists solo residency.
         loadedModelsPersistenceEnabled = !isClusterMember
+        publishesAutopilotExclusionFilter = !isClusterMember
+        // Autopilot's exclusions, before the preload plan reads them.
+        refreshAutopilotExclusions()
         if usesHostServices { verifiedWeightHashesFile = VerifiedWeightHashStore.path() }
 
         // 1.5 Startup preload + readiness gate (ProviderLoop+StartupPreload):
@@ -154,6 +162,9 @@ extension ProviderLoop {
         let preloadLivenessRefresh = startPreloadLivenessRefresh()
         // A control-only member loads no solo models at startup or ever.
         if !isClusterMember { await runStartupPreloadGate() }
+        // The placement record exists from the first start that serves, even
+        // when the preload gate returned before reading it.
+        ensureAutopilotPlacementRecordExists()
         preloadLivenessRefresh.cancel()
         if Task.isCancelled || servingDrain.refusingForServiceChange {
             guard await shutdownBeforeRegistration() else {
@@ -182,10 +193,12 @@ extension ProviderLoop {
             logger.warning("mlx.metallib not found near binary -- inference will fail at first GPU call")
         }
 
-        // APNs code-identity (v0.6.0): wait briefly for the device token the relay
-        // captures after registerForRemoteNotifications. Only wait when an APNs
-        // relay producer is actually running; a headless box or standard bundle
-        // without the relay helper registers immediately without a token.
+        // APNs code-identity (v0.6.0): wait briefly for the device token the app
+        // delegate captures after registerForRemoteNotifications. Only wait when
+        // this process has an APNs producer (`serveHasAPNsRelay`: the AppKit
+        // host's own registration); a headless / no-GUI box gets nil and
+        // registers un-attested (fail-closed at routing), and a process without
+        // the host registers immediately without a token.
         let apnsDeviceToken = await startupAPNsDeviceToken(usesHostServices: usesHostServices)
 
         registeredAPNsTokenPresent = apnsDeviceToken != nil
@@ -221,6 +234,7 @@ extension ProviderLoop {
             pairServingGrantedModelIDs: loopConfig.pairServingGrantedModelIDs,
             memberNegotiationWindow: clusterMemberNegotiationWindow,
             blindRequests: blindRequestRegistration(),
+            localOnlyModelIDs: loopConfig.localOnlyModelIDs,
             sepEphemeralKeyAgreement: { [sepKeyManager] in sepKeyManager?.currentAdvertisement() }
         )
 
@@ -276,6 +290,9 @@ extension ProviderLoop {
         // A registration wait that began before the client existed keeps
         // the client's first reconnects inside it as well.
         await coordinator.setMemberRegistrationDeadline(memberRegistrationWaitDeadline)
+        // Publish the pressure capability + first snapshot before the first
+        // registration so the coordinator sees pressure_protocol=1 at connect.
+        configurePressureSignals()
         let (events, sendFn) = await coordinator.start()
         if Task.isCancelled || servingDrain.refusingForServiceChange {
             guard await shutdownBeforeRegistration() else {
@@ -310,7 +327,7 @@ extension ProviderLoop {
             }
 
             // If the device token wasn't ready at registration (APNs slow / GUI
-            // session still coming up), keep watching while a relay is running:
+            // session still coming up), keep watching while an APNs producer runs:
             // when it arrives, reconnect so registration re-runs WITH the token.
             startLateAPNsTokenWatcher(usesHostServices: usesHostServices, currentToken: apnsDeviceToken)
         }
@@ -355,7 +372,9 @@ extension ProviderLoop {
                 case .drainAck(let id):
                     await coordinator.completeDrainAcknowledgement(id)
                 case .connected:
-                    clearAutopilotControl()
+                    if clearAutopilotControl(relaxReserveAsync: false) {
+                        await relaxAutopilotReserveAfterWithdrawal()
+                    }
                     logger.info(.coordinatorConnected)
                     // The post-retirement reconnect's admission barrier
                     // (see `requestPlannedReconnect`) lifts with the new
@@ -368,23 +387,31 @@ extension ProviderLoop {
 
                 case .inferenceRequest(
                     let requestId, let ciphertext, let senderPublicKey,
-                    let cacheReceiptNonce, let cacheScope, let prefixCacheProtocol,
+                    let cacheReceiptNonce, let cacheScope, let visionCacheScope, let prefixCacheProtocol,
                     let cacheReceiptBoundaryMode, let cacheRepeatedPrefixTokens,
+                    let cacheFirstSightTokens,
                     let toolSchemaMetadataProtocol, let firstContentDeadline,
                     let receivedAt,
                     let profile, let serviceReservationID, let promptWork,
-                    let gemmaPromptContract, let frameCachePolicy, let answerPrefill, let blind
+                    let gemmaPromptContract, let responsePadding, let frameCachePolicy, let answerPrefill,
+                    let blind, let wireV2, let coordinatorSignature
                 ):
                     await admitInWorkFIFO(requestId: requestId, queuedBytes: ciphertext.count) { gate in
+                        if self.settleAdmissionControlBeforeHandler(
+                            requestId: requestId,
+                            serviceReservationID: serviceReservationID,
+                            send: send) { return }
                         await self.handleInferenceRequest(
                             requestId: requestId,
                             ciphertext: ciphertext,
                             senderPublicKey: senderPublicKey,
                             cacheReceiptNonce: cacheReceiptNonce,
                             authenticatedCacheScope: cacheScope,
+                            authenticatedVisionCacheScope: visionCacheScope,
                             prefixCacheProtocol: prefixCacheProtocol,
                             cacheReceiptBoundaryMode: cacheReceiptBoundaryMode,
                             cacheRepeatedPrefixTokens: cacheRepeatedPrefixTokens,
+                            cacheFirstSightTokens: cacheFirstSightTokens,
                             toolSchemaMetadataProtocol: toolSchemaMetadataProtocol,
                             firstContentDeadline: firstContentDeadline,
                             receivedAt: receivedAt,
@@ -392,12 +419,16 @@ extension ProviderLoop {
                             serviceReservationID: serviceReservationID,
                             promptWork: promptWork,
                             gemmaPromptContract: gemmaPromptContract,
+                            responsePadding: responsePadding,
                             frameCachePolicy: frameCachePolicy,
                             answerPrefill: answerPrefill,
                             blind: blind,
+                            wireV2Response: wireV2,
+                            coordinatorSignature: coordinatorSignature,
                             send: send,
                             workFIFOGate: gate
                         )
+                        self.finishAdmissionControlTicket(requestId: requestId)
                     }
 
                 case .cancel, .attestationChallenge, .codeAttestationResumeChallenge,
@@ -410,6 +441,7 @@ extension ProviderLoop {
                     for m in mismatches {
                         logger.warning("  \(m.component): expected=\(m.expected), got=\(m.got)")
                     }
+                    handleRuntimeOutdatedEvent(mismatches: mismatches)
 
                 case .modelAutopilotControl(let control):
                     await handleAutopilotControl(control)
@@ -457,9 +489,10 @@ extension ProviderLoop {
                     handleTrustStatus(trustLevel: level, status: status, reason: reason,
                                       authorization: authorization)
                     continue
-                case .attestationChallenge(let nonce, let timestamp, let signingProtocol):
+                case .attestationChallenge(let nonce, let timestamp, let signingProtocol, let modelArtifactProtocol):
                     handleAttestationChallenge(
-                        nonce: nonce, timestamp: timestamp, signingProtocol: signingProtocol, send: send)
+                        nonce: nonce, timestamp: timestamp, signingProtocol: signingProtocol,
+                        modelArtifactProtocol: modelArtifactProtocol, send: send)
                     continue
                 case .codeAttestationResumeChallenge(let challenge):
                     handleCodeResumeChallenge(challenge, send: send)
@@ -468,18 +501,27 @@ extension ProviderLoop {
                     routeCoordinatorCancel(requestId, reason: reason)
                     continue
                 case .connected, .disconnected:
+                    if case .disconnected = event { cancelAllWaitingAdmissionControl() }
+                    if case .disconnected = event { noteCoordinatorDisconnect() }
                     codeAttestationResumePending = event.isConnected && registeredAPNsTokenPresent
                     noteCoordinatorConnection(connected: event.isConnected)
                     clearConnectionAuthorization()
                     cancelAppAttestShadow()
                 case .inferenceRequest(
-                    let requestId, let ciphertext, _, _, _, _, _, _, _, _, _, let profile, let serviceReservationID, _, _, _, _, _
+                    let requestId, let ciphertext, _, _, _, _, _, _, _, _, _, _, _, let profile, let serviceReservationID, _, _, _, _, _, _, _, _
                 ):
                     // Here, not in the work reader: on arrival, in order with
                     // the trust statuses `ServingReadiness` compares it to.
                     // A request refused below was routed here all the same.
                     noteCoordinatorRequest()
+                    if rejectCoordinatorRequestIfAdmissionControlRefuses(
+                        requestId: requestId, bytes: ciphertext.count,
+                        profile: profile, serviceReservationID: serviceReservationID, send: send)
+                    {
+                        continue
+                    }
                     guard queueCoordinatorAdmission(requestId, bytes: ciphertext.count) else {
+                        abandonAdmissionControlTicketIfParentRefuses(requestId: requestId)
                         refuseCoordinatorRequestPastQueueBudget(
                             requestId, profile: profile, serviceReservationID: serviceReservationID, send: send)
                         continue
@@ -510,6 +552,7 @@ extension ProviderLoop {
         clearConnectionAuthorization()
         logger.info(.coordinatorEventStreamEnded)
         isShuttingDown = true
+        invalidateCapacityRefreshes()
         if isClusterMember {
             // No grant or key is retained across a control connection boundary.
             memberConnectionID = nil
@@ -523,7 +566,7 @@ extension ProviderLoop {
             finishMemberRegistrationWait(roleRefused ? roleError : ClusterMemberControlError.connectionEnded)
             // The pair slot's engine shuts its owner down, so both ranks end
             // their work and each member's owner can release its device.
-            await retireClusterPairSlot(reason: "member stopping")
+            await retireClusterPairSlot(cause: .memberStopping)
             await coordinator.shutdown()
             if await coordinator.memberRoleFailure {
                 throw await coordinator.memberRoleUnsupported ? ClusterMemberControlError.roleUnsupported
@@ -546,11 +589,11 @@ extension ProviderLoop {
         capacityRefreshTask?.cancel()
         await stopServiceAllowanceRefreshMonitor()
         await stopPerformanceRefreshMonitor()
-        trailingHeartbeatTask?.cancel()
-        trailingHeartbeatTask = nil
         capacityRefreshTask = nil
         autoUpdateTask?.cancel()
         autoUpdateTask = nil
+        runtimeOutdatedUpdateTask?.cancel()
+        runtimeOutdatedUpdateTask = nil
         // Cancel any scheduled desired-build prefetch retries before tearing
         // the prefetch subsystem down.
         for task in desiredPrefetchRetryTasks.values { task.cancel() }
@@ -738,7 +781,8 @@ extension ProviderLoop {
 
     /// The gate before any preload or coordinator connection: the refusals this
     /// posture holds for (empty: serve), its boot settings' and, in a release
-    /// build, a failed app bundle signature (`SecurityPosture.servingRefusals`).
+    /// build, a failed app bundle signature or a Metal capture violation
+    /// (`SecurityPosture.servingRefusals`).
     /// Shared with the collector fixture, so its test exercises the loop's own
     /// decision.
     public static func bootSecurityHold(

@@ -20,6 +20,8 @@ extension Start {
         reserveMode: PickerReserveMode = .selectedModels,
         preselectDownloaded: Bool = true,
         lastUsed: [String] = [],
+        initialSelection: [Int] = [],
+        configuredLimit: UInt64? = nil,
         inputFD: Int32 = STDIN_FILENO,
         outputFD: Int32 = STDOUT_FILENO
     ) throws -> [Int] {
@@ -71,7 +73,11 @@ extension Start {
                 selectedEntries(selection) + [entry], memoryGb: memoryGb, reserveMode: reserveMode)
         }
 
-        if preselectDownloaded {
+        if !initialSelection.isEmpty {
+            for index in initialSelection where entries.indices.contains(index) && canAdd(entries[index], to: selected) {
+                selected[index] = true
+            }
+        } else if preselectDownloaded {
             for index in Start.pickerPreselection(entries: entries, memoryGb: memoryGb, reserveMode: reserveMode,
                                                   lastUsed: lastUsed) {
                 selected[index] = true
@@ -101,6 +107,10 @@ extension Start {
             output += "  Select models (RAM: \(Int(memoryGb)) GB)  \u{2191}\u{2193} navigate \u{00B7} Space toggle \u{00B7} Enter confirm\r\n"
             lines += 1
 
+            if let configuredLimit {
+                output += "  \(ModelSlotPolicy.summary(selectedCount: count, configuredLimit: configuredLimit))\r\n"
+                lines += 1
+            }
             if fitsSimultaneously {
                 output += "  \(ansiDim)\(count) selected \u{00B7} \(formattedGB(used)) GiB load estimate \u{00B7} models are loaded as capacity allows\(ansiReset)\r\n\r\n"
             } else {
@@ -122,7 +132,9 @@ extension Start {
                     // A downloaded model that exceeds this box's budget is shown
                     // (it IS on disk) but flagged "won't fit" — never hidden.
                     let warn: String
-                    if !canFitIndividually(entry) {
+                    if !Start.entryMeetsMinRam(entry, memoryGb: memoryGb), let minRam = entry.minRamGb {
+                        warn = " \u{26A0} needs at least \(minRam) GB RAM"
+                    } else if !canFitIndividually(entry) {
                         warn = " \u{26A0} won't fit"
                     } else {
                         warn = canAdd(entry, to: sel) ? "" : " \u{26A0} won't fit selection"

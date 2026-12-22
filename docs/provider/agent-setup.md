@@ -1,6 +1,6 @@
 # Set up Darkbloom with an AI agent
 
-> Last updated: 2026-11-17
+> Last updated: 2026-12-18
 
 This page is a setup prompt for an AI agent. The agent installs Darkbloom,
 logs in with the person's help, makes one Mac (or two Macs joined by one
@@ -296,6 +296,9 @@ On DevNet, use the [DevNet names](#devnet-testers-only) in every command below.
      and a `Cluster:` line are normal too.
    - `[PASS] account link: auth token present` means the login worked.
      `[WARN] account link: not logged in` means 2.1 did not finish.
+     `[WARN] account link: the saved login is for another coordinator, …`
+     means the login isn't sent to this coordinator: run `darkbloom logout`,
+     then `darkbloom login`.
    - The top lines should read `Build: prod` and `Coordinator:
      wss://api.darkbloom.dev/ws/provider` (on DevNet, `Build: dev` and
      `Coordinator: wss://api.dev.darkbloom.dev/ws/provider`). If they say

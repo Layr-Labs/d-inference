@@ -498,8 +498,11 @@ private struct EngineV2BridgePumpReceiptTests {
         await bridge.shutdown()
     }
 
-    @Test("with the early terminal on, a seeded donor's response still waits for its checkpoint write")
-    func seededDonorKeepsTerminalAfterPublication() async throws {
+    /// Off, a seeded request reuses its engine ID, which stays fenced until the
+    /// checkpoint is published, so its terminal follows the write.
+    @Test("a seeded donor answers before its checkpoint write, and after it with the early terminal off",
+        arguments: [true, false])
+    func seededDonorAnswersBeforeItsWrite(early: Bool) async throws {
         let fixture = try SSDHybridCheckpointTestFixture()
         defer { fixture.remove() }
         let store = try fixture.makeStore(useGlobalBudget: false)
@@ -520,7 +523,7 @@ private struct EngineV2BridgePumpReceiptTests {
         let owned = engine(model: model, store: store)
         let bridge = makeBridge(
             engine: owned, modelId: "fixture-model", ssdHybridCheckpointStore: store,
-            terminalBeforeCheckpointPublication: true)
+            terminalBeforeCheckpointPublication: early)
         let stream = await bridge.submitTokenized(
             promptTokens: fixture.tokens, request: makeRequest(maxTokens: 1, seed: 7),
             requestId: "seeded-donor", cacheScope: "tenant-a",
@@ -534,16 +537,74 @@ private struct EngineV2BridgePumpReceiptTests {
         model.allowForward()
         let writing = await Task.detached { blockingWait(entered, seconds: 10) }.value
         #expect(writing)
-        // A seeded engine ID is reused right after its terminal, so the
-        // terminal must keep following publication.
-        let early = await Task.detached { blockingWait(finished, seconds: 0.5) }.value
-        #expect(!early, "a seeded donor answered before its checkpoint was durable")
+        let answered = await Task.detached { blockingWait(finished, seconds: early ? 5 : 0.5) }.value
+        #expect(answered == early)
+        #expect(store.stats().filesWritten == 0)
         for _ in 0 ..< 8 { resume.signal() }
         let recorded = await collection.value
         #expect(recorded.events.contains { if case .info = $0 { true } else { false } })
         await store.waitForWritesForTesting()
         #expect(store.stats().filesWritten > 0)
         await bridge.shutdown()
+    }
+
+    @Test("a first-sight donor answers before its speculative write; a seeded one is admitted none")
+    func firstSightDonorWritesAfterAnsweringUnlessSeeded() async throws {
+        for seed in [nil, 7] as [UInt64?] {
+            let fixture = try SSDHybridCheckpointTestFixture()
+            defer { fixture.remove() }
+            let outcomes = PrefixCacheDonationTelemetry()
+            let store = try fixture.makeStore(useGlobalBudget: false, donationRecorder: outcomes)
+            let entered = DispatchSemaphore(value: 0)
+            let resume = DispatchSemaphore(value: 0)
+            store.lock.withLock {
+                store.beforeWriteIndexForTesting = { _, durable in
+                    guard !durable else { return }
+                    entered.signal()
+                    _ = resume.wait(timeout: .now() + 10)
+                }
+            }
+            let model = PumpReceiptModel()
+            defer {
+                model.allowForward()
+                for _ in 0 ..< 8 { resume.signal() }
+            }
+            // The opt-in stays off: the first-sight admission alone moves the terminal.
+            let bridge = makeBridge(
+                engine: engine(model: model, store: store), modelId: "fixture-model",
+                ssdHybridCheckpointStore: store)
+            let stream = await bridge.submitTokenized(
+                promptTokens: fixture.tokens, request: makeRequest(maxTokens: 1, seed: seed),
+                requestId: "first-sight-donor", cacheScope: "session-a",
+                donationDemand: .init(repeatedPrefixTokens: 0, firstSightTokens: fixture.tokens.count))
+            let finished = DispatchSemaphore(value: 0)
+            let collection = Task {
+                let recorded = await record(stream)
+                finished.signal()
+                return recorded
+            }
+            model.allowForward()
+            if seed == nil {
+                let writing = await Task.detached { blockingWait(entered, seconds: 10) }.value
+                #expect(writing)
+                let answered = await Task.detached { blockingWait(finished, seconds: 5) }.value
+                #expect(answered, "a first-sight donor waited for its speculative write")
+                #expect(store.stats().filesWritten == 0)
+                for _ in 0 ..< 8 { resume.signal() }
+            }
+            _ = await collection.value
+            await store.waitForWritesForTesting()
+            let stats = store.stats()
+            if seed == nil {
+                #expect(stats.speculativeFilesWritten > 0)
+                #expect(outcomes.snapshot().contains { $0.outcome == .donated })
+            } else {
+                #expect(stats.speculativeFilesWritten == 0)
+                #expect(outcomes.snapshot().contains { $0.outcome == .skippedNovel })
+            }
+            #expect(stats.filesWritten == stats.speculativeFilesWritten)
+            await bridge.shutdown()
+        }
     }
 }
 
@@ -899,8 +960,8 @@ struct EngineV2TranslationTests {
         #expect(engine.submitted[3].cacheSalt == nil)
     }
 
-    @Test("the early terminal reaches the engine only for unseeded requests")
-    func earlyTerminalOptInSkipsSeededRequests() async {
+    @Test("the early terminal reaches the engine for seeded requests too, with a random stream of their own")
+    func earlyTerminalIncludesSeededRequests() async {
         for enabled in [false, true] {
             let engine = ScriptedCBv2Engine(script: .stream([
                 .finished(reason: .stop, usage: CBv2Usage(promptTokens: 2, completionTokens: 0))
@@ -909,12 +970,31 @@ struct EngineV2TranslationTests {
             _ = await record(await bridge.submitTokenized(
                 promptTokens: [1, 2], request: makeRequest(), requestId: "unseeded",
                 cacheScope: "tenant"))
-            // A seeded request reuses its stable engine ID right after its terminal.
+            // Its engine ID can outlive the answer, so a seeded request names its random stream instead.
             _ = await record(await bridge.submitTokenized(
                 promptTokens: [1, 2], request: makeRequest(seed: 7), requestId: "seeded",
                 cacheScope: "tenant"))
-            #expect(engine.submitted.map(\.terminalPrecedesCheckpointPublication) == [enabled, false])
+            #expect(engine.submitted.map(\.terminalPrecedesCheckpointPublication) == [enabled, enabled])
+            #expect(engine.submitted.map { $0.sampling.randomStream != nil } == [false, enabled])
         }
+    }
+
+    @Test("a first-sight donor takes the early terminal without the opt-in; a seeded one keeps the ordinary order")
+    func firstSightDonorTerminalOrder() async throws {
+        let demand = SSDCheckpointDonationDemand(repeatedPrefixTokens: 0, firstSightTokens: 2048)
+        var early: [Bool] = []
+        for seed in [nil, 7] as [UInt64?] {
+            let engine = ScriptedCBv2Engine(script: .stream([
+                .finished(reason: .stop, usage: CBv2Usage(promptTokens: 2, completionTokens: 0))
+            ]))
+            let bridge = makeBridge(engine: engine)
+            _ = await record(await bridge.submitTokenized(
+                promptTokens: [1, 2], request: makeRequest(seed: seed), requestId: "first-sight",
+                cacheScope: "session", donationDemand: demand))
+            early.append(try #require(engine.submitted.first).terminalPrecedesCheckpointPublication)
+            await bridge.shutdown()
+        }
+        #expect(early == [true, false])
     }
 }
 
@@ -2890,9 +2970,10 @@ struct EngineV2HardeningTests {
 // MARK: - Seeded sampling reproducibility (stable engine ids)
 
 /// STOCHASTIC sampler stub: emitted tokens are a pure function of
-/// (sampling.seed, request.id.raw, stepIndex) — the exact key shape the real
+/// (sampling.seed, random stream, stepIndex), where the stream is
+/// `sampling.randomStream` or else request.id.raw — the exact key shape the real
 /// v2 sampler uses (`SamplerV2.mix`) — so these tests prove end-to-end that
-/// seeded outputs reproduce iff the bridge hands the engine a stable id.
+/// seeded outputs reproduce iff the bridge hands the engine a stable stream.
 private final class StochasticScriptedEngine: CBv2Engine, @unchecked Sendable {
     private let lock = NSLock()
     private var _submitted: [CBv2Request] = []
@@ -2903,7 +2984,8 @@ private final class StochasticScriptedEngine: CBv2Engine, @unchecked Sendable {
         let (stream, continuation) = AsyncStream<CBv2Event>.makeStream()
         for step in 0..<4 {
             let key = Self.mix(
-                seed: request.sampling.seed ?? 0, id: request.id.raw, step: UInt64(step))
+                seed: request.sampling.seed ?? 0,
+                id: request.sampling.randomStream ?? request.id.raw, step: UInt64(step))
             let token = Int(key % 50_000)
             continuation.yield(.delta(text: "t\(token) ", tokens: [token], logprobs: nil))
         }
@@ -3094,6 +3176,36 @@ struct EngineV2SeededSamplingTests {
             cacheSalt: "scope-b")
         #expect(await callbackBox.waitForCount(2))
         #expect(callbackBox.snapshot == ["nonce-a:64", "nonce-b:64"])
+    }
+
+    /// Where the answer ends before its checkpoint is saved, an engine ID can
+    /// outlive it: each seeded request then has its own ID and names the
+    /// random stream the stable ID was, so the output is the same either way,
+    /// overlapping duplicates included.
+    @Test("a seeded request that ends before its save keeps its output under its own engine id")
+    func seededStreamIsIndependentOfTheEngineID() async throws {
+        let prompt = [11, 22, 33]
+        let stable = EngineV2Bridge.stableSeededRawId(seed: 42, promptTokens: prompt)
+        var outputs: [[String]] = []
+        for early in [false, true] {
+            let engine = StochasticScriptedEngine()
+            let bridge = makeBridge(engine: engine, terminalBeforeCheckpointPublication: early)
+            var streams: [AsyncStream<GenerationEvent>] = []
+            for index in 0..<(early ? 2 : 1) {
+                streams.append(await bridge.submitTokenized(
+                    promptTokens: prompt, request: makeRequest(maxTokens: 8, seed: 42),
+                    requestId: "req-own-id-\(index)"))
+            }
+            for stream in streams { outputs.append(chunks(await record(stream).events)) }
+            let sent = engine.submitted
+            #expect(sent.count == streams.count)
+            #expect(sent.allSatisfy { $0.terminalPrecedesCheckpointPublication == early })
+            #expect(sent.allSatisfy { $0.sampling.randomStream == (early ? stable : nil) })
+            #expect(sent.map(\.id.raw) == (early ? [1, 2] : [stable]))
+        }
+        #expect(!outputs[0].isEmpty)
+        #expect(outputs[1] == outputs[0])
+        #expect(outputs[2] == outputs[0])
     }
 
     @Test("different seed or different prompt produce different ids (and RNG streams)")

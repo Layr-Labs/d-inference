@@ -191,9 +191,21 @@ public enum OOMDetector {
 
         // Always consume the marker (so it never lingers), but only surface it
         // when no crash report already attributes this death — otherwise one OOM
-        // would emit twice (marker + JetsamEvent).
+        // would emit twice (marker + JetsamEvent). A pressure marker is only
+        // evidence of an OOM when the process did not instead end in a
+        // non-memory fatal crash (fatalError/SIGTRAP, bad access): the marker is
+        // written on critical pressure and is never cleared by a crash, so
+        // reporting it beside such a crash would misattribute the cause.
         let marker = readAndClearMarker(at: markerURL)
         if crashFindings.isEmpty, let marker {
+            if marker.epochSeconds > 0, marker.epochSeconds.isFinite {
+                let markerDate = Date(timeIntervalSince1970: marker.epochSeconds)
+                if hasNonMemoryCrashReport(
+                    dirs: diagnosticReportsDirs, processName: processName,
+                    since: max(since, markerDate), fileManager: fileManager) {
+                    return []
+                }
+            }
             return [Finding(
                 source: .memoryPressureMarker,
                 message: "provider observed critical memory pressure before exit (likely OOM)",

@@ -2,6 +2,7 @@
 
 import Foundation
 import Logging
+import MLXLMCommon
 import MLXLMServer
 
 /// One more try on the same Mac, with the call framed in the sampler, for an
@@ -58,6 +59,12 @@ enum InklingAutoCallRetry {
         case first(Row)
         /// The one retry: `auto` served as a framed `required` call.
         case retry
+        /// Gemma 4's one resample: the request served again as sent, after a
+        /// refusal for `format` or `pattern` alone (`GemmaFormatResample`).
+        case resample
+        /// Gemma 4's one retry with the call held to the schema of the function
+        /// the refused call chose (`GemmaChosenToolRetry`).
+        case retryChosen(String)
     }
 
     /// The attempt this task prepares; nil when the switch is off.
@@ -69,12 +76,91 @@ enum InklingAutoCallRetry {
         private let lock = NSLock()
         private var submitted: (requestId: String, bridge: EngineV2Bridge)?
 
+        private var resamples = false
+        private var refusedOnFormatAlone = false
+
         func admit(requestId: String, bridge: EngineV2Bridge) {
             lock.withLock { submitted = (requestId, bridge) }
         }
 
         var admitted: (requestId: String, bridge: EngineV2Bridge)? {
             lock.withLock { submitted }
+        }
+
+        /// Served by Gemma 4's resample (`GemmaFormatResample`) instead of the
+        /// framed retry, once admitted.
+        func allowResample() {
+            lock.withLock { resamples = true }
+        }
+
+        /// Forgets an earlier check's refusal: each check decides afresh, so a
+        /// refusal another check swallowed (a probe) never leaves its note for
+        /// a later one.
+        func clearRefusal() {
+            lock.withLock {
+                refusedOnFormatAlone = false
+                refusedFunction = nil
+            }
+        }
+
+        /// `calls` of the first attempt were refused: for `format` or `pattern`
+        /// alone or not, and by which one function of `allowed` when it was a
+        /// single call (`ToolCallSchemaGuard.settle`,
+        /// `ToolConstraintValidation.validate`); the latest refusal decides.
+        func noteRefusal(of calls: [ToolCall], allowed: Set<String>, formatAlone: Bool) {
+            let chosen = calls.count == 1 ? calls[0].function.name : nil
+            lock.withLock {
+                refusedOnFormatAlone = formatAlone
+                refusedFunction = chosen.flatMap { allowed.contains($0) ? $0 : nil }
+            }
+        }
+
+        /// Whether the refusal is served by the resample: admitted for one,
+        /// and refused for `format` or `pattern` alone.
+        var resamplesRefusal: Bool {
+            lock.withLock { resamples && refusedOnFormatAlone }
+        }
+
+        /// Whether this row was admitted for the resample.
+        var admittedForResample: Bool {
+            lock.withLock { resamples }
+        }
+
+        private var retriesChosenTool = false
+        private var refusedFunction: String?
+
+        /// Served by Gemma 4's chosen-tool retry (`GemmaChosenToolRetry`) for a
+        /// refusal the resample does not serve, once admitted.
+        func allowChosenToolRetry() {
+            lock.withLock { retriesChosenTool = true }
+        }
+
+        /// Whether this row was admitted for the chosen-tool retry.
+        var admittedForChosenToolRetry: Bool {
+            lock.withLock { retriesChosenTool }
+        }
+
+        /// The function the chosen-tool retry serves: admitted for it, one
+        /// declared function's call refused, and not for `format` or `pattern`
+        /// alone.
+        var chosenToolRefusal: String? {
+            lock.withLock { retriesChosenTool && !refusedOnFormatAlone ? refusedFunction : nil }
+        }
+
+        private var loopExit: GenerationLoopExitRecord?
+
+        /// The request's loop exit, for a row admitted beside it
+        /// (`GemmaRetryBesideLoopExit`).
+        func watch(loopExit record: GenerationLoopExitRecord) {
+            lock.withLock { loopExit = record }
+        }
+
+        /// Whether the loop guard asked to end this request's thought: the
+        /// exit's continuation then serves the request, and its refusal is
+        /// not retried on this Mac.
+        var loopExitFired: Bool {
+            let record = lock.withLock { loopExit }
+            return record?.requested != nil
         }
     }
 
@@ -98,9 +184,10 @@ enum InklingAutoCallRetry {
     /// the call. Nil for any other choice, or when the declared schemas have no
     /// forced framing.
     static func forced(_ prepared: ToolChoicePromptPolicy.Prepared) -> ToolChoicePromptPolicy.Prepared? {
-        guard prepared.mode == .auto, let tools = prepared.tools, !tools.isEmpty,
-              let compiled = try? ToolConstraintSchemaCompiler.compile(tools: tools, mode: .required)
-        else { return nil }
+        guard prepared.mode == .auto, let tools = prepared.tools, !tools.isEmpty else { return nil }
+        let grammar = prepared.checksEveryInklingCall ? InklingAutoCallCheck.grammarTools(prepared) : tools
+        guard let grammar, let compiled = try? ToolConstraintSchemaCompiler.compile(
+            tools: grammar, mode: .required) else { return nil }
         var forced = ToolChoicePromptPolicy.Prepared(
             messages: prepared.messages, tools: tools, mode: .required, compiledTools: compiled,
             allowsParallelCalls: prepared.allowsParallelCalls, allowedToolNames: prepared.allowedToolNames)
@@ -108,11 +195,59 @@ enum InklingAutoCallRetry {
         forced.glmResponseFormat = prepared.glmResponseFormat
         forced.glm5PairPostValidation = prepared.glm5PairPostValidation
         forced.declaredTools = prepared.declaredTools
+        forced.guardModelID = prepared.guardModelID
+        forced.guardModelType = prepared.guardModelType
         forced.argumentTools = prepared.argumentTools
         forced.cutAnswersEndAtLength = prepared.cutAnswersEndAtLength
         forced.strictCallsAsGenerated = prepared.strictCallsAsGenerated
         forced.clientStreams = prepared.clientStreams
         forced.validatesAutoCallsBeforeStart = prepared.validatesAutoCallsBeforeStart
+        forced.checksEveryInklingCall = prepared.checksEveryInklingCall
+        return forced
+    }
+
+    /// `prepared`, an `auto` choice with declared tools, as `required` over
+    /// the one declared function `name`: the same messages and declared
+    /// tools, so the prompt renders exactly as before with no added
+    /// instruction, and only the sampler's grammar and the allowed names
+    /// narrow to `name` (`GemmaChosenToolRetry`). The grammar holds `name`'s
+    /// schema as written; where it cannot, and the request's Gemma 4 checks
+    /// assert formats, its widened schema (`ForcedToolWiden.widenedTools`),
+    /// whose call then leaves whole and is checked against the schema as sent
+    /// before anything has left (`checksForcedCallsBeforeStart`). Nil for any
+    /// other choice, an undeclared `name`, or a schema neither form holds.
+    static func forced(_ prepared: ToolChoicePromptPolicy.Prepared, only name: String)
+        -> ToolChoicePromptPolicy.Prepared?
+    {
+        guard prepared.mode == .auto, let tools = prepared.tools,
+              let chosen = tools.first(where: { $0.function.name == name })
+        else { return nil }
+        let compiled: [CompiledToolSchema]
+        var widened = false
+        if let asWritten = try? ToolConstraintSchemaCompiler.compile(tools: [chosen], mode: .required) {
+            compiled = asWritten
+        } else if prepared.assertsGemmaArgumentFormats,
+                  let loosened = ForcedToolWiden.widenedTools([chosen], mode: .required) {
+            compiled = loosened
+            widened = true
+        } else {
+            return nil
+        }
+        var forced = ToolChoicePromptPolicy.Prepared(
+            messages: prepared.messages, tools: tools, mode: .required, compiledTools: compiled,
+            allowsParallelCalls: false, allowedToolNames: [name])
+        forced.forcedSchemaWidened = widened
+        forced.responseFormat = prepared.responseFormat
+        forced.declaredTools = prepared.declaredTools
+        forced.guardModelID = prepared.guardModelID
+        forced.guardModelType = prepared.guardModelType
+        forced.argumentTools = prepared.argumentTools
+        forced.cutAnswersEndAtLength = prepared.cutAnswersEndAtLength
+        forced.strictCallsAsGenerated = prepared.strictCallsAsGenerated
+        forced.clientStreams = prepared.clientStreams
+        forced.validatesAutoCallsBeforeStart = prepared.validatesAutoCallsBeforeStart
+        forced.assertsArgumentFormats = prepared.assertsArgumentFormats
+        forced.assertsGemmaArgumentFormats = prepared.assertsGemmaArgumentFormats
         return forced
     }
 

@@ -63,6 +63,7 @@ public final class MTPProductionModelBundle: @unchecked Sendable {
         assistantID: String,
         assistantDirectory: URL
     ) async throws -> MTPProductionModelBundle {
+        try FlashNextLoadRefusal.checkBenchmark(targetID, directory: targetDirectory)
         let targetFacts = try MTPBenchmarkModelFacts.inspect(
             modelID: targetID, directory: targetDirectory)
         let assistantFacts = try MTPBenchmarkModelFacts.inspect(

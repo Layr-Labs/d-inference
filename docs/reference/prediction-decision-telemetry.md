@@ -1,6 +1,6 @@
 # Prediction decision telemetry
 
-> Last updated: 2026-10-22
+> Last updated: 2026-12-09
 
 Optional attempt records compare what the coordinator selected with what the
 provider decided. They explain decisions; they do not establish whether a
@@ -26,6 +26,7 @@ terminal messages. Sources: [coordinator/protocol/profile_deadline.go](https://g
 | `projected_service_us` | Returned finite service-duration projection. Absent when unavailable/unbounded. |
 | `projected_prefill_tokens`, `projected_decode_tokens` | Engine-projected scheduled work through the target's first-token step, including work ahead of the target; not just the target request's tokens. |
 | `prefill_tps`, `decode_tps` | Effective rates passed to the engine. Native media reports the incoming target's observed prefill rate; existing queued work retains its separate legacy rate. Missing/unusable rates remain absent. |
+| `prefill_rate_source` | Since 0.10.25: which rule set priced the prefill rate passed to the projection: `isolated_average`, `anchor_floor`, `anchor_stale`, `bucket`, `contended`, `native`, `calibrated` or `unavailable` (no rate; the projection was bypassed), or one of the contended fallback's lifts `contended_size`, `floor` or `fleet_floor` ([deadlines](../architecture/inference.md#deadlines)); an unknown value folds to `other`. Recording it changes nothing (`IsolatedPrefillAdmissionRate.resolveWithSource`). |
 
 `projected_decode_tokens` remains the per-row decode sum. Without a reviewed
 calibration, the provider charges decode once per projected batch step

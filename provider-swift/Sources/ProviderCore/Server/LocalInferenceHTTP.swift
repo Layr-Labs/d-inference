@@ -168,9 +168,12 @@ public struct LocalInferenceHTTPConfig: Sendable {
 /// disconnect ownership → auth → the local router (this Mac first, then the
 /// route's upstream hops; a pass-through without a router) → a pair's gate
 /// (`LocalPairGateResponder`; a pass-through on every other API) → CORS →
-/// MTP-augmented /metrics → chat-upload interception (32 MiB body ceiling for
-/// the media-bearing chat routes, see `LocalChatUploadResponder`) → upstream
-/// MLXLMServer router.
+/// MTP-augmented /metrics → chat-upload interception (every body held to its
+/// route's limits by `LocalIngress`; the media-bearing chat routes served with
+/// their 32 MiB ceiling, see `LocalChatUploadResponder`) → upstream MLXLMServer
+/// router. Above the interception only the local router reads a body, and it
+/// takes it from `LocalIngress.admit` as well; a layer added there that reads
+/// one must too.
 public typealias LocalInferenceApplication =
     Application<
         LocalDisconnectResponder<LocalRequestOriginResponder<LocalAuthResponder<LocalRouterResponder<
@@ -218,6 +221,9 @@ func makeLocalInferenceApplication(
     tokenizerProvider: @escaping @Sendable (String?) async throws -> MultiModelBatchSchedulerEngine.TokenizerResolution,
     availableModels: @escaping @Sendable () async -> [String],
     mtpSlots: @escaping @Sendable () async -> [MTPSlotMetricsSample],
+    pressureSample: @escaping @Sendable () async -> PressureMetricsSample? = { nil },
+    admissionMetrics: @escaping @Sendable () async -> ProviderAdmissionMetricsSnapshot? = { nil },
+    hardwareMetrics: (@Sendable () async -> String)? = nil,
     responseTracker: LocalResponseTracker? = nil,
     onServerRunning: @escaping @Sendable (any Channel) async -> Void = { _ in },
     modelTypeProvider: (@Sendable (String) async -> String?)? = nil,
@@ -265,9 +271,12 @@ func makeLocalInferenceApplication(
     // shared model registry, response store, or metrics identity.
     let responseStore = InMemoryResponseStore()
     let metrics = ServerMetrics()
-    // One authenticated local application, not a request-controlled identity
-    // or a credential-derived value. Existing model cache scopes are unchanged.
-    let nativeCacheScope = "local-native-" + UUID().uuidString
+    // One authenticated local application, not a request-controlled identity:
+    // every model's prefix reuse for this API's requests is partitioned by it,
+    // so only this API's requests, now or after a restart with the same key,
+    // share it (`LocalCacheScope`). Diffusion's lasts one start.
+    let nativeCacheScope = LocalCacheScope.scope(authToken: config.authToken)
+    let diffusionCacheScope = LocalCacheScope.perStart()
     let serviceForTemplateControls: @Sendable (ChatTemplateControls) -> MLXOpenAIService = {
         controls in
         var engine = MultiModelBatchSchedulerEngine(
@@ -277,6 +286,7 @@ func makeLocalInferenceApplication(
             defaultMaxTokens: defaultMaxTokens,
             templateControls: controls,
             nativeLocalCacheScope: nativeCacheScope,
+            nativeDiffusionCacheScope: diffusionCacheScope,
             modelTypeProvider: modelTypeProvider,
             seedsContentForUnknownPromptTail: true,
             cachePolicy: localCachePolicy
@@ -293,7 +303,8 @@ func makeLocalInferenceApplication(
         var engine = MultiModelBatchSchedulerEngine(
             acquire: acquire, tokenizerProvider: tokenizerProvider, availableModels: availableModels,
             defaultMaxTokens: defaultMaxTokens, templateControls: controls,
-            nativeLocalCacheScope: nativeCacheScope, modelTypeProvider: modelTypeProvider,
+            nativeLocalCacheScope: nativeCacheScope, nativeDiffusionCacheScope: diffusionCacheScope,
+            modelTypeProvider: modelTypeProvider,
             seedsContentForUnknownPromptTail: true, engineV2Logprobs: logprobs, cachePolicy: localCachePolicy)
         engine.ownerMemoryWait = ownerMemoryWait
         return MLXOpenAIService(engine: engine, responseStore: responseStore, metrics: metrics)
@@ -323,7 +334,7 @@ func makeLocalInferenceApplication(
     // the 32 MiB body ceiling (the upstream router's BasicRequestContext
     // pins the Hummingbird 2 MiB default, which 413s inline media — see
     // LocalChatUploadResponder); everything else falls through to the
-    // upstream router unchanged.
+    // upstream router once `LocalIngress` has admitted its body.
     var reasoningParserFor: (@Sendable (String) async -> ReasoningParserFormat?)?
     if let modelTypeProvider {
         // Every model's reasoning in its own field, as the coordinator path resolves it. A think-tag stream whose
@@ -381,7 +392,9 @@ func makeLocalInferenceApplication(
     // LocalMetricsResponder for why the upstream route cannot be extended).
     let authRequired = config.requiresAuth
     let metricsResponder = LocalMetricsResponder(
-        inner: uploadResponder, service: service, mtpSlots: mtpSlots)
+        inner: uploadResponder, service: service, mtpSlots: mtpSlots,
+        pressureSample: pressureSample, admissionMetricsSample: admissionMetrics,
+        hardwareMetrics: hardwareMetrics)
     let corsResponder = CORSResponder(inner: metricsResponder, allowWildcardCORS: authRequired)
     // A pair's API refuses at once while its pair takes no requests: behind the key check, and inside the router, which
     // passes the 503 on as any other of this Mac's.

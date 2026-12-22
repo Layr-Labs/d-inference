@@ -173,9 +173,11 @@ struct Local: AsyncParsableCommand {
         // pair's API there doesn't listen.
         if pair.relaying?.port == info.port, let down = pair.memberAPIUnavailable { print("Local API: " + down) }
         if let state = DaemonStateFile.read(), state.pid == info.pid {
-            let route = (try? savedLocalSettings(configPath: nil))?.route
-            for line in Self.servingLines(info: info, state: state, route: route,
-                                          accountKeySaved: { Start.accountKeySaved() }) {
+            let config = try? savedConfig(configPath: nil)
+            let accountKey = AccountKeyState.once(coordinatorURL: config?.coordinator.url)
+            for line in Self.servingLines(info: info, state: state, route: config?.local?.route,
+                                          accountKeySaved: { accountKey().usable },
+                                          accountKeyForAnotherCoordinator: { accountKey() == .forAnotherCoordinator }) {
                 print(line)
             }
         }
@@ -198,10 +200,12 @@ struct Local: AsyncParsableCommand {
 
     /// How the server behind `info` serves, and where your requests go when it can't take them; empty when the
     /// running provider's state isn't that server's (a cluster's API, or an older provider). A server without a key
-    /// gets no requests line here: `run` has said "this Mac only" under its API key. `accountKeySaved` is asked only
-    /// for the requests line. Never a key or a speed.
+    /// gets no requests line here: `run` has said "this Mac only" under its API key. `accountKeySaved` (a key saved
+    /// for this coordinator) is asked only for the requests line, and `accountKeyForAnotherCoordinator` only when it
+    /// says none. Never a key or a speed.
     static func servingLines(info: LocalEndpoint.Info, state: DaemonState?, route: LocalSettings.Route?,
-                             accountKeySaved: () -> Bool) -> [String] {
+                             accountKeySaved: () -> Bool,
+                             accountKeyForAnotherCoordinator: () -> Bool = { false }) -> [String] {
         guard let state, state.pid == info.pid else { return [] }
         let serving: String
         if state.servesOnlyItsOwner {
@@ -214,9 +218,11 @@ struct Local: AsyncParsableCommand {
         }
         guard !info.apiKey.isEmpty else { return ["  serving:  \(serving)"] }
         let keySaved = accountKeySaved()
+        let note = keySaved ? ""
+            : accountKeyForAnotherCoordinator() ? " (\(AccountKeyState.anotherCoordinatorWords))"
+            : " (`\(BuildEnvironment.current.cliName) route key` adds your other Macs)"
         return ["  serving:  \(serving)",
-                "  requests: \(LocalFirstWords.requests(route: route, accountKeySaved: keySaved))"
-                    + (keySaved ? "" : " (`\(BuildEnvironment.current.cliName) route key` adds your other Macs)")]
+                "  requests: \(LocalFirstWords.requests(route: route, accountKeySaved: keySaved))" + note]
     }
 
     /// What `local` says when the running provider's local API couldn't listen (`DaemonState.localAPIFailure`).

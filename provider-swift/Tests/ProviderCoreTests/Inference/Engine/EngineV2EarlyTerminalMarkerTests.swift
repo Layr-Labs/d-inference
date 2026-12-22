@@ -70,6 +70,7 @@ struct EngineV2EarlyTerminalMarkerTests {
         (optIn: true, seeded: false, held: false),
         (optIn: true, seeded: true, held: true),
         (optIn: false, seeded: false, held: true),
+        (optIn: false, seeded: true, held: true),
     ])
     func aRequestRetiredAfterItsTerminalIsMarkedWithTheTimeItHeld(
         optIn: Bool, seeded: Bool, held: Bool
@@ -95,7 +96,7 @@ struct EngineV2EarlyTerminalMarkerTests {
             if case .info = event { answered = true }
         }
         #expect(answered)
-        #expect(engine.requests.map(\.terminalPrecedesCheckpointPublication) == [optIn && !seeded])
+        #expect(engine.requests.map(\.terminalPrecedesCheckpointPublication) == [optIn])
         // The answer is out; the publication still holds the rows.
         #expect(telemetry.markers.isEmpty)
 
@@ -107,7 +108,7 @@ struct EngineV2EarlyTerminalMarkerTests {
         }
         #expect(await bridge._testLivePumpCount() == 0)
         let markers = telemetry.markers
-        guard optIn, !seeded, held else {
+        guard optIn, held else {
             #expect(markers.isEmpty)
             return
         }
@@ -117,6 +118,50 @@ struct EngineV2EarlyTerminalMarkerTests {
         #expect(marker.fields?["model"]?.value as? String == "early-terminal")
         let heldMs = try #require(marker.fields?["retired_after_terminal_ms"]?.value as? Int)
         #expect(heldMs >= 50)
+    }
+
+    /// The next request, identical and seeded, arrives while the answered
+    /// first one is still being saved: it is served under its own engine ID
+    /// with the same random stream, and the Mac keeps both requests' memory
+    /// until their saves end.
+    @Test func anIdenticalSeededRequestIsServedWhileTheFirstIsStillSaved() async throws {
+        let engine = RetiringLaterEngine()
+        let budget = GlobalKVCacheBudget(capFraction: 0.9, activationReserveBytes: 0) {
+            .init(total: 8 << 30, active: 0, cache: 0, systemAvailable: 8 << 30)
+        }
+        let bridge = EngineV2Bridge(engine: engine, modelId: "early-terminal",
+            tokenizer: TokenizerHandle(PrefillStubTokenizer()), eosTokenIds: [],
+            prefillDeadlineMode: .enforce, kvBytesPerToken: 4_000, kvBudget: budget,
+            terminalBeforeCheckpointPublication: true)
+        await bridge.updatePrefillTpsEwma(2_000, isolated: true)
+        defer { engine.retirement.release() }
+        var held: [Int] = []
+        for id in ["first", "second"] {
+            let stream = try await bridge.submitTokenized(promptTokens: [1, 2],
+                request: .init(model: "early-terminal", messages: [], max_tokens: 10, seed: 7),
+                requestId: id, firstContentDeadline: FirstContentDeadline(relativeBudgetMilliseconds: 60_000))
+            var answered = false
+            for await event in stream {
+                if case .info = event { answered = true }
+            }
+            #expect(answered)
+            held.append(Int(await budget.outstandingReservedBytes()))
+        }
+        #expect(held[0] > 0)
+        #expect(held[1] == 2 * held[0])
+        let requests = engine.requests
+        try #require(requests.count == 2)
+        #expect(requests[0].id != requests[1].id)
+        let stream = EngineV2Bridge.stableSeededRawId(seed: 7, promptTokens: [1, 2])
+        #expect(requests.map(\.sampling.randomStream) == [stream, stream])
+
+        engine.retirement.release()
+        let limit = ContinuousClock.now + .seconds(5)
+        while await bridge._testLivePumpCount() > 0, ContinuousClock.now < limit {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(await bridge._testLivePumpCount() == 0)
+        #expect(await budget.outstandingReservedBytes() == 0)
     }
 
     /// An answered request that has not retired is counted with its age. On

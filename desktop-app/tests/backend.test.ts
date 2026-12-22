@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Backend } from '../src/main/backend';
 import { startAction } from '../src/renderer/components/onboarding/startPlan';
-import type { Resource, Snapshot } from '../src/shared/contracts';
+import type { Action, Resource, Snapshot } from '../src/shared/contracts';
 import { pairedMac } from './onboardingFixtures';
 
 // A real (unsigned) runtime executable in an isolated HOME. It records every
@@ -234,4 +234,97 @@ it('posts the onboarding’s paired start as JSON with no model and no local API
   expect(posted[0].body).toMatch(
     /^\{"action":"start","models":\[\],"local":false,"id":"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"\}$/,
   );
+});
+
+// A connected runtime: it answers `/control/v1/state` and passes every other request to `answer`.
+async function connectedRuntime(
+  answer: (request: IncomingMessage, response: ServerResponse) => void,
+) {
+  const server = createServer((request, response) => {
+    if (request.url === '/control/v1/state')
+      return void response.end(
+        JSON.stringify({ protocol: 1, models: [], machine: {}, observed_at: 0 }),
+      );
+    answer(request, response);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const dir = path.join(home, 'desktop');
+  await mkdir(dir);
+  const record = path.join(dir, 'connection.json');
+  const port = (server.address() as AddressInfo).port;
+  await writeFile(
+    record,
+    JSON.stringify({ version: 1, port, pid: process.pid, token: 't'.repeat(40) }),
+  );
+  await chmod(record, 0o600);
+  process.env.DARKBLOOM_DESKTOP_DIR = dir;
+  process.env.DARKBLOOM_DESKTOP_ATTACH_ONLY = '1';
+  const backend = new Backend(false);
+  await backend.connect();
+  const close = () => {
+    server.closeAllConnections();
+    server.close();
+  };
+  return { backend, close };
+}
+
+// The runtime reads at most 16,384 bytes of an action body (provider DesktopHTTP).
+it('posts an action body up to the runtime’s limit and refuses one byte more', async () => {
+  const posted: string[] = [];
+  const runtime = await connectedRuntime((request, response) => {
+    let body = '';
+    request.on('data', (chunk) => (body += chunk));
+    request.on('end', () => {
+      posted.push(body);
+      response.writeHead(202, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify({ id: 'x', action: 'download', state: 'running' }));
+    });
+  });
+  const overhead = JSON.stringify({ action: 'download', model: '', id: 'x'.repeat(36) }).length;
+  const download = (bytes: number): Action => ({ action: 'download', model: 'm'.repeat(bytes) });
+  await runtime.backend.act(download(16_384 - overhead));
+  await expect(runtime.backend.act(download(16_385 - overhead))).rejects.toThrow(
+    'Backend action too large',
+  );
+  // Fewer characters than the limit, but two UTF-8 bytes each.
+  await expect(
+    runtime.backend.act({ action: 'download', model: 'é'.repeat(9_000) }),
+  ).rejects.toThrow('Backend action too large');
+  runtime.close();
+  expect(posted.map((body) => Buffer.byteLength(body))).toEqual([16_384]);
+});
+
+it('stops reading an answer once it passes 4 MB, before the runtime has sent it all', async () => {
+  const chunk = Buffer.alloc(1 << 20, ' ');
+  const sent = { bytes: 0, finished: false };
+  const runtime = await connectedRuntime((_, response) => {
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    const pump = () => {
+      while (sent.bytes < 64 << 20) {
+        sent.bytes += chunk.length;
+        if (!response.write(chunk)) return void response.once('drain', pump);
+      }
+      response.end(() => (sent.finished = true));
+    };
+    pump();
+  });
+  await expect(runtime.backend.read('cloud')).rejects.toThrow('Backend response too large');
+  runtime.close();
+  expect(sent.finished).toBe(false);
+  expect(sent.bytes).toBeLessThan(64 << 20);
+});
+
+it('reads an answer of up to 4 MB, decoding characters split across chunks', async () => {
+  const answer = (bytes: number) => Buffer.from(JSON.stringify('é'.repeat((bytes - 2) / 2)));
+  let body = answer(4_000_000);
+  const runtime = await connectedRuntime((_, response) => {
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    // An odd split falls inside a two-byte character.
+    response.write(body.subarray(0, 1_001));
+    response.end(body.subarray(1_001));
+  });
+  expect(await runtime.backend.read<string>('cloud')).toBe('é'.repeat(1_999_999));
+  body = answer(4_000_002);
+  await expect(runtime.backend.read('cloud')).rejects.toThrow('Backend response too large');
+  runtime.close();
 });

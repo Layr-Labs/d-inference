@@ -144,7 +144,8 @@ enum GLM5NextCalibrationCommand {
             keepWarm: false, exitHooks: .forcedExit, renewal: { _ in })
         coordinator.startReading()
         let p = payload.selection
-        let environment = try GLM5NextWorkerQualification.LiveEnvironment(expected: p.environment, deadline: deadline)
+        let environment = try GLM5NextWorkerQualification.LiveEnvironment(expected: p.environment,
+            boundMetallibSHA256: WorkerMetallibBinding.process.sha256, deadline: deadline)
         let digest = try GLM5NextWorkerQualification.hash(p.environment)
         let config = try WorkerCapabilityInput.read(configuration.load.modelDirectory.appendingPathComponent("config.json").path,
             maximumBytes: 32 << 20, deadline: deadline)

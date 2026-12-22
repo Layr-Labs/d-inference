@@ -17,7 +17,9 @@ import Testing
 /// read a value the same way, so a grammar-held value is the one the parser
 /// returns. Before, the grammar closed a text value at its first
 /// `</parameter>` and the parser returned `use ` (valid but wrong).
-@Suite("Qwen XML values may hold </parameter>")
+// Pins the pre-guard rules (`DARKBLOOM_TOOL_CALL_SCHEMA_GUARD=0`, the rollback):
+// its streamed reader reads calls as generated; `ToolCallSchemaGuardTests` covers the default (TC).
+@Suite("Qwen XML values may hold </parameter>", .toolCallSchemaGuardOff)
 struct QwenValueCloseTests {
     private typealias F = StrictToolFixture
 

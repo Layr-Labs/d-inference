@@ -38,6 +38,8 @@ extension ModelBenchmark {
             // Flint is served only on paged attention; scalar generate would
             // run its non-paged scalar caches.
             || modelType == "flint"
+            // Muse Glimmer has no contiguous form to generate on.
+            || MuseGlimmerModelPolicy.isModelType(modelType)
     }
 
     static func decodedModelType(from data: Data) throws -> String? {
@@ -54,7 +56,7 @@ extension ModelBenchmark {
     }
 
     static func milliseconds(_ duration: Duration) -> Double {
-        Double(duration.components.seconds) * 1000 + Double(duration.components.attoseconds) / 1e15
+        BenchmarkMeasurements.milliseconds(duration)
     }
 
     /// Target-only uncached baseline, matching the ordinary command's scope.

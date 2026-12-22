@@ -122,7 +122,8 @@ export function providerStep(state: Snapshot): [ReadinessStep, 'block' | 'wait']
       {
         id: 'draining',
         title: 'Finishing current requests',
-        detail: 'This Mac takes no new requests while it finishes the current ones.',
+        detail:
+          'This Mac takes no new requests and earns nothing new while it finishes the current ones.',
         actions: [],
       },
       'wait',
@@ -179,7 +180,12 @@ export function providerStep(state: Snapshot): [ReadinessStep, 'block' | 'wait']
       'block',
     ];
   if (state.state === 'stopped')
-    return [startStep(chosen.filter((model) => model.downloaded && model.eligible)), 'block'];
+    return [
+      startStep(
+        chosen.filter((model) => model.downloaded && model.eligible && model.network !== false),
+      ),
+      'block',
+    ];
   if (!chosen.length)
     return [
       {

@@ -195,6 +195,23 @@ private func pagedRefusalReason(
 
 @Suite("EngineV2 KV-backend gate (real tiny models)", .serialized)
 struct EngineV2KVBackendGateTests {
+    @Test("contiguous elastic windows require a qualified loaded family")
+    func contiguousElasticWindowsRequireLoadedFamily() throws {
+        let candidates: [(any LanguageModel, Bool)] = [
+            (try tinyGemma4Text(), true), (try tinyGPTOSS(), true), (try tinyQwen(), false),
+        ]
+        for (model, expected) in candidates {
+            let prepared = try EngineV2Factory.prepareProductionBackend(
+                model: model, kvBytesCapacity: gateTestCapacity, maxConcurrentRequests: 2,
+                kvBackend: .contiguous, maxContextLength: 2_048,
+                environment: gateEnvironment())
+            let (backend, _) = try prepared.consume(model: model, maxConcurrentRequests: 2)
+            let contiguous = try #require(backend as? CBv2ContiguousKVBackend)
+            #expect(contiguous.config.elasticWindowStorage == expected)
+        }
+    }
+
+
     init() {
         _ = LiveInferenceFixtures.ensureMetallibColocated()
     }
@@ -1155,14 +1172,20 @@ struct EngineV2KVBackendGateTests {
         #expect(outcome.completeLayout == CBv2CompleteCheckpointManifest.nativeQuantizedContiguousHistoricalLayout)
     }
 
+    /// GPT-OSS defaults to native checkpoints under the global default
+    /// `balanced` (`PrefixCachePolicy.defaultsToNativeCheckpoints`); Gemma QAT
+    /// keeps the global `balanced`.
     @Test("Historical paged targets construct complete SSD checkpoints by default",
           arguments: ["gpt-oss-20b", "gemma-4-26b-qat-4bit"])
     func historicalTargetDefaultCompleteSSD(modelID: String) async throws {
         let outcome = try await slotCacheOutcome(
             kvBackendConfig: "auto", modelID: modelID, environment: gateEnvironment())
+        let native = modelID == "gpt-oss-20b"
         #expect(outcome.kind == .paged)
         #expect(!outcome.legacyConstructionAttempted)
-        #expect(outcome.completeLayout == CBv2CompleteCheckpointManifest.nativeQuantizedHistoricalLayout)
+        #expect(outcome.completeLayout == (native ? CBv2CompleteCheckpointManifest.historicalAttentionLayout
+            : CBv2CompleteCheckpointManifest.nativeQuantizedHistoricalLayout))
+        #expect(outcome.livePrecision == .native && outcome.checkpointPrecision == (native ? .native : .balanced))
         #expect(outcome.cache)
         #expect(outcome.status.backend == .paged)
         #expect(outcome.status.state == .ready)

@@ -15,6 +15,16 @@ struct NativeToolStreamRouter {
     private var inklingParser: Inkling2OutputChannels?
     /// Inkling 2 calls held for the end of generation (complete-call path).
     private var inklingCalls: [ToolCall] = []
+    private var glimmerParser: MuseGlimmerChannelSplitter?
+    /// Declared tool names, for the doubled name Muse Glimmer sometimes emits.
+    private let declaredToolNames: Set<String>
+    /// Muse Glimmer tool channels that held no parseable call.
+    private var glimmerToolFailures = 0
+    /// Muse Glimmer's reference reading of its invokes
+    /// (`MuseGlimmerToolCallReading`); nil keeps the SDK's strict parser.
+    private let glimmerReader: ATEMReferenceReader?
+    /// The calls that reading returned, in order.
+    private var glimmerCalls: [ToolCall] = []
     private let nativeGemmaReasoningEnabled: Bool
     private let nativeMiMoChannels: Bool
     private let nativeMiMoRequiresConstraint: Bool
@@ -30,10 +40,9 @@ struct NativeToolStreamRouter {
     /// An `auto` GLM tool suffix that does not parse at EOS is text
     /// (`GLM5ToolSuffix`).
     private let glmUnparsedOutputIsText: Bool
-    /// The request's tool choice is `auto`: the only mode whose residual text
-    /// the caller publishes.
     private let settlesGemmaFrameAtLimit: Bool
     private let allowsParallelCalls: Bool
+    /// The request's tool choice is `auto`.
     private let autoToolChoice: Bool
     /// `finishCompleteCalls` has released the EOS suffix that way, which
     /// answers its parse failure.
@@ -43,6 +52,11 @@ struct NativeToolStreamRouter {
     /// GPT-OSS `auto` while its grammar is on: the choice whose calls to
     /// undeclared functions are refused (`refuseUndeclaredHarmonyCall`).
     private let harmonyAutoChoice: ToolChoicePromptPolicy.Prepared?
+    /// For `harmonyAutoChoice`: each Harmony header's recipient, read from
+    /// the raw output (`refuseUndeclaredHarmonyHeader`), and how many call
+    /// headers have closed so far.
+    private var harmonyRecipients = HarmonyRecipientWatch()
+    private var harmonyCallHeaders = 0
     /// Validation contract for calls exposed while generated; nil keeps the
     /// complete-call path (calls flushed at the engine terminal).
     private let streamedCallPolicy: ToolChoicePromptPolicy.Prepared?
@@ -52,11 +66,33 @@ struct NativeToolStreamRouter {
     private let glmCalls: GLM5ToolCallStream?
     /// Strict Qwen text calls keep the parser's consistency check but wait to publish the validated call.
     private let buffersCallDeltas: Bool
+    /// Qwen4's streamed calls: each is one its grammar held, and is checked
+    /// whole before its end leaves.
+    private let qwen4Calls: Qwen4StreamedCalls?
     private var exposedCallCount = 0
     private var openCallIndex: Int?
     private var openCallName: String?
     /// `parallel_tool_calls: false`: the frames of calls after the first.
     private var laterCalls = ParallelToolCallPolicy.LaterCallFilter()
+    /// `InklingRepeatCallGuard`: end the response at an Inkling 2 call
+    /// identical to the one before it (this process's switch; tests set it).
+    var repeatCallGuard = InklingRepeatCallGuard.enabled
+    /// Set at such a call, or at one a same-tool rule stops
+    /// (`InklingSameToolGuard`): the response ended there, and every later
+    /// piece is ignored (never routed or flushed). The scheduler stops the row.
+    private(set) var stoppedAtRepeat = false
+    /// The last Inkling 2 call this response kept, for `repeatCallGuard`.
+    private var lastInklingCall: ToolCall?
+    /// `InklingSameToolGuard`: end the response at an Inkling 2 call a
+    /// same-tool rule stops (this process's switches; tests set them).
+    var sameToolGrounding = InklingSameToolGuard.groundingEnabled
+    var sameToolCap = InklingSameToolGuard.capEnabled
+    /// The function of the run of calls this response kept, and its length.
+    private var sameToolRun: (name: String, length: Int)?
+    /// The request's messages, read as the conversation's text at the first
+    /// grounding check, which is kept (`InklingSameToolGuard.conversationText`).
+    private var groundingMessages: [OpenAIChatMessage] = []
+    private var groundingText: String?
     /// Every call exposed so far whose frame parsed, each already accepted by
     /// `ToolConstraintValidation` (which returns `auto` calls as generated
     /// unless the request is `strict`).
@@ -85,8 +121,27 @@ struct NativeToolStreamRouter {
     /// Failed calls closed with the arguments they sent
     /// (`refusesFailedStreamedCalls` off): returned, and breaking.
     private(set) var callsClosedUnparsed = 0
+    /// Calls `ToolCallSchemaGuard` dropped (never sent) because they broke
+    /// the declaration after the response started.
+    private(set) var callsDroppedBySchemaGuard = 0
     /// `FailedStreamedCallPolicy`: injectable for tests.
     var refusesFailedStreamedCalls = FailedStreamedCallPolicy.refuses
+    /// `QwenOpenCallClosurePolicy`: injectable for tests. Qwen 3.5–3.8 XML
+    /// frames only (the `.qwen35` handler outside native channels).
+    var closesOpenQwenCalls = QwenOpenCallClosurePolicy.closes
+    /// The last Qwen XML frame in the answer text the handler read.
+    private var qwenFrame = QwenOpenCallFrame()
+    /// Telemetry: Qwen frames the output ended inside that were closed at
+    /// the end (`closeOpenQwenCall`).
+    private(set) var callsClosedAtEnd = 0
+    /// Parse failures the handler counted at the end of generation for a lone
+    /// partial start tag it released (`<`, `<tool_c`): the SDK reads the held
+    /// prefix as a frame that did not parse, though it opened none
+    /// (`notePartialStartTag`).
+    private var partialStartTagFailures = 0
+    /// Flint: the residual text `finishText`'s flush released, which
+    /// `finishCompleteCalls` returns (its own flush finds nothing held).
+    private var flintResidual: String?
 
     // Pass the same prepared schemas used by the handler: Flint's raw-string
     // boundaries must agree before and after reasoning-channel separation.
@@ -104,9 +159,21 @@ struct NativeToolStreamRouter {
          nativeInklingChannels: Bool = false, inklingStreamsCalls: Bool = false,
          inklingUndeclaredCallsAreText: Bool = Inkling2OutputChannels.undeclaredCallsAreTextByDefault,
          inklingStartsInAnswer: Bool = false,
-         withheldReasoningHeartbeat: Bool = false) {
+         withheldReasoningHeartbeat: Bool = false,
+         nativeGlimmerChannels: Bool = false,
+         glimmerReferenceCalls: Bool = MuseGlimmerToolCallReading.current,
+         glimmerDeclaredTools: [[String: any Sendable]]? = nil,
+         qwen4Calls: Qwen4StreamedCalls? = nil) {
+        self.qwen4Calls = qwen4Calls
         buffersCallDeltas = handler?.format == .qwen35 && streamedCalls?.buffersStrictQwen36Calls == true
         self.handler = handler
+        self.declaredToolNames = nativeGlimmerChannels
+            ? Set((tools ?? []).compactMap { tool in
+                ((tool["function"] as? [String: any Sendable]) ?? tool)["name"] as? String
+            }) : []
+        // Values are typed by the caller's declarations as sent, when kept.
+        self.glimmerReader = nativeGlimmerChannels && glimmerReferenceCalls
+            ? ATEMReferenceReader(tools: glimmerDeclaredTools ?? tools) : nil
         self.withholdReasoning = withholdReasoning
         self.withheldReasoningHeartbeat = withheldReasoningHeartbeat && withholdReasoning && nativeInklingChannels
         self.tools = tools
@@ -133,6 +200,7 @@ struct NativeToolStreamRouter {
         harmonyAutoChoice = harmonyAutoToolGrammar && handler?.format == .harmony && streamedCalls?.mode == .auto
             ? streamedCalls : nil
         if nativeInklingChannels {
+            groundingMessages = streamedCalls?.messages ?? []
             // An `auto` request that declares no tools renders no
             // `tool_declare`, so no call can be valid: a frame is answer text,
             // never a refusal (422 `undeclared_name`, or 422 `native_output`
@@ -146,6 +214,8 @@ struct NativeToolStreamRouter {
                 startsInAnswer: inklingStartsInAnswer)
         } else if nativeGemmaChannels {
             gemmaParser = DiffusionGemmaChannelSplitter()
+        } else if nativeGlimmerChannels {
+            glimmerParser = MuseGlimmerChannelSplitter()
         } else if let nativePrefix {
             self.parser = NativeChannelSplitter(prefix: nativePrefix, protectToolFrames: handler != nil,
                 qwenStructuredFrames: handler?.format == .qwen35 || handler?.format == .mimoV2,
@@ -160,7 +230,26 @@ struct NativeToolStreamRouter {
         }
     }
 
-    var usesNativeChannels: Bool { parser != nil || gemmaParser != nil || inklingParser != nil }
+    /// Forward a completed message before a later message in the same
+    /// chunk can fail. The lexer still owns recognition, including when a
+    /// marker is split across chunks. No change to the generated bytes.
+    static func forEachInklingMessageSlice(_ text: String, _ forward: (String) throws -> Void) rethrows {
+        let bytes = text.utf8
+        let close = Inkling2OutputChannels.endMessage.utf8
+        let closeCount = close.count
+        var start = bytes.startIndex
+        for i in bytes.indices where bytes[i] == UInt8(ascii: ">") {
+            let end = bytes.index(after: i)
+            guard end != bytes.endIndex else { break }
+            guard let markerStart = bytes.index(end, offsetBy: -closeCount, limitedBy: start),
+                  bytes[markerStart..<end].elementsEqual(close) else { continue }
+            try forward(String(decoding: bytes[start..<end], as: UTF8.self))
+            start = end
+        }
+        try forward(start == bytes.startIndex ? text : String(decoding: bytes[start...], as: UTF8.self))
+    }
+
+    var usesNativeChannels: Bool { parser != nil || gemmaParser != nil || inklingParser != nil || glimmerParser != nil }
 
     /// True when calls leave as `.toolCallDelta` events while generated.
     var streamsToolCalls: Bool { streamedCallPolicy != nil }
@@ -185,11 +274,23 @@ struct NativeToolStreamRouter {
     }
 
     mutating func process(_ text: String) throws -> [MLXServerGenerationEvent] {
+        guard let qwen4Calls else { return try classify(text) }
+        // The grammar reads each piece before the parser does, one call at a time.
+        var events: [MLXServerGenerationEvent] = []
+        var rest = text[...]
+        while !rest.isEmpty { events += try classify(qwen4Calls.read(&rest)) }
+        return events
+    }
+
+    private mutating func classify(_ text: String) throws -> [MLXServerGenerationEvent] {
+        try refuseUndeclaredHarmonyHeader(text)
         if inklingParser != nil {
+            guard !stoppedAtRepeat else { return [] }
             let pieces = inklingParser!.parse(text)
             try checkNativeToolFailure()
             return try routeInkling(pieces, cutAtLimit: false)
         }
+        if glimmerParser != nil { return try route(glimmerParser!.parse(text)) }
         let pieces: [ParsedReasoning]
         if gemmaParser != nil { pieces = gemmaParser!.parse(text) }
         else { pieces = parser != nil ? parser!.parse(text) : [.init(content: text, reasoningContent: nil)] }
@@ -202,23 +303,33 @@ struct NativeToolStreamRouter {
     /// as `length` (`TokenLimitCutPolicy`). What the flush releases is then an
     /// unfinished frame: forced-choice text is dropped and a native frame
     /// that no longer parses is not refused (the caller drops its text).
+    /// Muse Glimmer then drops a tool call cut off mid-invoke.
     mutating func finishText(cutAtLimit: Bool = false) throws -> [MLXServerGenerationEvent] {
         if inklingParser != nil {
+            // After a repeat-call guard's stop the parser's held bytes are
+            // output after the response ended: never flushed.
+            guard !stoppedAtRepeat else { return [] }
             let pieces = inklingParser!.finish()
             let events = try routeInkling(pieces, cutAtLimit: cutAtLimit)
             if !cutAtLimit { try checkNativeToolFailure() }
             return events
         }
+        if glimmerParser != nil {
+            return try route(glimmerParser!.finish(truncated: cutAtLimit), cutAtLimit: cutAtLimit)
+        }
         let pieces = gemmaParser != nil ? gemmaParser!.finish() : (parser?.finish() ?? [])
         try checkReasoningState()
         try checkNativeToolFailure()
         let events = try route(pieces, cutAtLimit: cutAtLimit)
-        if handler?.format == .flint {
+        if let handler, handler.format == .flint {
             // EOF can expose an incomplete frame only when the handler flushes.
             // Validate it here, before the caller's generic auto-mode residual
             // fallback can publish tool syntax as ordinary content. finish() is
             // idempotent for completed frames and does not drain validated calls.
-            _ = handler?.finish()
+            let failures = handler.parseFailureCount
+            _ = handler.finish()
+            flintResidual = handler.takeResidualText()
+            notePartialStartTag(flintResidual, failuresBefore: failures)
             if !cutAtLimit { try checkNativeToolFailure() }
         }
         return events
@@ -239,13 +350,22 @@ struct NativeToolStreamRouter {
         -> [MLXServerGenerationEvent]
     {
         guard let handler, let prepared = streamedCallPolicy else { return [] }
-        var events: [MLXServerGenerationEvent] = []
+        var events = try closeOpenQwenCall(truncated: truncated, cutAtLimit: cutAtLimit)
         let unparsed = glmUnparsedFrames
         // Whichever source is in use: GLM's own stream or the handler. GLM's
         // never counts in `handler.parseFailureCount`, so the native checks
         // below never fire for it; its unparsed frames have their own rule.
         let gemma = settlesGemmaFrameAtLimit && cutAtLimit && autoToolChoice ? handler.finishGemmaFrameAtLimit() : nil
-        var segments = gemma ?? glmCalls?.finish(cutAtLimit: cutAtLimit) ?? handler.finishSegments()
+        var segments: [ToolCallStreamSegment]
+        if let settled = gemma ?? glmCalls?.finish(cutAtLimit: cutAtLimit) {
+            segments = settled
+        } else {
+            let failures = handler.parseFailureCount
+            segments = handler.finishSegments()
+            if segments.count == 1, case .text(let text) = segments[0] {
+                notePartialStartTag(text, failuresBefore: failures)
+            }
+        }
         try refuseUnparsedGLMFrames(since: unparsed, cutAtLimit: cutAtLimit)
         if glmCalls?.droppedFrameAtCut == true {
             glmFramesDroppedAtCut = true
@@ -304,10 +424,11 @@ struct NativeToolStreamRouter {
                 // never its markup as text.
                 recordCut(leftOpen: false)
                 recordCutFrame(prepared)
-            case .text(let text) where cutAtLimit && TokenLimitCutPolicy.cutFramesEndAtLength
+            case .text(let text) where cutAtLimit && TokenLimitCutPolicy.cutFramesEndAtLength && holdsCall
                 && droppingPartialStartTag(text).unicodeScalars.count < text.unicodeScalars.count:
-                // A start tag the cut left partial (`<tool_`) opens no call:
-                // its text is dropped; the text before it stays.
+                // A start tag the cut left partial (`<tool_`) after a call
+                // opens no call: its text is dropped; the text before it
+                // stays. In an answer that holds no call it is text (default).
                 let kept = droppingPartialStartTag(text)
                 if !kept.isEmpty {
                     events += try routeToolSegment(.text(kept), prepared: prepared, truncated: truncated,
@@ -328,6 +449,20 @@ struct NativeToolStreamRouter {
         return try routeToolSegment(.call(call), prepared: prepared)
     }
 
+    /// End of generation on its own (not at the token limit): a Qwen 3.5–3.8
+    /// frame the output ends inside is closed with the framing it lacks, read
+    /// like generated text, so its call completes or fails its checks as any
+    /// other (`QwenOpenCallClosurePolicy`).
+    private mutating func closeOpenQwenCall(truncated: Bool, cutAtLimit: Bool) throws
+        -> [MLXServerGenerationEvent]
+    {
+        guard closesOpenQwenCalls, !truncated, !cutAtLimit, handler?.format == .qwen35, !nativeMiMoChannels,
+            let closing = qwenFrame.closingAtEnd
+        else { return [] }
+        callsClosedAtEnd += 1
+        return try route([.init(content: closing, reasoningContent: nil)])
+    }
+
     private mutating func recordCut(leftOpen: Bool) {
         if leftOpen { callsLeftOpenAtCut += 1 } else { callsDroppedAtCut += 1 }
     }
@@ -342,16 +477,34 @@ struct NativeToolStreamRouter {
         truncatedToolCall = true
     }
 
+    /// The response holds a call: one exposed, completed or cut. A partial
+    /// start tag the cut left after one is the next call's frame
+    /// (`TokenLimitCutPolicy`).
+    private var holdsCall: Bool {
+        exposedCallCount > 0 || !completedToolCalls.isEmpty || callsLeftOpenAtCut + callsDroppedAtCut > 0
+    }
+
+    /// The format's call start tags; none without a handler.
+    private var startTags: [String] {
+        guard let parser = handler?.format.createParser() else { return [] }
+        return ([parser.startTag].compactMap { $0 } + parser.alternateStartTags).filter { !$0.isEmpty }
+    }
+
+    /// The formats whose parser holds nothing but a frame at the end of
+    /// generation; GLM keeps its own cut rules (a mention stays text,
+    /// `GLM5ToolSuffix.textAtCut`).
+    private var cutRuleReadsStartTags: Bool {
+        guard let format = handler?.format else { return false }
+        return [.qwen35, .xmlFunction, .nemotron, .json].contains(format)
+    }
+
     /// Text the parser held at the end of generation that opens a call frame
     /// (it starts with one of the format's start tags): the frame the end
     /// left unfinished, not answer text. A partial start tag is not one. Only
-    /// the formats whose parser holds nothing but a frame there; GLM keeps its
-    /// own cut rules (a mention stays text, `GLM5ToolSuffix.textAtCut`).
+    /// the formats `cutRuleReadsStartTags` names.
     func opensFrame(_ text: String) -> Bool {
-        guard let format = handler?.format, [.qwen35, .xmlFunction, .nemotron, .json].contains(format)
-        else { return false }
-        let parser = format.createParser()
-        let starts = ([parser.startTag].compactMap { $0 } + parser.alternateStartTags).filter { !$0.isEmpty }
+        guard cutRuleReadsStartTags else { return false }
+        let starts = startTags
         if ProviderScalarMarkers.isEnabled {
             // By scalar: a start tag followed by a combining mark still opens a frame.
             let trimmed = String(text.unicodeScalars.drop { $0.properties.isWhitespace })
@@ -381,31 +534,60 @@ struct NativeToolStreamRouter {
     }
 
     /// `text` without a trailing partial start tag (a proper prefix of one of
-    /// the format's start tags, compared by scalar): at a cut it opens no call
-    /// and is dropped (`TokenLimitCutPolicy`). Same formats as `opensFrame`.
+    /// the format's start tags, compared by scalar): at a cut after a call it
+    /// opens no call and is dropped (`TokenLimitCutPolicy`). Same formats as
+    /// `opensFrame`.
     func droppingPartialStartTag(_ text: String) -> String {
-        guard let format = handler?.format, [.qwen35, .xmlFunction, .nemotron, .json].contains(format)
-        else { return text }
-        let parser = format.createParser()
-        let starts = ([parser.startTag].compactMap { $0 } + parser.alternateStartTags).filter { !$0.isEmpty }
+        guard cutRuleReadsStartTags else { return text }
+        let drop = partialStartTagLength(text)
+        guard drop > 0 else { return text }
+        var kept = String.UnicodeScalarView()
+        kept.append(contentsOf: text.unicodeScalars.dropLast(drop))
+        return String(kept)
+    }
+
+    /// Whether `text` is, whole, a proper prefix of one of the format's start
+    /// tags, by scalar (`<`, `<tool_c`): held at the end of generation, it
+    /// opened no frame.
+    func isPartialStartTag(_ text: String) -> Bool {
+        let count = text.unicodeScalars.count
+        return count > 0 && partialStartTagLength(text) == count
+    }
+
+    /// The scalar length of the longest suffix of `text` that is a proper
+    /// prefix of one of the format's start tags.
+    private func partialStartTagLength(_ text: String) -> Int {
         let scalars = Array(text.unicodeScalars)
-        var drop = 0
-        for tag in starts {
+        var longest = 0
+        for tag in startTags {
             let tagScalars = Array(tag.unicodeScalars)
             var length = min(tagScalars.count - 1, scalars.count)
-            while length > drop {
+            while length > longest {
                 if scalars.suffix(length).elementsEqual(tagScalars.prefix(length)) {
-                    drop = length
+                    longest = length
                     break
                 }
                 length -= 1
             }
         }
-        guard drop > 0 else { return text }
-        var kept = String.UnicodeScalarView()
-        kept.append(contentsOf: scalars.dropLast(drop))
-        return String(kept)
+        return longest
     }
+
+    /// A lone partial start tag the handler's end-of-generation flush released
+    /// (`released`) opened no frame, so the one parse failure that flush
+    /// counted for it is not one (`partialStartTagFailures`). The SDK counts
+    /// it because it parses every held buffer at the end, a held start-tag
+    /// prefix included.
+    private mutating func notePartialStartTag(_ released: String?, failuresBefore: Int) {
+        guard let released, let handler, handler.parseFailureCount == failuresBefore + 1,
+            isPartialStartTag(released)
+        else { return }
+        partialStartTagFailures += 1
+    }
+
+    /// The handler's parse failures, without those its end-of-generation flush
+    /// counted for a lone partial start tag (`notePartialStartTag`).
+    var toolParseFailures: Int { (handler?.parseFailureCount ?? 0) - partialStartTagFailures }
 
     /// The complete-call path at a cut (`finishCompleteCalls`): the residual
     /// text and the calls the withheld check dropped. A residual that opens a
@@ -422,9 +604,10 @@ struct NativeToolStreamRouter {
         {
             truncatedToolCall = true
         }
-        // A partial start tag the cut left opens no call: dropped.
+        // A partial start tag the cut left after calls opens no call: dropped.
+        // In an answer that holds no call it is the answer's text (`<`).
         guard !frame, let residual else { return nil }
-        return droppingPartialStartTag(residual)
+        return calls + droppedCalls > 0 ? droppingPartialStartTag(residual) : residual
     }
 
     private func checkReasoningState() throws {
@@ -449,14 +632,18 @@ struct NativeToolStreamRouter {
             ? .toolChoiceViolation(message) : .generationFailed(message)
     }
 
-    /// A native family's (Inkling 2, MiMo, GLM, Flint) own call frame failed
-    /// to parse.
+    /// A native family's (Inkling 2, MiMo, GLM, Flint, Muse Glimmer) own call
+    /// frame failed to parse.
     /// An `auto` GLM suffix that `finishCompleteCalls` returned as text is not
-    /// a failure; one the SDK refused while streaming still is.
+    /// a failure; one the SDK refused while streaming still is. Neither is a
+    /// lone partial start tag held at the end (`notePartialStartTag`).
     var hasNativeToolFailure: Bool {
         if let inklingParser { return !inklingParser.toolFailures.isEmpty }
+        if glimmerParser != nil {
+            return (glimmerReader == nil ? handler?.parseFailureCount ?? 0 : 0) + glimmerToolFailures > 0
+        }
         return (nativeMiMoChannels || handler?.format == .glm5 || handler?.format == .flint)
-            && (handler?.parseFailureCount ?? 0) > 0 && !glmSuffixSplit
+            && toolParseFailures > 0 && !glmSuffixSplit
     }
 
     /// The first Inkling 2 call frame that did not parse, for telemetry.
@@ -481,15 +668,18 @@ struct NativeToolStreamRouter {
     /// is published. GLM validates the entire retained suffix only at EOS; on
     /// an `auto` request a suffix that does not parse there is text
     /// (`finishCompleteCalls`), not a failure. A suffix the SDK rejects as
-    /// oversized while streaming still fails.
+    /// oversized while streaming still fails. A Muse Glimmer tool frame that
+    /// holds no call is the model's output failing, never the provider's:
+    /// it is refused as noncompliance (422) on every request.
     func checkNativeToolFailure() throws {
         guard hasNativeToolFailure else { return }
         let model = inklingParser != nil ? "Inkling"
+            : glimmerParser != nil ? "Muse Glimmer"
             : handler?.format == .glm5 ? "GLM" : handler?.format == .flint ? "Flint" : "MiMo"
         let message = "native \(model) tool output is invalid"
-        // An Inkling 2 frame that does not parse is the model's answer breaking
-        // its own call contract, whatever the request's choice: model
-        // noncompliance (422 `tool_noncompliance`, `tool_check`
+        // An Inkling 2 or Muse Glimmer frame that does not parse is the model's
+        // answer breaking its own call contract, whatever the request's choice:
+        // model noncompliance (422 `tool_noncompliance`, `tool_check`
         // `native_output`), as a forced choice's failure is. An untyped 500
         // would count against the Mac that served it, although the frame is
         // the model's output.
@@ -498,7 +688,7 @@ struct NativeToolStreamRouter {
             // a run of these failures names its kind without a code read.
             Self.frameFailureLogger.error(ProviderOperationalMessage(inklingToolFrameFailure: failure))
         }
-        if requiresToolCall || nativeMiMoRequiresConstraint || inklingParser != nil {
+        if requiresToolCall || nativeMiMoRequiresConstraint || inklingParser != nil || glimmerParser != nil {
             throw MultiModelBatchSchedulerEngineError.toolChoiceViolation(message)
         }
         throw MultiModelBatchSchedulerEngineError.generationFailed(message)
@@ -522,14 +712,33 @@ struct NativeToolStreamRouter {
             defer { inklingCalls = [] }
             return (inklingCalls, nil)
         }
+        // The reference reading's calls, with or without declared tools: the
+        // request's validation decides what leaves (`MuseGlimmerToolCallReading`).
+        if glimmerReader != nil { return (glimmerCalls, nil) }
         guard let handler else { return ([], nil) }
+        // Only framing enters the handler here; it reads it into the frame.
+        _ = try closeOpenQwenCall(truncated: truncated, cutAtLimit: cutAtLimit)
         settledGemmaCallsAtLimit = settlesGemmaFrameAtLimit && cutAtLimit && autoToolChoice && handler.supportsGemmaFrameAtLimit
         let gemma = settledGemmaCallsAtLimit ? handler.finishGemmaFrameAtLimit() : nil
+        let failures = handler.parseFailureCount
         let calls = handler.finish()
         if allowsParallelCalls || calls.isEmpty {
             truncatedToolCall = gemma?.contains { if case .callFailed = $0 { true } else { false } } ?? false
         }
-        let residual = handler.takeResidualText()
+        // A held partial Gemma start tag the limit cut is the answer's own
+        // text (`GemmaHeldStartAtLimit`): it ends the residual, as on the
+        // streamed path, never a cut call.
+        let heldText = gemma?.compactMap { segment -> String? in
+            if case .text(let text) = segment { return text }
+            return nil
+        }.joined() ?? ""
+        let flushed = handler.takeResidualText()
+        notePartialStartTag(flushed, failuresBefore: failures)
+        // Flint's flush ran in `finishText`, which noted its residual; this
+        // one finds nothing held.
+        let taken = flushed ?? flintResidual
+        flintResidual = nil
+        let residual = heldText.isEmpty ? taken : (taken ?? "") + heldText
         for call in calls { try refuseUndeclaredHarmonyCall(call) }
         guard returnsUnparsedGLMOutputAsText, calls.isEmpty, let residual else { return (calls, residual) }
         if cutAtLimit {
@@ -582,6 +791,23 @@ struct NativeToolStreamRouter {
                 }
                 events.append(visibleEvent(text))
             case .toolCall(let call):
+                // An identical repeat of the call before it is consumed, never
+                // exposed, validated or held, and ends the response: nothing
+                // after it is routed (`InklingRepeatCallGuard`).
+                if repeatCallGuard, InklingRepeatCallGuard.isRepeat(call, of: lastInklingCall) {
+                    InklingRepeatCallGuard.recordStop()
+                    stoppedAtRepeat = true
+                    return events
+                }
+                // A same-tool rule ends it the same way (`InklingSameToolGuard`).
+                let run = sameToolRun?.name == call.function.name ? (sameToolRun?.length ?? 0) + 1 : 1
+                if let stop = sameToolStop(call, run: run) {
+                    InklingSameToolGuard.recordStop(stop)
+                    stoppedAtRepeat = true
+                    return events
+                }
+                sameToolRun = (call.function.name, run)
+                lastInklingCall = call
                 if let prepared = streamedCallPolicy {
                     events += try routeToolSegment(.call(call), prepared: prepared)
                 } else {
@@ -589,6 +815,67 @@ struct NativeToolStreamRouter {
                 }
             }
         }
+        return events
+    }
+
+    /// The same-tool rule that ends the response at `call`, `run` its place in
+    /// its run; the conversation's text is read once, at the first grounding check.
+    private mutating func sameToolStop(_ call: ToolCall, run: Int) -> InklingSameToolGuard.Stop? {
+        guard sameToolCap || sameToolGrounding else { return nil }
+        if sameToolGrounding, run > InklingSameToolGuard.groundedRun, groundingText == nil {
+            groundingText = InklingSameToolGuard.conversationText(groundingMessages)
+        }
+        return InklingSameToolGuard.stop(call, run: run, text: groundingText ?? "",
+            grounding: sameToolGrounding, capping: sameToolCap)
+    }
+
+    /// Muse Glimmer's channels are already scoped: reasoning and the answer
+    /// never pass the tool parser, and only a tool channel's invokes reach it.
+    /// A call leaves at the engine terminal, validated like any complete call.
+    /// At a cut (`cutAtLimit`) a frame that failed is dropped, not refused.
+    private mutating func route(
+        _ pieces: [MuseGlimmerChannelSplitter.Piece], cutAtLimit: Bool = false
+    ) throws -> [MLXServerGenerationEvent] {
+        var events: [MLXServerGenerationEvent] = []
+        for piece in pieces {
+            switch piece {
+            case .reasoning(let text):
+                if withholdReasoning {
+                    withheldReasoning += text
+                } else {
+                    events.append(.parsed(.init(content: "", reasoningContent: text)))
+                }
+            case .content(let text):
+                if requiresToolCall {
+                    try refuseForcedText(text, cutAtLimit: cutAtLimit)
+                    continue
+                }
+                events.append(visibleEvent(text))
+            case .invoke(let element):
+                if let glimmerReader {
+                    let reading = glimmerReader.read(element)
+                    glimmerCalls += reading.calls.map(\.toolCall)
+                    // An invoke that names no tool is no call.
+                    if reading.calls.isEmpty || reading.unnamedInvokes > 0 || reading.endsInsideInvoke {
+                        glimmerToolFailures += 1
+                    }
+                    continue
+                }
+                // Without declared tools there is no parser: the call is invalid.
+                guard let handler else {
+                    glimmerToolFailures += 1
+                    continue
+                }
+                // The parser returns a frame it rejects as text. On a tool
+                // channel that text is protocol, never an answer: the count
+                // below fails the request instead.
+                _ = handler.processChunk(
+                    MuseGlimmerToolFrame.block(invoke: element, declaredNames: declaredToolNames))
+            case .malformedToolFrame:
+                glimmerToolFailures += 1
+            }
+        }
+        if !cutAtLimit { try checkNativeToolFailure() }
         return events
     }
 
@@ -615,6 +902,7 @@ struct NativeToolStreamRouter {
                 }
             }
             guard !piece.content.isEmpty else { continue }
+            if handler != nil { qwenFrame.observe(piece.content) }
             if let handler, let prepared = streamedCallPolicy {
                 let unparsed = glmUnparsedFrames
                 let segments = glmCalls?.process(piece.content) ?? handler.processChunkSegments(piece.content)
@@ -728,19 +1016,29 @@ struct NativeToolStreamRouter {
             let index = try admitCall(prepared)
             openCallIndex = index
             openCallName = name
+            qwen4Calls?.start()
             return [.toolCallDelta(.init(index: index, name: name))]
         case .callArguments(let fragment):
             guard let index = openCallIndex, !fragment.isEmpty else { return [] }
+            try qwen4Calls?.append(fragment)
             return [.toolCallDelta(.init(index: index, arguments: fragment))]
         case .callCompleted(let call, let remainder):
             if buffersCallDeltas { return try publishWhole(call, prepared: prepared, truncated: truncated) }
             guard let index = openCallIndex else { return [] }
             openCallIndex = nil
-            try validate(call, prepared: prepared, truncated: truncated)
+            try qwen4Calls?.requireWholeCall()
+            do {
+                try validate(call, prepared: prepared, truncated: truncated)
+            } catch {
+                guard let qwen4Calls else { throw error }
+                throw qwen4Calls.failure(.schema)
+            }
+            try qwen4Calls?.finish(call, remainder: remainder, prepared: prepared)
             completedToolCalls.append(call)
             return [.toolCallDelta(.init(index: index, arguments: remainder, completed: call))]
         case .callFailed(let failure):
             defer { openCallIndex = nil }
+            if let qwen4Calls, openCallIndex != nil { throw qwen4Calls.parseFailure(failure) }
             // Only the part already sent left, so this is never a finished
             // call (`FailedStreamedCallPolicy`): refused with its check.
             guard !refusesFailedStreamedCalls,
@@ -761,7 +1059,9 @@ struct NativeToolStreamRouter {
                 completed: ToolCall(function: .init(name: name, arguments: [String: MLXLMCommon.JSONValue]()))))]
         case .call(let call):
             // Never exposed (e.g. an undeclared name): validate before showing.
-            return try publishWhole(call, prepared: prepared, truncated: truncated)
+            let events = try publishWhole(call, prepared: prepared, truncated: truncated)
+            if !events.isEmpty { qwen4Calls?.holdWhole() }
+            return events
         }
     }
 
@@ -784,6 +1084,15 @@ struct NativeToolStreamRouter {
 
     private mutating func publishWhole(_ call: ToolCall, prepared: ToolChoicePromptPolicy.Prepared,
                                       truncated: Bool) throws -> [MLXServerGenerationEvent] {
+        // `ToolCallSchemaGuard`: the call as checked against the declaration
+        // as received (repaired where that is safe), dropped from a response
+        // that started, or refused.
+        guard let call = try ToolCallSchemaGuard.admit(call, prepared: prepared, modelID: prepared.guardModelID,
+            modelType: prepared.guardModelType, responseStarted: responseStarted, cutAtLimit: truncated)
+        else {
+            callsDroppedBySchemaGuard += 1
+            return []
+        }
         try validate(call, prepared: prepared, truncated: truncated)
         let index = try admitCall(prepared)
         completedToolCalls.append(call)
@@ -814,12 +1123,33 @@ struct NativeToolStreamRouter {
     /// refused as a `strict` request refuses it (`undeclared_name`, 422 model
     /// noncompliance), with or without `strict` and before or after the
     /// response started: no declared function can stand in for it, and its
-    /// frame is not an answer. Reached only where the grammar did not prevent
-    /// it (a cluster pair, a native-tracked engine, a declined request). With
-    /// `DARKBLOOM_HARMONY_AUTO_TOOL_GRAMMAR` off, calls leave as generated.
+    /// frame is not an answer. Reached where the grammar released the name (a
+    /// name no declared function continues, `GPTOSSAutoToolConstraint`) or did
+    /// not run (a cluster pair, a native-tracked engine, a declined request).
+    /// With `DARKBLOOM_HARMONY_AUTO_TOOL_GRAMMAR` off, calls leave as generated.
     private func refuseUndeclaredHarmonyCall(_ call: ToolCall) throws {
         guard let prepared = harmonyAutoChoice, !prepared.allowedToolNames.contains(call.function.name) else { return }
         throw MultiModelBatchSchedulerEngineError.toolChoiceViolation(ToolNoncomplianceCheck.undeclaredNameViolation)
+    }
+
+    /// The same refusal, when the header that names an undeclared function
+    /// closes (`<|message|>`), read from the raw output before any parser:
+    /// the call is refused whatever the Harmony parsers make of its frame
+    /// after that. A frame they return as no call and no text (one whose
+    /// arguments spell another call header) is never dropped silently, and
+    /// never served or recovered as a declared call. It covers every call
+    /// that would be served: each call when parallel calls are on, the first
+    /// call header under `parallel_tool_calls: false`. A call past that
+    /// one-call limit is dropped unvalidated, as before
+    /// (`ParallelToolCallPolicy.LaterCallFilter`).
+    private mutating func refuseUndeclaredHarmonyHeader(_ text: String) throws {
+        guard let prepared = harmonyAutoChoice else { return }
+        for name in harmonyRecipients.recipients(closedBy: text) {
+            harmonyCallHeaders += 1
+            if !prepared.allowsParallelCalls, harmonyCallHeaders > 1 { continue }
+            guard !prepared.allowedToolNames.contains(name) else { continue }
+            throw MultiModelBatchSchedulerEngineError.toolChoiceViolation(ToolNoncomplianceCheck.undeclaredNameViolation)
+        }
     }
 
     private mutating func admitCall(_ prepared: ToolChoicePromptPolicy.Prepared) throws -> Int {
@@ -829,5 +1159,55 @@ struct NativeToolStreamRouter {
         }
         defer { exposedCallCount += 1 }
         return exposedCallCount
+    }
+}
+
+/// The function each Harmony header names, read from GPT-OSS's raw output as
+/// it streams. A header runs from the end of the last message (or from the
+/// start of the output, which follows the prompt's `<|start|>assistant`) to
+/// `<|message|>`; its recipient is `to=functions.<name>`. Text inside a
+/// message, up to `<|end|>`, `<|call|>` or `<|return|>`, is never a header:
+/// a recipient spelled in an analysis or in a call's arguments is not one.
+struct HarmonyRecipientWatch: Sendable {
+    private static let messageOpener = "<|message|>"
+    private static let messageEnds = ["<|end|>", "<|call|>", "<|return|>"]
+    private static let recipient = "to=functions."
+    /// The most open-header text kept (UTF-8 bytes).
+    private static let headerLimit = 4_096
+    /// Kept from an open message: longer than any end marker.
+    private static let markerTail = 16
+    private var inMessage = false
+    /// The open header so far, or the tail of the open message.
+    private var pending = ""
+
+    /// The function names of the headers `text` closes, in order.
+    mutating func recipients(closedBy text: String) -> [String] {
+        pending += text
+        var names: [String] = []
+        while true {
+            if inMessage {
+                let ends = Self.messageEnds.compactMap { pending.range(of: $0, options: .literal) }
+                guard let end = ends.min(by: { $0.lowerBound < $1.lowerBound }) else {
+                    pending = String(pending.suffix(Self.markerTail))
+                    return names
+                }
+                pending = String(pending[end.upperBound...])
+                inMessage = false
+            } else {
+                guard let opener = pending.range(of: Self.messageOpener, options: .literal) else {
+                    if pending.utf8.count > Self.headerLimit { pending = String(pending.suffix(Self.headerLimit)) }
+                    return names
+                }
+                let header = pending[..<opener.lowerBound]
+                if let start = header.range(of: Self.recipient, options: [.backwards, .literal]) {
+                    let name = String(header[start.upperBound...].prefix {
+                        $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" || $0 == "."
+                    })
+                    if !name.isEmpty { names.append(name) }
+                }
+                pending = String(pending[opener.upperBound...])
+                inMessage = true
+            }
+        }
     }
 }

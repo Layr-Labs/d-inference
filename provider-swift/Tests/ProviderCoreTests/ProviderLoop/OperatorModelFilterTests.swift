@@ -81,7 +81,7 @@ struct OperatorModelFilterTests {
         let loop = try loop(enabledModels: [])
         let (prefetcher, coordinator) = await installRecordingPrefetch(loop)
         await loop.beginServingDrain(owner: .modelSwitch)
-        try await loop.applyModelSelection(.init(models: [Self.model(Self.selected)], fingerprints: [:]))
+        try await loop.applyModelSelection(.init(models: [Self.model(Self.selected)]))
         await loop.reconcileDesiredModels([Self.takeover], send: SendHandle { _ in })
         try await settle()
         #expect(prefetcher.startedIDs.isEmpty)

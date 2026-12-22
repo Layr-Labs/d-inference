@@ -137,6 +137,32 @@ struct DistributedQwenMediaIngressTests {
         #expect(await budget.outstandingReservedBytes() == 0)
     }
 
+    /// A placeholder the processor did not expand (a lone image or video
+    /// placeholder in the rendered text) is the request's fault: the pair
+    /// refuses it before any tower work with the invalid-media 400.
+    @Test func placeholderTheProcessorDidNotExpandIsTheInvalidMedia400() async throws {
+        for (extra, kind) in [(60, EngineV2VisionPrefill.SpanKind.image), (61, .video)] {
+            let budget = budget()
+            var tokenizer = QwenIngressTokenizer()
+            tokenizer.trailingTemplateTokens = [extra]
+            do {
+                _ = try await ingress().prepare(request: request([("image", QwenIngressFixtures.red)]),
+                    controls: .init(), tokenizer: tokenizer, hostBudget: budget)
+                Issue.record("token \(extra): prepared")
+            } catch let error as EngineV2VisionPrefillError {
+                guard case .placeholderMismatch(kind, let expected, let found) = error else {
+                    Issue.record("token \(extra): \(error)")
+                    continue
+                }
+                #expect(found == expected + 1, "token \(extra)")
+                let answer = try #require(EngineV2VisionPrefill.clientFault(for: error))
+                let failure = ProviderLoop.sanitizedInferenceFailure(from: answer, phase: .streamStart)
+                #expect(failure.statusCode == 400 && failure.code == .invalidMedia)
+            }
+            #expect(await budget.outstandingReservedBytes() == 0)
+        }
+    }
+
     @Test func hostMemoryRefusesBeforeDecodeAndWrongIdentityCannotPrepare() async throws {
         let budget = budget(total: 1 << 20), ingress = try ingress()
         await #expect(throws: (any Error).self) {
@@ -267,6 +293,43 @@ struct DistributedQwenMediaIngressTests {
             let failure = ProviderLoop.sanitizedInferenceFailure(from: error, phase: .generation)
             #expect(failure.code == .invalidMedia && failure.errorReason == .clientError)
         }
+        #expect(owner.leases.isEmpty)
+        #expect(await releases.value == 1)
+        #expect(await budget.outstandingReservedBytes() == 0)
+        await bridge.shutdown()
+    }
+
+    /// A preparation that fails on this provider's side (a chat template that
+    /// does not render) leaves the pair route as the retried construction
+    /// refusal, before any native reservation. This route publishes no refusal
+    /// event for it, unlike one Mac and the GLM pair.
+    @Test func schedulerRefusesAConstructionFailureWithoutARefusalEvent() async throws {
+        let owner = try QwenIngressOwner(configuration: configuration()), budget = budget()
+        let (bridge, directory) = try bridge(owner, budget: budget)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let releases = QwenIngressReleaseCounter(), model = "EigenLabs/Qwen3.8-27B-4bit-mtp"
+        let entry = MultiModelBatchSchedulerEngine.ModelRegistryEntry(
+            tokenizer: TokenizerHandle(QwenIngressTokenizer(rendersTemplate: false)), modelType: "qwen3_5",
+            isVLM: true, engineV2Bridge: bridge)
+        let refusals = MediaRefusalEventRecorder()
+        let scheduler = MultiModelBatchSchedulerEngine(registryProvider: { [model: entry] },
+            releaseModel: { _ in await releases.increment() },
+            engineV2Vision: EngineV2VisionPlumbing(
+                prepare: { _, _, _ in throw CancellationError() }, emitTelemetry: refusals.record))
+        do {
+            _ = try await scheduler.streamChatCompletion(request: request([("image", QwenIngressFixtures.red)]))
+            Issue.record("an unrenderable template reached the pair")
+        } catch let error as MultiModelBatchSchedulerEngineError {
+            guard case .mediaPreparationRefused(let message) = error else {
+                Issue.record("expected mediaPreparationRefused, got \(error)")
+                await bridge.shutdown()
+                return
+            }
+            #expect(message.hasPrefix("engine_v2 media prefill construction failed (media=image): "))
+            let failure = ProviderLoop.sanitizedInferenceFailure(from: error, phase: .streamStart)
+            #expect(failure.statusCode == 503 && failure.code == .capacity && failure.errorReason == .mediaPreparationRefused)
+        }
+        #expect(refusals.events.isEmpty)
         #expect(owner.leases.isEmpty)
         #expect(await releases.value == 1)
         #expect(await budget.outstandingReservedBytes() == 0)

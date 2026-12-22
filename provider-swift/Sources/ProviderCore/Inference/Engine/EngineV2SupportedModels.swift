@@ -31,6 +31,10 @@
 //                       (`GLM5NextCoordinatorServing.catalogModelID`); its load
 //                       still requires the catalog identity, hardware gate and
 //                       embedded MTP. The local download stays local-only.
+//   * `muse_glimmer` — only the exact identities of `MuseGlimmerModelPolicy`
+//                       (the catalog id and the pinned NVIDIA download),
+//                       staged by `MuseGlimmerServingLoad` and served text
+//                       only on paged KV; the type alone stays unsupported.
 //   * `nemotron_h_omni` — only the exact registry id
 //                       `NemotronSuperServingPolicy.modelID`, served by the
 //                       managed Super load; the type alone stays unsupported.
@@ -94,6 +98,8 @@ public enum EngineV2SupportedModels {
         }
         switch normalized(model.modelType) {
         case "nemotron_h": return isNemotron35ListingModelID(model.id)
+        case MuseGlimmerModelPolicy.modelType:
+            return MuseGlimmerModelPolicy.enabled && MuseGlimmerModelPolicy.matches(modelId: model.id, modelType: model.modelType)
         case NemotronSuperServingPolicy.modelType:
             return NemotronSuperServingPolicy.isServingIdentity(modelID: model.id, modelType: model.modelType)
         default: return isSupported(modelType: model.modelType)
@@ -112,21 +118,24 @@ public enum EngineV2SupportedModels {
     /// Whether the v2 engine can serve this `model_type` (config.json).
     /// nil/unknown types are unsupported — fail closed.
     public static func isSupported(modelType: String?) -> Bool {
-        guard let raw = normalized(modelType) else { return false }
+        guard let type = ServedModelType(normalizing: modelType) else { return false }
+        // No `default:`: a new served type fails to build until it is admitted or refused here.
+        switch type {
+        case .gptOSS, .gemma4, .gemma4Text, .diffusionGemma, .qwen35, .qwen35MoE, .qwen3VLMoE,
+            .qwen4Exp, .qwen4ExpText, .qwen4MoE, .qwen4MoEText, .prismHadamardQwen35:
+            return true
         // MiMo has an explicit strict native loader, not generic registry
         // fallback. Its dispatch requires the exact canonical declaration.
-        if raw == "mimo_v2" { return modelType == "mimo_v2" }
-        if raw == "flint" { return modelType == "flint" }
-        // Inkling 2 Mini: the exact native type, served by `Inkling2Model`.
-        if raw == Inkling2ModelIdentity.modelType { return Inkling2ModelIdentity.isNativeType(modelType) }
-        if raw == "gpt_oss" { return true }
-        if raw == "diffusion_gemma" { return true }
-        if raw == "qwen3_5" || raw == "qwen3_5_moe" || raw == "prism_hadamard_qwen35" { return true }
-        if raw == "qwen3_vl_moe" { return true }
-        if raw == "qwen4_exp" || raw == "qwen4_exp_text" || raw == "qwen4_moe"
-            || raw == "qwen4_moe_text"
-        { return true }
-        return gemma4TargetTypes.contains(raw)
+        // Flint is admitted only as declared too.
+        case .inkling2:
+            return Inkling2ModelIdentity.isNativeType(modelType)
+        case .mimoV2, .flint:
+            return modelType == type.rawValue
+        // Admitted by model id only (`isSupported(model:)`): the type alone
+        // stays unsupported.
+        case .glm5Next, .nemotronH, .nemotronHOmni:
+            return false
+        }
     }
 
     /// Split an advertised-model list into (supported, unsupported) by the
@@ -146,7 +155,9 @@ public enum EngineV2SupportedModels {
         return (supported, unsupported)
     }
 
-    private static func normalized(_ modelType: String?) -> String? {
+    /// A `model_type` lowercased and without surrounding whitespace; nil for
+    /// none or an empty one.
+    static func normalized(_ modelType: String?) -> String? {
         guard let raw = modelType?.trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased(), !raw.isEmpty
         else { return nil }

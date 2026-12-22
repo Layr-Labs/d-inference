@@ -79,9 +79,40 @@ public enum ProcessLifecycle {
 
     public static func requestTermination(_ identity: ProcessIdentity) throws {
         guard identity.isCurrent() else { return }
-        guard kill(identity.pid, SIGTERM) == 0 || errno == ESRCH else {
+        guard var token = terminationToken(for: identity) else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(EPERM))
+        }
+        guard proc_signal_with_audittoken(&token, SIGTERM) == 0 || errno == ESRCH else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
+    }
+
+    /// Read the kernel token between two identity checks. Even if the owner
+    /// exits after the second check, the kernel checks the token's PID version
+    /// at signal delivery. Never fall back to signalling the numeric PID.
+    static func terminationToken(for identity: ProcessIdentity,
+                                 read: (Int32) -> ProcessIdentity? = { ProcessIdentity.read(pid: $0) },
+                                 tokenForPID: (Int32) -> audit_token_t? = kernelAuditToken) -> audit_token_t? {
+        guard identity.pid > 0, identity.startTimeMicros > 0, read(identity.pid) == identity,
+              let token = tokenForPID(identity.pid), token.val.5 == UInt32(identity.pid), token.val.7 != 0,
+              read(identity.pid) == identity else { return nil }
+        return token
+    }
+
+    private static func kernelAuditToken(_ pid: Int32) -> audit_token_t? {
+        var task: mach_port_t = 0
+        guard task_name_for_pid(mach_task_self_, pid, &task) == KERN_SUCCESS else { return nil }
+        defer { mach_port_deallocate(mach_task_self_, task) }
+        var token = audit_token_t()
+        let words = MemoryLayout<audit_token_t>.size / MemoryLayout<integer_t>.size
+        var count = mach_msg_type_number_t(words)
+        let result = withUnsafeMutablePointer(to: &token) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: words) {
+                task_info(task, task_flavor_t(TASK_AUDIT_TOKEN), $0, &count)
+            }
+        }
+        guard result == KERN_SUCCESS, Int(count) == words else { return nil }
+        return token
     }
 
     /// Acquire the production media-serving lock, then perform the one launch
@@ -117,6 +148,19 @@ public enum ProcessLifecycle {
         purgeLegacyTelemetryQueue()
         purgeLegacyVideoFiles()
         return pidFile
+    }
+
+    /// A sealed connected provider can finish its run loop with native memory
+    /// still charged. Keep the kernel lock until process exit in that case,
+    /// including while the CLI unwinds after an error. A later start handles
+    /// the stale PID file using the ordinary identity and lock checks.
+    public static func finishConnectedServing() {
+        finishConnectedServing(at: defaultPIDFile(), registry: .shared)
+    }
+
+    static func finishConnectedServing(at pidFile: URL, registry: MiMoV26NativeLoadRegistry) {
+        guard !registry.hasRetainedFault else { return }
+        releaseSingleInstanceLock(at: pidFile)
     }
 
     /// Remove the PID file. Best-effort -- it's never an error if the file
@@ -252,14 +296,14 @@ public enum ProcessLifecycle {
         _ identity: ProcessIdentity,
         gracePeriod: TimeInterval = 2
     ) -> Bool {
-        guard identity.isCurrent() else { return false }
-        _ = kill(identity.pid, SIGTERM)
+        guard var token = terminationToken(for: identity) else { return false }
+        guard proc_signal_with_audittoken(&token, SIGTERM) == 0 || errno == ESRCH else { return false }
         let deadline = Date().addingTimeInterval(gracePeriod)
         while Date() < deadline, identity.isCurrent() {
             Thread.sleep(forTimeInterval: 0.05)
         }
         if identity.isCurrent() {
-            _ = kill(identity.pid, SIGKILL)
+            guard proc_signal_with_audittoken(&token, SIGKILL) == 0 || errno == ESRCH else { return false }
         }
         let killDeadline = Date().addingTimeInterval(1)
         while Date() < killDeadline, identity.isCurrent() {

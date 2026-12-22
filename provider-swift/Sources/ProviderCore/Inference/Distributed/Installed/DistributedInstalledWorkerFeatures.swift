@@ -27,6 +27,9 @@ struct DistributedInstalledWorkerFeatures: Sendable, Equatable {
     var acceptsGLMImageCandidate = false
     var acceptsTensorAssistantPolicy = false
     var acceptsTensorAssistantCohort = false
+    /// The launch digests the worker compares with the GPU code it runs
+    /// (`ClusterWorkerLaunchDigest`); detected from each argument's name.
+    var acceptedLaunchDigests = Set<ClusterWorkerLaunchDigest>()
 
     /// `executable` was just hashed against its pin; the caller re-checks that
     /// it did not change after this read.
@@ -59,7 +62,8 @@ struct DistributedInstalledWorkerFeatures: Sendable, Equatable {
             acceptsTensorAssistantPolicy: contains(ClusterQwenTensorAssistantPolicy.schemaName)
                 && contains(ClusterQwenTensorAssistantPolicy.inventoryArgument),
             acceptsTensorAssistantCohort: contains(ClusterQwenTensorAssistantPolicy.verificationArgument)
-                && contains(ClusterQwenTensorAssistantPolicy.Verification.admittedCohort.rawValue))
+                && contains(ClusterQwenTensorAssistantPolicy.Verification.admittedCohort.rawValue),
+            acceptedLaunchDigests: Set(ClusterWorkerLaunchDigest.allCases.filter { contains($0.argument) }))
         try executable.requireUnchanged()
         try DistributedInstalledFiles.check(deadline)
         return result
@@ -92,6 +96,15 @@ struct DistributedInstalledWorkerFeatures: Sendable, Equatable {
               !required || (acceptsTensorAssistantPolicy && hasProgressGuard && acceptsStartupDeadline && acceptsDataPlane
                 && (!cohortRequired || acceptsTensorAssistantCohort)) else {
             throw ClusterConfigurationError.invalid("Installed worker lacks the tensor assistant policy or required guards")
+        }
+    }
+
+    /// A provider signed by this project's team (`required`) launches only a
+    /// worker that compares every launch digest. An older worker would run
+    /// GPU code that nothing compared with what this Mac verified.
+    func requireLaunchDigests(required: Bool) throws {
+        guard !required || acceptedLaunchDigests == Set(ClusterWorkerLaunchDigest.allCases) else {
+            throw ClusterConfigurationError.invalid("Installed worker cannot compare the GPU code it runs with the digests its owner checked; install a worker built with that check")
         }
     }
 

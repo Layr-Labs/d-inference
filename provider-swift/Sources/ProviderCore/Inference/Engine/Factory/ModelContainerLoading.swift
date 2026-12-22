@@ -23,6 +23,7 @@ enum ModelContainerLoading {
                                      requireVerifiedArtifacts: Bool = false,
                                      productionServes: () -> String? = { ClusterGPUHold.productionServesHere() })
         async throws -> ProviderModelContainer {
+        try FlashNextLoadRefusal.check(modelID)
         // No model of a build other than production's loads beside production serving on this Mac: two models don't
         // fit one Mac's memory, and production wins. Its slot owner reports a transient refusal (503 to the coordinator).
         if let reason = productionServes() { throw InferenceError.modelLoadFailed(reason) }
@@ -107,16 +108,26 @@ enum ModelContainerLoading {
         from directory: URL, modelID: String? = nil, verifiedArtifacts: VerifiedModelArtifacts? = nil,
         requireVerifiedArtifacts: Bool = false
     ) async throws -> MLXLMCommon.ModelContainer {
+        try FlashNextLoadRefusal.check(modelID)
         let data = try configurationBytes(
             at: directory, verifiedArtifacts: verifiedArtifacts, required: requireVerifiedArtifacts)
         let base = try JSONDecoder().decode(BaseConfiguration.self, from: data)
+        try FlashNextLoadRefusal.checkLoad(modelID, type: base.modelType, directory: directory)
         guard !GLM5NextPromptPolicy.applies(modelType: base.modelType) else {
             throw GLM5NextManagedLoadError.managedLoadRequired
         }
+        var tokenizerLoader = LocalTokenizerLoader(
+            verifiedArtifacts: verifiedArtifacts, requireVerifiedArtifacts: requireVerifiedArtifacts)
+        tokenizerLoader.preparesByteVocabulary = EarlyEnginePreparation.isEnabled()
+        // No SDK factory builds this model; its pinned installer does. Its
+        // tokenizer reads the same verified artifacts as every other load.
+        if MuseGlimmerModelPolicy.isModelType(base.modelType) {
+            guard MuseGlimmerModelPolicy.enabled else { throw CocoaError(.featureUnsupported) }
+            return try await MuseGlimmerServingLoad.container(
+                from: directory, modelID: modelID, tokenizerLoader: tokenizerLoader)
+        }
         let configuration = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
         let selection = factorySelection(for: configuration, modelID: modelID)
-        let tokenizerLoader = LocalTokenizerLoader(
-            verifiedArtifacts: verifiedArtifacts, requireVerifiedArtifacts: requireVerifiedArtifacts)
         guard selection != .nativeMiMo else { throw MiMoV26ServingLoadError.managedLoadRequired }
         let adopted = try Qwen4ExpPLEResidency.adoptForLoadIfQwen4Exp(directory: directory)
         // Construction owns a temporary binding. A native Qwen4 model takes

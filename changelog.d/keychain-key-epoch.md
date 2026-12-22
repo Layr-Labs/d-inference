@@ -1,3 +1,0 @@
-### The provider's keys move to a keychain group earlier releases cannot open
-
-The provider's Secure Enclave identity key, SSD cache key and two-Mac link keys now live in the keychain group of a key epoch (`SLDQ2GJ6TL.io.darkbloom.provider.keys.e2`; DevNet and staging have their own). No release before this one can open them. On the first start of this release each Mac creates new keys and deletes the earlier ones without reading them: the SSD cache starts empty once, the coordinator sees a new Secure Enclave key (the Mac keeps its history when it presents the same App Attest key), and the two Macs of a pair must pair again. Later updates keep the keys until a security release raises the epoch. Signing now requires a provisioning profile that grants `SLDQ2GJ6TL.*`.

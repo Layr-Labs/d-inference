@@ -1,6 +1,6 @@
 # Local control channels
 
-> Last updated: 2026-11-05
+> Last updated: 2026-12-20
 
 Two local channels can take a provider out of serving without the coordinator:
 the add-on hold socket and the lifecycle mailbox behind `darkbloom addon`. This
@@ -82,9 +82,10 @@ flowchart LR
    (`AddonHoldStore.read`),
    `provider-swift/Sources/ProviderCore/Service/LifecycleMailbox.swift`
    (`LifecycleMailbox`).
-6. Only DEBUG builds read `DARKBLOOM_ADDON_DEV_IDENTITY`. Every build honors
-   `DARKBLOOM_ADDON_SOCKET`; the LaunchAgent does not pass it, so the installed
-   provider serves the default socket — `AddonPeerPolicy.current`,
+6. Only DEBUG builds read `DARKBLOOM_ADDON_DEV_IDENTITY` and
+   `DARKBLOOM_ADDON_SOCKET` (`DeveloperSwitch`); the LaunchAgent does not pass
+   the socket override either, so a release provider always serves the default
+   socket and observes the real machine lock — `AddonPeerPolicy.current`,
    `provider-swift/Sources/ProviderCore/Addon/AddonHoldPaths.swift`
    (`AddonHoldPaths.production`).
 

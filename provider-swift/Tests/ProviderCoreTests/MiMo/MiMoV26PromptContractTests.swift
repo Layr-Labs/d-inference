@@ -28,11 +28,7 @@ final class MiMoV26PromptContractTests: XCTestCase {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
     private func inputs() throws -> (URL, Corpus, [String]) {
-        let env = ProcessInfo.processInfo.environment
-        let directory = URL(fileURLWithPath: try XCTUnwrap(env["MIMO_PROMPT_ARTIFACT_DIRECTORY"],
-            "Set MIMO_PROMPT_ARTIFACT_DIRECTORY to the pinned metadata-only directory"))
-        let vectorURL = URL(fileURLWithPath: try XCTUnwrap(env["MIMO_PROMPT_REFERENCE_VECTORS"],
-            "Set MIMO_PROMPT_REFERENCE_VECTORS to the additional reference-01/vectors.json"))
+        let (directory, vectorURL) = try MiMoPromptFixtureInputs.paths()
         let data = try Data(contentsOf: vectorURL)
         XCTAssertEqual(sha(data), "66e6a49a23509fbc99e5389fa4687f2b6175f96d05d7a8be0f323bf4986049bb")
         let corpus = try JSONDecoder().decode(Corpus.self, from: data)
@@ -133,10 +129,8 @@ final class MiMoV26PromptContractTests: XCTestCase {
         // shared sanitizer used to drop them, so the other family's render
         // differed; it now keeps them as MiMo always has, and the renders agree.
         XCTAssertEqual(oldIDs, fixture.token_ids, "another family's history-call nulls must render as MiMo's do")
-        // Outside call arguments the shared sanitizer still drops nulls (here a
-        // tool parameter schema's `default`). The same schema without the null
-        // renders identically for both families, so the null alone makes the
-        // other family's render differ from MiMo's, which keeps it.
+        // Both local paths retain a schema default of null. Its absence must
+        // remain distinguishable from an explicitly null default.
         func schemaIDs(_ modelType: String, schemaDefault value: MLXLMCommon.JSONValue?) throws -> [Int] {
             var unit: [String: MLXLMCommon.JSONValue] = ["type": .string("string")]
             if let value { unit["default"] = value }
@@ -152,7 +146,8 @@ final class MiMoV26PromptContractTests: XCTestCase {
         }
         XCTAssertEqual(try schemaIDs("llama", schemaDefault: nil), try schemaIDs("mimo_v2", schemaDefault: nil),
                        "without a null the two families must render this schema alike")
-        XCTAssertNotEqual(try schemaIDs("llama", schemaDefault: .null), try schemaIDs("mimo_v2", schemaDefault: .null),
-                          "MiMo must not inherit another family's null removal")
+        let withNull = try schemaIDs("mimo_v2", schemaDefault: .null)
+        XCTAssertEqual(try schemaIDs("llama", schemaDefault: .null), withNull)
+        XCTAssertNotEqual(try schemaIDs("mimo_v2", schemaDefault: nil), withNull)
     }
 }

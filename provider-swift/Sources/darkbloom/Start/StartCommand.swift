@@ -12,13 +12,12 @@ struct Start: AsyncParsableCommand {
         Scans local MLX models, lets you pick which to serve, then launches
         a launchd background service. Use --model to skip the interactive picker.
 
-        In release builds, single-Mac serving requires choosing either Only me (--local,
-        or `darkbloom local`) or the Darkbloom network alone (--network); Both mode is
-        unavailable in release network serving and any saved choice is preserved until
-        you pick a mode. In debug builds, a first start asks nothing and defaults to Both
-        with Darkbloom never paused, or Both with Darkbloom paused while you use this Mac
-        (--me-first). Every choice serves in the background; --local --here serves only
-        you in this terminal instead.
+        A first start asks nothing: it serves the Darkbloom network and this Mac's local
+        API, and Darkbloom keeps serving while you use it. That choice is saved, and so is
+        a flag: only you (--local, or `darkbloom local`), the Darkbloom network alone
+        (--network), or both with Darkbloom paused while you use this Mac (--me-first).
+        Every choice serves in the background; --local --here serves only you in this
+        terminal instead.
 
         On a Mac in a two-Mac cluster it starts the pair instead, also after `stop`: in a
         terminal the `darkbloom cluster` screen; without one the pair's saved model,
@@ -59,14 +58,14 @@ struct Start: AsyncParsableCommand {
     @Flag(help: "With --local: serve Only me in this terminal for this session (closing it, or Ctrl-C, stops it), instead of the background service.")
     var here = false
 
-    @Flag(help: "Serve a local OpenAI endpoint ALONGSIDE the coordinator (unified mode; unavailable in single-Mac release builds, where you must choose --local or --network): same loaded models serve both the public fleet and local clients. Darkbloom pauses while you use it unless --no-me-first. Saved.")
+    @Flag(help: "Serve a local OpenAI endpoint ALONGSIDE the coordinator (unified mode): same loaded models serve both the public fleet and local clients. Darkbloom pauses while you use it unless --no-me-first. Saved.")
     var localEndpoint = false
 
     @Flag(help: "Serve the Darkbloom network only, with no local API. Saved.")
     var network = false
 
     @Flag(inversion: .prefixedNo, exclusivity: .exclusive,
-          help: "--me-first: Darkbloom and you, you first (unavailable in single-Mac release builds; choose --local or --network). Darkbloom pauses while you use this Mac's local API and comes back once you're idle (saved). --no-me-first: Darkbloom keeps serving while you use it (saved).")
+          help: "--me-first: Darkbloom and you, you first. Darkbloom pauses while you use this Mac's local API and comes back once you're idle (saved). --no-me-first: Darkbloom keeps serving while you use it (saved).")
     var meFirst: Bool?
 
     @Option(name: .customLong("me-first-idle"),
@@ -201,13 +200,6 @@ struct Start: AsyncParsableCommand {
         guard !soloOverrides else {
             throw ValidationError("Distributed startup uses the saved cluster model and lifecycle; solo model and idle overrides are unavailable.")
         }
-    }
-
-    /// Only the process actually owned by launchd ignores stale baked argv.
-    /// A manually launched foreground command retains explicit --model priority.
-    static func usesPinnedModelSelection(configPath: URL, launchManaged: Bool) -> Bool {
-        guard launchManaged, let content = try? String(contentsOf: configPath, encoding: .utf8) else { return false }
-        return tomlKeyPresent(content, section: "backend", key: "enabled_models")
     }
 
     /// Public URL of the Darkbloom Terms of Service.
@@ -422,9 +414,7 @@ struct Start: AsyncParsableCommand {
                     // Likewise a start that would ask for its models (checked again after `resolveServing`, where a Mac
                     // that isn't paired meets it), and one that would install the Darkbloom service on a Mac that
                     // can't serve it (checked again below, from the same reading).
-                    let soloResolved = localFirstOptions.mode(saved: saved)
-                    try Self.refuseBothModeCoResidencyIfEnforced(mode: soloResolved.mode, source: soloResolved.source)
-                    let soloMode = soloResolved.mode
+                    let soloMode = localFirstOptions.mode(saved: saved).mode
                     try requireModelsNamedWithoutTerminal(mode: soloMode)
                     let reading = readBootSecurity()
                     if Self.refusesBeforeSetup(Self.singleMacServing(mode: soloMode, here: here, foreground: foreground),
@@ -506,7 +496,6 @@ struct Start: AsyncParsableCommand {
         // How this Mac serves: a flag, the saved choice, or the default.
         let (serving, loopbackNote) = try Self.onlyMeServiceOnLoopback(resolveServing(saved: settingsBeforePair),
                                                                        startedByAService: Self.startedByAService)
-        try Self.refuseBothModeCoResidencyIfEnforced(serving)
         if let loopbackNote { printError("warning: \(loopbackNote)") }
         try Self.refuseNoAuthBind(serving, foreground: foreground)
         let localOnly = serving.mode == .local
@@ -579,6 +568,7 @@ struct Start: AsyncParsableCommand {
 
         // Applied in main.swift (process-wide) and per engine; name what is on.
         if let sdkDefaults = SDKFeatureDefaults.summary() { print(sdkDefaults) }
+        if let shippingProfile = SDKFeatureDefaults.appliedShippingProfileLine { print(shippingProfile) }
 
         // These controls are process-start latches in MLX/MLXLM. Project the
         // authoritative TOML, bind the immutable default runtime metallib, and
@@ -672,19 +662,16 @@ struct Start: AsyncParsableCommand {
     }
 
     /// How this start serves (`StartServingResolver`). Nothing is saved yet: `saveServingChoice` saves once the start
-    /// goes ahead. In release builds (`enforcedReleaseNetwork`), single-Mac `Both` mode (fresh default, saved, or
-    /// explicit) is refused before probing ports, reading the Keychain, saving config, draining, or installing a service.
+    /// goes ahead.
     /// `saved`: the [local] settings this start already read and checked (a paired Mac's, before the pair is touched);
     /// nil reads them now.
     func resolveServing(
-        environment: ServingEnvironment = .live,
-        saved checked: LocalSettings?? = nil,
-        enforcedReleaseNetwork: Bool = ServiceLaunchCheck.enforcedInThisBuild
+        environment: ServingEnvironment? = nil,
+        saved checked: LocalSettings?? = nil
     ) throws -> StartServing {
+        let environment = environment ?? .live(
+            coordinatorURL: coordinatorURL ?? (try? savedConfig(configPath: configOptions.config))?.coordinator.url)
         let saved = try checked ?? savedLocalSettings(configPath: configOptions.config)
-        let resolvedMode = localFirstOptions.mode(saved: saved)
-        try Self.refuseBothModeCoResidencyIfEnforced(
-            mode: resolvedMode.mode, source: resolvedMode.source, enforced: enforcedReleaseNetwork)
         let serving = try StartServingResolver.resolve(localFirstOptions, saved: saved, environment: environment)
         if serving.mode == .local, !local {
             // `--local` is refused with these at the start of `run`; a saved Only me here, before anything is saved.
@@ -718,9 +705,16 @@ struct Start: AsyncParsableCommand {
             + "`\(BuildEnvironment.current.cliName) local` for local only."
     }
 
-    /// Whether the local router's account key is in this Mac's Keychain. Never prints it.
-    static func accountKeySaved(_ store: any LocalRouterAccountKeyStore = KeychainLocalRouterAccountKeyStore()) -> Bool {
-        (try? store.load())?.isEmpty == false
+    /// The saved provider token for registering with `coordinatorURL`: only when that coordinator issued it
+    /// (`AuthTokenStore.load(forOrigin:)`). Otherwise this Mac registers unlinked, and says how to link it there.
+    static func providerToken(for coordinatorURL: String, say: (String) -> Void = { print($0) }) -> String? {
+        if let token = AuthTokenStore.load(forOrigin: coordinatorURL) { return token }
+        if AuthTokenStore.load() != nil {
+            let cli = BuildEnvironment.current.cliName
+            say("  The saved login is for another coordinator, so this Mac registers without it. To link this Mac to "
+                + "the configured coordinator: \(cli) logout, then \(cli) login.")
+        }
+        return nil
     }
 
     /// Backward-compatible forwarding shim for the process-start environment

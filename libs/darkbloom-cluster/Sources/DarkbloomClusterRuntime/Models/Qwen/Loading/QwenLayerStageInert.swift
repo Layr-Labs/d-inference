@@ -6,7 +6,7 @@ import MLXNN
 
 /// Stage 0's public hidden-state method constructs a discarded head graph.
 /// Accept its real hidden width, but do not retain or evaluate its norm input.
-private final class QwenStageDiscardedHead: Linear {
+private final class QwenStageDiscardedHead: Linear, LayerStageAbsentTokenTable {
     init(hiddenSize: Int, dtype: DType) {
         super.init(weight: MLXArray.zeros([1, hiddenSize], dtype: dtype))
     }
@@ -26,7 +26,7 @@ private final class QwenStageDiscardedHead: Linear {
 /// caller names the residual this stage must start from, and the lookup hands
 /// it back unchanged. The residual is kept outside the module, so the module's
 /// parameters, and with them every stage receipt, are what they always were.
-final class QwenStageResidualEmbedding: Embedding {
+final class QwenStageResidualEmbedding: Embedding, LayerStageAbsentTokenTable {
     private final class Pending: @unchecked Sendable {
         private let lock = NSLock()
         private var residuals: [ObjectIdentifier: MLXArray] = [:]

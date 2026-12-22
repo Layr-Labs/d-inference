@@ -1,9 +1,11 @@
 import Foundation
 
 /// The CLI must terminate its owned process on failure. An uncancellable native
-/// task cannot prevent a failed observer/drain from reaching that boundary.
+/// task cannot prevent a failed observer/drain from reaching that boundary, and
+/// an observer or drain blocked in a synchronous call cannot outlive `deadline`:
+/// the run's own timer fails it, whatever its tasks are doing.
 enum NativeServeRunLifetime {
-    enum Failure: Error { case servingEndedBeforeObservation }
+    enum Failure: Error { case servingEndedBeforeObservation, deadlineExceeded }
 
     private enum Event {
         case observationCompleted, servingCompleted, shutdownCompleted
@@ -11,6 +13,7 @@ enum NativeServeRunLifetime {
     }
 
     static func run(
+        deadline: Duration,
         serve: @escaping @Sendable () async throws -> Void,
         observe: @escaping @Sendable () async throws -> Void,
         shutdown: @escaping @Sendable () async throws -> Void
@@ -38,7 +41,11 @@ enum NativeServeRunLifetime {
                 continuation.yield(.shutdownCompleted)
             } catch { continuation.yield(.failed(error)) }
         }
-        defer { serving.cancel(); observer.cancel(); continuation.finish() }
+        let timer = Task {
+            guard (try? await Task.sleep(for: deadline)) != nil else { return }
+            continuation.yield(.failed(Failure.deadlineExceeded))
+        }
+        defer { serving.cancel(); observer.cancel(); timer.cancel(); continuation.finish() }
         var observed = false
         var served = false
         var shutDown = false

@@ -16,6 +16,9 @@ reported but not failing the workflow) and `focused` (Cluster Focused Checks,
 the model-free runner scripts). No lane runs a benchmark or a census that only
 prints: CI is not a benchmark. Those gated tests are in `RUN_BY_HAND`, with the
 switch that runs each one by hand.
+In a macOS VM on an M1 to M4 host, the
+`nonblocking` processes get the host GPU's architecture name for MLX
+(`architecture_environment`).
 
 Subcommands:
   run LANE SHARD     run the selections of one shard, each in its own process:
@@ -127,7 +130,8 @@ QWEN_TP_MTP_GPU_TESTS = (
 # of Gemma suites holds no other suite.
 GEMMA_SUITES = (
     "Gemma4BatchArithmeticAgreementTests", "Gemma4BatchDecodeTests", "Gemma4NativeContextTests",
-    "Gemma4StagePagedSyntheticTests", "Gemma4TensorParallelPrefixTests", "Gemma4TensorParallelRuntimeTests",
+    "Gemma4StagePagedSyntheticTests", "Gemma4TensorParallelAssistantChunkTests", "Gemma4TensorParallelAssistantLoadTests",
+    "Gemma4TensorParallelPrefixTests", "Gemma4TensorParallelRuntimeTests", "Gemma4TensorParallelSpeculationTests",
     "Gemma4TensorParallelTests", "GemmaPrefillArithmeticTests", "GemmaPrefixChunkTests", "ResidentAdmissionGemma4Tests",
 )
 GEMMA_TENSOR_PARALLEL_SUITES = ("Gemma4TensorParallelTests",)
@@ -327,9 +331,13 @@ SELECTIONS = (
     Selection("glm53-window-width-census", "nonblocking", 2, {"GLM53_WINDOW_CENSUS": "1"}, tests=(
         "windowWidthCensus",
     )),
+    # Focused shard 1's step ran 541 to 648 s on a 4-vCPU Darkbloom Mac (runs
+    # 44924815069, 44927907327 and 44935109278): its compile phase 144 to
+    # 191 s, then its checks alone 397 to 457 s. Shard 2's runner steps ended
+    # 2 to 4 min before it.
     *(Selection(f"focused-{name}", "focused", 1, runner=name) for name in (
         "BootstrapChecks", "CapabilityChecks", "CheckpointChecks", "DeadlineChecks", "ExitChecks",
-        "GLMImageAdmissionChecks", "LinkControlChecks", "LinkWorkerChecks", "NativePairChecks",
+        "GLMImageAdmissionChecks", "LinkControlChecks", "NativePairChecks",
         "ObservabilityChecks", "PlacementChecks", "PrefixPolicyChecks", "PreludeChecks",
         "ProcessChecks", "ProtocolChecks", "QwenMediaChecks", "RemoteChecks", "SSHChecks",
         "SecurityChecks", "StageTransferChecks", "StillImageChecks", "TensorParallelPlanChecks",
@@ -340,6 +348,9 @@ SELECTIONS = (
         ("ClusterDiagnosticsChecks", "provider-swift/Tests/ClusterDiagnosticsChecks/run.sh"),
         ("ClusterPlacementFlowChecks", "provider-swift/Tests/ClusterPlacementChecks/run-flow.sh"),
     )),
+    # Shard 1's second longest checks (87 to 89 s, compile phase 21 to 24 s in
+    # those runs), after shard 2's other runner steps.
+    Selection("focused-LinkWorkerChecks", "focused", 2, runner="LinkWorkerChecks"),
 )
 
 # Gated tests that need a model directory, an artifact or its metadata. CI has
@@ -445,6 +456,88 @@ def environment(selection):
     return {**values, **PROCESS_ENVIRONMENT, **selection.environment}
 
 
+# MLX picks kernels by Metal's name for the GPU (`applegpu_g15d`: generation 15,
+# `d` for an Ultra; mlx/backend/metal/device.cpp), and the GPU lane's kernel
+# tests expect its choices for the GPU they run on. In a macOS VM, Metal names
+# the paravirtual GPU `air64_*` (`air64_v27`): MLX reads generation 2 from it
+# and chooses as for a GPU older than the M1, though the host's GPU runs the
+# kernels. The guest's CPU brand string names the host's chip, so there the GPU
+# lane's processes start with MLX_METAL_GPU_ARCH set to the host GPU's name. The
+# other lanes pass in a VM with MLX's own reading and keep it.
+HOST_ARCHITECTURE_LANES = ("nonblocking",)
+GENERIC_ARCHITECTURE_PREFIX = "air64_"
+# Metal's name for each M-series GPU on a Mac: `g` for the base chip, `s` for the
+# Pro and the Max, `d` for the Ultra. (A comment in MLX's device.cpp puts the Pro
+# with `g`, but Pro chips report `s`: the M4 Pro is `applegpu_g16s`.)
+HOST_GPU_ARCHITECTURES = {
+    "M1": "applegpu_g13g", "M1 Pro": "applegpu_g13s", "M1 Max": "applegpu_g13s", "M1 Ultra": "applegpu_g13d",
+    "M2": "applegpu_g14g", "M2 Pro": "applegpu_g14s", "M2 Max": "applegpu_g14s", "M2 Ultra": "applegpu_g14d",
+    "M3": "applegpu_g15g", "M3 Pro": "applegpu_g15s", "M3 Max": "applegpu_g15s", "M3 Ultra": "applegpu_g15d",
+    "M4": "applegpu_g16g", "M4 Pro": "applegpu_g16s", "M4 Max": "applegpu_g16s",
+    "M5": "applegpu_g17g", "M5 Pro": "applegpu_g17s", "M5 Max": "applegpu_g17s", "M5 Ultra": "applegpu_g17d",
+}
+# A VM guest's `machdep.cpu.brand_string` names the host's chip: `Apple M3 Ultra (Virtual)`.
+VIRTUAL_CPU_BRAND = re.compile(r"Apple (M\d+(?: Pro| Max| Ultra)?) \(Virtual\)")
+# From generation 17 (the M5), MLX turns on its NAX kernels (Metal 4 tensor
+# operations; `is_nax_available` in device.cpp). A VM's GPU cannot load them
+# (`Unable to load kernel steel_gemm_fused_nax_...`), so a VM on an M5 keeps
+# Metal's name.
+NAX_GENERATION = 17
+
+
+def host_gpu_architecture(brand):
+    """Metal's name for the host's GPU, from a VM guest's CPU brand string; None for any other string."""
+    match = VIRTUAL_CPU_BRAND.fullmatch(brand)
+    return HOST_GPU_ARCHITECTURES.get(match.group(1)) if match else None
+
+
+def command_output(argv):
+    """The command's stripped output; "" when it cannot run or fails."""
+    try:
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def metal_architecture():
+    """The default GPU's `MTLDevice.architecture.name`, which MLX reads."""
+    return command_output(["swift", "-e", 'import Metal; print(MTLCreateSystemDefaultDevice()?.architecture.name ?? "")'])
+
+
+def cpu_brand():
+    return command_output(["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"])
+
+
+def architecture_environment(lane):
+    """MLX_METAL_GPU_ARCH for a lane's processes: the host GPU's name in a VM
+    whose GPU Metal names generically, unless the caller set the variable (an
+    empty value keeps Metal's name). Nothing on a Mac, for an unknown chip or
+    for a host whose name would turn on MLX's NAX kernels."""
+    if lane not in HOST_ARCHITECTURE_LANES or "MLX_METAL_GPU_ARCH" in os.environ:
+        return {}
+    metal = metal_architecture()
+    if not metal:
+        print("::warning title=MLX GPU architecture::Metal's name for the GPU is unavailable (`swift -e` failed); "
+              "MLX reads its own", flush=True)
+        return {}
+    if not metal.startswith(GENERIC_ARCHITECTURE_PREFIX):
+        return {}
+    brand = cpu_brand()
+    host = host_gpu_architecture(brand)
+    if host is None:
+        print(f"::warning title=MLX GPU architecture::Metal names this VM's GPU {metal}, and the CPU brand "
+              f"{brand!r} names no chip in HOST_GPU_ARCHITECTURES; MLX keeps {metal}", flush=True)
+        return {}
+    if int(host[-3:-1]) >= NAX_GENERATION:
+        print(f"::notice title=MLX GPU architecture::MLX keeps {metal}: {host}, the host GPU of {brand!r}, "
+              "would turn on MLX's NAX kernels, which this VM's GPU cannot load", flush=True)
+        return {}
+    print(f"::notice title=MLX GPU architecture::MLX_METAL_GPU_ARCH={host} (the host GPU of {brand!r}); "
+          f"Metal names this VM's GPU {metal}", flush=True)
+    return {"MLX_METAL_GPU_ARCH": host}
+
+
 def shards(lane):
     return sorted({selection.shard for selection in SELECTIONS if selection.lane == lane})
 
@@ -476,7 +569,7 @@ def execute(selection, output, log=None, temporary=None, phase=None):
     libs/darkbloom-cluster/Tests/Support/check-phases.sh).
     """
     cwd, argv = command(selection, output)
-    env = environment(selection)
+    env = {**environment(selection), **architecture_environment(selection.lane)}
     if temporary is not None:
         env["TMPDIR"] = str(temporary)
     if phase is not None:

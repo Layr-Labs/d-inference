@@ -162,7 +162,8 @@ struct LocalFirstStatusTests {
         for endpoint in [nil, F.endpoint(pid: 9_999)] {
             #expect(Status.servingLines(state: F.state(meFirst: F.open), liveEndpoint: endpoint, route: nil,
                                         accountKeySaved: { Issue.record("Keychain read"); return false }) == [
-                "Serving: Darkbloom network only — this Mac has no local API",
+                "Serving: Darkbloom network only — no local API on this Mac "
+                    + "(`darkbloom local` uses your models only here; `darkbloom start --local-endpoint` adds an API beside the network)",
             ])
         }
     }
@@ -182,7 +183,8 @@ struct LocalFirstStatusTests {
                                   coordinatorURL: "wss://coordinator.invalid/ws/provider")
         #expect(!waiting.servesOnlyItsOwner)
         #expect(Status.servingLines(state: waiting, liveEndpoint: nil, route: nil, accountKeySaved: { false })
-            == ["Serving: Darkbloom network only — this Mac has no local API"])
+            == ["Serving: Darkbloom network only — no local API on this Mac "
+                + "(`darkbloom local` uses your models only here; `darkbloom start --local-endpoint` adds an API beside the network)"])
     }
 
     @Test("a local API that couldn't listen is never \"network only\": status and local say why, and the next step")
@@ -203,9 +205,12 @@ struct LocalFirstStatusTests {
             "Serving: Darkbloom and you, me first — the local API isn't up: it couldn't listen on 100.64.0.9:8001 (Can't "
                 + "assign requested address); `darkbloom restart` tries again",
         ])
-        // Another process's API, or none asked for: as before.
+        // Another process's API, or none asked for: says what it means and how to get one.
         #expect(Status.servingLines(state: F.state(meFirst: F.open), liveEndpoint: nil, route: nil,
-                                    accountKeySaved: noKeychain) == ["Serving: Darkbloom network only — this Mac has no local API"])
+                                    accountKeySaved: noKeychain) == [
+            "Serving: Darkbloom network only — no local API on this Mac "
+                + "(`darkbloom local` uses your models only here; `darkbloom start --local-endpoint` adds an API beside the network)",
+        ])
         #expect(Local.notUpLine(F.portInUse, nextFree: 8002)
             == "The local API isn't up: port 8001 is in use (`darkbloom start --port 8002`).")
         #expect(Local.notUpLine(F.addressGone, nextFree: nil) == "The local API isn't up: it couldn't listen on "
@@ -267,6 +272,28 @@ struct LocalFirstStatusTests {
             == "Your requests: this Mac only ([local] route = \"this-mac\") · account key saved")
         #expect(Status.requestsLine(route: .myMacs, accountKeySaved: false)
             == "Your requests: this Mac only · no account key (`darkbloom route key` saves one)")
+        // A key `route key` saved for another coordinator isn't sent to this one: said so, with the step.
+        #expect(Status.requestsLine(route: .myMacs, accountKeySaved: false, forAnotherCoordinator: true)
+            == "Your requests: this Mac only · the saved account key is for another coordinator, so it isn't sent to "
+                + "this one (`\(BuildEnvironment.current.cliName) route key` saves one for it)")
+    }
+
+    @Test("status and local say a key saved for another coordinator isn't sent, asking only when none is usable")
+    func aKeyForAnotherCoordinator() {
+        let cli = BuildEnvironment.current.cliName
+        let elsewhere = " · the saved account key is for another coordinator, so it isn't sent to this one "
+            + "(`\(cli) route key` saves one for it)"
+        let status = Status.servingLines(state: F.state(), liveEndpoint: F.endpoint(), route: .myMacs,
+                                         accountKeySaved: { false }, accountKeyForAnotherCoordinator: { true }, now: F.now)
+        #expect(status.last == "Your requests: this Mac only" + elsewhere)
+        #expect(Status.servingLines(state: F.state(), liveEndpoint: F.endpoint(), route: .myMacs,
+                                    accountKeySaved: { true },
+                                    accountKeyForAnotherCoordinator: { Issue.record("asked with a usable key"); return true },
+                                    now: F.now).last?.hasSuffix("· account key saved") == true)
+        #expect(Local.servingLines(info: F.endpoint(), state: F.state(), route: .myMacs, accountKeySaved: { false },
+                                   accountKeyForAnotherCoordinator: { true }).last
+            == "  requests: this Mac only (the saved account key is for another coordinator, so it isn't sent to this "
+                + "one (`\(cli) route key` saves one for it))")
     }
 
     @Test("local adds how its server serves and where your requests go, and names --me-first beside --local")

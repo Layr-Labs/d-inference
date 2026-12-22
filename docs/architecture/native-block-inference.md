@@ -1,6 +1,6 @@
 # Native block-generation adapter
 
-> Last updated: 2026-12-09
+> Last updated: 2026-12-22
 
 This page explains the native block engine and its provider bridge boundary.
 DiffusionGemma uses explicit native-container ownership through ordinary slot
@@ -8,6 +8,17 @@ loading. Text and prepared image/video-frame requests use the shared HTTP
 pipeline; unimplemented generation controls are rejected rather than discarded.
 
 ## Context
+
+The shared bridge resolves `ServingRoute` at submission. A coordinator
+first-content deadline takes precedence over an inherited owner wait. A local
+owner continuation keeps the owner's limits but skips a second queue wait.
+Token ID validation and signed blind prompt and output bounds also apply
+when a route supplies a default output budget.
+
+Model slot admission and selection transitions are described in
+[the model load/unload/hot-swap architecture](model-hot-swap.md). That
+default-off planner changes no block-generation dispatch, numerics or resident
+block-session lifetime.
 
 Diffusion generation refines a whole canvas before committing output. An
 autoregressive iterator cannot represent that state transition: provisional
@@ -94,6 +105,13 @@ native checkpoint transport below have separate qualification boundaries.
 Prepared media can reuse compatible native prefixes under the identity and
 boundary rules below; registry modality publication remains a separate action.
 
+The provider's optional `pressure-signals` beta reuses the existing typed
+capacity failure path for pre-accept shedding: a refused request keeps the
+native engine completely untouched and the enriched `inference_error` may carry
+the additive `retry_after_ms` and `shed_reason` fields documented in
+[protocol messages](../reference/protocol-messages.md#pressure-and-drain-signals).
+With the beta off the inference failure mapping and frame bytes are unchanged.
+
 ## Resident text-prefix reuse
 
 `PrefixCachePolicy.diffusionResidentConfig` preserves the existing
@@ -165,6 +183,124 @@ entries; actual native skipped-prefill usage still reaches API/accounting.
 Text/Qwen4 holder advertisement is unchanged. Coordinator media-aware routing
 hints need their own explicit compatible contract and qualification.
 
+### Pre-media multimodal prefix keys and media content descriptor proposal (default off)
+
+`DARKBLOOM_PREFIX_CACHE_MEDIA_PREFIX_KEYS` (default off, forwarded at its exact
+value by the LaunchAgent) adds provider-side derivations behind
+`EngineV2MediaPrefixCacheKeys` and `EngineV2MediaContentKey`
+(`provider-swift/Sources/ProviderCore/Inference/EngineV2HybridPrefixIdentity.swift`).
+This is an unwired provider-internal proposal, NOT a format agreed with
+T4-MLX/T4-PLAT: it does not interoperate with T4-MLX's landed
+`darkbloom-block-chain-v2-media` chain or T4-PLAT's HMAC media keys, has no
+shared golden vectors, and must not be enabled with those flags until the
+owners agree a contract. Off returns nil before inspecting any array or bytes,
+leaving the parent media-bound keys and ingest path unchanged; rollback is
+unset or `0`.
+
+- Pre-media blocks: whole blocks strictly before `firstMediaTokenOffset`
+  (integer floor division) hash with the parent v1 `CBv2BlockHasher`, the
+  original non-empty tenant `cacheSalt` verbatim as `scopeID`, and the same
+  prompt contract and tokens; nil/empty `cacheSalt` fails closed
+  (`missingTenantSalt`). The media-bound checkpoint salt is no longer folded
+  into those blocks, so changed media does not invalidate earlier text/system
+  blocks. Blocks holding or following the first media span keep the caller's
+  media-bound scope — not the SDK v2 media chain. Attention contract and
+  pre-media prompt-position rows are plan metadata only, not folded into v1
+  token block hashes.
+- Provider-internal content descriptor proposal: `EngineV2MediaContentKey.key`
+  derives `SHA256("darkbloom.media-content.v1" || framing)` over kind (≤ 64
+  bytes), upright width/height, frame count, sampler configuration (≤ 4096
+  bytes) and the SHA-256 of the canonical upright RGB8 raster, whose length
+  must equal width × height × frames × 3. The raster is hashed immediately and
+  never logged, retained or persisted; the content address is
+  tenant-independent, so callers apply the existing tenant scope/HMAC where it
+  is stored or shared. `plan` carries ordered evaluated-embedding chunk
+  addresses separately. No other repo consumes this descriptor today.
+- Adoption boundary: these are derivations only; there is no production
+  caller and the provider stores' lookup paths do not consume the prefix
+  chain. `cacheSalt` and `checkpointCacheSalt` are unchanged.
+- ZDR: `PrefixCacheSubmissionPolicy.allowsMediaPrefixCacheKeys` is true only
+  for the shared SSD tier, so `memory_only` requests never derive or use these
+  keys. `MemoryOnlyCheckpointTier` refuses requests with out-of-band media,
+  position or hybrid-media identity and remembers a refused out-of-band request
+  so its donation is also refused even with a nil-media-identity manifest,
+  leaving a `memory_only` media request with its cache off. The provider sets
+  `CBv2Request.memoryOnly` from the sealed policy wherever no provider RAM-only
+  tier is attached, so the SDK's `allowsSharedPrefixCache` gates close every
+  SDK cache path independently; a slot with the private RAM-only tier keeps
+  that field false because the SDK gate also closes the complete-checkpoint
+  store that hosts the tier, while the memory-only receipt range and
+  `usesMemoryOnlyTier` keep every call in the private tier.
+
+### Prefix-cache advertisement coalescing and scan-failure status
+
+`DARKBLOOM_PREFIX_CACHE_ADVERT_COALESCE` (default off, forwarded by the
+LaunchAgent) coalesces the five `prefix_cache_*` heartbeat fields through
+`PrefixCacheAdvertisementCoalescer`
+(`provider-swift/Sources/ProviderCore/Inference/PrefixCache/PrefixCacheAdvertisementCoalescer.swift`).
+Off sends the full advertisement on every heartbeat byte for byte as before.
+On: the first heartbeat on a connection, the first heartbeat after
+registration, any changed snapshot and at least every 60 s send all five fields;
+an unchanged snapshot omits all five on that connection. Registration itself is
+never coalesced, and `resetCapacitySession` clears the connection baseline.
+Rollback is unset or `0`. The coordinator must retain the connection's last
+snapshot when all five keys are absent. The send is recorded only after the
+transport confirms the frame was written, so a failed write leaves the next
+heartbeat full.
+
+A complete-checkpoint `SSDHybridCheckpointStore.scanOnDisk` failure clears the
+index, advertises no capability and reports `error` / `scan_failed` instead of
+pending or ready with a partial index (`SSDHybridCheckpointStore+Maintenance.swift`,
+`markScanFailed`).
+
+### SSD write budget, ReadyV2 anchors and receipt sequencing
+
+- Shared write bucket: `DARKBLOOM_PREFIX_CACHE_SSD_SHARED_WRITE_BUDGET`
+  (default off, forwarded by the LaunchAgent) makes
+  `SSDWriteSharedBudgetRegistry` hand one `SSDWriteRootBudget` per ledger root
+  and cap to every store on that root (up to three slots), adopting the largest
+  requested novel reserve; off keeps each store's own `SSDWriteRateLimiter`
+  bucket byte-identical to the parent (`SSDWriteRootBudget.swift`).
+- Exact admission: `DARKBLOOM_PREFIX_CACHE_SSD_EXACT_BUDGET_ADMISSION`
+  (default off, opt-in; forwarded at its exact value by the LaunchAgent) makes
+  complete-checkpoint advisory admission reserve
+  `SSDBlockStore.serializedByteCount` instead of `envelope.plaintextBytes`, so
+  the advisory check and authoritative charge agree on serialized size; off
+  keeps parent plaintext-byte admission (`SSDHybridCheckpointStore+Write.swift`,
+  `Config.exactBudgetAdmission`).
+- Denial outcomes: `SSDWriteBudget.admitDetailed` returns
+  `admitted`/`budgetExhausted`/`contended`/`unavailable` and
+  `SSDWriteAdmissionMetrics` counts fixed labels exposed at local `/metrics` as
+  `darkbloom_ssd_write_budget_admissions_total{reason=...}`. The coordinator
+  wire outcome is unchanged (`write_rate_limited` still covers ledger denials).
+- ReadyV2 anchors: default `publishReady` keeps the parent positions-driven
+  announcement (`parentReady`, ignoring empty `positions`). With
+  `DARKBLOOM_PREFIX_CACHE_READY_FULL_ANCHORS` (default off, opt-in) it announces
+  the full currently fresh durable anchor set for the prompt chain (indexed,
+  safe file, fresh chain within read-byte and stage-time caps), ascending with
+  the deepest as `finalAnchor`; more than 16 fresh anchors keeps the earliest
+  checkpoint plus the deepest 15, and an unchanged bounded set is not re-sent
+  within a request (`ReadyReceipt.announcedAnchors`). This is not ReadyDedupe:
+  across requests unchanged lower anchors can still be re-announced.
+- Receipt sequencing and epoch: `PrefixCacheEvidenceSequencer` restarts its
+  sequence at 1 only when the cache epoch changes and revalidates the live
+  capability after sequence allocation before emission; same-epoch capability
+  changes and transient withdrawals keep the sequence increasing.
+  `SSDCacheEpochStore` refuses an out-of-range persisted `nextSequence` by
+  rebuilding the epoch, keeps ownership across a transient read/write failure,
+  and disowns a record that was read and is malformed or foreign so the
+  capability withdraws; disown clears the process ledger only if the disowned
+  generation is still current. With
+  `DARKBLOOM_PREFIX_CACHE_SSD_HIT_STAGE_FLOOR` (default off, opt-in) an SSD
+  lookup hit with no measured stage carries `0` and is emitted at the
+  sequencer's conservative `>= 1.0` ms floor; off keeps parent dropping
+  (`EngineV2RequestUsageSignal.swift`).
+- LaunchAgent forwarding: all provider Track 4 switches above and the four
+  SDK-read switches (`DARKBLOOM_PREFIX_MEDIA_BLOCK_KEYS`,
+  `DARKBLOOM_PREFIX_REQUIRE_TENANT_SALT`, `DARKBLOOM_PREFIX_SHARED_MEDIA_PREFIX`,
+  `DARKBLOOM_PREFIX_RECURRENT_PROMPT_END`) ride `inferencePassthroughEnvKeys`
+  at their exact values.
+
 ## Native durable transport boundary
 
 `SSDCheckpointTransfer` distinguishes autoregressive and native-block plans,
@@ -190,6 +326,9 @@ The existing Secure Enclave key hierarchy remains the production path. Explicit
 isolated tests may use ephemeral software keys; they do not qualify process-restart
 warmth or the release-signed key boundary.
 
+The deadline decision records which rule set priced the prefill rate it
+projected with (`prefill_rate_source`, `IsolatedPrefillAdmissionRate.resolveWithSource`,
+`EngineV2Bridge+Admission.swift`); the rate and the verdict are unchanged.
 `EngineV2Bridge.submitTokenized` stages native checkpoints before admission using
 the same receipt, deadline and shared-budget cleanup path. The engine consumes
 only a matching native ticket. `DiffusionGemmaPrefixPersistence` keeps a distinct
@@ -207,6 +346,31 @@ restarts. Their results are not signed-runtime or hosted-routing evidence.
 separately exercises the ordinary provider handler and actual encrypted WebSocket
 traffic with a fixture coordinator and tenant, not production identity approval.
 
+## Provider prefill fairness gate
+
+`DARKBLOOM_PROVIDER_SCHED_FAIRNESS` (default on; `0`/`false`/`no`/`off` disables) adds an admission gate at the
+`EngineV2Bridge.submitTokenizedAttempt` submission boundary
+(`EngineV2Bridge+SchedulingFairness.swift`, `ProviderSchedulingFairness.swift`).
+With the switch off, `schedulingFairness` is nil: no gate wait, permit or
+timer runs, the added bookkeeping sets stay empty/no-op, and the parent
+submission path runs. On, interactive and standard prompts bypass the gate;
+long prompts take a bounded FIFO lane
+(`DARKBLOOM_PROVIDER_SCHED_FAIRNESS_MAX_LONG_PREFILLS`, default 1) whose
+permit releases at the first token, terminal end, refusal or cancellation.
+Owner local requests, loop-exit continuations, calibration probes and
+task-local-marked pair warm-ups bypass; caller-supplied ids cannot select a
+bypass. Cancellation, task cancellation, shutdown and the retained-fault fence
+wake queued waiters, and a promoted long prompt stays tracked until pending
+registration so cancellation in that window is consumed before admission. A
+parked long prompt releases its prompt-preparation share and holds no service
+allowance, KV reservation or prefix staging. The gate changes admission order
+and overlap only: tokenization, sampling, prompt tokens and KV accounting are
+untouched, while token/logit parity under changed batch composition is
+unmeasured and remains an ON gate. It composes with the SDK scheduler's own
+mixed-step fairness (mlx-swift-lm `CBv2MixedStepPromptChunkTests`) and
+coordinator shared-Mac routing rather than replacing either. See the
+[design record](../design/provider-scheduling-fairness.md).
+
 ## Page-backed serving admission
 
 For the native family, explicit `engine_v2_kv_backend = "paged"` selects segmented
@@ -223,12 +387,63 @@ Allocation coverage is withdrawn before its actual owner releases the charge.
 Budget reductions preserve outstanding obligations rather than refunding
 unfinished work. Snapshot eviction cannot refund an asynchronous donor's lease.
 
+The shared segmented paged pool (`PagedKVBackend.segmented`, used by the
+provider's `EngineV2Factory.makeSegmentedPagedBackend` and by cluster stage
+hosts) resolves a segment tail policy from model type, GPU, nominal context,
+grant and segment target. The default `.powerOfTwo` keeps parent layouts and
+checkpoint fingerprints byte for byte. Opt-in
+`DARKBLOOM_QWEN4_PAGED_SEGMENT_TAIL=1` selects `.boundedQuantum` only for
+qualified unquantized M5 A3B pools with the 512 MiB target; the provider
+forwards it at the operator's exact value (`LaunchAgent.inferencePassthroughEnvKeys`)
+and carries the SDK-resolved policy through its retention-carrying constructor.
+A fresh demand past one full segment then uses full segments plus one tail
+padded to `maximumUsablePages / 64` usable pages, cutting long-context segment
+count and gather binding passes without changing tokens or arithmetic. Padded
+tail ranges are charged at padded size. The paged checkpoint storage plan carries
+the pool's policy and `PagedKVGroup.planImport` rejects a mismatched staging
+layout as defense in depth (normal EngineV2 imports derive plan and pool from
+one config), while provider storage identity (`CompleteCheckpointStorageIdentity`)
+binds `storage.segmentTailPolicy` only when non-parent and refuses cross-layout
+restore. M5 throughput and peak-memory qualification are unrun.
+
 Encrypted imports distinguish process-owned native destinations from the older
 provider-held reservation path through `SSDCheckpointImportPlan`. Provider host
 I/O stays separately charged; no second global reservation is taken for native
 destinations already covered by engine admission. The consumed ticket's lease
 survives until the borrowing request drops its buffers, including during shutdown.
 Storage selection also binds the native checkpoint numerical fingerprint.
+`PrefixCachePolicy` includes forwarded inference settings from both the process
+and slot so rolling back a kernel cannot restore its unqualified KV bytes.
+Media stream placement is excluded, and MiMo switches remain model-scoped.
+
+The process ledger's memory-only tier release path follows the same ownership:
+`GlobalKVCacheBudget.yieldMemoryOnlyTier` returns whether unpinned eviction
+covered a refused charge's shortfall, and a memory-only restore pins its entry
+until the restore finishes (`MemoryOnlyCheckpointTier.stage`,
+`MemoryOnlyCheckpointPool.endUse`). A pinned entry stays charged and wired, so
+the ledger does not treat it as reclaimable during an in-flight restore; see
+[the RAM-only tier](prefix-cache.md#ram-only-tier-for-memory_only-requests).
+
+Qwen4-35B-A3B slots with a paged complete-checkpoint store can opt into the
+near-prompt-end demanded checkpoint cut with `DARKBLOOM_QWEN4_NEAR_END_CHECKPOINT`
+(`EngineV2Factory.qwen4NearEndCheckpointEnabled`; affirmative `1`, `true`, `yes`
+or `on`, trimmed and case-insensitive; default off).
+`EngineV2Factory.demandedLatestCheckpointMinimumTokens` receives the environment
+threaded through `EngineV2SlotFactory` and `EngineV2Factory+Production.swift`,
+and returns the store floor for `qwen4_moe` and `qwen4_moe_text` only on a paged
+store in an accepted layout; dense Qwen keeps its existing return and other
+models retain their independent gates. The LaunchAgent forwards the key at its
+exact value to installed services. The cut changes the Qwen4 prefill partition,
+so cold-versus-warm token parity with and without MTP is a pending hardware
+qualification before enabling; unset or an off value preserves the parent
+partition and checkpoint placement.
+
+`DARKBLOOM_PREFIX_CHECKPOINT_GENERATED=1` selects a separate complete-checkpoint
+numerics fingerprint. Unsetting it or setting `0` restores the original identity,
+so a restart cannot import generated state into a prompt-only engine. A terminal
+checkpoint can extend the local proof, but `PrefixCacheEvidenceSequencer` limits
+the advertised anchors and saved tokens to the lookup prompt. See the
+[SSD checkpoint contract](../reference/ssd-kv-cache.md).
 
 Explicit selection does not qualify the full rollout: native fused batching,
 media/long-context/resize matrices, signed restarts and actual transport still
@@ -305,10 +520,97 @@ integrity, load admission, post-load checks, reslice and failure-unwind ordering
 `EngineV2ServingPreparation` never invents an AR target or assistant for diffusion;
 ordinary MTP upgrade retains its existing target eligibility and object identity.
 
-The AR first-token forecast does not estimate diffusion convergence.
+The [Qwen 3.6 switches](../reference/configuration.md#qwen-36-mtp-and-demanded-checkpoints)
+control autoregressive drafting and paged SSD checkpoints. They do not change
+native block planning or resident prefix reuse. Even with constraint spans and
+grammar drafting enabled, the pinned SDK excludes constrained rows with a
+nonzero presence or frequency penalty (`EngineLoopV2.mtpPenaltiesEligible`).
+For Qwen 3.6, the card's default `presence_penalty` of `1.5` therefore keeps
+constrained rows target-only while unconstrained rows can still draft.
+
+The Qwen4 cohort threshold in `SDKFeatureDefaults` (`DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS`)
+controls autoregressive drafts, not native block width. The SDK default is `5`
+for both Qwen4-35B-A3B (`qwen4_moe`) and other Qwen4 targets (such as
+Flash-Next). A3B can draft through four decode rows on all chips; Flash-Next
+still speculates on only one row. `SDKFeatureDefaults` no longer injects `2` on M5 Max and M5 Ultra
+and strips marked `=2` inherited from a 0.10.26 parent while preserving explicit
+operator overrides (`=2` for 0.10.26 solo-only rollback, `=4` for 0.10.25 c4-off
+rollback, `=5` for the explicit SDK default). It does not disable the native
+block planner or limit how many native requests the bridge can admit.
+
+Gemma 4's default-off CBv2 decode tuning switches
+(`DARKBLOOM_GEMMA4_CBV2_BATCH_DECODE_SCOPE`, `_MTP_ROW_WIDTHS`,
+`_PARALLEL_ARGMAX`, `_IDLE_WAKE` with `_LONG_BACKOFF`/`_COALESCE`, and the
+shared `DARKBLOOM_CBV2_STEP_HOTPATH`) are forwarded by
+`LaunchAgent.inferencePassthroughEnvKeys` at the operator's value and change
+no provider default, scheduler geometry or native block planning. Inside the
+SDK they do change MTP accepted-prefix width, decode projection arithmetic,
+argmax reduction selection or idle-wake timing. The seam-wide certified-token
+rollback, T3-KER group32 opt-in and T3-CB switches are forwarded at their exact
+values. `ServingPerformanceProfiles.runtimeOverridesAreAbsent`
+classifies Gemma switches like Qwen4's: kernel, fusion, scheduling and
+default-off switches at their restoring/default values keep a reviewed
+profile; on values, geometry/capacity overrides and unknown Gemma keys drop
+it, while `SDKFeatureDefaults`-injected release defaults are ignored.
+
+The AR first-token forecast, including the optional fixed-grid finishing
+claim projection, does not estimate diffusion convergence.
+
+Autoregressive prefix-cache eligibility and SSD checkpoint layout are separate
+from native block planning. The tool-schema cache bypasses
+(`GemmaToolUnionTypeCache`, `GPTOSSToolSchemaCache`) inspect only the tools
+that are rendered into the prompt, so a `tool_choice` of `"none"` or a named
+tool no longer turns caching off because of an unrendered tool. The
+tool-history bypass (`ToolCallHistoryNullCache`) no longer applies to
+caller-argument families (`TemplateJSONOrder.rendersCallerArguments`:
+Qwen4-35B-A3B `qwen4_moe`, `qwen4_moe_text`, and Inkling 2), whose prompt
+contract preserves JSON `null` in history tool calls verbatim.
+`Qwen4SegmentTokenCache` keys tokenized segments by a scoped SHA-256 digest
+with least-recently-used eviction and a 30-minute sliding expiry, and is
+disabled by `DARKBLOOM_PREFIX_CACHE=0`. Delta checkpoint layouts are listed in
+the [SSD KV cache reference](../reference/ssd-kv-cache.md). None of these change
+native block planning, diffusion canvases or resident prefix reuse.
 `DiffusionGemmaProviderBridge.make` does not enable that forecast; existing
 absolute-expiry checks remain in place. Native first-block projections and fleet
 routing need separate qualification before serving activation.
+
+### Qwen4 serving boundaries
+
+With no thinking control or reasoning budget, Qwen4 MoE text requests with
+`logprobs: true` or an output limit of 1–1,024 default to answer-first even
+when planned. The native planner takes the smaller of `max_tokens` and a
+positive `max_completion_tokens`, or the sole supplied limit. With
+`DARKBLOOM_MAX_COMPLETION_TOKENS=0`, the provider ignores the alias for
+generation but still checks the planner's limit. `ChatTemplateControls.compatiblePlan`
+drops scope, receipt nonce and demand if the limits differ or a thinking
+rollback changes the prompt. Explicit controls, media and JSON defaults
+retain their earlier precedence.
+
+Normal paged A3B serving uses complete SSD checkpoints when eligible. It
+does not host the hybrid RAM bank: `PrefixCachePolicy.hybridConfig` leaves
+`permitsPagedStorage` false, including with memory caching enabled.
+`EngineV2Factory` also leaves the short and latest demanded minima unset for
+A3B. The SDK's authenticated fixed grid does not enable extra cuts. Enabling
+either feature needs provider memory and partition qualification first.
+Where both banks are active, the bridge compares saved work before staging;
+only engine adoption earns a hit. Independent tier proofs precede one terminal.
+Changing builds or assistant codecs cold-misses existing checkpoints.
+
+### Client budget markers
+
+Provider request preparation strips Claude Code's
+`\n{0,2}<total_tokens>\d+ tokens left</total_tokens>` marker from system and
+developer content through `ClientBudgetMarkers.strip` before response-format
+and tool-choice instructions and before family normalization. Inbound decoded
+requests, local requests reaching the scheduler, `ChatTemplateFixes.normalizeMessages`
+(dictionary and typed overloads), `ToolChoicePromptPolicy.prepare`, GLM-5.3
+text/media/cluster paths and Nemotron 3.5 Super's request plan apply the same
+guard. A system message is dropped only when a removed marker leaves it
+whitespace-only; messages without a matched marker, including empty or
+whitespace-only system messages, and user, assistant and tool content are
+unchanged. The coordinator prompt sidecar mirrors the strip before family
+dispatch and caller-JSON capture, and both sides use
+`darkbloom-request-normalization-v10` for these prompts.
 
 ## Native liveness and actual retirement
 
@@ -363,6 +665,84 @@ See `provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2Factor
 and `EngineV2Factory+DiffusionBenchmarkIterations.swift`, and
 `provider-swift/Sources/ProviderBenchmark/ModelBenchmarkNativeDiffusion.swift`.
 
+## Gemma 4 native chat encoding
+
+Gemma 4's served chat template (`chat_template.jinja`, sha256 `94899c0f…`) is
+the only template route for its text prompts. With the tri-state
+`DARKBLOOM_GEMMA4_NATIVE_ENCODER` flag (default `off`; `shadow` serves
+swift-jinja and compares the native render off-path; `on` serves it) and only
+for `gemma4` and `gemma4_text` artifacts whose served template hashes to that
+artifact, the tokenizer bridge (`LocalTokenizerBridge`) renders prompts with
+`Gemma4NativeChatEncoder` instead of swift-jinja: the same system/tool block,
+message loop, tool-call and tool-response formatting, thinking channels,
+multimodal placeholders (`<|image|>`, `<|audio|>`, `<|video|>`),
+`strip_thinking` and generation-prompt suffix, byte-for-byte identical to the
+template render (815-case parity suite). The prompt token cache still encodes
+the rendered prompt piecewise when a scope is present. A load-time token-array
+self-check compares fixed probes against swift-jinja before `on` serves any
+prompt; the first 4 prompts and every `DARKBLOOM_GEMMA4_NATIVE_ENCODER_VERIFY`
+(256) prompts are compared (synchronous for the first 4 in `on`, background
+after, off-path in `shadow`); a disagreement disables the native route for that
+tokenizer in `on`, and stops shadow comparisons in `shadow`. `VERIFY=0`
+disables all sampled comparisons, including the first 4; the load-time
+self-check still runs. The prompt contract renderer stays `swift-jinja-request-date-compatible-v4` in every
+mode: the native render is byte-identical to the served template (same token
+IDs), so an environment flag or unverified self-check never claims a different
+contract identity. Any other model type, template hash, unknown input shape or renderer
+error falls back to the unchanged swift-jinja route (`TemplateRenderStack`);
+with the switch off none of the native renderer runs. See
+[configuration](../reference/configuration.md#memory-and-media-budgets).
+
+With `DARKBLOOM_GEMMA4_NATIVE_ENCODER_FAST_RENDER` (only read when
+the native encoder is `on`), `Gemma4NativeChatFastEncoder` replaces the parent
+native renderer's value bridge and loops (`Gemma4NativeChatFastEncoding.swift`)
+with exact-type casts, unsorted lookup pairs, an indexed role scan, ASCII
+trimming/short-circuits, byte-scanned `strip_thinking` for ASCII text, and a
+one-time locale-collation rank probe for ASCII letter/digit/underscore schema
+keys. Non-ASCII text, other keys and collation ties keep the parent string and
+`localizedCaseInsensitiveCompare` paths; output bytes, errors and token IDs are
+identical to the parent renderer (815-case parity, randomized/Unicode edge
+parity, and the same load-time self-check and sampled verification). Setting
+`0` runs the parent native renderer unchanged.
+
+## Co-resident model memory and lazy weights
+
+`DARKBLOOM_UNIFIED_MEMORY_BUDGET=1` applies class ceilings inside the
+existing process ledger. Pending loads retain their setup KV allowance while
+completed weight phases move to measured usage. Runtime KV, host buffers and
+native allocations each use their own owners. Only unmaterialized commitments
+reduce measured headroom. A policy shrink can block growth but still permits
+release. Unset or `0` restores the original ledger at process start. The
+allocator governor is independent.
+
+The [co-residency simulator](hardware-support.md#co-residency-hardware-simulator-and-canary-proof)
+compares physical KV release with demand-backed KV where a grant shrink
+changes only the admission limit. Measure actual pressure before choosing
+the policy on a host.
+
+Provider inference adds `DARKBLOOM_CORESIDENCY_MM` for load-time
+multi-model memory arbitration and `DARKBLOOM_MMAP_WEIGHTS` for the SDK's
+memory-mapped weight loader. Both are forwarded through the LaunchAgent
+passthrough list and documented in the
+[configuration reference](../reference/configuration.md#memory-and-media-budgets).
+The planner's reclaim-before-evict, KV-slack-before-eviction, LRU victim and
+anti-thrash rules and the mapped loader's range, ownership and fallback
+contracts are in [Hardware support and the provider memory model](hardware-support.md#co-resident-model-memory-opt-in).
+Both switches default off independently. Keep mapped weights off for Gemma 4:
+with mapping enabled the 26B QAT 4-bit model emitted zeros after the first token.
+
+## Qwen4 fallback detokenization
+
+The production factory selects the eligible incremental byte decoder first.
+With incremental decoding explicitly off and a verified byte vocabulary, `DARKBLOOM_QWEN4_DETOK_BATCH=1` enables a
+batched segment decode, plus context on restart, for a multi-token push on `qwen4_moe` and
+`qwen4_moe_text`. Native completion tracking retains its original factory.
+Batching defaults off. With incremental decoding disabled, removing the batch
+override restores per-token decoding. Clear both overrides and restart the
+provider to restore the defaults. Any explicit Qwen4 batch override, including
+`0`, disqualifies the reviewed serving profile.
+The LaunchAgent forwards the explicit value.
+
 ## Code map
 
 | Concern | Implementation |
@@ -374,13 +754,185 @@ and `EngineV2Factory+DiffusionBenchmarkIterations.swift`, and
 | Native/AR ownership through load and retirement | `provider-swift/Sources/ProviderCore/Inference/Engine/Factory/ProviderModelContainer.swift`, `ProviderModelContainer` |
 | Shared slot preparation dispatch | `provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2SlotFactory+Native.swift`, `EngineV2ServingPreparation` |
 | Literal-template/context bridge | `provider-swift/Sources/ProviderCore/Inference/Prompting/LocalTokenizerLoader.swift`, `LocalTokenizerBridge.applyChatTemplate` |
+| Gemma 4 native chat renderer (opt-in) | `provider-swift/Sources/ProviderCore/Inference/Prompting/Gemma4NativeChatEncoding.swift`, `Gemma4NativeChatEncoder` |
 | Native media ingest/tower boundary | `provider-swift/Sources/ProviderCore/Inference/Vision/EngineV2DiffusionVisionPrefill.swift`, `prepareDiffusion` |
 | Variable-grid media and chunk-safe embeddings | `libs/mlx-swift-lm/Libraries/MLXVLM/DiffusionGemmaProcessor.swift`, `prepare`; `libs/mlx-swift-lm/Libraries/MLXVLM/DiffusionGemmaVisualEmbeddings.swift`, `chunkLength` |
 | Typed native/AR encrypted transfer | `provider-swift/Sources/ProviderCore/KVCacheSSD/SSDCheckpointTransfer.swift`, `SSDCheckpointImportPlan`; `SSDHybridCheckpointStore+Read.swift`, `stageNativeBlock` |
 | Native portable state and destination leases | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/DiffusionGemmaPersistentPrefix.swift`, `DiffusionGemmaPersistentPrefixCodec`; `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/NativeBlockCheckpointImport.swift`, `CBv2NativeBlockCheckpointImportPlan` |
+
+## Provider tool-call and structured-output fences
+
+Provider-side tool grammars and response-format checks sit beside the diffusion
+block engine, but tool declarations and structured answers cross the same
+request boundary:
+
+- Gemma 4 tool-schema repair
+  (`provider-swift/Sources/ProviderCore/Inference/Tools/Gemma4ToolSchemaEnforcement.swift`,
+  `normalizeToolSpecs`) keeps a mapping `items.type` renderable as a String or
+  a list of Strings after the shared normalizer's node budget is spent, so the
+  served template renders the declaration instead of failing.
+- Qwen widened tool-call grammars
+  (`provider-swift/Sources/ProviderCore/Inference/FlintJSONContentAutomaton.swift`,
+  `FlintJSONGrammar.Widening`) hold nested `integer` fields to integral JSON
+  instead of admitting fractional spellings that validation rejects. This is
+  deliberately conservative for integral float spellings (`2.0`, `2e0`), which
+  the broad validator accepts but the grammar refuses.
+- `DARKBLOOM_QWEN_JSON_SCHEMA_REWRITE_VALIDATE_WIDENED` (default off;
+  `provider-swift/Sources/ProviderCore/Inference/Tools/QwenJSONSchemaRewrite.swift`,
+  `QwenJSONSchemaRewrite.validatesWidened`, and
+  `provider-swift/Sources/ProviderCore/Inference/Prompting/JSONAnswerFormat.swift`,
+  `JSONAnswerFormat.validate`) post-validates widened Qwen `json_schema`
+  answers against the caller's original schema with the shared tri-state
+  validator: decisively evaluable constraints fail, undecided ones pass
+  (`format` needs `DARKBLOOM_TOOL_ARGUMENT_FORMATS`, non-literal `pattern`
+  needs `DARKBLOOM_TOOL_PATTERN_REGEX`), and truncated or non-JSON content is
+  refused. See [configuration](../reference/configuration.md).
+
+- The tool-call schema guard (`DARKBLOOM_TOOL_CALL_SCHEMA_GUARD`, default on;
+  `provider-swift/Sources/ProviderCore/Inference/Tools/ToolCallSchemaGuard.swift`)
+  checks every call of every model against the caller's declaration as
+  OpenRouter's validator reads it (`@cfworker/json-schema`, Draft 7: no
+  `nullable`, formats and patterns asserted) before it leaves: repaired where
+  that keeps its meaning, else refused before the response starts and dropped
+  after. Each is counted by model, cause and action on `/metrics` and in the
+  local [telemetry file](telemetry.md).
+  A refusal before the response starts tells the request's row whether `format`
+  or `pattern` alone caused it and which one function it chose, so Gemma 4's
+  opt-in resample and chosen-tool retry can start (`ToolCallSchemaGuard.settle`).
+  Under it the call grammars spell what the check asserts (Gemma 4's,
+  `auto` and forced; the Qwen strict grammar): every cfworker format but
+  `regex` as a byte automaton within cfworker's reading
+  (`provider-swift/Sources/ProviderCore/Inference/Tools/ToolStringFormat.swift`)
+  and integer bounds exactly, compiled only under
+  `ToolConstraintSchemaCompiler.spellsFormats`. A call no sampler grammar holds
+  (`auto` calls, prompt-forced Qwen 3.5 calls, GLM-5.3-Flash's calls) leaves
+  whole once checked (`ToolCallExposure.Reason.checkedWhole`). The coordinator
+  handler carries the request's guard setting into its detached stream task,
+  including when testing rollback with GLM's scripted relay. For Nemotron
+  Super, the existing `auto` validator reads the declarations received in
+  the body when available. Rendering can supply a string type for a typeless
+  property; this leaves the caller free to supply a number. Guard rollback
+  restores validation against the rendered declarations. The guard
+  decides a `format` however long the value: its check raises
+  `ToolConstraintValidation.formatInputLimit` from 4 KiB to 1 MiB, so a
+  grammar-held value past cfworker's own length limits (an email's 64-byte
+  local part) is not left unasserted.
+- Gemma 4 automatic tool calls use one scheduler decision for the frame
+  guard and schema grammar (`MultiModelBatchSchedulerEngine.gemmaAutoConstraint`).
+  When both apply, `GemmaGuardedAutoConstraint` uses the orphan guard in
+  free text, including its strict response-marker rule. After the first
+  opener the byte grammar recognizes every boundary. A parallel call can
+  spell the next opener across several pieces, so counting only marker IDs
+  would reject its valid close. The grammar permits a stop only after a
+  complete call. Both policies remain active across exit-thinking: the
+  continuation replays the generated prefix and exit into the constraint
+  with the new budget. Grammar decline or schema-guard rollback keeps
+  the eligible orphan guard alone; each switch is independent.
+- Calls a request checks before its response starts leave whole, with the
+  guard on or off, as in 0.10.28 (`ToolCallExposure.resolve`): a framed
+  family's `auto` calls when `Prepared.validatesAutoCallsBeforeStart` holds
+  and Gemma 4's auto-call grammar does not cover the streaming request
+  (`Reason.autoCallsCheckedBeforeStart`; under the guard `checkedWhole` comes
+  first), and Gemma 4's forced calls when a widened grammar leaves checks to
+  run before start (`Prepared.checksForcedCallsBeforeStart`,
+  `Reason.forcedCallsCheckedBeforeStart`, so `GemmaChosenToolRetry` can retry
+  before anything has left).
+
+Adversarial CPU-only coverage lives in
+`provider-swift/Tests/ProviderCoreTests/Inference/Tools/ToolCallFuzzGemmaSchemaTests.swift`,
+`ToolCallFuzzGrammarTests.swift`, `ToolCallFuzzStreamingTests.swift`,
+`ToolCallFuzzArgumentsTests.swift` and
+`QwenJSONSchemaRewriteWidenedValidationTests.swift`; the guard and the spelled
+formats in `ToolCallSchemaGuardTests.swift` and `ToolStringFormatTests.swift`.
+
+## Provider stream error architecture
+
+`DARKBLOOM_STREAM_ERROR_ARCH_V2` (default on; `0`, `false`, `no`, or `off`
+restores the parent path; the LaunchAgent forwards the exact value) adds a
+typed stream-failure policy beside the existing wire contract:
+
+- `ProviderStreamErrorArchitecture` in
+  `provider-swift/Sources/ProviderCore/Inference/Streaming/ProviderStreamErrorArchitecture.swift`
+  classifies every coordinator-facing failure into a closed `FailureKind`,
+  low-cardinality `Category`, stage, retry scope, coordinator-failover and
+  provider-fault flags. With the switch off,
+  `ProviderLoop.sanitizedInferenceFailure` returns before reading any of it;
+  with the switch on, its sanitized `InferenceFailure` keeps the same closed
+  wire fields as the parent mapping.
+- `LifecycleState` and the lock-guarded `LifecycleCoordinator` decide output
+  claim, first-writer cancellation precedence (client, coordinator, early-end,
+  owner preemption), exactly-once terminal, and a bounded same-provider retry
+  budget (`RetryPolicy`, deterministic equal-jitter delays, deadline and
+  elapsed budget). Only pre-output capacity/admission failures are retryable;
+  output claim, cancellation and a terminal permanently refuse retry. The
+  coordinator emits no wire frames or engine calls itself; callers map its
+  decisions onto the existing stream terminal paths.
+- CPU-only fault-injection coverage lives in
+  `provider-swift/Tests/ProviderCoreTests/Inference/Streaming/ProviderStreamErrorArchitectureTests.swift`:
+  switch parsing, on/off wire parity across the served error matrix, taxonomy
+  flags, deterministic retry/deadline exhaustion, cancellation and output-claim
+  precedence, seeded random interleavings and concurrent cancel/failure/output
+  races. See [configuration](../reference/configuration.md).
+
+## Reviewed-profile switch gate and diagnostics
+
+The reviewed serving-profile switch gate
+(`provider-swift/Sources/ProviderCore/Inference/Performance/ServingPerformanceProfile.swift`,
+`ServingPerformanceProfiles.runtimeOverridesAreAbsent`) accepts an explicit
+`injected` set of release defaults. Production `resolve` calls it with
+`SDKFeatureDefaults.injectedKeys`, while read-only diagnostics such as
+`ProviderSwitchActivationMatrix` pass an empty set so operator-set probe values
+are evaluated without the calling process's applied defaults. The gate takes the
+model type explicitly: the reviewed `DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE` widths
+(`0`, `2048`, `4096`, `8192`) are runtime overrides and drop a reviewed
+profile for `qwen4_moe` and `qwen4_moe_text` (the model types in
+`EngineV2Factory.qwen4DecodeStepsDefaultModelTypes`), while other model types
+keep the profile. `darkbloom switch-matrix` reports both scopes and the values
+whose result depends on model type; see the
+[activation matrix reference](../reference/provider-switch-activation-matrix.md).
 
 ## Related
 
 - [Provider inference engine](inference.md)
 - [Hardware and memory safeguards](hardware-support.md)
 - [Prefix-cache contracts](prefix-cache.md)
+
+## Prompt token carry and incremental detokenization
+
+Both provider switches default on. Set `DARKBLOOM_PROMPT_TOKEN_CARRY=0` to
+disable prompt carry. The provider still renders the prompt. It accepts sealed
+IDs only after checking the model contract, rendered prompt digest, vocabulary
+and local tokenization checks. Blind requests and native Qwen4 and Gemma 4
+rendering bypass carry. A failed check falls back to local tokenization.
+
+Set `DARKBLOOM_INCREMENTAL_DETOKENIZER=0` to keep the parent factory.
+The incremental path requires a verified byte-level BPE mapping, the full byte
+alphabet, a pure ByteLevel decoder, cleanup disabled and the byte decode
+self-check. Tokenizers with held-back byte tokens and slots requiring native
+completion tracking retain `CBv2TextDetokenizerFactory`. The incremental
+decoder retains incomplete UTF-8, trailing replacement-character handling and
+`StopHoldback`. Token boundaries, stop matches and final flush must agree
+with the parent. See the [configuration reference](../reference/configuration.md).
+
+## Optional Qwen4 autoregressive controls
+
+These controls apply to the autoregressive adapter. They do not determine
+native block width or admission capacity. The release cohort threshold remains
+`5`. An explicit `2` requests solo drafting and `4` excludes four-row
+drafting. The provider discards a marked legacy `2` inherited from 0.10.26.
+
+On builds with the additional Qwen4 controls, `DARKBLOOM_QWEN4_MTP_DEPTH_POLICY`
+limits eligible M5 plans to two drafts for one row and one draft per row for
+two through four rows. Five or more rows decode directly. The separate
+`DARKBLOOM_QWEN4_MTP_COHORT_SMALL_PLAN_CAP` covers one- and two-row plans.
+Both are opt-ins. Explicit cohort limits still apply. Verify-envelope prewarm
+only changes load-time work on eligible M5 Ultra models.
+
+The optional sparse, layer submission, prompt prefill, six-row head and
+routed expert paths have separate dispatch conditions. See [Qwen4 support](../reference/qwen4-35b-a3b-support.md)
+and the [additional controls](../reference/configuration.md#additional-qwen4-controls).
+An environment value alone does not establish execution.
+
+## Retiring rows and admission
+
+A cancelled bridge row, or a finished one whose client already has its answer, can still occupy capacity until its pump releases the slot. The next request can wait for a bounded interval and retry admission after checking the deadline and ownership. A row that ends before its checkpoint is saved is not waited for. Set `DARKBLOOM_CANCELLED_ROW_ADMISSION_WAIT=0` to skip this wait. A retained-fault fence continues to block new submissions.

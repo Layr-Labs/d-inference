@@ -74,7 +74,7 @@ struct SwitchCommandTests {
         #expect(loaded.provider.name == "retained" && loaded.backend.idleTimeoutMins == 17)
         let models = ["old", "new"].map { ModelInfo(id: $0, sizeBytes: 1, estimatedMemoryGb: 1) }
         func restartedSelection(managed: Bool) -> [String] {
-            let pinned = Start.usesPinnedModelSelection(configPath: path, launchManaged: managed)
+            let pinned = LaunchAgent.usesPinnedModelSelection(configPath: path, launchManaged: managed)
             return advertisedModels(from: models, config: loaded, modelOverrides: pinned ? [] : ["old"]).map(\.id)
         }
         #expect(restartedSelection(managed: true) == ["new"])

@@ -655,10 +655,31 @@ struct GemmaToolConstraintTests {
         #expect(built != nil)
     }
 
+    /// With the plain string alphabet (`DARKBLOOM_GEMMA_GRAMMAR_TEXT=0`); the
+    /// wide alphabet, on by default since 0.11.0, is held to linear growth by
+    /// `wideTextCompileGrowsLinearly`.
     @Test("128 optional properties compile within a bounded budget")
     func maximalOptionalSchemaIsLinear() throws {
+        try GemmaGrammarText.$override.withValue(false) { try maximalOptionalSchemaCompiles(count: 128, within: .seconds(3)) }
+    }
+
+    /// The wide string alphabet (`GemmaGrammarText`, on by default since
+    /// 0.11.0) builds a larger automaton per free string; 4x the strings must
+    /// cost under 12x the time: never quadratic (16x), with room for the
+    /// distance pass's extra sweeps and a loaded test host.
+    @Test("the wide text alphabet compiles linearly in the number of strings")
+    func wideTextCompileGrowsLinearly() throws {
+        try GemmaGrammarText.$override.withValue(true) {
+            let clock = ContinuousClock()
+            let small = try clock.measure { try maximalOptionalSchemaCompiles(count: 32, within: .seconds(60)) }
+            let large = try clock.measure { try maximalOptionalSchemaCompiles(count: 128, within: .seconds(60)) }
+            #expect(large < small * 12, "32 strings: \(small), 128 strings: \(large)")
+        }
+    }
+
+    private func maximalOptionalSchemaCompiles(count: Int, within ceiling: Duration) throws {
         var properties: [String: MLXLMCommon.JSONValue] = [:]
-        for index in 0 ..< 128 {
+        for index in 0 ..< count {
             properties["p\(index)"] = .object(["type": .string("string")])
         }
         let parameters: MLXLMCommon.JSONValue = .object([
@@ -683,7 +704,7 @@ struct GemmaToolConstraintTests {
         // CI runs this beside ~1,500 Swift tests and Metal work. Keep the
         // ceiling strict enough to catch nonlinear compilation while allowing
         // scheduler contention on shared macOS runners.
-        #expect(start.duration(to: clock.now) < .seconds(3))
+        #expect(start.duration(to: clock.now) < ceiling)
     }
 
     /// Optional `a` (null) and optional `b`, the next level down, repeated

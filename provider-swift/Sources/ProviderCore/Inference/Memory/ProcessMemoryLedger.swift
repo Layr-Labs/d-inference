@@ -84,6 +84,8 @@ final class ProcessMemoryLedger: @unchecked Sendable {
         var charged: UInt64 = 0
         var materialized: UInt64 = 0
         var closing = false
+        /// Set only when the default-off unified budget was enabled at init.
+        var category: UnifiedMemoryBudget.Category? = nil
 
         func state(_ owner: Owner) -> OwnerState {
             OwnerState(
@@ -99,6 +101,11 @@ final class ProcessMemoryLedger: @unchecked Sendable {
     private var owners: [Owner: Record] = [:]
     private var charged: UInt64 = 0
     private var materialized: UInt64 = 0
+    /// Non-nil only when `DARKBLOOM_UNIFIED_MEMORY_BUDGET` was enabled at init.
+    private var unifiedPolicy: UnifiedMemoryBudget.Policy?
+    private var unifiedClassCharged: [UnifiedMemoryBudget.Category: UInt64] = [:]
+    private var unifiedClassMaterialized: [UnifiedMemoryBudget.Category: UInt64] = [:]
+    private var unifiedClassRefusals: [UnifiedMemoryBudget.Category: UInt64] = [:]
     /// Per-instance observation only. No callback runs while the ledger lock is
     /// held; nil in production. It observes retire's real empty-owner removal.
     private var emptyOwnerRetirementObserverForTesting: (@Sendable (Owner) -> Void)? = nil
@@ -111,11 +118,20 @@ final class ProcessMemoryLedger: @unchecked Sendable {
 
     init(
         policy: Policy, prepareUsage: @escaping @Sendable () -> Void = {},
-        readUsage: @escaping @Sendable () -> Usage
+        readUsage: @escaping @Sendable () -> Usage,
+        environment: [String: String] = ProcessInfo.processInfo.environment
     ) {
         self.policy = policy
         self.prepareUsage = prepareUsage
         self.readUsage = readUsage
+        if UnifiedMemoryBudgetSwitch.isEnabled(environment: environment) {
+            self.unifiedPolicy = .init(
+                epoch: policy.epoch,
+                usableBytes: UnifiedMemoryBudget.usableBytes(
+                    capBytes: policy.capBytes, reserveBytes: policy.reserveBytes))
+        } else {
+            self.unifiedPolicy = nil
+        }
     }
 
     /// Initialization can create the allocator/device, so it must happen before
@@ -124,9 +140,22 @@ final class ProcessMemoryLedger: @unchecked Sendable {
     func prepareUsageReader() { prepareUsage() }
 
     func createOwner() -> OwnerState {
+        createOwner(categoryIfEnabled: nil)
+    }
+
+    /// Creates an owner in `category` when the unified budget is on. With the
+    /// switch off the category is ignored and the parent path runs unchanged.
+    func createOwner(category: UnifiedMemoryBudget.Category) -> OwnerState {
+        createOwner(categoryIfEnabled: category)
+    }
+
+    private func createOwner(categoryIfEnabled category: UnifiedMemoryBudget.Category?) -> OwnerState {
         lock.withLock {
             let owner = Owner()
-            let record = Record()
+            var record = Record()
+            if unifiedPolicy != nil {
+                record.category = category ?? .native
+            }
             owners[owner] = record
             return record.state(owner)
         }
@@ -143,6 +172,13 @@ final class ProcessMemoryLedger: @unchecked Sendable {
         lock.withLock {
             guard newPolicy.epoch > policy.epoch else { return false }
             policy = newPolicy
+            if let unified = unifiedPolicy {
+                unifiedPolicy = .init(
+                    epoch: newPolicy.epoch,
+                    usableBytes: UnifiedMemoryBudget.usableBytes(
+                        capBytes: newPolicy.capBytes, reserveBytes: newPolicy.reserveBytes),
+                    shares: unified.shares)
+            }
             return true
         }
     }
@@ -192,6 +228,16 @@ final class ProcessMemoryLedger: @unchecked Sendable {
             guard charged - materialized <= headroom(
                 readUsage(), additionalSystemReserveBytes: additionalSystemReserveBytes)
             else { throw Refusal.insufficientCapacity }
+            if let unifiedPolicy {
+                let category = record.category ?? .native
+                guard charged <= unifiedPolicy.usableBytes,
+                    unifiedClassCharged[category, default: 0] <= unifiedPolicy.ceilingBytes(for: category)
+                else {
+                    unifiedClassRefusals[category, default: 0] = UnifiedMemoryBudget.saturatingAdd(
+                        unifiedClassRefusals[category, default: 0], 1)
+                    throw Refusal.insufficientCapacity
+                }
+            }
         }
     }
 
@@ -319,12 +365,76 @@ final class ProcessMemoryLedger: @unchecked Sendable {
         {
             throw Refusal.insufficientCapacity
         }
+        if let unifiedPolicy {
+            let category = record.category ?? .native
+            let nextClassCharged: UInt64
+            let nextClassMaterialized: UInt64
+            if record.charged >= previous.charged {
+                nextClassCharged = try Self.add(
+                    unifiedClassCharged[category, default: 0], record.charged - previous.charged)
+            } else {
+                nextClassCharged = Self.subtract(
+                    unifiedClassCharged[category, default: 0], previous.charged - record.charged)
+            }
+            if record.materialized >= previous.materialized {
+                nextClassMaterialized = try Self.add(
+                    unifiedClassMaterialized[category, default: 0],
+                    record.materialized - previous.materialized)
+            } else {
+                nextClassMaterialized = Self.subtract(
+                    unifiedClassMaterialized[category, default: 0],
+                    previous.materialized - record.materialized)
+            }
+            if checkCapacity
+                && (nextClassCharged > unifiedPolicy.ceilingBytes(for: category)
+                    || nextCharged > unifiedPolicy.usableBytes)
+            {
+                unifiedClassRefusals[category, default: 0] = UnifiedMemoryBudget.saturatingAdd(
+                    unifiedClassRefusals[category, default: 0], 1)
+                throw Refusal.insufficientCapacity
+            }
+            unifiedClassCharged[category] = nextClassCharged
+            unifiedClassMaterialized[category] = nextClassMaterialized
+        }
         charged = nextCharged
         materialized = nextMaterialized
         if record.closing && record.charged == 0 {
             owners.removeValue(forKey: owner)
         } else {
             owners[owner] = record
+        }
+    }
+
+    /// Category accounting snapshot when the default-off unified budget is on;
+    /// nil with the switch off, leaving the parent ledger untouched.
+    func unifiedBudgetSnapshot() -> UnifiedMemoryBudget.Snapshot? {
+        lock.withLock {
+            guard let unifiedPolicy else { return nil }
+            let categories = UnifiedMemoryBudget.Category.allCases.map { category in
+                let classCharged = unifiedClassCharged[category, default: 0]
+                let classMaterialized = unifiedClassMaterialized[category, default: 0]
+                let ceiling = unifiedPolicy.ceilingBytes(for: category)
+                let categoryOwners = owners.values.filter { ($0.category ?? .native) == category }
+                return UnifiedMemoryBudget.CategorySnapshot(
+                    category: category,
+                    chargedBytes: classCharged,
+                    materializedBytes: classMaterialized,
+                    unmaterializedBytes: Self.subtract(classCharged, classMaterialized),
+                    ceilingBytes: ceiling,
+                    remainingCeilingBytes: Self.subtract(ceiling, classCharged),
+                    debtBytes: Self.subtract(classCharged, ceiling),
+                    ownerCount: categoryOwners.count,
+                    closingOwnerCount: categoryOwners.filter(\.closing).count,
+                    refusalCount: unifiedClassRefusals[category, default: 0])
+            }
+            return UnifiedMemoryBudget.Snapshot(
+                policy: unifiedPolicy,
+                totalChargedBytes: charged,
+                totalMaterializedBytes: materialized,
+                totalUnmaterializedBytes: Self.subtract(charged, materialized),
+                remainingGlobalBytes: Self.subtract(unifiedPolicy.usableBytes, charged),
+                globalDebtBytes: Self.subtract(charged, unifiedPolicy.usableBytes),
+                categories: categories)
         }
     }
 

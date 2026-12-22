@@ -36,6 +36,22 @@ public enum SystemMemory {
             stats: vmStatistics(), pageSize: UInt64(getpagesize()), policy: availabilityPolicy)
     }
 
+    /// Reclaimable OS memory headroom independent of `DARKBLOOM_MEMORY_AVAILABILITY`.
+    /// OOM containment uses this directly so `free-only` admission mode (which
+    /// counts only raw Mach `free_count`, routinely below 2 GiB on healthy
+    /// macOS) cannot trigger false containment shedding or request cancellation.
+    /// Returns `nil` when `host_statistics64` fails.
+    public static func reclaimableAvailableBytes() -> UInt64? {
+        availableBytes(
+            stats: vmStatistics(), pageSize: UInt64(getpagesize()), policy: .reclaimable)
+    }
+
+    /// Memory the kernel can hand out without compressing or swapping any
+    /// process memory (`freeAndPageCachePages`); nil when sampling fails.
+    static func freeAndPageCacheBytes() -> UInt64? {
+        vmStatistics().map { freeAndPageCachePages($0) * UInt64(getpagesize()) }
+    }
+
     /// The live Mach `HOST_VM_INFO64` sample, or nil when sampling fails.
     static func vmStatistics() -> vm_statistics64? {
         var stats = vm_statistics64()

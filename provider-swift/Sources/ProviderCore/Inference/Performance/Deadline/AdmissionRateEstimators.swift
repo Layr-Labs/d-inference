@@ -112,18 +112,29 @@ enum IsolatedPrefillAdmissionRate {
         observed: Double?, anchor: Double?, evidenceAge: Duration?,
         macIdle: Bool, nominalPosture: Bool
     ) -> Double? {
+        resolveWithSource(observed: observed, anchor: anchor, evidenceAge: evidenceAge,
+            macIdle: macIdle, nominalPosture: nominalPosture).rate
+    }
+
+    /// `resolve`'s rate and the rule that set it (`DeadlinePrefillRateSource`).
+    static func resolveWithSource(
+        observed: Double?, anchor: Double?, evidenceAge: Duration?,
+        macIdle: Bool, nominalPosture: Bool
+    ) -> (rate: Double?, source: DeadlinePrefillRateSource?) {
         let observed = observed.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
         let anchor = anchor.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
-        if macIdle, let evidenceAge, evidenceAge > staleEvidenceExpiry { return nil }
+        if macIdle, let evidenceAge, evidenceAge > staleEvidenceExpiry { return (nil, nil) }
         if let anchor, macIdle, nominalPosture, let evidenceAge,
             evidenceAge > EnginePerformanceMeasurements.freshness {
             // Expired evidence on an idle Mac is not evidence of current
             // slowness; the next admitted request measures afresh.
-            return max(observed ?? anchor, anchor)
+            guard let observed, observed > anchor else { return (anchor, .anchorStale) }
+            return (observed, .isolatedAverage)
         }
-        guard let observed else { return nil }
-        guard let anchor else { return observed }
-        return max(observed, anchor * anchorFloorFraction)
+        guard let observed else { return (nil, nil) }
+        guard let anchor else { return (observed, .isolatedAverage) }
+        let floor = anchor * anchorFloorFraction
+        return observed >= floor ? (observed, .isolatedAverage) : (floor, .anchorFloor)
     }
 }
 
@@ -191,6 +202,38 @@ enum NativePrefillEvidence {
         guard let observed else { return nil }
         guard let anchor else { return observed }
         return max(observed, anchor * IsolatedPrefillAdmissionRate.anchorFloorFraction)
+    }
+}
+
+/// Short-prompt protection for ordinary (non-native-block) CBv2 engines such as
+/// Gemma 4 26B and Inkling 2 Mini (`EngineV2Bridge.shortColdPrefillFilterApplies`).
+///
+/// Even though `IsolatedPrefillAdmissionRate` floors local admission at one
+/// eighth of the calibration anchor, sub-calibration cold prompts (`< 512`
+/// tokens, e.g. 1-token pings and 13-300 token turns) still overwrote
+/// `isolatedPrefillTpsEwma` and `observedPrefillTpsEwma` with fixed-cost
+/// latency (e.g. 61 tok/s on idle Inkling M4 Max, 459-580 tok/s on idle Gemma
+/// M3 Ultra / M4 Max). Those published rates caused the coordinator's
+/// speed-tier and first-content ranking to starve idle Macs and overload M5
+/// Ultras. A slower cold prompt shorter than `minimumLoweringPromptTokens`
+/// stays in its prompt-size workload bucket and may raise the published
+/// aggregate estimate, never lower it. Prompts at or above the 512-token
+/// calibration cell size still move the estimate either way. On by default;
+/// `DARKBLOOM_TTFT_SHORT_PREFILL_FILTER=0` restores the previous estimator, as
+/// does `DARKBLOOM_TTFT_ADMISSION_FIXES=0`.
+enum ShortColdPrefillFilter {
+    static let environmentKey = "DARKBLOOM_TTFT_SHORT_PREFILL_FILTER"
+    static let enabled = resolve()
+    /// Matches the 512-token startup calibration cell size: prompts shorter
+    /// than this measure fixed launch cost rather than steady prefill rate.
+    static let minimumLoweringPromptTokens = 512
+
+    static func resolve(environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
+        DeadlineAdmissionFixes.isOn(environmentKey, environment: environment)
+    }
+
+    static func isShortPrompt(_ promptTokens: Int) -> Bool {
+        promptTokens < minimumLoweringPromptTokens
     }
 }
 

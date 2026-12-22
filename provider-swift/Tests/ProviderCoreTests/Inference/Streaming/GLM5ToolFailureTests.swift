@@ -5,7 +5,9 @@ import Testing
 @testable import ProviderCore
 
 #if DEBUG
-@Suite("GLM tool suffix validation")
+// Pins the pre-guard rules (`DARKBLOOM_TOOL_CALL_SCHEMA_GUARD=0`, the rollback);
+// `ToolCallSchemaGuardTests` covers the default (TC).
+@Suite("GLM tool suffix validation", .toolCallSchemaGuardOff)
 struct GLM5ToolFailureTests {
     private let valid = "<tool_call>echo<arg_key>text</arg_key><arg_value>SAFE</arg_value></tool_call>"
 
@@ -23,6 +25,28 @@ struct GLM5ToolFailureTests {
         let output = valid + "<tool_call>echo<arg_key>text"
         let result = try await run(output, forced: forced, width: 1)
         expectUnparsed(result, output: output, forced: forced)
+    }
+
+    /// Under `ToolCallSchemaGuard` (the default) a GLM call, which no sampler
+    /// grammar holds, is withheld and checked against its declaration before
+    /// it leaves, `auto` or forced: one that breaks it never leaves.
+    @Test(arguments: [false, true])
+    func underTheGuardABreakingCallNeverLeaves(forced: Bool) async throws {
+        // Forced GLM admission rejects `format` before generation. Use an
+        // admitted enum to reach the guard; keep format coverage for auto.
+        let assertion = forced ? #""enum":["2026-12-20T07:15:00Z"]"# : #""format":"date-time""#
+        let tool = #"{"type":"function","function":{"name":"echo","parameters":{"type":"object","#
+            + #""properties":{"text":{"type":"string",\#(assertion)}},"required":["text"]}}}"#
+        let breaking = try await ToolCallSchemaGuard.$enabled.withValue(true) {
+            try await run(valid, forced: forced, width: 7, tool: tool)
+        }
+        #expect(breaking.calls.isEmpty)
+        let dated = "<tool_call>echo<arg_key>text</arg_key><arg_value>2026-12-20T07:15:00Z</arg_value></tool_call>"
+        let passing = try await ToolCallSchemaGuard.$enabled.withValue(true) {
+            try await run(dated, forced: forced, width: 7, tool: tool)
+        }
+        #expect(passing.failure == nil)
+        #expect(passing.calls.map(\.function.name) == ["echo"])
     }
 
     @Test(arguments: [false, true])

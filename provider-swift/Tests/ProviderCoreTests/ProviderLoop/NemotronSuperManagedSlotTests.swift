@@ -126,6 +126,7 @@ struct NemotronSuperManagedSlotTests {
                    engineShutdownTimeout: engineShutdownTimeout),
             environment: environment)
         try Data(#"{"model_type":"nemotron_h_omni"}"#.utf8).write(to: directory.appendingPathComponent("config.json"))
+        try await ModelLoadingFixtures.publishCatalogManifests([modelID: directory], on: loop)
         return Fixture(loop: loop, budget: budget, script: script, directory: directory)
     }
 

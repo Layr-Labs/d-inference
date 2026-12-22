@@ -64,7 +64,8 @@ struct FlintJSONGrammar: Sendable {
     enum Kind: Sendable { case any, object, array, string, integer, number, literal, union }
 
     struct Property: Sendable {
-        let name: [UInt8]
+        /// Canonical JSON key after its opening quote, including the closing quote.
+        let spelling: [UInt8]
         let node: Int32
     }
 
@@ -132,7 +133,11 @@ struct FlintJSONGrammar: Sendable {
             }
             var object = Node(kind: .object, literals: nullable, openMembers: properties.isEmpty && allowsAdditional)
             for (index, property) in properties.enumerated() {
-                object.properties.append(.init(name: Array(property.name.utf8), node: try add(property.schema)))
+                let spelling = Self.keySuffix(property.name)
+                guard !forbiddenMarkup.contains(where: { Self.contains(spelling, $0) }) else {
+                    throw ToolConstraintSchemaError.unsupported("response property name contains protocol markup")
+                }
+                object.properties.append(.init(spelling: spelling, node: try add(property.schema)))
                 if property.required { object.required.insert(index) }
             }
             node = object
@@ -144,6 +149,12 @@ struct FlintJSONGrammar: Sendable {
             } else {
                 node = Node(kind: .string, literals: nullable)
             }
+        case .formatted:
+            // Not spelled in JSON: any string, a superset the check narrows.
+            node = Node(kind: .string, literals: nullable)
+        case .boundedInteger:
+            // Likewise any integer.
+            node = Node(kind: .integer, literals: nullable)
         case .boolean(let values, let isNullable):
             node = try literal((values ?? [false, true]).map { Array(String($0).utf8) }, nullable: isNullable)
         case .integer(let values, let isNullable):
@@ -193,6 +204,21 @@ struct FlintJSONGrammar: Sendable {
             case 0x0C: bytes += [92, 102]
             case 0..<0x20: bytes += Array(String(format: "\\u%04x", scalar.value).utf8)
             default: bytes += Array(String(scalar).utf8)
+            }
+        }
+        bytes.append(34)
+        return bytes
+    }
+
+    /// The caller already consumed `"`. No alternative spelling (including an
+    /// optional Unicode or solidus escape) can address the same declared key.
+    private static func keySuffix(_ key: String) -> [UInt8] {
+        var bytes: [UInt8] = []
+        for byte in key.utf8 {
+            switch byte {
+            case 34, 92: bytes += [92, byte]
+            case 0..<32: bytes += Array(String(format: "\\u%04x", Int(byte)).utf8)
+            default: bytes.append(byte)
             }
         }
         bytes.append(34)
@@ -324,9 +350,11 @@ extension FlintJSONGrammar {
                                     references: Int) -> Shape {
             switch type {
             case "string": return .string
-            // `2.0` is an integer too; a parameter the parser reads as an
-            // integer is held to integral text by its root (`QwenStrictToolSchema.widened`).
-            case "integer", "number": return .number
+            // An integer stays integral at every depth; a root the parser
+            // reads as an integer is also held to integral text
+            // (`QwenStrictToolSchema.widened`).
+            case "integer": return .integer
+            case "number": return .number
             case "boolean": return .booleans([false, true])
             case "null": return .null
             case "object":
@@ -567,7 +595,7 @@ extension FlintJSONGrammar {
                 guard !forbiddenMarkup.contains(where: { Self.contains(Array(member.name.utf8), $0) }) else {
                     throw ToolConstraintSchemaError.unsupported("a declared key cannot contain \(family) markup")
                 }
-                object.properties.append(.init(name: Array(member.name.utf8), node: try addShape(member.shape, nullable: false)))
+                object.properties.append(.init(spelling: Self.keySuffix(member.name), node: try addShape(member.shape, nullable: false)))
                 if required.contains(member.name) { object.required.insert(index) }
             }
             for alternative in alternatives {
@@ -643,7 +671,7 @@ struct FlintJSONState: Hashable {
         case value(Int32)
         case literal(set: Int32, lower: Int32, upper: Int32, depth: Int32)
         case string(key: Bool, escape: StringEscape)
-        case key([UInt8])
+        case key(depth: Int, excluded: FlintJSONPropertySet)
         case number(integer: Bool, part: NumberPart, digits: Int8)
         case objectOpen, objectNext, arrayOpen, afterValue
         case colon(Int32)
@@ -700,8 +728,8 @@ struct FlintJSONState: Hashable {
             return consume(byte, grammar: grammar)
         case .string(let key, let escape):
             return consumeString(byte, key: key, escape: escape, pairs: grammar.pairsSurrogates)
-        case .key(let prefix):
-            return consumeKey(byte, prefix: prefix, grammar: grammar)
+        case .key(let depth, let excluded):
+            return consumeKey(byte, depth: depth, excluded: excluded, grammar: grammar)
         case .number(let integer, let part, let digits):
             return consumeNumber(byte, integer: integer, part: part, digits: digits, grammar: grammar)
         case .objectOpen, .objectNext:
@@ -714,7 +742,7 @@ struct FlintJSONState: Hashable {
                     return true
                 }
                 guard Self.hasUnseenProperty(frame, node) else { return false }
-                lexer = .key([])
+                lexer = .key(depth: 0, excluded: frame.seen)
                 return true
             }
             guard byte == 125, lexer == .objectOpen else { return false }
@@ -938,26 +966,26 @@ struct FlintJSONState: Hashable {
         }
     }
 
-    /// Declared names match `^[a-zA-Z0-9_-]{1,64}$`, so a key never needs an
-    /// escape that could alias a declared name or hide a duplicate.
-    private mutating func consumeKey(_ byte: UInt8, prefix: [UInt8], grammar: FlintJSONGrammar) -> Bool {
+    private mutating func consumeKey(_ byte: UInt8, depth: Int, excluded: FlintJSONPropertySet,
+                                     grammar: FlintJSONGrammar) -> Bool {
         guard let frame = stack.last else { return false }
         let properties = grammar.nodes[Int(frame.node)].properties
-        let node = grammar.nodes[Int(frame.node)]
-        if byte == 34 {
-            guard let index = properties.indices.first(where: {
-                Self.admits($0, frame, node) && properties[$0].name == prefix
-            }) else { return false }
-            stack[stack.count - 1].seen.insert(index)
-            lexer = .colon(properties[index].node)
-            return true
+        var rejected = excluded
+        var matched = false
+        for i in properties.indices where !excluded.contains(i) {
+            let property = properties[i]
+            if !Self.admits(i, frame, grammar.nodes[Int(frame.node)]) || property.spelling[depth] != byte {
+                rejected.insert(i)
+            } else if depth + 1 == property.spelling.count {
+                stack[stack.count - 1].seen.insert(i)
+                lexer = .colon(property.node)
+                return true
+            } else {
+                matched = true
+            }
         }
-        let extended = prefix + [byte]
-        guard properties.indices.contains(where: {
-            Self.admits($0, frame, node) && properties[$0].name.starts(with: extended)
-        }) else { return false }
-        lexer = .key(extended)
-        return true
+        if matched { lexer = .key(depth: depth + 1, excluded: rejected) }
+        return matched
     }
 
     private static func hasUnseenProperty(_ frame: Frame, _ node: FlintJSONGrammar.Node) -> Bool {

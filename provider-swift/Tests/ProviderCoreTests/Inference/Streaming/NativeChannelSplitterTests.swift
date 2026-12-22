@@ -12,17 +12,19 @@ struct NativeChannelSplitterTests {
         ] {
             let frame = "<tool_call>" + payload + "</tool_call>"
             for width in [1, 2, 7, frame.count] {
-                var splitter = NativeChannelSplitter(prefix: "<think></think>", protectToolFrames: true,
+                // A thought that opened before the frame may reopen after it, so the
+                // frame's end is seen by the markers read after it.
+                var splitter = NativeChannelSplitter(prefix: "<think>", protectToolFrames: true,
                     qwenStructuredFrames: true)
                 let characters = Array(frame)
-                var pieces: [ParsedReasoning] = []
+                var pieces = splitter.parse("plan</think>")
                 for offset in stride(from: 0, to: characters.count, by: width) {
                     pieces += splitter.parse(String(characters[offset..<min(offset + width, characters.count)]))
                     #expect(splitter.bufferedCharacterCount <= 13)
                 }
                 pieces += splitter.parse("<think>actual thought</think>answer") + splitter.finish()
                 #expect(pieces.map(\.content).joined() == frame + "answer")
-                #expect(pieces.compactMap(\.reasoningContent).joined() == "actual thought")
+                #expect(pieces.compactMap(\.reasoningContent).joined() == "planactual thought")
                 #expect(splitter.bufferedCharacterCount == 0)
             }
         }
@@ -30,10 +32,12 @@ struct NativeChannelSplitterTests {
 
     @Test func ordinaryThinkSemanticsMatchExistingParserAcrossChunkWidths() {
         // Default behavior remains the shared parser contract. Nemotron's
-        // explicitly selected stray-close rule is covered separately below.
+        // explicitly selected stray-close rule is covered separately below, and
+        // a `<think>` after answer text with no thought opened, which the
+        // native splitter keeps as text, in `ThinkMarkerInAnswerTests`.
         let corpus: [(String, [String])] = [
             ("<think>", ["Plain answer.", "Reason Ω</think>Answer", "A<think>B</think>C<think>unfinished</thi"]),
-            ("<think></think>", ["Plain answer.", "Reason Ω</think>Answer", "A<think>B</think>C<think>unfinished</thi"]),
+            ("<think></think>", ["Plain answer.", "Reason Ω</think>Answer", "<think>B</think>C<think>unfinished</thi"]),
         ]
         for (prefix, texts) in corpus {
             for text in texts {
@@ -207,7 +211,8 @@ struct NativeChannelSplitterTests {
         let cases: [(prefix: String, text: String, content: String, reasoning: String)] = [
             ("<think>", "Weigh.\u{0600}</think>Answer.", "Answer.", "Weigh.\u{0600}"),
             ("<think>", "Weigh.</think>\u{0301}Answer.", "\u{0301}Answer.", "Weigh."),
-            ("<think></think>", "Hi\u{0600}<think>plan</think>\u{0301}Answer.", "Hi\u{0600}\u{0301}Answer.", "plan"),
+            ("<think>", "Weigh.</think>Hi\u{0600}<think>plan</think>\u{0301}Answer.", "Hi\u{0600}\u{0301}Answer.",
+                "Weigh.plan"),
         ]
         for family in Self.families {
             for item in cases {

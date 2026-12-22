@@ -1,6 +1,6 @@
 # Release A Provider Version
 
-> Last updated: 2026-12-15
+> Last updated: 2026-12-22
 
 Build, sign, notarize and publish an explicitly authorized provider artifact.
 The pipeline registers its exact official identity through the external platform
@@ -28,57 +28,204 @@ runs the SDK qualification with no secrets first; then the reusable
 staging and publication chain for one environment. To find the newest dev release, read
 `https://api.dev.darkbloom.dev/v1/releases/latest`.
 
-`ProviderCore.version` is prepared as `0.10.22` over `v0.10.21`, with the `dev` pull requests merged since
-`v0.10.21` (#2899, #2912, #2925, #2926, #2927, #2928, #2929, #2933), listed in the
-[`v0.10.22` changelog entry](../../CHANGELOG.md) (#2899's default is held).
+For `0.11.2` over `v0.11.1`, review the [release notes](../releases/provider-v0.11.2.md)
+and the [changelog](../../CHANGELOG.md). Before publishing, update a test Mac from the
+signed `v0.11.1` to the exact signed artifact and back with `darkbloom update --rollback`,
+and serve Qwen4-35B-A3B and Gemma 4 from the same home folder on each version.
 
-Before tagging `v0.10.22`:
+For `0.11.1` over `v0.11.0`, review the [release notes](../releases/provider-v0.11.1.md).
+It is one tokenizer fix with the SDK and MLX of `v0.11.0`. Before publishing, serve
+the exact signed artifact through its network path, not only through the local API,
+and confirm that Gemma 4 writes `#` in plain text, in a tool call and in a JSON
+answer. Signed `v0.11.0` must fail the same check.
 
-- Required order: unchanged from `v0.10.21`. The production coordinator (api.darkbloom.dev) reads sealed terminal
-  fields (darkbloom-platform #2299; on production its hotfix #2361); never roll a coordinator back below that.
-- Full CI green on the release PR's final head (every required job, SDK 27
-  qualification, Release Integrity, Docs Lint with its contribution-rules check); no run is waived. The release
-  branch is `master` (`v0.10.21`) plus one commit per `dev` pull request merged since `v0.10.21`, picked in `dev`
-  merge order (of #2927 only its fragment heading applies: the 17 fragments it removes on `dev` are already absent
-  on `master`), one docs commit (the row-blocks default dated `v0.10.22` in `docs/reference/configuration.md` and
-  `docs/architecture/inference.md`, and the early-answer wording in `docs/architecture/inference.md` that `v0.10.21`
-  listed as a limit), a commit that states the Gemma 4 M5 Ultra defaults' measured gain and first-token cost in their changelog entry, `dev`'s merge of #2933 picked after the Gemma commit, and this Prepare, then a docs-only commit that keeps the `v0.10.15` release notes linked, then a commit that keeps `v0.10.21`'s default for Inkling 2 DSpark row blocks and takes it out of these notes (its twin on `dev`). After the seven picks the branch equals `dev`
-  (`3a97d498`) on every path except the six kept from `master`: `CHANGELOG.md`, `docs/releases/provider-v0.10.21.md`,
-  `docs/operations/provider-release.md`, `ProviderCore.version`, and the plain-build `prod` default in
-  `provider-swift/Package.swift` with its test. So the branch has no default commit and no merge; `dev` takes
-  `master`'s release files, and the docs commit's lines, in a sync pull request after publish.
-- Chip-scoped defaults: on an M5 Ultra, `DARKBLOOM_GEMMA4_FUSED_NORMS` and `DARKBLOOM_GEMMA_LAYER_SUBMIT` are on by default (#2925) by the owner's decision, although the pre-stated Gemma 4 M5 Ultra check (signed `v0.10.21`, both switches set, drafter attached, prefix cache off) failed on one band: decode 1.233x at one request (90 % CI 1.217-1.251) and 1.155x at two (1.150-1.158); greedy output identical on the check's 30 cases; with one background stream, time to first token for 4K-16K-token prompts 1.059x (median 1,348 against 1,273 ms; 10 of 12 slower, p 0.019), over the 1.05 bar, and for 1K-4K-token prompts 1.039x (12 of 12 slower, within the bar). `=0` turns each off (read at provider start); a revert commit is prepared for a `0.10.22.x`; `DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS` keeps `v0.10.21`'s default, off: its M5 Ultra check was not passed before the cut.
-- Qwen 3.5 35B's `DARKBLOOM_TOOL_ARGUMENT_NULLS` default (#2926) is on as merged on `dev`. Basis: an A/B on the signed
-  `v0.10.21` build (one M5 Ultra, the 341 tool-call schema cases of the Qwen 3.6 A/B behind #2903): 8 schema
-  violations with it off, 0 with it on; 8 gains, 0 losses, no rejected, 5xx or transport errors. The readback after
-  publish checks it on the installed service.
-- Toolchain unchanged: `mise.toml` `swift = "6.4.2"`, `release-provider.yml`
-  sets `DARKBLOOM_PROVIDER_TOOLCHAIN: release` and asserts
-  `build_sdk_version == '27.2'`; the release build runs
-  `scripts/check-provider-weak-imports.py`.
+For `0.11.0` over `v0.10.28`, review the [changelog](../../CHANGELOG.md) and
+[provider v0.11.0 release notes](../releases/provider-v0.11.0.md). Before tagging
+`v0.11.0`:
+
+- Deploy coordinator `v9`+`v10` prompt normalization support before promoting
+  `v0.11.0` providers so `darkbloom-request-normalization-v10` and existing `v9`
+  providers earn prefix-cache credit across the rollout window.
+- Confirm the pinned `libs/mlx-swift-lm` SDK commit
+  `4d63a7363848fe379e39a39be368c4934a1bcd97` ([Layr-Labs/mlx-swift-lm#690](https://github.com/Layr-Labs/mlx-swift-lm/pull/690),
+  preserving `2e91426e` `#678` committed structured-stream
+  handling and `nullable: true` JSON schema support alongside `#594` token-ID
+  bounds, `#623` embedded Metal sources, and qualified SDK optimizations) is
+  reachable upstream and keep that exact pin.
+- Leave the CBv2 allocator governor unset for default-path qualification:
+  measured 6–8% B4 decode and 10% cold 64K TTFT cost on M5 Ultra; opt in with `DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR=1`.
+- Complete the full `0.11.0` verification gates (`DevNet` `v9`/`v10` 3-cell
+  matrix, Studio `G`, `G-MAIN`, `S`, `P`, `G12`, `Watchdog`, and signed
+  `validation_only=true` build on the merged `master` commit).
+- Land the dedicated dual-certificate signing-pin commit (appending the
+  replacement Developer ID Application 40-hex SHA-1 alongside
+  `95b67556e04653f56ba5411d20d33dd263ef6e2a` and bumping
+  `FanIPC.helperVersion` to `"4"`) before signing the production release; keep
+  signing `v0.11.0` with the current certificate and never revoke it.
+
+For `0.10.28` over `v0.10.27`, review the [structured Chat release notes](../releases/provider-v0.10.28.md).
+Before tagging, verify that SDK `2e91426ed71a802ff7dd13d636df59b861c16201` is available upstream
+and that the signed provider build finishes a committed structured stream while rejecting the
+same invalid answer on a non-streaming request.
+
+`ProviderCore.version` was prepared as `0.10.27` over `v0.10.26`. Review the
+[changelog](../../CHANGELOG.md) and [release notes](../releases/provider-v0.10.27.md).
+Confirm the pinned SDK commit `ad33bde1328542b0f7804a5120a219c18676c9cb` is reachable
+from upstream `main`, keep that exact pin, and verify the tested provider merge tree
+and signed validation build on `master` before tagging. See the publication approvals below.
+
+`ProviderCore.version` was prepared as `0.10.26` over `v0.10.25`. Review the
+[`v0.10.26` changelog entry](../../CHANGELOG.md) and
+[provider release notes](../releases/provider-v0.10.26.md) for Gemma 4 tool-call checks and
+Qwen4-35B-A3B prompt scheduling, the M5 Max and M5 Ultra Qwen4 concurrent decode policy
+(`DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS=2` when unset, measured on A3B and also affecting
+Flash-Next; SDK defaults `4` for A3B `qwen4_moe` and `5` for Flash-Next and other Qwen4
+targets; service rollback `=4` for A3B and `=5` for Flash-Next) and opt-in Inkling
+validation. The candidate SDK pin includes fixed-grid finishing claims in first-token forecasts.
+Confirm the reviewed SDK revision is available from the upstream release history before tagging.
+
+Before tagging `v0.10.26`:
+
+- Require full CI on the final preparation head, including provider and cluster tests, Release Integrity,
+  documentation checks and SDK 27 qualification. Record the run links in the preparation PR.
+- After merge, verify the release commit on `master`, the version, the complete prepared tree and
+  the production build default. Run signed validation on that commit. Stop if validation fails or
+  `master` moves. Only the validated commit may be tagged.
+- Verify the actual build checkout, including each nested library at its immediate parent's pinned
+  revision. Require clean inputs throughout. Compare the signed, notarized artifact's checksum with
+  the published bytes. A failed publication resumes from the retained artifact.
+
+### Previous preparation: v0.10.25
+
+`ProviderCore.version` is prepared as `0.10.25` over `v0.10.24` (`5cd98b408e938839c2c2b4677d3985f3070ff6c3`), with the
+changes listed in the [`v0.10.25` changelog entry](../../CHANGELOG.md) and its release notes
+([`docs/releases/provider-v0.10.25.md`](../releases/provider-v0.10.25.md)): the serial-number fallback reads the
+language-independent JSON key, the Autopilot start prompt says Autopilot downloads models, a Qwen4-35B-A3B request that
+asks for logprobs without a thinking control uses the no-thinking prompt, a busy Mac's contended prefill rate has a
+floor before a model has an isolated rate of its own (`DARKBLOOM_TTFT_RATE_FLOOR`), and each deadline decision names the
+rule that priced its prefill rate. A model the operator downloads while the provider runs joins Autopilot without a
+restart (`join_operator_downloads`).
+
+Before tagging `v0.10.25`:
+
+- The release branch is `v0.10.24`'s release commit, `master`'s head, plus one signed commit per change and the
+  Prepare; it merges into `master` as one squash commit, and `master` takes no other change until the tag.
+- The release tooling signs a validation build and a release only from `master`
+  (`scripts/provider_release_resume/api.py`): the pull request merges first, the signed validation build
+  (`validation_only`) runs on that `master` commit, and the tag goes on the same commit. The publication's one `prod`
+  approval waits until that validation build has passed on the tagged commit.
+- Full CI green on the pull request's final head, with the `run-ci` and `run-release-ci` labels (the provider tests and
+  the SDK 27 release and qualification jobs); no run is waived.
+- Coordinator order: the coordinator's logprobs floor is deployed before Qwen4-35B-A3B's catalog row lists logprobs, and
+  the coordinator change that stores `prefill_rate_source` (with `floor`, `contended_size` and `fleet_floor`) is
+  deployed before anything relies on that key.
+- The contended-rate floor goes through an owner-run canary, judged by our formal check, before any publish; the
+  publish default and the shipped per-chip table are the owner's decision.
+- The tagged commit is on `master` and verified, holds `ProviderCore.version` `0.10.25`, keeps the plain-build
+  default `prod`, holds the GitHub release notes
+  ([`docs/releases/provider-v0.10.25.md`](../releases/provider-v0.10.25.md)), and its `changelog.d/` holds only
+  `README.md`.
+- Rollback: no rollback release is staged in advance; the updater refuses a release older than itself, so a rollback
+  goes forward by version. `darkbloom update --rollback` puts back `0.10.24` on a Mac that updated from it.
+
+The `v0.10.24` preparation, kept as its record: `ProviderCore.version` was prepared as `0.10.24` over `v0.10.23`
+(`6525eb9c89e4c58d5dfbd0c192e3bfb9deb82cab`), a hotfix with the changes listed in the
+[`v0.10.24` changelog entry](../../CHANGELOG.md) and its release notes
+([`docs/releases/provider-v0.10.24.md`](../releases/provider-v0.10.24.md)): a release build reads the Secure Boot
+setting in every language macOS reports it in, a provider held for boot security looks for a newer release while it
+holds, and the attestation challenge's security reads each get at most 5 seconds. `v0.10.24` was
+[published on 2026-12-09](https://github.com/Layr-Labs/d-inference/releases/tag/v0.10.24) from
+`5cd98b408e938839c2c2b4677d3985f3070ff6c3`.
+
+The `v0.10.23` preparation, kept as its record: `ProviderCore.version` was prepared as `0.10.23` over `v0.10.22`, with the changes reviewed for this release and listed in
+the [`v0.10.23` changelog entry](../../CHANGELOG.md): Qwen 3.5 9B reads a null-only tool parameter as null by default, a
+provider re-registers sooner after a refused connection, then once an hour, an opt-in tool schema passthrough, and the
+provider-hardening set and Qwen4 35B A3B support merged to `dev`: platform restrictions on every shipped executable, release-build serving checks
+(macOS 26.4 or later with System Integrity Protection on, readable boot settings, the service-lookup check, the app
+bundle signature, the coordinator certificate pin in process), identity and cache keys in a key-epoch keychain group,
+cache keys kept in memory, the cluster worker's launch constraint and start checks, and release-lane read-backs.
+On top of those come Inkling 2 Mini's tool-call guards (a repeated identical call ends the response, on by default; the `auto`
+tool grammar off by default), GPT-OSS calls to undeclared functions refused instead of redirected, a `length` finish
+for an Inkling 2 Mini tool-call response the token limit cut, Gemma 4's retry of a refused `auto` call (on by default),
+and padded sealed response chunks with a sealed-only prefix-cache scope.
+
+Before tagging `v0.10.23`:
+
+- Required order: the coordinator goes first. The coordinator change for this release pins the provider contracts
+  snapshot to this release's pushed head and sets `LatestProviderVersion` to `0.10.23` (the production image takes its
+  provider version from that snapshot); it merges at that head with CI green, and the production coordinator deploys
+  before the tag, its rollback state recorded first. The tag waits until the production coordinator reports provider
+  version `0.10.23` and its build commit. If the release head moves after the snapshot commit, a new snapshot commit
+  goes on top before the coordinator change merges. The production coordinator (api.darkbloom.dev) also keeps reading
+  sealed terminal fields, as for `v0.10.22`; never roll a coordinator back below either. A `0.10.23` provider behind a
+  coordinator that does not send sealed cache scopes serves network requests without prefix-cache hits.
+- Full CI green on the release PR's final head (every required job, the full provider suite of the release
+  preparation run, SDK 27 qualification, Release Integrity, Docs Lint with its contribution-rules check); no run is
+  waived. The release branch is `master` (`v0.10.22`) plus the three changes' commits, their fragments and the merges
+  that join them (as reviewed, to `e0a100f610d6b1fd5bbf0a2392494d70cee2e3c2`), TWO signed commits `d4b53e91ddd1db199ca03a5b03de6f25b8ee12f2` and
+  `a71289aecc4ded752742799252e42e03a32babdb` that pick, in `dev` merge order, the hardening set's integration merge `82f141b5e4c2e08c3cc7b0df2e183b8ed6074272` and the Qwen4 provider
+  merge `0ad276ec1157897db84ca0dd6561e95fff5381ad` (`cherry-pick -x -m 1` each), the first Prepare, a docs-only commit
+  (`078b094a04922bb9809c7a002d1eaf72d0902658`), then, signed, ten commits from the reviewed Inkling 2 Mini and GPT-OSS
+  tool-call patches, one commit each for `dev` pull requests #2901 and #2919 (re-anchored on those), and this Prepare
+  update. No other `dev` change is picked.
+- Defaults that change: Qwen 3.5 9B's `DARKBLOOM_TOOL_ARGUMENT_NULLS` is on, as for Qwen 3.6 35B and Qwen 3.5 35B
+  (`=0` turns it off for every model); re-registration after a refused connection waits 11 minutes plus a random 0 to
+  10 minutes, then at least an hour between attempts (`DARKBLOOM_UNAUTHORIZED_RECOVERY=legacy` restores the `v0.10.22`
+  timing; the LaunchAgent passes it through). `DARKBLOOM_TOOL_SCHEMA_PASSTHROUGH` is off by default. Inkling 2 Mini's
+  repeated-call guard (`DARKBLOOM_INKLING_REPEAT_CALL_GUARD`) and Gemma 4's `auto` call retry
+  (`DARKBLOOM_GEMMA_AUTO_CALL_RETRY`) are on (`=0` turns each off); an Inkling 2 Mini `auto` tool-call response the token
+  limit cut finishes `length` (`DARKBLOOM_LENGTH_FINISH_WITH_CALLS`); Inkling 2 Mini's `auto` tool grammar stays off; a
+  GPT-OSS call to an undeclared function fails with `undeclared_name` (HTTP 422).
+- Release-build serving checks, no switch: a release build serves the network only on macOS 26.4 or later with System
+  Integrity Protection on (Apple's platform restrictions applied by the kernel), only when it can read Secure Boot and the
+  authenticated-root setting (else it stops until `darkbloom restart`), only with the service-lookup check on, and only
+  when its app bundle's signature verifies. Macs that fail a check stop serving after the update.
+- Coordinator certificate pin: release builds check the coordinator's certificate chain against the pinned authorities
+  in process. Before tagging, confirm the pins cover the production and staging coordinators' chains and the backup
+  issuer; a wrong pin stops every provider.
+- Key epoch 2: the first start creates a new Secure Enclave key and new cache and link keys in the epoch's keychain
+  group and deletes the old ones unread. Each Mac registers a new key once (the same machine where its App Attest key
+  continues), its SSD cache starts empty once, and pairs pair again. The provisioning profile must grant the team's
+  keychain groups; the release and signing-validation lanes check it.
+- Toolchain: `mise.toml` `swift = "6.4.2"`, `release-provider.yml` sets `DARKBLOOM_PROVIDER_TOOLCHAIN: release` and
+  asserts `build_sdk_version == '27.2'`; the release build runs `scripts/check-provider-weak-imports.py`. The release
+  workflows change in this release (the read-back of every executable and the launch-constraint checks).
 - Pins: `libs/mlx` `72dffa2dbbdce95601fd84f5e8b6d7b4ec97a11b`, `libs/mlx-swift` `b1c94d29c5ddff16838fdc25b83fbe8fde48b3e8`
-  and `libs/mlx-swift-lm` `70183a70286fcb1e7e03f0bae4bd70205391e6b2`, all unchanged from `v0.10.21`
-  (check `git rev-parse v0.10.22:libs/mlx-swift-lm`). Compare the packaged Metal library and
+  unchanged from `v0.10.22`, and `libs/mlx-swift-lm` `0abe55cab0bcc5227510dc30e73a344fd617296e`, the fork's `main` at its merge of the Qwen4 integration
+  (check `git rev-parse v0.10.23:libs/mlx-swift-lm`). Compare the packaged Metal library and
   application inventory with the manifests for this exact build.
 - Cluster runtime facts: run the release's facts step read-only on the exact tag
   tree; compare the model, grant and qualification counts with the verified facts for this tree.
-- Catalog room: v0.10.22 adds two approvals per model, and the oldest version's
-  approvals are left out; pairs still on that version stop serving through Darkbloom
-  until they update.
+- Catalog room: read the cluster approval counts before publication. A release is left out past 64 approvals, 64
+  pair grants, 256 parity qualifications or 90 days, and pairs still on a release that is left out stop serving
+  through Darkbloom until they update.
 - The release is signed by a listed certificate (`DarkbloomSigningIdentity.certificateSHA1s`;
   the workflow fails closed otherwise). The listed certificate can't sign after 2027-02-01: a
   release listing its replacement is due by mid-January 2027 ("Signing Certificates" below).
-- The tag's run builds, signs, stages and publishes by itself: the `prod` environment has no approval step, so the
-  only hold before publication is cancelling the run before its publish job.
+- Publication gate: before the tag, the `prod` environment must require the approval of one of its two required reviewers; the tag's run then
+  builds, signs, notarizes and stages, and waits before its publish job.
+- Before the tag also: a smoke test of the signed candidate on a test Mac and the signing run with the real
+  provisioning profile, each recorded.
+- Rollback: no rollback release is staged in advance. If `v0.10.23` must be rolled back, a `v0.10.24` that carries
+  `v0.10.22`'s code is built from the revert runbook and published only on the approval of one of the `prod` environment's required reviewers. The updater of
+  `v0.10.23` refuses any release older than itself, so a rollback goes forward by version (`v0.10.24`); `darkbloom update
+  --rollback` is exempt. A rollback to `v0.10.22`'s code (key epoch 1) gives each Mac new keys and an empty cache once
+  more, and pairs pair again.
 - The tagged commit is on `master` and verified, holds `ProviderCore.version`
-  `0.10.22`, keeps the plain-build default `prod`, holds the GitHub release
-  notes ([`docs/releases/provider-v0.10.22.md`](../releases/provider-v0.10.22.md)),
+  `0.10.23`, keeps the plain-build default `prod`, holds the GitHub release
+  notes ([`docs/releases/provider-v0.10.23.md`](../releases/provider-v0.10.23.md)),
   and its `changelog.d/` holds only `README.md`.
 
-After publish: the coordinator snapshot PR (pin + `LatestProviderVersion`
-0.10.22) rides the next coordinator update, and the `master` -> `dev` sync pull request follows. Set the GitHub
-release body from those notes only if the release run did not.
+After publish: `dev` takes this release's changes from the `v0.10.23` commit in a sync
+pull request. Set the GitHub release body
+from those notes only if the release run did not.
 
+`v0.10.23` was [published on 2026-12-08](https://github.com/Layr-Labs/d-inference/releases/tag/v0.10.23)
+from `6525eb9c89e4c58d5dfbd0c192e3bfb9deb82cab` (notes:
+[`docs/releases/provider-v0.10.23.md`](../releases/provider-v0.10.23.md)),
+`v0.10.22` was [published on 2026-12-05](https://github.com/Layr-Labs/d-inference/releases/tag/v0.10.22)
+from `848b9ee2234560e707449b558c4fbc09a078aabd` (notes:
+[`docs/releases/provider-v0.10.22.md`](../releases/provider-v0.10.22.md)),
 `v0.10.21` was [published on 2026-12-04](https://github.com/Layr-Labs/d-inference/releases/tag/v0.10.21)
 from `ef7902215ab4e6701944266eb972104f8d238b2e` (notes:
 [`docs/releases/provider-v0.10.21.md`](../releases/provider-v0.10.21.md)),
@@ -118,6 +265,11 @@ establish that every optional feature or environment has been activated.
   [GitHub environment](#github-environments). Do not change the shared signing
   or publication settings or provision new keys as part of this procedure
   without separate approval.
+- The lane's release OIDC audience: the repository variable
+  `<LANE>_RELEASE_OIDC_AUDIENCE`, equal to the lane coordinator's
+  `EIGENINFERENCE_RELEASE_OIDC_AUDIENCE` ([release OIDC token](#release-oidc-token)).
+  The coordinator qualifies the build only with the token that
+  `publish-release` mints with it.
 
 Resolution executes trusted `master` policy and pins downstream checkouts to the
 verified SHA. Production publication rechecks the signed tag, target and current
@@ -596,10 +748,15 @@ These surfaces are shared, and an operator must know about them:
   install's LaunchAgent. Both installs read the same shell exports, so an export
   that is meant for one install also reaches the other the next time it is
   started from that shell.
-- Legacy APNs uses the optional relay described in
-  [Provider Encryption And Privacy](../architecture/security/encryption.md#legacy-apns-relay).
-  Separately provisioned relays using the same app identity share a push topic.
-  Coordinate the App ID and profile when qualifying more than one install.
+- APNs (known limitation, pending a test with two installs on one Mac). Both
+  installs have the bundle identifier `io.darkbloom.provider`, so they register
+  the same push topic and receive the same device token
+  (`provider-swift/Sources/darkbloom/ProviderAppKitHost.swift`,
+  `provider-swift/Sources/ProviderCore/Apns/APNsBridge.swift`). apsd delivers each push to
+  one process. A production code-identity challenge can therefore reach the dev
+  process on the legacy path without App Attest. A separate dev bundle
+  identifier and provisioning profile are necessary to remove this limitation.
+  See [Legacy APNs registration](../architecture/security/encryption.md#legacy-apns-registration).
 - Unified memory. `doctor` warns when the other install's provider process is
   running, from that install's daemon state file. Model-fit estimates do not
   include the other install's models, so two serving providers can cause jetsam.
@@ -728,7 +885,8 @@ version is `ProviderCore.version` plus `-pentest.<run number>`. The lane:
    that bucket. Because GitHub Actions checks reusable-workflow permissions
    statically at startup, every caller of `release-provider.yml`
    (`release-swift.yml` and `release-dev-branch.yml`) grants `id-token: write`,
-   while every other job inside `release-provider.yml` narrows its job
+   while every other job inside `release-provider.yml` but `publish-release`
+   (the [release OIDC token](#release-oidc-token)) narrows its job
    permissions without `id-token`. The Terraform root `pentest` of
    darkbloom-platform makes the bucket, the provider and the grant.
 
@@ -736,7 +894,9 @@ The lane makes no tag, no GitHub release and no R2 object, and it registers
 nothing (`stage-release` and `publish-release` do not run;
 `scripts/provider-release-publication.py` refuses R2, registration and GitHub
 for `pentest`). The pen-test's register Job registers the release with the
-pen-test's own release key, which stays in the pen-test's Secret Manager. No
+pen-test's own release key, which stays in the pen-test's Secret Manager. It
+holds no [release OIDC token](#release-oidc-token), so an administrator of the
+pen-test coordinator approves the build before the Job runs. No
 production key signs or registers a pen-test build, so production's catalog
 never holds it.
 
@@ -841,9 +1001,10 @@ so the registered version must be exactly the version the app was signed as.
 SDK qualification runs first, in `release-qualify.yml`, called by each
 caller's job `qualify` with no secrets. Its gate, `qualify-sdk`, passes only
 when all five `qualify-sdk-shard` jobs pass and together executed the full
-provider suite. Each shard records its executed counts, and shard 2 those of
-Prompt Parity, from Swift Testing's xUnit report and SwiftPM's stdout alone,
-never from the merged console
+provider suite. Each shard runs three of the 15 CI provider selections at the
+same time, records its executed counts, and shard 1 those of Prompt Parity,
+from Swift Testing's xUnit report and SwiftPM's stdout alone, never from the
+merged console
 ([provider shard audit](../developer/test.md#provider-and-sdk)). The shards can run on a Darkbloom Sandbox (lane
 `release-qualify`, not in tag runs). The release call starts only after the
 gate passed, or on a resume. After `build-provider` succeeds,
@@ -900,7 +1061,9 @@ scripts against a recording stand-in for `security`.
 
 The workflow token is read-only (at most `contents: read` and `actions: read`)
 in every job except `publish-release`, which has `contents: write` to create the
-GitHub release.
+GitHub release and `id-token: write` to mint the
+[release OIDC token](#release-oidc-token) of the registration, and
+`stage-pentest`, which has `id-token: write` for the pen-test bucket.
 
 The Linux `stage-release` job downloads the exact artifact named by signing,
 verifies identity/digest and uploads only the immutable bundle-digest R2 path.
@@ -924,7 +1087,7 @@ staging and performs these operations in order:
 | Order | Operation |
 |---|---|
 | 1 | Download/verify the retained signed artifact with its original producing run/attempt |
-| 2 | Recheck signed tag, source/run/version/origin and bundle digest, then submit the retained `POST /v1/releases` payload |
+| 2 | Recheck signed tag, source/run/version/origin and bundle digest, mint the [release OIDC token](#release-oidc-token), then submit the retained `POST /v1/releases` payload with it |
 | 3 | Wait boundedly for `/v1/releases/latest` to report that committed official build or a newer release, not an older cached response |
 | 4 | Only if still latest, update both `releases/latest/darkbloom-bundle-macos-arm64.tar.gz` and the legacy `eigeninference-bundle` alias |
 | 5 | For prod/tag, create or resume a GitHub draft with the [release notes](#github-release-notes), upload a missing asset, verify downloaded bytes and publish |
@@ -955,6 +1118,65 @@ Runtime Apple verification and matching official hashes remain required.
 After commit, the platform refreshes binary/runtime policy and release caches.
 Active releases retain their hashes during adoption; deactivation removes them
 from the catalog. See the [runtime manifest](../architecture/security/attestation.md#runtime-manifest).
+
+#### Release OIDC token
+
+The coordinator qualifies a build (records it as an official build approved by
+`release-ci`) only when the registration carries a GitHub Actions OIDC token of
+this workflow for that exact release, in the `X-GitHub-OIDC-Token` header. The
+release key alone publishes only a build that an administrator approved
+first. `publish-release` mints the token just before the registration
+(`scripts/provider-release-publication.py`, `release_oidc_token`):
+
+| Step | Rule |
+|---|---|
+| Audience | `<lane audience>:<release binding>`. The lane audience is the repository variable of the lane, passed as `RELEASE_OIDC_AUDIENCE` to the registration step only |
+| Release binding | Lowercase hex SHA-256 over `darkbloom-release-oidc-v1`, `version`, `platform`, `backend`, `binary_hash`, `bundle_hash`, `metallib_hash`, `code_directory_hash`, `source_commit`, `ci_run_id` and `url` of the payload, in this order, each as a 4-byte big-endian length followed by its UTF-8 bytes; an absent field is empty (`release_binding`) |
+| Request | `ACTIONS_ID_TOKEN_REQUEST_URL` with `&audience=` and the URL-encoded audience, authorized by `ACTIONS_ID_TOKEN_REQUEST_TOKEN`; HTTPS only, no redirect, 10 seconds, one retry after a transient failure, a reply of at most 32 KiB holding a three-part token of at most 16 KiB |
+| Log | The script prints `::add-mask::` for the token before anything else can, and never prints the token or the request token |
+| Header | Only `POST /v1/releases` sends it; the readiness reads do not |
+
+The coordinator checks the token's signature against GitHub's keys, its
+issuer, repository, workflow ref and the run's own ref, event and age, that
+its audience is exactly the one above, and that its `sha` and `run_id` are the
+payload's `source_commit` and `ci_run_id`. It can also require the token's
+`environment` claim, the GitHub environment of `publish-release` (`prod`,
+`staging` or `dev`), which GitHub sets only after that environment's branch and
+tag policy and reviewers admitted the job. A token for one release qualifies no
+other build, version or lane.
+
+The fixed vector of both sides: `version=1.2.3`, `platform=macos-arm64`,
+`backend=mlx-swift`, `binary_hash` 64 × `1`, `bundle_hash` 64 × `2`,
+`metallib_hash` 64 × `3`, `code_directory_hash` 64 × `4`, `source_commit`
+40 × `5`, `ci_run_id=1234567890`,
+`url=https://cdn.example/releases/v1.2.3/darkbloom-bundle-macos-arm64.tar.gz`
+give `5b6bef55a415876037ad68f502973d9c2dadfebc132f89f27547e3678fe62254`
+(`scripts/test-provider-release-publication.py`, `ReleaseOIDCTests`).
+
+| Repository variable | Lane |
+|---|---|
+| `DEV_RELEASE_OIDC_AUDIENCE` | dev branch (`release-dev-branch.yml`, dispatched on `dev`) |
+| `STAGING_RELEASE_OIDC_AUDIENCE` | staging (`release-swift.yml`, `master` push or dispatch) |
+| `PROD_RELEASE_OIDC_AUDIENCE` | prod (`release-swift.yml`, tag `v<VERSION>`) |
+
+Each value must equal the `EIGENINFERENCE_RELEASE_OIDC_AUDIENCE` of the lane's
+coordinator, and the coordinator must allow the lane's ref (the tag of the
+release for prod, `refs/heads/dev` for the dev branch, `refs/heads/master` for
+staging) and, when it checks one, the lane's GitHub environment. These are
+variables, not secrets. The registration carries no token,
+with a notice or warning in the job log, when the lane's variable is unset, or
+when the run did not build the release it registers (its commit or run is not
+the payload's `source_commit` or `ci_run_id`, as in a
+[resumed signing](#resume-signing-from-a-retained-unsigned-build)); the
+coordinator then publishes the release only after an administrator approved
+its build. A set variable in a job that cannot request a token fails before
+the registration.
+
+| Answer | Meaning |
+|---|---|
+| 403 `release_oidc_rejected` | The token fails a check: compare the lane's variable and ref with the coordinator's settings |
+| 409 `app_attest_qualification_required` | No token and no approval of this build, an incomplete, conflicting or revoked build identity, or a CodeDirectory hash that differs |
+| 503 `qualification_unavailable` | GitHub's keys are unavailable to the coordinator: rerun the failed publication job |
 
 ### GitHub Release Notes
 
@@ -1085,7 +1307,10 @@ checks it.
 The release ships the two-Mac cluster's helpers inside the app:
 `Darkbloom.app/Contents/Helpers/darkbloom-cluster-worker` (the rank a cluster
 member launches) and `darkbloom-cluster-plan` (the placement tool), with the
-`mlx.metallib` and `pagedattention.metal` they load beside themselves. On the
+`mlx.metallib` library and a copy of `pagedattention.metal` for release checks.
+The SDK uses embedded paged-attention and Qwen4 sources at runtime. Staging
+separately requires the paged source and all three `Qwen4Metal` preambles as
+nonempty regular files in the app's MLXLMCommon resource bundle. On the
 release lane `.github/actions/provider-release-build/action.yml` builds them
 with `scripts/build-cluster-helpers.sh` against the same source-matched Metal
 library as the provider and checks the copy is byte-identical;
@@ -1575,6 +1800,40 @@ intermediate), its top certificate's issuer must be a pinned root. Do not move
 the coordinators to an issuer whose root is not pinned until the fleet runs a
 release that pins it; the rotation plan is in the encryption document.
 
+## Darkbloom Sandbox Add-on Release Keys
+
+`darkbloom sandbox setup` installs only add-on releases whose manifest verifies
+under a key in `SandboxReleaseKeys`
+(`provider-swift/Sources/darkbloom/Sandbox/SandboxReleaseKeys.swift`). A
+release whose `production` list pins no admitted key refuses every
+setup, and the test `SandboxReleaseKeysTests` ("production's add-on release
+keys are pinned") fails. The list is in the add-on's own format, a JSON object
+of key ID to the 64-hex Ed25519 public key, with 1 to 16 entries. Production
+key IDs are `prod-addon-release-<n>` and `prod-k8s-addon-release-<n>`; dev and
+staging builds also read `development` (`dev-addon-release-<n>`,
+`dev-k8s-addon-release-<n>`, `dev-vm-addon-release-<n>`).
+
+1. Take the list from a production add-on release, never from a test or
+   fixture: unpack the release's `DarkbloomSandbox.zip` in an empty directory,
+   accept the app with `codesign --verify --deep --strict` against the team's
+   Developer ID requirement, then copy
+   `DarkbloomSandbox.app/Contents/Resources/release-keys.json` as it is. Keep
+   only production key IDs; compare each key with the add-on release key's
+   public key in Cloud KMS.
+2. Replace `{}` in `production` with that list. A key that any test or fixture
+   uses, or a published test vector (`SandboxReleaseKeys.publishedTestKeys`),
+   makes setup refuse and the test fail.
+3. Pin a new key in a CLI release before the first add-on release signed with
+   it is offered. Keep a key listed while a release it signed can still be
+   offered.
+4. Before the first release with a filled list, run
+   `SandboxAppSignature.check` once against a real production add-on release
+   and compare its hash with `codesign -dvvv`'s `CandidateCDHashFull sha256`.
+   Confirm that production's `/v1/addon/install` names release 1.3.8 or later.
+5. Fill `development` the same way from a development add-on release when dev
+   and staging builds must install from a development sandbox service with
+   `--server`. With `{}` they install production's releases only.
+
 ## Recovery
 
 ### Resume Signing From A Retained Unsigned Build
@@ -1597,7 +1856,10 @@ identity; download verifies the GitHub ZIP digest before archive/inventory/sourc
 version/entitlement checks.
 
 Recovery skips compilation and SDK qualification, not signing, notarization,
-packaged smoke, R2 staging or official registration. `release-provenance.json`
+packaged smoke, R2 staging or official registration. The recovery run's commit
+is not the release's source commit, so its registration carries no
+[release OIDC token](#release-oidc-token): an administrator approves the exact
+build at the coordinator before the publication job runs. `release-provenance.json`
 distinguishes original build source/run from current signing workflow source/run.
 The unsigned artifact expires after three days. Missing/expired bytes or changed
 candidate source require a new build and reviewed tag. This path does not move
@@ -1634,15 +1896,21 @@ the unsigned artifact by its artifact id and digest and verifies it before
 signing (`scripts/provider-signing-validation.py`).
 
 Both build workflows run `scripts/provider-signing-validation.py binary-policy`
-on the staged unsigned app before archiving it and again after unpacking
-before credentials are loaded. The command requires the executable named in
-`Info.plist` and the cluster worker. It uses `otool -L`
-to check the thin arm64 executables and refuses AppKit, HIToolbox, Carbon,
-GPUToolsCapture and MetalTools framework dependencies. The exact
-`Contents/Helpers/darkbloom-apns-relay` path is exempt from the link check.
-Shipping a relay for legacy APNs requires provisioning, enforcement of the
-serving parent's signing identity, and physical registration qualification.
-The standard release workflow stages the CLI and existing helpers.
+on the built products (`--cli` for the CLI, `--binary` for every other
+executable), then on the staged unsigned app before archiving it, and again
+after unpacking before credentials are loaded. The command requires the
+executable named in `Info.plist`, a provider CLI name, and the cluster worker.
+It uses `otool -L` to check the direct framework dependencies of the thin
+arm64 executables and refuses AppKit, HIToolbox, Carbon, GPUToolsCapture and
+MetalTools. The main CLI (`Contents/MacOS/darkbloom`, or the environment's
+CLI name) is the one exception, for AppKit only. This release registers APNs
+in process (0.10.28 parity), and the AppKit split is deferred to 0.11.1; see
+[Legacy APNs registration](../architecture/security/encryption.md#legacy-apns-registration).
+The CLI still may not link the other four frameworks directly. The enclave,
+fan helper, cluster worker and cluster planner may not link AppKit. A
+`darkbloom-apns-relay` helper has no exemption and is not staged. Shipping it
+requires its own provisioning, enforcement of the serving parent's signing
+identity, and physical registration qualification.
 
 For an isolated Enhanced Security measurement, pass `--strict-guard-objects`,
 `--checked-allocations-soft-mode`, or both to
@@ -1734,6 +2002,44 @@ retries cannot undo its tombstone. Recover with another reviewed signed build,
 not a deleted revocation row or relaxed runtime gate. The old admin build-approval
 API remains a compatibility/recovery tool, not a normal release step.
 
+## Deterministic Build And Signing Audit
+
+Run the read-only release pipeline audit before changing packaging, signing
+validation or notarization steps:
+
+```bash
+python3 scripts/provider-release-determinism-audit.py
+python3 scripts/provider-release-determinism-audit.py --strict --format json --receipt audit.json
+python3 scripts/test-provider-release-determinism-audit.py
+```
+
+The audit hashes the 39 pipeline sources into a canonical receipt
+(`receipt_sha256`, no timestamps or absolute paths) and checks cold release
+lanes, pinned Actions, toolchain pins, source and submodule binding, artifact
+identity, unsigned manifests, keychain isolation, secret scoping, certificate
+pin requirements, signed-bundle verification, Accepted and stapled
+notarization, and receipt binding. `--strict` fails on advisory findings; the
+2026-12-16 baseline reports P2 findings for provider distribution tar archives
+missing `COPYFILE_DISABLE=1`, missing desktop certificate leaf pin verification,
+and missing notary submission binding in published provenance, plus P3 findings
+for release tar creation using raw tar metadata, desktop notary result
+retention, notary credentials on the command line and published submodule pins. The audit
+and archive helper are opt-in scripts: no release job invokes them, and they do
+not change signing keys, keychains, certificates or existing pipeline
+behaviour.
+
+`scripts/provider-release-canonical-archive.py` writes deterministic tar.gz
+archives for a staged tree: sorted members, fixed 1980-01-01 UTC mtime, empty
+owner metadata, normalized 0755/0644/0777 modes, no AppleDouble or metadata
+entries, safe internal symbolic links including chained links, PAX headers only
+for long paths or symlink targets, and gzip mtime 0 with no embedded file name. Verify and digest archives, and test the helper, with:
+
+```bash
+python3 scripts/provider-release-canonical-archive.py verify --archive bundle.tar.gz
+python3 scripts/provider-release-canonical-archive.py digest --archive bundle.tar.gz
+python3 scripts/test-provider-release-canonical-archive.py
+```
+
 ## Related
 
 - [Local builds and native resources](../developer/build.md)
@@ -1748,3 +2054,7 @@ setup terminals exit, including leases and an outbound follower connection on
 each Mac. A foreground CLI check does not qualify background Local Network
 access. Keep the signing identity consistent across builds and retain final
 post-signing executable hashes.
+
+## Qualification products
+
+The SDK 27 qualification build uploads one test archive. Five shards consume the artifact by ID and verify its digest before running the suite. Keep qualification separate from the credentialed release call. The offline qualification helper checks candidate identity; its output alone does not authorize signing, publication or resume.

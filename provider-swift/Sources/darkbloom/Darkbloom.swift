@@ -3,8 +3,10 @@ import ArgumentParser
 import Logging
 import ProviderCore
 
-// Entry point lives in main.swift. In-process serving owns drain signals for
-// the command's lifetime (ProviderAppKitHost).
+// NOTE: entry point lives in main.swift (not @main here). The long-running serve
+// modes are hosted under an NSApplication(.accessory) run loop so the process can
+// receive APNs code-identity challenges (v0.6.0); see ProviderAppKitHost. All
+// other commands run through the normal async dispatch.
 //
 // The availability annotation is required because we invoke `Darkbloom.main()`
 // from main.swift instead of via `@main` (which would synthesize it): an async
@@ -45,6 +47,7 @@ struct Darkbloom: AsyncParsableCommand {
             Restart.self,
             Status.self,
             Doctor.self,
+            SwitchMatrix.self,
             Models.self,
             Cache.self,
             Local.self,
@@ -60,6 +63,7 @@ struct Darkbloom: AsyncParsableCommand {
             Report.self,
             AutoUpdate.self,
             Beta.self,
+            ConfigSchema.self,
             Idle.self,
             AvailabilitySchedule.self,
             Autopilot.self,
@@ -69,7 +73,7 @@ struct Darkbloom: AsyncParsableCommand {
             Cluster.self,
             Waitlist.self,
             Desktop.self,
-        ]
+        ] + BenchmarkHarness.registeredSubcommands
     )
 
     mutating func run() async throws {
@@ -84,14 +88,11 @@ struct Darkbloom: AsyncParsableCommand {
 
     /// The command `arguments` name, parsed as ArgumentParser's own `main()` parses them. A parse error (a mistyped
     /// flag, options `validate()` refuses together) ends the process with its usage block, as before (`main.swift` and
-    /// the serving host; a command's own refusal once it runs: `exit(afterRunWithError:)`).
-    static func parseAsRootOrExit(
-        _ arguments: [String], onError: () -> Void = {}
-    ) -> any ParsableCommand {
+    /// the AppKit host; a command's own refusal once it runs: `exit(afterRunWithError:)`).
+    static func parseAsRootOrExit(_ arguments: [String]) -> any ParsableCommand {
         do {
             return try parseAsRoot(arguments)
         } catch {
-            onError()
             exit(withError: error)
         }
     }
@@ -172,7 +173,7 @@ extension Darkbloom {
     }
 
     /// This process's arguments as `main` hosts and parses them (`expandingToolShortcuts`), for a later check that
-    /// must agree with `main`, such as whether the serving host runs.
+    /// must agree with `main`, such as whether the AppKit host runs.
     static var commandLineArguments: [String] { expandingToolShortcuts(Array(CommandLine.arguments.dropFirst())) }
 }
 
@@ -261,7 +262,10 @@ func advertisedModels(
     config: ProviderConfig,
     modelOverrides: [String] = [],
     includeDisabled: Bool = false,
-    runtimeCapabilities: Set<ProviderRuntimeCapability>? = nil
+    runtimeCapabilities: Set<ProviderRuntimeCapability>? = nil,
+    hardware: HardwareInfo? = nil,
+    networkOnly: Bool = false,
+    localOnlyModelIDs: Set<String> = []
 ) -> [ModelInfo] {
     let selected: [ModelInfo]
     if !modelOverrides.isEmpty {
@@ -275,8 +279,17 @@ func advertisedModels(
     }
     guard let runtimeCapabilities else { return selected }
     return selected.filter {
-        ModelRuntimeRequirements.isEligible(
-            modelID: $0.id, available: runtimeCapabilities)
+        if FlashNextLoadRefusal.blocks($0) {
+            printError("Skipping \($0.id): \(FlashNextLoadRefusal.code): \(FlashNextLoadRefusal.message)")
+            return false
+        }
+        if networkOnly {
+            return ModelRuntimeRequirements.isNetworkEligible(
+                modelID: $0.id, modelType: $0.modelType,
+                localOnlyModelIDs: localOnlyModelIDs, available: runtimeCapabilities)
+        }
+        return ModelRuntimeRequirements.isLocalEligible(
+            modelID: $0.id, modelType: $0.modelType, hardware: hardware, available: runtimeCapabilities)
     }
 }
 
@@ -297,10 +310,7 @@ func attachWeightHashes(to models: [ModelInfo], verifiedWeightHashesFile: URL? =
         guard let snapshotDir = ModelScanner.resolveLocalPath(modelID: model.id) else {
             return updated
         }
-        // Fingerprint BEFORE hashing: if files change in between, the stale
-        // fingerprint forces a re-hash at first model load (safe direction).
-        // The reverse order could pair a fingerprint of newer bytes with a
-        // hash of older ones and silently skip that re-hash.
+        // Capture before hashing so a concurrent change invalidates the observation.
         let fingerprint = WeightHasher.snapshotFingerprint(snapshotDir: snapshotDir)
         if let hash = registrationWeightHash(
             for: model, snapshotDir: snapshotDir, verifiedWeightHashesFile: verifiedWeightHashesFile)

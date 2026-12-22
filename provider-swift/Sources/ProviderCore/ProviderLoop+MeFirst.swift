@@ -79,7 +79,7 @@ extension ProviderLoop {
     func giveWayToOwner(modelId: String) async {
         let bridge = modelSlots[modelId]?.engineV2
         for (requestId, model) in requestToModel where model == modelId {
-            guard let token = await cancellationRegistry.token(for: requestId) else { continue }
+            guard let token = cancellationRegistry.token(for: requestId) else { continue }
             if let bridge, await bridge.hasAdmitted(darkbloomRequest: requestId) { continue }
             guard token.giveWay() else { continue }
             logger.info("Me first: Darkbloom request \(requestId) was still queued; it goes back to the network so your request can start")

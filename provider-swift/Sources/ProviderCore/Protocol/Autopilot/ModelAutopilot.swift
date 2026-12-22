@@ -36,6 +36,9 @@ public struct ModelAutopilotSnapshot: Codable, Sendable, Equatable {
     public var adoptedModels: [String]?
     /// Active placement holds; each held model is resident.
     public var heldModels: [ModelAutopilotHold]?
+    /// Active exclusions (`AutopilotExclusions`): models this Mac keeps
+    /// unloaded until each expiry. Reported only with consent.
+    public var excludedModels: [ModelAutopilotHold]?
     /// Every condition that refuses a residency operation now, in report order
     /// (`ModelAutopilotBusyReason` raw values). Absent when not busy.
     public var busyReasons: [String]?
@@ -47,6 +50,11 @@ public struct ModelAutopilotSnapshot: Codable, Sendable, Equatable {
     public var transitionStalls: [ModelAutopilotTransitionStall]?
     /// Room for Autopilot downloads; only with `inventory_downloads`.
     public var downloadStorage: ModelAutopilotDownloadStorage?
+    /// `false` while a controller must place no other model on this Mac; it still plans for the models resident
+    /// here. Reported only with consent, never `true`: absent is plannable, as from every older provider.
+    public var plannable: Bool?
+    /// Why `plannable` is `false` (`ModelAutopilotUnplannableReason` raw value); absent otherwise.
+    public var unplannableReason: String?
 
     public init(enabled: Bool, consentEnabled: Bool? = nil, minDwellSeconds: Int = 1_800, pinnedModels: [String] = [],
                 maxModelSlots: Int = 1, residentModels: [ModelAutopilotResident] = [],
@@ -78,10 +86,19 @@ public struct ModelAutopilotSnapshot: Codable, Sendable, Equatable {
         case activeCommandId = "active_command_id", lastCommandId = "last_command_id"
         case lastCommandStatus = "last_command_status"
         case capabilities, adoptedModels = "adopted_models", heldModels = "held_models"
+        case excludedModels = "excluded_models"
         case busyReasons = "busy_reasons", busyReason = "busy_reason", busySinceMs = "busy_since_ms"
         case transitionStalls = "transition_stalls"
         case downloadStorage = "download_storage"
+        case plannable, unplannableReason = "unplannable_reason"
     }
+}
+
+/// Closed vocabulary of `ModelAutopilotSnapshot.unplannableReason`.
+public enum ModelAutopilotUnplannableReason: String, CaseIterable, Sendable {
+    /// This process applied a shipping profile at start and loads no model but the one it was decided for
+    /// (`SDKFeatureDefaults.shippingProfileRefusal`).
+    case shippingProfile = "shipping_profile"
 }
 
 /// Closed vocabulary of `ModelAutopilotSnapshot.capabilities`.
@@ -100,6 +117,11 @@ public enum ModelAutopilotCapability: String, CaseIterable, Sendable {
     /// the Autopilot set (`AutopilotDownloadRefusal` codes on refusal), and
     /// `download_storage` reports the room for downloads.
     case inventoryDownloads = "inventory_downloads"
+    /// `exclude_seconds` keeps an operation's unloaded models off this Mac
+    /// until each expiry (at most a day): no implicit load brings them back,
+    /// every model list leaves them out while not resident, and active
+    /// exclusions are reported in `excluded_models`.
+    case placementExclusions = "placement_exclusions"
 }
 
 /// Free disk, the reserve and the operator's caps for Autopilot downloads, in
@@ -198,10 +220,14 @@ public struct ModelAutopilotCommand: Codable, Sendable, Equatable {
     /// Placement hold on the loaded target, `0...86_400` seconds. Absent or
     /// zero records none; older coordinators omit it.
     public var holdSeconds: Int?
+    /// Exclusion for the unloaded models, `0...86_400` seconds
+    /// (`AutopilotExclusions`). Absent or zero records none; older
+    /// coordinators omit it.
+    public var excludeSeconds: Int?
 
     public init(commandId: String, loadModelId: String? = nil, unloadModelIds: [String] = [],
                 expectedResidentModels: [String] = [], expiresAtMs: Int64, leaseSeconds: Int = 1_800, sessionId: String = "", revision: String = "",
-                holdSeconds: Int? = nil) {
+                holdSeconds: Int? = nil, excludeSeconds: Int? = nil) {
         self.sessionId = sessionId
         self.revision = revision
         self.commandId = commandId
@@ -211,6 +237,7 @@ public struct ModelAutopilotCommand: Codable, Sendable, Equatable {
         self.expiresAtMs = expiresAtMs
         self.leaseSeconds = leaseSeconds
         self.holdSeconds = holdSeconds
+        self.excludeSeconds = excludeSeconds
     }
     enum CodingKeys: String, CodingKey {
         case reason
@@ -219,6 +246,7 @@ public struct ModelAutopilotCommand: Codable, Sendable, Equatable {
         case unloadModelIds = "unload_model_ids", expectedResidentModels = "expected_resident_models"
         case expiresAtMs = "expires_at_ms", leaseSeconds = "lease_seconds"
         case holdSeconds = "hold_seconds"
+        case excludeSeconds = "exclude_seconds"
     }
 }
 

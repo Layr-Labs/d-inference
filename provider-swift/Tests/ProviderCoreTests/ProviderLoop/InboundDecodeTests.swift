@@ -415,4 +415,24 @@ struct InboundDecodeTests {
         #expect(badBias?.logitBias == nil)
         #expect(badBias?.seed == 3)
     }
+
+    @Test("decodeInboundChatRequest nestingAlreadyChecked matches default decode on typed tool requests")
+    func decodeInboundChatRequestNestingAlreadyCheckedMatchesDefault() throws {
+        let body = Data(#"""
+        {
+          "model": "gemma-4-26b",
+          "messages": [{"role": "user", "content": "check weather"}],
+          "tools": [{"type": "function", "function": {
+            "name": "get_weather",
+            "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}
+          }}],
+          "seed": 17
+        }
+        """#.utf8)
+        let standard = try ProviderLoop.decodeInboundChatRequest(body)
+        let prechecked = try ProviderLoop.decodeInboundChatRequest(body, nestingAlreadyChecked: true)
+        #expect(prechecked.request.model == standard.request.model)
+        #expect(prechecked.request.tools?.count == 1)
+        #expect(prechecked.extensions.samplingOverrides?.seed == 17)
+    }
 }

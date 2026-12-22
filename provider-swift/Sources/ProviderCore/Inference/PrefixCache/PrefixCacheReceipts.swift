@@ -3,6 +3,26 @@ import Foundation
 /// Provider-side result used to build both the lookup receipt and terminal
 /// usage. A lookup is final only after the engine resolves adoption.
 public struct PrefixCacheLookupResult: Sendable, Equatable {
+    /// Routing only. The non-adopting tier cannot carry a match or any usage.
+    struct NonAdoption: Sendable, Equatable {
+        let tier: PrefixCacheTier
+        let outcome: PrefixCacheLookupOutcome
+        let prompt: PrefixCacheAnchor
+        let stageMs: Double?
+
+        init?(_ result: PrefixCacheLookupResult) {
+            guard result.outcome != .hit, let tier = result.tier, let prompt = result.promptAnchor else { return nil }
+            self.tier = tier
+            self.outcome = result.outcome
+            self.prompt = prompt
+            self.stageMs = result.stageMs
+        }
+
+        var lookup: PrefixCacheLookupResult {
+            .init(outcome: outcome, tier: tier, stageMs: stageMs, promptAnchor: prompt)
+        }
+    }
+    var otherTier: NonAdoption?
     public let outcome: PrefixCacheLookupOutcome
     public let tier: PrefixCacheTier?
     public let cachedTokens: Int
@@ -26,7 +46,7 @@ public struct PrefixCacheLookupResult: Sendable, Equatable {
         self.tier = tier
         self.cachedTokens = max(0, cachedTokens)
         self.prefillTokensSaved = max(0, prefillTokensSaved)
-        self.stageMs = stageMs.map { max(0, $0) }
+        self.stageMs = stageMs.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
         self.promptAnchor = promptAnchor
         self.matchedAnchor = matchedAnchor
         self.requiredRecomputeTokens = max(0, requiredRecomputeTokens)
@@ -57,8 +77,8 @@ public struct PrefixCacheReadyResult: Sendable, Equatable {
         self.requiredRecomputeTokens = max(0, requiredRecomputeTokens)
         self.expectedPrefillTokensSaved = max(0, expectedPrefillTokensSaved)
         self.tier = tier
-        if let stageMs, stageMs.isFinite {
-            self.stageMs = min(Self.maxStageMs, max(0, stageMs))
+        if let stageMs, stageMs.isFinite, stageMs >= 0 {
+            self.stageMs = min(Self.maxStageMs, stageMs)
         } else {
             self.stageMs = nil
         }
@@ -171,11 +191,16 @@ struct RemotePrefixCacheContext: Sendable, Equatable {
     /// count, never an identifier). Nil when the coordinator predates the
     /// `cache_repeated_prefix_tokens` field; 0 means novel fleet-wide.
     let repeatedPrefixTokens: Int?
+    /// Coordinator admission for one speculative first-sight checkpoint (a
+    /// token count); 0 when absent. Meaningful only with a repeat hint.
+    let firstSightTokens: Int
 
-    init(cacheScope: String?, cacheReceiptNonce: String?, repeatedPrefixTokens: Int? = nil) {
+    init(cacheScope: String?, cacheReceiptNonce: String?, repeatedPrefixTokens: Int? = nil,
+         firstSightTokens: Int? = nil) {
         self.scope = Self.nonEmpty(cacheScope)
         self.receiptNonce = Self.nonEmpty(cacheReceiptNonce)
         self.repeatedPrefixTokens = repeatedPrefixTokens.map { max(0, $0) }
+        self.firstSightTokens = max(0, firstSightTokens ?? 0)
     }
 
     var cacheEnabled: Bool { scope != nil }
@@ -195,7 +220,7 @@ struct RemotePrefixCacheContext: Sendable, Equatable {
     func gatedDonationDemand(expectsFollowUp: Bool) -> SSDCheckpointDonationDemand? {
         guard cacheEnabled, let repeatedPrefixTokens else { return nil }
         return SSDCheckpointDonationDemand(
-            repeatedPrefixTokens: repeatedPrefixTokens, expectsFollowUp: expectsFollowUp)
+            repeatedPrefixTokens: repeatedPrefixTokens, expectsFollowUp: expectsFollowUp, firstSightTokens: firstSightTokens)
     }
 
     private static func nonEmpty(_ value: String?) -> String? {

@@ -49,6 +49,9 @@ public enum NativeServeQualification {
         var config = ProviderConfig(provider: ProviderSettings(name: "native-qualification"))
         config.coordinator.url = inputs.coordinatorURL
         config.coordinator.heartbeatIntervalSecs = 5
+        // A qualification run serves its owner's requests only: it registers
+        // outside the public fleet, as its App Attest status says.
+        config.coordinator.privateOnly = true
         config.provider.autoUpdate = false
         config.provider.autoRestart = false
         config.backend.modelCacheDirectory = inputs.modelCache.path
@@ -62,12 +65,15 @@ public enum NativeServeQualification {
         let loads = NativeServeLoadCounter()
         let loop = try ProviderLoop(config: ProviderLoopConfig(
             coordinatorURL: inputs.coordinatorURL, hardware: hardware, models: [model], config: config,
-            authToken: inputs.token, runtimeCapabilities: capabilities),
+            authToken: inputs.token, runtimeCapabilities: capabilities,
+            appAttestServingMode: AppAttestServingMode.diagnostic),
             attestationSigner: SecureEnclaveIdentity(), beforeModelLoad: { _ in loads.increment() })
         await loop.prepareNativeQualification(inputs: inputs, stateDirectory: stateDirectory, apple: apple,
             workerQualification: workerQualification)
         await ProviderTermination.shared.install { await loop.drainAndShutdown(timeoutSeconds: 20) }
-        try await NativeServeRunLifetime.run(serve: { try await loop.run() }, observe: {
+        // The observer's deadline is checked between its steps; the run's own
+        // deadline, which also covers the drain, holds while a step is blocked.
+        try await NativeServeRunLifetime.run(deadline: .seconds(960), serve: { try await loop.run() }, observe: {
             let deadline = ContinuousClock.now + .seconds(900)
             var sequence: UInt64 = 0
             while true {

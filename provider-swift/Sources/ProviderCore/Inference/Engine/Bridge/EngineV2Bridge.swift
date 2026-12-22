@@ -7,6 +7,7 @@
 
 import Foundation
 import MLXLMCommon
+import Metal
 import ProviderCoreFoundation
 
 /// Bridges one `CBv2Engine` (one loaded model) to the provider's
@@ -77,9 +78,15 @@ public actor EngineV2Bridge {
     var supportsNativeReasoningBudgets: Bool {
         !servesDistributedPair && ownedEngine?.supportsReasoningBudgets == true
     }
-    var tracksNativeShutdown: Bool {
-        (ownedEngine as? EngineV2)?.nativeShutdownExecutionContractID != nil
-    }
+    /// The slot serves through a cluster pair (`DistributedCBv2Engine`): the
+    /// pair-only request behavior keys on this, never on the request.
+    nonisolated let servesDistributedPair: Bool
+    /// Whether the slot's engine participates in tracked native shutdown.
+    nonisolated let tracksNativeShutdown: Bool
+    /// The slot's engine runs token constraints (`EngineV2.acceptsTokenConstraints`):
+    /// an untracked `EngineV2`, or a native-tracked one whose contract
+    /// qualifies them. False for every other engine, a cluster pair included.
+    nonisolated let acceptsTokenConstraints: Bool
     var engine: any CBv2Engine {
         guard let ownedEngine else {
             preconditionFailure("EngineV2Bridge engine accessed after shutdown")
@@ -161,6 +168,9 @@ public actor EngineV2Bridge {
     /// loader knows it; nil otherwise. A grammar whose free masks admit every
     /// id runs only when this equals its vocabulary (`GPTOSSAutoToolGrammar`).
     nonisolated let logitsWidth: Int?
+    /// Exclusive bound on prompt token ids: the model's smallest directly
+    /// indexed token table (`EngineV2TokenIDBounds`), never above `Int32`.
+    nonisolated let tokenIDLimit: Int
     /// A cluster pair's output limit and context, as its mode serves them
     /// (`DistributedResidentExecutionProfile.served`): a `max_tokens` past
     /// either is cut to fit, as on one Mac; only a prompt that leaves no room
@@ -177,6 +187,7 @@ public actor EngineV2Bridge {
     nonisolated let promptWorkIdentity: PromptWorkIdentity?
     let unqualifiedMaxConcurrentRequests: Int
     nonisolated let serviceBudget: WholeMacServiceBudget?
+    nonisolated let visionFeatureCache: VisionFeatureCache
     let serviceOwnerPrefix = UUID().uuidString
     /// Operational control for atomic first-token deadline admission.
     /// Parsed once per bridge so runtime behavior cannot change mid-request.
@@ -270,6 +281,24 @@ public actor EngineV2Bridge {
     /// The engine's idle residency heartbeat while `qwen4WiredResidency` is
     /// held (`DARKBLOOM_QWEN4_WIRED_HEARTBEAT_MS`); nil when none runs.
     var qwen4ResidencyHeartbeat: Duration?
+    /// Active idle Metal residency heartbeat on this bridge (universal
+    /// `DARKBLOOM_IDLE_RESIDENCY_HEARTBEAT` or `qwen4ResidencyHeartbeat`); nil
+    /// when off, native-shutdown-tracked, or stopped on shutdown.
+    var idleResidencyHeartbeat: Duration?
+    /// True while an active Autopilot swap or model load temporarily pauses
+    /// this slot's idle residency heartbeat so macOS can cleanly reclaim victim
+    /// Metal pages without keepalive command buffers holding residency sets.
+    var idleResidencyHeartbeatPaused = false
+    /// Lock-protected counter of requests in post-terminal retirement
+    /// (`nativeRetirement.wait()` through `releaseServiceAllowance` and
+    /// `kvBudget.release`). Checked synchronously (`nonisolated`) by
+    /// `ProviderLoop.autopilotBusyReasons()` so `.28`'s default-ON
+    /// `terminalBeforePublication` never races an immediate Autopilot
+    /// `availableMemoryGb()` check or aborts an in-flight checkpoint write.
+    nonisolated let pendingPublicationRetirements = EngineV2PendingPublicationRetirements()
+    nonisolated var hasPendingPublicationRetirement: Bool {
+        pendingPublicationRetirements.hasPending
+    }
     /// A Qwen4-35B-A3B slot's network ceiling (`Qwen4NetworkPolicy`): the
     /// heartbeat's `max_concurrency` never exceeds it. Nil for every other
     /// model type and on a Mac that does not qualify.
@@ -280,11 +309,17 @@ public actor EngineV2Bridge {
     }
     var mtpActivationStatus = MTPActivationStatus.disabled(
         .configDisabled, configured: false)
+    /// Debug-only per-request MTP counts (`MTPRequestReceipt`); records
+    /// nothing unless `DARKBLOOM_DEBUG_MTP_RECEIPTS=1`.
+    var mtpRequestReceipts = MTPRequestReceiptRing.fromEnvironment()
     /// Injectable telemetry sink (tests); nil ⇒ `TelemetryClient.shared`.
     let emitTelemetry: (@Sendable (TelemetryEvent) -> Void)?
     /// Immutable request-envelope limit for this loaded candidate. Listing and
     /// admission share it; prefix hits never permit a larger prompt/output sum.
     nonisolated let advertisedContextTokens: Int?
+    /// Non-nil when this slot prefills the next turn's known prefix after a
+    /// reply (`EngineV2Factory.turnContinuationKey`).
+    nonisolated let turnContinuationCells: TurnContinuationCells?
 
     // MARK: - Per-request bookkeeping
 
@@ -324,6 +359,15 @@ public actor EngineV2Bridge {
     /// suspended this actor. The marker survives an early engine-cancel miss
     /// and is consumed only after pre-submit cleanup or queue acknowledgement.
     var pendingCancellationIDs: Set<String> = []
+    /// Rows about to give back their serving slot: a cancelled row, which the
+    /// engine drops at its next step, and a finished row whose client has its
+    /// terminal before the engine retires it. Their pumps release the slot and
+    /// its KV after that (`EngineV2Bridge+Events`). A capacity refusal
+    /// meanwhile waits for one (`waitForRetiringRowRelease`). Each leaves when
+    /// its pump has ended (`clearPumpTask`), or at its release if it has none.
+    var rowsAwaitingRelease: Set<String> = []
+    /// `CancelledRowAdmissionWait.current`, per bridge so a test can turn it off.
+    var waitsForCancelledRows = CancelledRowAdmissionWait.current
     /// Profiler identity for submissions that are pending engine admission
     /// (between `pendingSubmissionIDs.insert` and the row landing in
     /// `active`). A coordinator cancel arrives under the coordinator id and
@@ -336,6 +380,9 @@ public actor EngineV2Bridge {
     /// is registered so a test can interleave a cancel with a suspended
     /// submission. nil unless a test installed it (no suspension).
     var _testPreSubmitGate: (@Sendable () async -> Void)?
+    /// TEST SEAM (debug builds only): awaited once after a request passes the
+    /// fairness gate and before it registers pending or takes a service allowance.
+    var _testAfterSchedulingFairnessAdmission: (@Sendable () async -> Void)?
     #endif
     /// Engine identities reserved across async atomic admission. Provider
     /// request IDs are distinct: two concurrent deterministic seeded requests
@@ -343,9 +390,9 @@ public actor EngineV2Bridge {
     var pendingEngineIDs: Set<CBv2RequestID> = []
     /// Provider request-id → engine request-id, for `cancel`.
     var idMap: [String: CBv2RequestID] = [:]
-    /// Monotonic engine-id counter for UNSEEDED requests. Lives in the low
-    /// half of the id space (seeded requests derive TAGGED ids with bit 63
-    /// set — see `stableSeededRawId`), so the two families cannot collide:
+    /// Monotonic engine-id counter for every request without a seed-derived
+    /// id. Lives in the low half of the id space (derived ids are TAGGED with
+    /// bit 63 set — see `stableSeededRawId`), so the two families cannot collide:
     /// reaching 2^63 monotonic ids is unattainable at any real submit rate.
     var nextRawId: UInt64 = 1
     /// Receipt correlation is submission-unique even when the seeded sampler
@@ -390,6 +437,18 @@ public actor EngineV2Bridge {
     var headHoldWakes = LocalHeadHoldWake.isEnabled()
     /// The held heads waiting between looks, woken by `wakeHeadHold` when `headHoldWakes` is on.
     var headHoldWakers: [String: CheckedContinuation<Void, Never>] = [:]
+    /// `DARKBLOOM_PROVIDER_SCHED_FAIRNESS` (`ProviderSchedulingFairness`): nil when off. When on, shapes ordinary
+    /// request submission into short/standard bypass and a bounded FIFO long-prefill lane. Read at construction.
+    var schedulingFairness: ProviderSchedulingFairness.Controller? =
+        ProviderSchedulingFairness.Controller(environment: ProcessInfo.processInfo.environment)
+    /// Ordinary requests parked at the fairness gate, keyed by normalized bridge request id.
+    var schedulingFairnessWaiters: [String: CheckedContinuation<Void, Error>] = [:]
+    var schedulingFairnessWaitingIDs: Set<String> = []
+    /// Long-prefill ids admitted or promoted through the fairness gate before they register as pending/active.
+    /// Cancel, the duplicate guard, shutdown, fence and `requestsReleased` observe them in that reentrancy window.
+    var schedulingFairnessPromotedIDs: Set<String> = []
+    /// Task-local marker for `ProviderLoop.runClusterPairWarmup`'s canary; request-id prefixes do not bypass.
+    @TaskLocal static var pairWarmupSubmission = false
     /// The owner's requests waiting for the memory requests already running hold (`EngineV2Bridge+OwnerMemoryWait.swift`).
     var ownerMemoryWaiters = OwnerMemoryQueue()
 
@@ -436,8 +495,22 @@ public actor EngineV2Bridge {
     let refusalProbe: Bool
     /// `ContendedPrefillAdmission`, resolved once per bridge.
     let contendedPrefillAdmission: Bool
+    /// `DeadlineRateFloor`, resolved once per bridge.
+    let deadlineRateFloor: Bool
+    /// Whether this bridge keeps `DeadlineRateFloor`'s own reference in the
+    /// provider's folder: true only for serving slots built by the slot factory.
+    let deadlineRateFloorPersistent: Bool
+    #if DEBUG
+    /// Tests only, compiled out of release builds: where `DeadlineRateFloor`
+    /// reads and records references. Nil is the process's own
+    /// (`DeadlineRateFloor.Context.shared`). No input reaches it; the switch's
+    /// only runtime input is `DARKBLOOM_TTFT_RATE_FLOOR`.
+    var deadlineRateFloorContextOverride: DeadlineRateFloor.Context?
+    #endif
     /// `NativePrefillEvidence`, resolved once per bridge.
     let nativePrefillEvidence: Bool
+    /// `ShortColdPrefillFilter`, resolved once per bridge.
+    let shortColdPrefillFilter: Bool
     /// Whether the Mac draws from AC power now. The refusal streak's probe is
     /// optional work, so unlike the startup calibration it never runs on battery.
     let evidenceProbeOnACPower: @Sendable () -> Bool
@@ -520,6 +593,7 @@ public actor EngineV2Bridge {
         deadlineProfile: DeadlinePerformanceProfile? = nil,
         deadlineRuntimeConfiguration: DeadlineRuntimeConfiguration? = nil,
         promptWorkIdentity: PromptWorkIdentity? = nil,
+        deadlineRateFloorPersistent: Bool = false,
         unqualifiedMaxConcurrentRequests: Int? = nil,
         prefillDeadlineMode: PrefillDeadlineMode = PrefillDeadlineMode.resolve(),
         prefillDeadlineProjectionEnabled: Bool = true,
@@ -558,28 +632,40 @@ public actor EngineV2Bridge {
         admissionFixes: Bool? = nil,
         refusalProbe: Bool? = nil,
         contendedPrefillAdmission: Bool? = nil,
+        deadlineRateFloor: Bool? = nil,
         nativePrefillEvidence: Bool? = nil,
+        shortColdPrefillFilter: Bool? = nil,
         evidenceProbeOnACPower: (@Sendable () -> Bool)? = nil,
         terminalBeforeCheckpointPublication: Bool? = nil,
+        turnContinuationCells: TurnContinuationCells? = nil,
         glm5NextNativeOwner: GLM5NextNativeOperationOwner? = nil,
         logitsWidth: Int? = nil,
+        tokenTableRowCount: Int? = nil,
         emitTelemetry: (@Sendable (TelemetryEvent) -> Void)? = nil
     ) {
         self.logitsWidth = logitsWidth
+        self.tokenIDLimit = CBv2TokenIDBounds.limit(rowCounts: tokenTableRowCount.map { [$0] } ?? [])
         self.draftMiMoImageConfiguration = draftMiMoImageConfiguration
         self.clusterGLMImageConfiguration = clusterGLMImageConfiguration
         self.clusterGLMMediaIngress = clusterGLMMediaIngress
         self.clusterQwenMediaIngress = clusterQwenMediaIngress
         self.clusterQwenMediaHostBudget = clusterQwenMediaHostBudget
         self.ownedEngine = engine
+        self.servesDistributedPair = engine is DistributedCBv2Engine
+        self.tracksNativeShutdown = (engine as? EngineV2)?.nativeShutdownExecutionContractID != nil
+        self.acceptsTokenConstraints = (engine as? EngineV2)?.acceptsTokenConstraints == true
         self.glm5NextNativeOwner = glm5NextNativeOwner
+        self.turnContinuationCells = turnContinuationCells
         self.modelId = modelId
         self.calibrationPosturePermitsWork = calibrationPosturePermitsWork
         self.servingPosture = servingPosture
         self.admissionFixes = admissionFixes ?? DeadlineAdmissionFixes.enabled
         self.refusalProbe = refusalProbe ?? DeadlineRefusalProbe.enabled
         self.contendedPrefillAdmission = contendedPrefillAdmission ?? ContendedPrefillAdmission.enabled
+        self.deadlineRateFloor = deadlineRateFloor ?? DeadlineRateFloor.enabled
+        self.deadlineRateFloorPersistent = deadlineRateFloorPersistent
         self.nativePrefillEvidence = nativePrefillEvidence ?? NativePrefillEvidence.enabled
+        self.shortColdPrefillFilter = shortColdPrefillFilter ?? ShortColdPrefillFilter.enabled
         self.evidenceProbeOnACPower = evidenceProbeOnACPower ?? { DeadlinePowerPolicyReader.activeSource() == "ac" }
         self.terminalBeforeCheckpointPublication =
             terminalBeforeCheckpointPublication ?? SSDPrefixCachePolicy.terminalBeforePublication()
@@ -625,6 +711,7 @@ public actor EngineV2Bridge {
         self.unqualifiedMaxConcurrentRequests = min(maxConcurrentRequests,
             max(1, unqualifiedMaxConcurrentRequests ?? min(maxConcurrentRequests, 8)))
         self.serviceBudget = kvBudget?.serviceBudget
+        self.visionFeatureCache = VisionFeatureCache(budget: kvBudget?.visionFeatureCacheBudget)
         self.prefillDeadlineMode = prefillDeadlineMode
         self.prefillDeadlineProjectionEnabled = prefillDeadlineProjectionEnabled
         self.partialPrefillCap = partialPrefillCap
@@ -676,15 +763,15 @@ public actor EngineV2Bridge {
         self.prefixCacheEvidenceSequencer = durableSource.map {
             PrefixCacheEvidenceSequencer(source: $0)
         }
-        // Complete-checkpoint lookup always precedes the resident bank.
-        // Do not advertise a tier this engine cannot adopt, including while
-        // its durable capability is temporarily absent during a scan/epoch change.
+        // A configured bank may be dormant when the SDK selects durable-only
+        // lookup. Do not advertise that bank or let a peek suppress SSD staging.
+        let live = engine as? EngineV2
+        let activeBank = live?.hybridPrefixCache != nil && (live?.completePrefixCache == nil
+            || Self.dualTierEligible(modelID: modelId, gpu: MTLCreateSystemDefaultDevice()?.name ?? "",
+                environment: ProcessInfo.processInfo.environment))
         // A distributed engine's prefix caches live on its peers; it reports
         // the frontiers both hold, so it may advertise the memory tier too.
-        let residentEvidence = engine is DistributedCBv2Engine ? residentPrefixCacheEvidence
-            : (engine as? EngineV2)?.hybridPrefixCache == nil
-            || (engine as? EngineV2)?.completePrefixCache != nil
-            ? nil : residentPrefixCacheEvidence
+        let residentEvidence = engine is DistributedCBv2Engine || activeBank ? residentPrefixCacheEvidence : nil
         self.residentPrefixCacheEvidence = residentEvidence
         self.residentPrefixCacheEvidenceSequencer = residentEvidence.map { evidence in
             PrefixCacheEvidenceSequencer(tier: .memory, capabilityProvider: { [weak evidence] in
@@ -742,6 +829,14 @@ public actor EngineV2Bridge {
         _testBeforeServiceRelease = hook
     }
 
+    /// One-shot, awaited after a pump released its service charge and before
+    /// it ends (`clearPumpTask`).
+    var _testAfterServiceRelease: (@Sendable () async -> Void)?
+
+    func _testInstallAfterServiceRelease(_ hook: @escaping @Sendable () async -> Void) {
+        _testAfterServiceRelease = hook
+    }
+
     func _testRequestReleaseWaiterCount() -> Int { requestReleaseWaiters.count }
 
     func _testSetRequestReleaseWaitBound(_ bound: Duration) { requestReleaseWaitBound = bound }
@@ -762,6 +857,11 @@ public actor EngineV2Bridge {
     /// registered in `submitTokenized` (see `_testPreSubmitGate`).
     func _testInstallPreSubmitGate(_ gate: @escaping @Sendable () async -> Void) {
         _testPreSubmitGate = gate
+    }
+    /// Install a one-shot gate awaited right after a request passes the
+    /// fairness gate (see `_testAfterSchedulingFairnessAdmission`).
+    func _testInstallAfterSchedulingFairnessAdmission(_ gate: @escaping @Sendable () async -> Void) {
+        _testAfterSchedulingFairnessAdmission = gate
     }
     /// Seed the isolated cold-prefill EWMA so `firstTokenDeadlineAdmission`
     /// takes the atomic deadline-submit path against a fake engine.
@@ -797,5 +897,26 @@ public actor EngineV2Bridge {
     /// The engine request-id minted for a provider request-id, if active.
     func _testEngineRequestId(for requestId: String) -> CBv2RequestID? {
         idMap[requestId]
+    }
+}
+
+/// Thread-safe counter of requests in post-terminal retirement
+/// (`nativeRetirement.wait()` through `releaseServiceAllowance` and
+/// `kvBudget.release`), readable synchronously from `ProviderLoop` without
+/// hopping onto the `EngineV2Bridge` actor.
+final class EngineV2PendingPublicationRetirements: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    var hasPending: Bool {
+        lock.withLock { count > 0 }
+    }
+
+    func begin() {
+        lock.withLock { count += 1 }
+    }
+
+    func end() {
+        lock.withLock { count = max(0, count - 1) }
     }
 }

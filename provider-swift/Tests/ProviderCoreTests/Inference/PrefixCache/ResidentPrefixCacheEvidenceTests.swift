@@ -6,6 +6,19 @@ import Testing
 
 @Suite("Resident prefix routing evidence")
 struct ResidentPrefixCacheEvidenceTests {
+    @Test func dualTierRequiresQualifiedDeviceAndModelAndHonorsRollback() {
+        let model = "qwen4-35b-a3b"
+        let key = "DARKBLOOM_QWEN4_CHECKPOINT_DUAL_TIER"
+        for gpu in ["Apple M5", "Apple M5 Pro", "Apple M5 Max", "Apple M5 Ultra"] {
+            #expect(EngineV2Bridge.dualTierEligible(modelID: model, gpu: gpu, environment: [:]))
+            for word in ["0", "false", "no", " OFF "] {
+                #expect(!EngineV2Bridge.dualTierEligible(modelID: model, gpu: gpu, environment: [key: word]))
+            }
+        }
+        #expect(!EngineV2Bridge.dualTierEligible(modelID: model, gpu: "Apple M4 Max", environment: [key: "1"]))
+        #expect(!EngineV2Bridge.dualTierEligible(modelID: "unknown", gpu: "Apple M5", environment: [key: "1"]))
+    }
+
     private final class Messages: @unchecked Sendable {
         let lock = NSLock()
         var values: [OutboundMessage] = []
@@ -52,6 +65,14 @@ struct ResidentPrefixCacheEvidenceTests {
         let exactBlock = try #require(source.promptProof(tokens: Array(tokens.prefix(4096)), scope: "tenant-a"))
         #expect(exactBlock.anchors.last?.tokenCount == 3840)
         #expect(exactBlock.publication(checkpointTokens: [4096]) == nil)
+
+        let precomputedHasher = CBv2BlockHasher(
+            promptContractID: String(repeating: "b", count: 64), scopeID: "tenant-a")
+        let precomputed = precomputedHasher.chainHashes(
+            tokens: tokens, maxBlocks: precomputedHasher.maxLookupBlocks(tokenCount: tokens.count))
+        let reusedProof = try #require(source.promptProof(
+            tokens: tokens, scope: "tenant-a", precomputedChainHashes: precomputed))
+        #expect(reusedProof.anchors == proof.anchors)
     }
 
     @Test("Resolved resident lookup reports actual adoption with conservative replay cost")

@@ -52,9 +52,11 @@ enum ProviderModelContainer: Sendable {
                                         verifiedArtifacts: verifiedArtifacts)
             }
         case .diffusion(let value):
-            return await value.perform { TokenizerHandle($0.tokenizer) }
+            let artifactHashes = verifiedArtifacts?.fileDigests ?? [:]
+            return await value.perform { TokenizerHandle($0.tokenizer, artifactHashes: artifactHashes) }
         case .nativeMiMo(let value, _):
-            return await value.perform { TokenizerHandle($0.tokenizer) }
+            let artifactHashes = verifiedArtifacts?.fileDigests ?? [:]
+            return await value.perform { TokenizerHandle($0.tokenizer, artifactHashes: artifactHashes) }
         case .clusterPair(let value):
             return value.tokenizer
         case .nemotronSuper(let owner):

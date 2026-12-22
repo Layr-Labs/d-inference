@@ -615,7 +615,7 @@ struct MTPBetaFeatureTests {
         #expect(feature.isEnabled(in: config) == true)
         #expect(feature.isPinned(true, in: config))
         #expect(BetaFeatures.enabledIDs(in: config) == [
-            "gemma-prefill-layer18", "gemma-weighted-r1", "mtp",
+            "gemma-prefill-layer18", "gemma-weighted-r1", "mtp", "oom-containment",
         ])
 
         feature.apply(false, to: &config)
@@ -623,7 +623,7 @@ struct MTPBetaFeatureTests {
         #expect(feature.isEnabled(in: config) == false)
         #expect(feature.isPinned(false, in: config))
         #expect(BetaFeatures.enabledIDs(in: config) == [
-            "gemma-prefill-layer18", "gemma-weighted-r1",
+            "gemma-prefill-layer18", "gemma-weighted-r1", "oom-containment",
         ])
     }
 }

@@ -23,6 +23,11 @@ extension ProviderLoop {
     func isModelAdvertised(_ id: String) -> Bool { advertisedModels[id] != nil }
 
     #if DEBUG
+    /// Test seam: the output a resumable request keeps (request resume v1).
+    func setRequestResumeMaxBufferedBytesForTesting(_ bytes: Int) { requestResumeMaxBufferedBytes = bytes }
+    #endif
+
+    #if DEBUG
     /// Test seam: advertise a model the supported-set filter would drop, to
     /// exercise `ensureModelLoaded`'s own refusals behind that filter.
     func advertiseBypassingSupportedSetForTesting(_ model: ModelInfo) {
@@ -42,30 +47,6 @@ extension ProviderLoop {
     func modelHashForTesting(_ id: String) -> String? { modelHashes[id] }
 
     func liveModelHashForTesting(_ id: String) -> String? { liveModelHashes[id] }
-
-    func captureWeightHashForTesting(
-        modelId: String,
-        modelPath: URL,
-        requireFreshCryptographicHash: Bool = false
-    ) async throws -> WeightHashSnapshot {
-        try await captureWeightHash(
-            modelId: modelId,
-            modelPath: modelPath,
-            requireFreshCryptographicHash: requireFreshCryptographicHash)
-    }
-
-    func finalizeReusableSSDLoadForTesting(
-        modelId: String,
-        preLoad: WeightHashSnapshot,
-        postLoad: WeightHashSnapshot,
-        newcomer: EngineV2NewcomerBox
-    ) async throws -> String? {
-        try await finalizeReusableSSDLoad(
-            modelId: modelId,
-            preLoad: preLoad,
-            postLoad: postLoad,
-            newcomer: newcomer)
-    }
 
     /// Test seam: exposes the prefetch pre-check decision.
     func prefetchPreCheckForTesting(_ id: String) -> PrefetchPreCheck { prefetchPreCheck(modelId: id) }
@@ -218,6 +199,15 @@ extension ProviderLoop {
         memberSessionReleaseTimeout = seconds
     }
 
+    /// Test seam: seed the binary hash `run()` would cache for attestation.
+    func setBinaryHashForTesting(_ hash: String?) {
+        binaryHash = hash
+    }
+
+    func setPairCacheAdvertisementForTesting(_ enabled: Bool) {
+        publishPairCache = enabled
+    }
+
     /// Test seam: a shorter member negotiation window, set before `run()`.
     /// Every window rule stays the same; only its length changes.
     func setClusterMemberNegotiationWindowForTesting(_ window: Duration) {
@@ -235,10 +225,16 @@ extension ProviderLoop {
         verifiedWeightHashesFile = url
     }
 
-    /// Test seam: observe or replace the full weight read behind load-time
-    /// hash captures.
-    func setLoadWeightHasherForTesting(_ hasher: @escaping @Sendable (URL, String) -> String?) {
-        loadWeightHasher = hasher
+    /// Test seam: observe or replace the full weight read of a serving load.
+    func setLoadWeightReaderForTesting(
+        _ reader: @escaping @Sendable (URL, String) -> VerifiedWeightFiles?
+    ) {
+        loadWeightReader = reader
+    }
+
+    /// Whether `modelId`'s verified weight files are registered.
+    func hasVerifiedWeightFilesForTesting(_ modelId: String) -> Bool {
+        verifiedWeightFiles[modelId] != nil
     }
 
     /// Test seam: the `DARKBLOOM_TTFT_COLD_LOAD_RELEASE` choice, read at init.
@@ -329,6 +325,13 @@ extension ProviderLoop {
     /// weights, no container reads.
     func setEngineV2SlotHooksForTesting(_ hooks: EngineV2SlotHooks?) {
         engineV2SlotHooks = hooks
+    }
+
+    /// Test seam: replace the rollback model-load call so the hot-swap
+    /// selection transaction can verify restoration order and eviction-disabled
+    /// identity without real weights.
+    func setHotSwapRestoreForTesting(_ handler: (@Sendable (String, Bool) async throws -> Void)?) {
+        hotSwapRestoreForTesting = handler
     }
 
     /// Test seam: drive the re-slice + slot-build orchestration directly
@@ -523,6 +526,10 @@ extension ProviderLoop {
 
     func setProductionServesForTesting(_ check: (@Sendable () -> String?)?) {
         productionServesForTesting = check
+    }
+
+    func setAppliedShippingProfileForTesting(_ profile: SDKFeatureDefaults.AppliedShippingProfile?) {
+        appliedShippingProfileForTesting = profile
     }
 
     #if DEBUG

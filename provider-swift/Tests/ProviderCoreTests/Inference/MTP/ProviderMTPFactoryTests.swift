@@ -196,7 +196,7 @@ private struct MTPFactoryRecordingLoader: ProviderMTPAssistantLoading {
         recorder.record(target)
         if let failure { throw failure }
         return ProviderMTPAssistantHandle(
-            owner: NSObject(), drafter: MTPFactoryDrafter())
+            owner: Module(), drafter: MTPFactoryDrafter())
     }
 }
 
@@ -624,5 +624,118 @@ struct ProviderMTPFactoryTests {
         bundle.releaseAssistant()
         #expect(weakEngine == nil)
         #expect(weakOwner == nil)
+    }
+}
+
+private final class MTPTableTarget: Module, LanguageModel {
+    @ModuleInfo(key: "embed_tokens") var embedTokens = Embedding(embeddingCount: 16, dimensions: 4)
+    @ModuleInfo(key: "lm_head") var lmHead: Linear?
+
+    init(head: Int? = nil) {
+        _lmHead.wrappedValue = head.map { Linear(4, $0, bias: false) }
+    }
+
+    func prepare(_ input: LMInput, cache: [KVCache], state: LMOutput.State?, prefill: PrefillParameters) throws
+        -> PrepareResult {
+        .tokens(input.text)
+    }
+    func newCache(parameters: GenerateParameters?) -> [KVCache] { [] }
+}
+
+private final class MTPTableAssistant: Module {
+    @ModuleInfo(key: "embed_tokens") var embedTokens: Embedding
+    @ModuleInfo(key: "lm_head") var lmHead: Linear?
+
+    init(rows: Int, head: Int?) {
+        _embedTokens.wrappedValue = Embedding(embeddingCount: rows, dimensions: 4)
+        _lmHead.wrappedValue = head.map { Linear(4, $0, bias: false) }
+    }
+}
+
+/// An owner that states its own token tables instead of holding them as modules.
+private final class MTPStatedTableOwner: CBv2MTPAssistantTokenTableProviding {
+    let cbv2AssistantTokenTables: CBv2TokenTables
+    init(rows: Int, drafts: Int) {
+        cbv2AssistantTokenTables = CBv2TokenTables(directRowCounts: [rows], logitsWidth: drafts)
+    }
+}
+
+extension ProviderMTPFactoryTests {
+    @Test("an assistant's own token tables must cover the target's ids and draft none past them")
+    func assistantTokenTables() throws {
+        func check(_ owner: AnyObject) throws {
+            try ProviderMTPAssistantHandle(owner: owner, drafter: MTPFactoryDrafter())
+                .requireTokenTables(fitting: MTPTableTarget())
+        }
+        try check(MTPTableAssistant(rows: 16, head: nil))
+        try check(MTPTableAssistant(rows: 20, head: 16))
+        // Embedded heads hold no tables of their own and use the target's.
+        try check(Module())
+        try check(Linear(4, 4))
+        #expect(throws: ProviderMTPAssistantLoadError.self) { try check(MTPTableAssistant(rows: 15, head: nil)) }
+        #expect(throws: ProviderMTPAssistantLoadError.self) { try check(MTPTableAssistant(rows: 16, head: 17)) }
+        // The target samples 16 ids (its tied head): stated tables need a row for each, and
+        // drafts must be among them.
+        try check(MTPStatedTableOwner(rows: 16, drafts: 16))
+        try check(MTPStatedTableOwner(rows: 20, drafts: 12))
+        #expect(throws: ProviderMTPAssistantLoadError.self) { try check(MTPStatedTableOwner(rows: 15, drafts: 15)) }
+        #expect(throws: ProviderMTPAssistantLoadError.self) { try check(MTPStatedTableOwner(rows: 20, drafts: 17)) }
+        #expect(throws: ProviderMTPAssistantLoadError.self) { try check(MTPStatedTableOwner(rows: 16, drafts: 0)) }
+        // An owner that neither is a module nor states its tables shows nothing to check.
+        #expect(throws: ProviderMTPAssistantLoadError.self) { try check(NSObject()) }
+
+        // A target with 16 input rows that samples only 12 ids: drafts must be among those 12.
+        func checkNarrow(_ owner: AnyObject) throws {
+            try ProviderMTPAssistantHandle(owner: owner, drafter: MTPFactoryDrafter())
+                .requireTokenTables(fitting: MTPTableTarget(head: 12))
+        }
+        try checkNarrow(MTPTableAssistant(rows: 16, head: 12))
+        try checkNarrow(MTPStatedTableOwner(rows: 12, drafts: 12))
+        #expect(throws: ProviderMTPAssistantLoadError.self) { try checkNarrow(MTPTableAssistant(rows: 16, head: 16)) }
+        #expect(throws: ProviderMTPAssistantLoadError.self) { try checkNarrow(MTPStatedTableOwner(rows: 16, drafts: 13)) }
+    }
+
+    @Test("an assistant loads from the bytes checked against the digests that admitted it")
+    func verifiedAssistantFiles() throws {
+        let artifact = try mtpCatalogArtifact()
+        defer { try? FileManager.default.removeItem(at: artifact.directory) }
+        let files = try SpecDecStore.readVerifiedFiles(of: artifact)
+        #expect(files.configuration == Data(#"{"model_type":"gemma4_assistant"}"#.utf8))
+        #expect(files.safetensors == [Data(repeating: 0x6b, count: 4096)])
+
+        try Data(repeating: 0x6c, count: 4096).write(
+            to: artifact.directory.appendingPathComponent("model.safetensors"))
+        #expect { try SpecDecStore.readVerifiedFiles(of: artifact) } throws: { error in
+            (error as? SpecDecStore.VerificationError)?.reason == .fileDigestMismatch
+        }
+        try Data("{}".utf8).write(to: artifact.directory.appendingPathComponent("manifest.json"))
+        #expect(throws: SpecDecStore.VerificationError.self) { try SpecDecStore.readVerifiedFiles(of: artifact) }
+        #expect(throws: SpecDecStore.VerificationError.self) {
+            try SpecDecStore.readVerifiedFiles(of: SpecDecArtifact(
+                directory: artifact.directory, source: .inline, revision: "inline", artifactBytes: 1,
+                residentBytes: 1, manifestSHA256: nil))
+        }
+    }
+}
+
+@Test func statefulDrafterPrefixRequirements() {
+    func blocks(_ stateful: Bool, _ restores: Bool, _ enabled: Bool, _ env: [String: String] = [:]) -> Bool {
+        EngineV2Factory.blocksAttentionPrefixReuse(stateful: stateful, restoresPrefix: restores,
+            enabled: enabled, environment: env)
+    }
+    #expect(blocks(true, false, true))
+    #expect(!blocks(true, true, true))
+    #expect(!blocks(false, false, true))
+    #expect(!blocks(true, false, false))
+    #expect(!blocks(true, false, true, ["DARKBLOOM_MTP_STATEFUL_PREFIX_GUARD": "0"]))
+}
+
+@Test func gemmaRejectsUnboundDFlash() throws {
+    try ProductionProviderMTPAssistantLoader.requireSupportedGemmaConfiguration(
+        Data(#"{"model_type":"gemma4_assistant"}"#.utf8))
+    for config in [#"{"architectures":["DFlashDraftModel"]}"#, #"{"dflash_config":{}}"#] {
+        #expect(throws: ProviderMTPAssistantLoadError.self) {
+            try ProductionProviderMTPAssistantLoader.requireSupportedGemmaConfiguration(Data(config.utf8))
+        }
     }
 }

@@ -1,3 +1,0 @@
-### Request validation
-
-- An empty `messages`, a `temperature` outside `[0, 2]` and a `json_schema` `response_format` whose schema is not a valid JSON Schema are refused with 400 before acceptance. Each has its own refusal reason (`empty_messages`, `sampling_out_of_range`, `invalid_response_schema`) and message. Before, the first two were served (an empty conversation answered from the template alone), and the invalid schema failed during generation as a 422 "Internal inference failure.". A `max_tokens` beyond the model's window keeps being clamped to it. `DARKBLOOM_STRICT_REQUEST_VALIDATION=0` restores the old behaviour; the LaunchAgent forwards it.

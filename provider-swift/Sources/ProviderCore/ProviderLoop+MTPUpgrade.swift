@@ -180,6 +180,7 @@ extension ProviderLoop {
                 kvBackendKind: replacement.bridge.kvBackendKind,
                 pagedPoolBytes: await replacement.bridge.kvBackendPoolBytes(),
                 activationReserveBytes: resolvedActivationReserveBytes,
+                configReserveBytes: resolvedConfigReserveBytes,
                 measuredHeadroomBytes: engineV2SlotHooks?.measuredKVHeadroomBytes)
             else { throw CancellationError() }
             logger.info("mtp: model=\(modelID) verified replacement prepared in \(preparationStarted.duration(to: .now)); ready to drain accepted requests")

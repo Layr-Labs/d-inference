@@ -12,16 +12,26 @@ import Testing
 struct GLM5NextToolCallRelayTests {
     static let modelID = "test/glm5-tools"
 
-    /// A call that omits a required argument leaves as a call, with
-    /// `finish_reason: tool_calls` and no content, as do its parallel calls.
+    /// After reasoning has started, discard the incomplete call and keep
+    /// exactly the valid sibling. Rollback retains the original relay policy.
     @Test(arguments: [true, false])
-    func aCallMissingARequiredArgumentLeavesAsACall(stream: Bool) async throws {
+    func missingRequiredArgumentAfterReasoning(stream: Bool) async throws {
         let call = GLM5ToolFailureTests.read("CONTEXT.md")
         for (output, paths) in [
             (call, ["CONTEXT.md"]),
             (GLM5ToolFailureTests.read("a.md", intent: "first") + "\n" + call, ["a.md", "CONTEXT.md"]),
         ] {
-            let run = try await relay(stream: stream, chunks: ["Read it.", "</think>"] + Self.pieces(output))
+            let chunks = ["Read it.", "</think>"] + Self.pieces(output)
+            let guarded = try await relay(stream: stream, chunks: chunks)
+            #expect(guarded.errors.isEmpty && guarded.content.isEmpty && guarded.reasoning == "Read it.")
+            #expect(guarded.finishReason == (paths.count == 1 ? "stop" : "tool_calls"))
+            #expect(guarded.toolFrames == paths.count - 1)
+            #expect(guarded.calls.map(\.name) == Array(repeating: "read", count: paths.count - 1))
+            let valid = try guarded.calls.map { try JSONDecoder().decode([String: String].self, from: Data($0.arguments.utf8)) }
+            #expect(valid == (paths.count == 1 ? [] : [["path": "a.md", "i": "first"]]))
+            let run = try await ToolCallSchemaGuard.$enabled.withValue(false) {
+                try await relay(stream: stream, chunks: chunks)
+            }
             #expect(run.errors.isEmpty, "\(run.errors)")
             #expect(run.finishReason == "tool_calls")
             #expect(run.content.isEmpty)

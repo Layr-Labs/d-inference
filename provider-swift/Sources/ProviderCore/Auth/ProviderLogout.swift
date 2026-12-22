@@ -61,7 +61,7 @@ public enum ProviderLogout {
         request.httpMethod = "POST"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         do {
-            let (_, response) = try await client.data(for: request, delegate: NoLogoutRedirect())
+            let (_, response) = try await client.data(for: request, delegate: RefuseRedirects())
             return (response as? HTTPURLResponse)?.statusCode == 204
         } catch {
             // Transport errors (including offline/cancellation) do not prevent
@@ -71,7 +71,9 @@ public enum ProviderLogout {
     }
 }
 
-private final class NoLogoutRedirect: NSObject, URLSessionTaskDelegate {
+/// Refuses every redirect, so a call to a coordinator (and any credential it carries) reaches only the URL it was built
+/// for.
+final class RefuseRedirects: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask,
         willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
         completionHandler: @escaping @Sendable (URLRequest?) -> Void) {

@@ -48,6 +48,9 @@ extension AutopilotCommandTests {
             #expect(output.contains("all downloaded models supported by our network"))
             #expect(output.contains("Choose your startup models and memory preferences in the usual selector next"))
             #expect(output.contains("improve network utilization"))
+            #expect(output.contains("Autopilot also downloads catalog models for you"))
+            #expect(output.contains("GiB of disk free"))
+            #expect(output.contains("autopilot downloads disable"))
             #expect(output.hasSuffix("[y/N]: "))
             return answer
         }, emit: { output += $0 })

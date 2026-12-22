@@ -7,11 +7,13 @@ set -uo pipefail
 script_directory=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # Coverage runs set PROVIDER_COVERAGE_DIR after an instrumented build
 # (`swift build --build-tests --enable-code-coverage`). Each test process then
-# writes its own profile there. `swift test --enable-code-coverage` is not used:
-# it deletes earlier profiles and replaces LLVM_PROFILE_FILE on every call.
+# merges its counters there into a pool of at most 4 profiles per binary
+# (LLVM's %4m) instead of writing one profile per process. `swift test
+# --enable-code-coverage` is not used: it deletes earlier profiles and replaces
+# LLVM_PROFILE_FILE on every call.
 if [[ -n "${PROVIDER_COVERAGE_DIR:-}" ]]; then
   mkdir -p "$PROVIDER_COVERAGE_DIR"
-  export LLVM_PROFILE_FILE="$PROVIDER_COVERAGE_DIR/%p-%m.profraw"
+  export LLVM_PROFILE_FILE="$PROVIDER_COVERAGE_DIR/%4m.profraw"
 fi
 # ProviderLoop tests can publish state without a per-loop override. Keep their
 # snapshots away from the operator's running provider and recovery watchdog.
@@ -45,8 +47,9 @@ isolated_pattern="ProcessMemoryNativeIntegrationTests|${isolated_pattern}"
 #
 # PROVIDER_TEST_PROCESSES=P (default 1) makes job K of N run the P selections
 # (K-1)*P+1 .. K*P of N*P at the same time, each serial in its own process with
-# its own TMPDIR and provider state files. The isolated processes still run
-# after all of them, alone.
+# its own TMPDIR and provider state files. With P > 1, job 1 also runs the
+# own-process class (selection `own`) in one more such process beside them.
+# The isolated processes still run after all of them, alone.
 provider_test_shard=${PROVIDER_TEST_SHARD:-}
 provider_test_processes=${PROVIDER_TEST_PROCESSES:-1}
 # Processes of one job read the same build. With --skip-build none of them
@@ -130,9 +133,13 @@ else
   else
     shared_build_flags=(--ignore-lock --disable-build-manifest-caching)
     selections_total=$((jobs * provider_test_processes))
-    pids=() names=()
+    selections=()
     for ((slot = 1; slot <= provider_test_processes; slot++)); do
-      selection="$(((job - 1) * provider_test_processes + slot))/$selections_total"
+      selections+=("$(((job - 1) * provider_test_processes + slot))/$selections_total")
+    done
+    [ "$job" != 1 ] || selections+=(own)
+    pids=() names=()
+    for selection in "${selections[@]}"; do
       name=${selection//\//-of-}
       names+=("$name")
       run_provider_test_slot_alone "$selection" > "$PROVIDER_TEST_REPORT_DIR/slot-$name.out" 2>&1 &

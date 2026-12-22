@@ -30,27 +30,49 @@ extension DesktopBackend {
       localOnly
       ? LaunchAgent.installedLocalModels() ?? []
       : (fresh ? daemon?.advertisedModels ?? [] : loaded.config.backend.enabledModels)
-    let phase =
-      fresh
-      ? (daemon?.lifecycle?.outcome == .draining ? "draining" : "running")
-      : (current ? "stale" : (localEndpoint == nil ? "stopped" : "running"))
+    let phase = Self.phase(fresh: fresh, current: current, localEndpointListening: localEndpoint != nil,
+                           lifecycle: daemon?.lifecycle)
     // Unknown (nil) for a stale or Local-only daemon, as for an older one.
     let registered = fresh && !localOnly ? daemon?.registeredModels : nil
     let supported = Set(EngineV2SupportedModels.partition(localModels).supported.map(\.id))
-    let capabilities = Set(
-      (daemon?.runtimeCapabilities ?? []).map { ProviderRuntimeCapability(rawValue: $0) })
+    let liveCapabilities: Set<ProviderRuntimeCapability>? =
+      fresh && daemon?.runtimeCapabilities != nil
+      ? Set((daemon?.runtimeCapabilities ?? []).map { ProviderRuntimeCapability(rawValue: $0) })
+      : nil
     let totalMemory = Double(loaded.hardware?.memoryGb ?? 0)
     let modelIDs = Set(catalog.map(\.id)).union(localModels.map(\.id)).sorted()
     let models = modelIDs.map { id -> JSONValue in
       let entry = catalog.first { $0.id == id }
       let local = localModels.first { $0.id == id }
-      let runtimeOK =
-        !fresh || daemon?.runtimeCapabilities == nil
-        || ModelRuntimeRequirements.isEligible(modelID: id, available: capabilities)
+      let isLocalOnlyModel = entry?.isLocalOnly == true || localOnly
+      let runtimeOK: Bool
+      if isLocalOnlyModel {
+        runtimeOK = ModelRuntimeRequirements.isLocalEligible(
+          modelID: id, modelType: local?.modelType,
+          catalogRequirements: entry?.requiredProviderCapabilities,
+          hardware: loaded.hardware,
+          available: liveCapabilities)
+      } else if let liveCapabilities {
+        runtimeOK = ModelRuntimeRequirements.isEligible(
+          modelID: id, modelType: local?.modelType, available: liveCapabilities)
+      } else {
+        runtimeOK = true
+      }
       let catalogReason: String? = entry.flatMap { entry in
         if Double(entry.minRamGb ?? 0) > totalMemory { return "Needs \(entry.minRamGb ?? 0) GB of unified memory" }
         if !Start.modelFitsBudget(sizeGb: local?.estimatedMemoryGb ?? entry.sizeGb, memoryGb: totalMemory) { return "Does not fit this Mac’s model load allowance" }
-        if fresh && daemon?.runtimeCapabilities != nil && !ModelRuntimeRequirements.isEligible(modelID: id, catalogRequirements: entry.requiredProviderCapabilities, available: capabilities) { return "Requires runtime capabilities this Mac does not report" }
+        if entry.isLocalOnly {
+          if let localRefusal = ModelRuntimeRequirements.localEligibilityRefusal(
+            modelID: id, modelType: local?.modelType,
+            catalogRequirements: entry.requiredProviderCapabilities,
+            hardware: loaded.hardware,
+            available: liveCapabilities)
+          {
+            return localRefusal
+          }
+          return nil
+        }
+        if let liveCapabilities, !ModelRuntimeRequirements.isEligible(modelID: id, catalogRequirements: entry.requiredProviderCapabilities, available: liveCapabilities) { return "Requires runtime capabilities this Mac does not report" }
         return nil
       }
       let reason: String? = catalogReason ?? (
@@ -68,9 +90,10 @@ extension DesktopBackend {
         "serving": .bool(selected.contains(id)), "loaded": .bool(resident.contains(id)),
         "registration": Self.modelRegistration(id, registered: registered),
         "eligible": .bool(reason == nil), "reason": reason.map(DV.string) ?? .null,
-        // Only catalog models can be advertised or enrolled in Autopilot; a
-        // model found only on disk is eligible for local-only serving.
-        "network": .bool(entry != nil),
+        // Only non-local-only catalog models can be advertised or enrolled in
+        // Autopilot; a model found only on disk or marked `metadata.local_only`
+        // runs in Local only.
+        "network": .bool(Self.isNetworkCatalogModel(entry, id: id, modelType: local?.modelType)),
         "description": entry?.description.map(DV.string) ?? .null,
         "context_length": .number(entry?.maxContextLength.map(Double.init)),
         "family": entry?.family.map(DV.string) ?? .null,
@@ -114,6 +137,11 @@ extension DesktopBackend {
       "models": .array(selected.map(DV.string)),
       "observed_at": .number(fresh ? daemon?.writtenAt : nil),
     ])
+    let providerLink = Self.providerLink(coordinatorURL: loaded.config.coordinator.url)
+    let linked: JSONValue = .bool(providerLink == .linked)
+    let linkedElsewhere: JSONValue = .bool(providerLink == .linkedElsewhere)
+    let accountRevision: JSONValue = .string(
+      accountSession.observe("\(loaded.config.coordinator.url)\n\(accountRead()?.token ?? "")"))
     let connectionStatus: String? = fresh && !localOnly ? daemon?.trust?.status : nil
     let providerStatus: JSONValue = connectionStatus.map(JSONValue.string) ?? .null
     return .dict([
@@ -121,8 +149,9 @@ extension DesktopBackend {
       "installation_id": .string(instance),
       "observed_at": .number(now.timeIntervalSince1970),
       "resource_revision": .string(String(Int(now.timeIntervalSince1970 / 30))),
-      "linked": .bool(AuthTokenStore.load() != nil),
-      "account_revision": .string(accountSession.observe("\(loaded.config.coordinator.url)\n\(accountReadToken() ?? "")")),
+      "linked": linked,
+      "linked_elsewhere": linkedElsewhere,
+      "account_revision": accountRevision,
       "account": accountStatus(),
       "capabilities": .array(Self.snapshotCapabilities(paired: pair.paired).map(DV.string)),
       "pair": Self.pairSnapshot(pair),
@@ -161,13 +190,33 @@ extension DesktopBackend {
         ])
       } ?? .null,
       "link": link, "catalog_error": catalogError.map(DV.string) ?? .null,
+      "local": localServingSnapshot(
+        loaded.config.local, coordinatorURL: loaded.config.coordinator.url, daemon: daemon, fresh: fresh, now: now),
     ])
+  }
+
+  /// The app's state from the live provider snapshot: every lifecycle drain outcome that still refuses new work,
+  /// including a drain that timed out or completed without the provider being replaced, is draining rather than
+  /// running. `.drained` with no request is the schedule window's idle state (`Start.waitOutsideSchedule`).
+  static func phase(fresh: Bool, current: Bool, localEndpointListening: Bool,
+                    lifecycle: ProviderDrainStatus?) -> String {
+    guard fresh else { return current ? "stale" : (localEndpointListening ? "running" : "stopped") }
+    guard let lifecycle else { return "running" }
+    switch lifecycle.outcome {
+    case .serving:
+      return "running"
+    case .draining, .busy, .timedOut:
+      return "draining"
+    case .drained, .forced:
+      return lifecycle.requestID == nil ? "running" : "draining"
+    }
   }
 
   /// What this runtime offers the app. Autopilot serves one Mac, so a paired Mac leaves it out: the app then offers its
   /// Start, which starts the pair (`Start.appStartOptions`), as it does for a runtime without Autopilot.
   static func snapshotCapabilities(paired: Bool) -> [String] {
     ["account-signin", "account-signout", "request-history"] + (paired ? [] : ["autopilot"])
+      + ["cluster", "sandbox", "waitlists", "local_serving", "tool_setup", "update_rollback", "cluster_session"]
   }
 
   /// The pair this Mac is in, for the app's words: its model (the name, else the ID; null before one was chosen), its
@@ -179,6 +228,17 @@ extension DesktopBackend {
                   "leads": pair.role.map { .bool($0 == .leader) } ?? .null])
   }
 
+  /// Whether a model may be advertised to the Darkbloom network or enrolled in
+  /// Autopilot. Disk-only models and catalog entries marked `metadata.local_only`
+  /// run in Local only.
+  static func isNetworkCatalogModel(
+    _ entry: CatalogModel?, id: String, modelType: String? = nil
+  ) -> Bool {
+    guard let entry else { return false }
+    return !ModelRuntimeRequirements.isLocalOnly(
+      modelID: id, modelType: modelType, catalogEntry: entry)
+  }
+
   /// What the live coordinator registration carries for a model: `routable`
   /// in its models (the network sends it requests), `autopilot` in its
   /// Autopilot inventory only, `none` in neither. Null when not known.
@@ -187,4 +247,22 @@ extension DesktopBackend {
     if registered.models.contains(id) { return .string("routable") }
     return .string(registered.autopilotInventory.contains(id) ? "autopilot" : "none")
   }
+}
+
+/// Whether this Mac's saved provider login links it to the configured coordinator: only a login that coordinator
+/// issued counts (`AuthTokenStore.load(forOrigin:)`, the token's only destination). One issued by another coordinator
+/// isn't sent here, so this Mac counts as unlinked here until it is unlinked and linked again.
+enum DesktopProviderLink: Equatable {
+  case unlinked, linked, linkedElsewhere
+}
+
+extension DesktopBackend {
+  static func providerLink(coordinatorURL: String) -> DesktopProviderLink {
+    guard AuthTokenStore.load() != nil else { return .unlinked }
+    return AuthTokenStore.load(forOrigin: coordinatorHTTPBase(coordinatorURL)) != nil ? .linked : .linkedElsewhere
+  }
+
+  /// Why `link` refuses while a saved login is another coordinator's, and the step that links this Mac here.
+  static let linkedElsewhereRefusal = "This Mac's saved login is for another coordinator, so it isn't sent to this "
+    + "one. Unlink this Mac, then link it again."
 }

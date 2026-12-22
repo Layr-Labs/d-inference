@@ -1,6 +1,6 @@
 import Foundation
 import MLX
-import MLXLMCommon
+@testable import MLXLMCommon
 import Testing
 
 @testable import ProviderCore
@@ -8,10 +8,48 @@ import Testing
 /// Memory admission for model loads: eviction until the load fits, the fast
 /// pre-accept reject, the activation reserve push, and the load-error status
 /// mapping. Memory samples are pinned through the slot hooks; no weights load.
-@Suite("Model load memory admission")
+@Suite("Model load memory admission", .serialized)
 struct ModelLoadEvictionAndAdmissionTests {
 
     // MARK: - evictUntilAvailable
+
+    @Test(arguments: ["fits", "short", "none"])
+    func cachedOnlyFeasibilityRechecksOnce(scenario: String) async throws {
+        for fast in [false, true] {
+            let sandbox = try ModelLoadingSandbox()
+            defer { sandbox.remove() }
+            let id = "test/peer", idle = "test/evictable"
+            let loop = try await ModelLoadingFixtures.makeLoop(sandbox: sandbox,
+                models: [ModelLoadingFixtures.model(id, memoryGb: 10), ModelLoadingFixtures.model(idle)])
+            let stub = makeInertStubBridge(modelId: idle)
+            await loop.modelLoadingInstallSlot(idle, bridge: stub.bridge, weightsBytes: 1 << 10)
+            let engine = scenario == "none" ? nil : try RetainingEngineStub(indexed: true)
+            let required = ModelLoadAdmission.requiredToLoadGb(weightsGb: 10, headroomGb: await loop.loadHeadroomGb)
+            let released = Double(engine?.wiredBytes ?? 65536) / 1_073_741_824
+            let after = required - (scenario == "short" ? released : 0)
+            await ModelLoadingFixtures.setAvailableMemory(loop, gb: after - released)
+            let epoch = CBv2RetainedKVSegments.releaseEpoch
+            let step = Task {
+                guard let engine else { return }
+                while !Task.isCancelled && CBv2RetainedKVSegments.releaseEpoch == epoch {
+                    try? await Task.sleep(for: .milliseconds(1))
+                }
+                guard !Task.isCancelled else { return }
+                await ModelLoadingFixtures.setAvailableMemory(loop, gb: after)
+                engine.step()
+            }
+            defer { step.cancel() }
+            if fast {
+                #expect(await loop.fastAdmissionReject(modelId: id) == (scenario != "fits"))
+            } else if scenario == "fits" {
+                try await loop.evictUntilAvailable(weightsGb: 10)
+            } else {
+                await #expect(throws: InferenceError.self) { try await loop.evictUntilAvailable(weightsGb: 10) }
+            }
+            #expect(CBv2RetainedKVSegments.releaseEpoch == epoch &+ (engine == nil ? 0 : 1))
+            #expect(stub.engine.shutdownCalls == 0)
+        }
+    }
 
     @Test("eviction during shutdown throws CancellationError")
     func evictionDuringShutdownCancels() async throws {

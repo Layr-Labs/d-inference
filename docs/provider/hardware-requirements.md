@@ -1,6 +1,6 @@
 # Provider hardware requirements
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-22
 
 Reference for what a Mac needs to run the `darkbloom` provider: the minimum
 requirements, the chip families the provider distinguishes, which catalog
@@ -301,7 +301,27 @@ hardware serviceability or full-context operation.
 ## Qwen4 learned-table offload
 
 The [Flash-Next candidate](../reference/qwen4-next-support.md)
-keeps learned PLE tables SSD-backed even when request prefix caching is off.
+keeps learned PLE tables SSD-backed by default, even when request prefix
+caching is off, in a build that allows SSD offload. Release network serving
+keeps them in memory, so the owned build is quoted with its whole artifact at
+the ordinary 1.2 padding: about 69.2 GiB of other weights plus a 29–31 GiB
+table, about 119 GB in all ([memory review](../reports/2026-09-17-qwen38-memory-mtp-review.md);
+`provider-swift/Tests/ProviderCoreTests/Qwen4ExpMmapFootprintTests.swift`).
+Release builds refuse Flash-Next unless
+[`DARKBLOOM_FLASH_NEXT=1`](../reference/configuration.md#flash-next) is set.
+With it, the network offers the model only where that quote fits the load budget, 90% of
+memory less the 5.5 GiB activation floor and 1 GiB of KV
+(`Qwen4NetworkPolicy.flashNextWithheldReason`,
+`AutopilotBuildEligibility.fitsLoadBudget`):
+
+| Unified memory | Load budget | Flash-Next on the release network, switched on |
+|---|---|---|
+| 96 GB, 128 GB (Max) | 79.9 GB, 108.7 GB | Not offered; the start says why |
+| 192 GB, 256 GB, 512 GB (Ultra) | 166.3 GB, 223.9 GB, 454.3 GB | Offered, table in memory |
+
+Switched on, release builds still require an Ultra with at least 192 GB and a fitting resident
+quote for local serving, network serving and benchmarks. A skipped model does
+not prevent a mixed selection from serving its other eligible models.
 [Qwen4-35B-A3B](../reference/qwen4-35b-a3b-support.md#n-gram-table-residency-and-memory)
 keeps its 12,800,286,720-byte n-gram table resident by default (35,215,477,491
 bytes of weights, quoted with the ordinary allowance) and takes SSD rows as an
@@ -483,4 +503,13 @@ waits for the producer to finish before refunding preprocessing; encoded memory
 remains charged until submission and native retirement both finish. A second
 listener generation cannot reuse a separate private ledger to bypass this cap.
 See `provider-swift/Sources/ProviderCore/Inference/Distributed/Requests/DistributedQwenMediaHostMemory.swift`
-and `provider-swift/Sources/ProviderCore/Inference/Distributed/Requests/DistributedQwenMediaHostBudget.swift`.
+and `provider-swift/Sources/ProviderCore/Inference/Distributed/Requests/DistributedMediaHostBudget.swift`.
+
+GLM-5.3-Flash tensor-parallel media charges the same host ledger before the
+leader decodes anything: the single-Mac product's preparation price without
+the vision tower (each image from its header, each video from its container,
+or the processor's ceilings), plus the encoded bytes and their envelope. It is
+held until the preparation's buffers are gone. Rank 0 separately charges every
+image's decoded source raster from the size its header states, and keeps a
+cancelled or withdrawn request's media charge until its preparation stopped.
+See `provider-swift/Sources/ProviderCore/Inference/Distributed/Requests/DistributedGLMMediaHostMemory.swift`.

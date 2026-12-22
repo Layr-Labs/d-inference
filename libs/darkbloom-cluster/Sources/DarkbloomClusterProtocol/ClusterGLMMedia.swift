@@ -8,9 +8,10 @@ import CryptoKit
 /// processor's grid, the causal token span of each temporal pair, the tower
 /// limits the product uses for that frame, and the digest of the prepared
 /// patches. Rank 0 receives the encoded bytes as well (from the leader on its
-/// own Mac), prepares the same patches, requires the same digests and runs the
-/// vision tower; rank 1 receives digests only. No pixels, tensors or URLs cross
-/// this boundary, and no caller-provided embedding is ever accepted.
+/// own Mac), with each image's source size from its header, prepares the same
+/// patches, requires the same digests and runs the vision tower; rank 1
+/// receives digests only. No pixels, tensors or URLs cross this boundary, and
+/// no caller-provided embedding is ever accepted.
 public struct ClusterGLMMedia: Equatable, Sendable {
     public static let contract = "glm53_tp_media_v1"
     /// The single-Mac ingest caps (`MediaIngest`): images and videos per request.
@@ -30,6 +31,18 @@ public struct ClusterGLMMedia: Equatable, Sendable {
     /// The envelope as the reservation carries it to rank 0: base64 bytes plus
     /// bounded metadata.
     public static let maximumEnvelopeBytes = (maximumEncodedBytes + 2) / 3 * 4 + 1024 * 1024
+    /// Stored pixels of every image's source together (`SourceSize`): above
+    /// the leader ingest's own aggregate image cap, so it only bounds the
+    /// arithmetic. Rank 0 charges each source raster, and its request ceiling
+    /// refuses a request whose rasters do not fit.
+    public static let maximumSourcePixels = 1 << 30
+
+    /// A still image's stored width and height in pixels, as its header states
+    /// them at index 0 (before orientation).
+    public struct SourceSize: Equatable, Sendable {
+        public let width, height: Int
+        public init(width: Int, height: Int) { self.width = width; self.height = height }
+    }
 
     public enum Kind: String, Sendable { case image, video }
 
@@ -49,18 +62,22 @@ public struct ClusterGLMMedia: Equatable, Sendable {
         public let patchesSHA256: String
         /// The first prompt position of each temporal pair's span, in pair order.
         public let tokenOffsets: [Int]
+        /// A still image's source size: beside its bytes, on rank 0's copy
+        /// alone (a video has none). Rank 0 charges that raster and decodes
+        /// only bytes whose header states it.
+        public let source: SourceSize?
         /// Tokens per temporal pair: the merged patches of one frame.
         public var tokensPerFrame: Int { height * width / 4 }
         public init(kind: Kind, sha256: String, byteCount: Int, encoded: Data?, temporal: Int, height: Int, width: Int,
                     maximumPatches: Int, maximumQueryTokens: Int, maximumScoreElements: Int, patchesSHA256: String,
-                    tokenOffsets: [Int]) {
+                    tokenOffsets: [Int], source: SourceSize? = nil) {
             self.kind = kind; self.sha256 = sha256; self.byteCount = byteCount; self.encoded = encoded
             self.temporal = temporal; self.height = height; self.width = width
             self.maximumPatches = maximumPatches; self.maximumQueryTokens = maximumQueryTokens
             self.maximumScoreElements = maximumScoreElements; self.patchesSHA256 = patchesSHA256
-            self.tokenOffsets = tokenOffsets
+            self.tokenOffsets = tokenOffsets; self.source = source
         }
-        /// The same item without its bytes.
+        /// The same item without its bytes (and so without its source size).
         public var withoutEncodedBytes: Item {
             .init(kind: kind, sha256: sha256, byteCount: byteCount, encoded: nil, temporal: temporal, height: height,
                 width: width, maximumPatches: maximumPatches, maximumQueryTokens: maximumQueryTokens,
@@ -138,8 +155,17 @@ public struct ClusterGLMMedia: Equatable, Sendable {
             && items.prefix(images).allSatisfy({ $0.kind == .image }), "Invalid GLM media count or order")
         try workerRequire(!items.contains(where: { $0.encoded != nil }) || items.allSatisfy({ $0.encoded?.count == $0.byteCount }),
             "GLM media bytes are partial")
-        var bytes = 0, frames = 0
+        var bytes = 0, frames = 0, pixels = 0
         for item in items {
+            // Every image's bytes carry their source size, and nothing else does.
+            try workerRequire((item.source != nil) == (item.kind == .image && item.encoded != nil),
+                "GLM media source size belongs to an image's bytes")
+            if let source = item.source {
+                let product = source.width.multipliedReportingOverflow(by: source.height)
+                try workerRequire(source.width > 0 && source.height > 0 && !product.overflow
+                    && product.partialValue <= Self.maximumSourcePixels - pixels, "Invalid GLM media source size")
+                pixels += product.partialValue
+            }
             try workerRequire(Self.hex(item.sha256) && Self.hex(item.patchesSHA256)
                 && item.byteCount > 0 && item.byteCount <= Self.maximumEncodedBytes - bytes, "Invalid GLM media bytes")
             bytes += item.byteCount
@@ -229,6 +255,7 @@ public struct ClusterGLMMedia: Equatable, Sendable {
                 "maximumScoreElements": item.maximumScoreElements, "patchesSHA256": item.patchesSHA256,
                 "tokenOffsets": item.tokenOffsets]
             if let encoded = item.encoded { object["encoded"] = encoded.base64EncodedString() }
+            if let source = item.source { object["sourceSize"] = [source.width, source.height] }
             return object
         }]
     }
@@ -254,11 +281,17 @@ public struct ClusterGLMMedia: Equatable, Sendable {
                 }
                 remaining -= data.count; encoded = data
             }
+            var source: SourceSize?
+            if r.values["sourceSize"] != nil {
+                let size = try r.ints("sourceSize")
+                try workerRequire(size.count == 2, "Invalid GLM media source size")
+                source = .init(width: size[0], height: size[1])
+            }
             let item = try Item(kind: r.enumeration("kind"), sha256: r.string("sha256"), byteCount: r.int("byteCount"),
                 encoded: encoded, temporal: r.int("temporal"), height: r.int("height"), width: r.int("width"),
                 maximumPatches: r.int("maximumPatches"), maximumQueryTokens: r.int("maximumQueryTokens"),
                 maximumScoreElements: r.int("maximumScoreElements"), patchesSHA256: r.string("patchesSHA256"),
-                tokenOffsets: r.ints("tokenOffsets"))
+                tokenOffsets: r.ints("tokenOffsets"), source: source)
             try r.finish()
             return item
         }

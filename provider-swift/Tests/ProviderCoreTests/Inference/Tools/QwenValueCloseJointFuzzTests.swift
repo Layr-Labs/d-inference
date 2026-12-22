@@ -27,7 +27,9 @@ import Testing
 /// grammar: one call, no failure, no visible text, schema-valid. Where the
 /// frame holds no in-value close the rule would take (the limitation), that
 /// is also exactly what the sampler planned.
-@Suite("F31: every frame the grammar admits is the call the parser reads")
+// Pins the pre-guard rules (`DARKBLOOM_TOOL_CALL_SCHEMA_GUARD=0`, the rollback):
+// its streamed reader reads calls as generated; `ToolCallSchemaGuardTests` covers the default (TC).
+@Suite("F31: every frame the grammar admits is the call the parser reads", .toolCallSchemaGuardOff)
 struct QwenValueCloseJointFuzzTests {
     private typealias F = StrictToolFixture
 

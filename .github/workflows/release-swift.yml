@@ -102,6 +102,7 @@ on:
       - 'scripts/run-provider-tests.sh'
       - 'scripts/run-nested-suite.sh'
       - 'scripts/run-provider-test-watchdog.py'
+      - 'scripts/ci-test-products.py'
   workflow_dispatch:
     inputs:
       resume_run_id:
@@ -138,7 +139,7 @@ on:
 permissions:
   contents: write   # gh release create (granted to the reusable workflow)
   actions: read     # download the unsigned artifact from this run
-  id-token: write   # stage-pentest OIDC (required on every release-provider.yml caller; all other jobs narrow it out)
+  id-token: write   # publish-release and stage-pentest OIDC (required on every release-provider.yml caller; all other jobs narrow it out)
 
 jobs:
   # SDK 27 qualification of the run's one lane (release-qualify.yml), before
@@ -244,9 +245,10 @@ jobs:
   # the pen-test's bucket (release-provider.yml, job stage-pentest). It makes
   # no tag, no GitHub release and no R2 object, and registers nothing: the
   # pen-test's register Job registers it with the pen-test's own release key.
-  # In release-provider.yml only stage-pentest asks for an OIDC token (all
-  # other jobs declare narrower permissions without id-token), and every caller
-  # of release-provider.yml must grant the union of its jobs' permissions.
+  # In release-provider.yml only stage-pentest and publish-release (the
+  # release OIDC token of the registration) ask for an OIDC token (all other
+  # jobs declare narrower permissions without id-token), and every caller of
+  # release-provider.yml must grant the union of its jobs' permissions.
   pentest:
     needs: qualify
     # A resume is prod's only: resolve-provider-release.sh refuses it for pentest.

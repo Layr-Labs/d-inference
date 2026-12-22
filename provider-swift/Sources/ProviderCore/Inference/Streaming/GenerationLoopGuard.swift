@@ -57,6 +57,19 @@ public struct GenerationLoopGuard: Sendable {
     /// The thought's close token was seen: its text may still be held back by
     /// the detokenizer, so the count stops here rather than at the text.
     private var thoughtClosed = false
+    /// What the output showed before any thought opened, for a family whose
+    /// thought opens only before answer text (`exitThinking.opensOnlyBeforeAnswer`);
+    /// nil once the prompt or the output opened one, and for other families.
+    private var beforeThought: BeforeThought?
+
+    private enum BeforeThought: Sendable {
+        /// Framing whitespace at most, then `pending`, a possible start of the open marker.
+        case framing(pending: String)
+        /// Answer text: an open marker in it makes every marker text.
+        case answer(carry: String)
+        /// The answer wrote the open marker: no marker is followed.
+        case markersAreText
+    }
 
     init(modelType: String, toolCallMarkers: [String],
          thresholds: GenerationLoopDetector.Thresholds = .init(),
@@ -75,6 +88,9 @@ public struct GenerationLoopGuard: Sendable {
         self.carryLength = max(0, (self.toolCallMarkers.map(\.count).max() ?? 1) - 1)
         self.exitThinking = exitThinking
         self.insideThinking = exitThinking?.startsInside ?? false
+        if let exitThinking, exitThinking.opensOnlyBeforeAnswer, !exitThinking.startsInside {
+            beforeThought = .framing(pending: "")
+        }
     }
 
     /// A fresh guard for the same request without the exit (or a budget): the
@@ -161,6 +177,10 @@ public struct GenerationLoopGuard: Sendable {
     /// `<think>`) can be seen again from the carry alone; it was already the
     /// last marker then, so the state does not change.
     private mutating func followChannel(_ text: String, markers: GenerationLoopExitThinking) {
+        if let before = beforeThought {
+            followBeforeThought(text, before: before, markers: markers)
+            return
+        }
         let scanned = channelCarry + text
         if scanned.utf8.contains(UInt8(ascii: "<")) {
             let options: String.CompareOptions = byScalar ? [.backwards, .literal] : .backwards
@@ -181,4 +201,62 @@ public struct GenerationLoopGuard: Sendable {
         let keep = max(markers.openMarker.count, markers.closeMarker.count) - 1
         channelCarry = String(scanned.suffix(max(0, keep)))
     }
+
+    /// Before any thought opened (`beforeThought`): the open marker after
+    /// framing whitespace alone opens the thought, and what follows it is
+    /// followed as usual; one after answer text is that text, and so is
+    /// every marker after it. A close opens nothing.
+    private mutating func followBeforeThought(_ text: String, before: BeforeThought,
+                                              markers: GenerationLoopExitThinking) {
+        let open = markers.openMarker
+        switch before {
+        case .markersAreText:
+            return
+        case .answer(let carry):
+            followAnswer(carry + text, open: open)
+        case .framing(let pending):
+            // A stray close is dropped from the text, as the splitter absorbs
+            // it by default (`QwenStrayThinkClose`).
+            var read = pending + text
+            while true {
+                read = String(read.unicodeScalars.drop { Self.framing.contains($0) })
+                guard startsWith(read, markers.closeMarker) else { break }
+                read = String(read.unicodeScalars.dropFirst(markers.closeMarker.unicodeScalars.count))
+            }
+            if startsWith(read, open) {
+                beforeThought = nil
+                insideThinking = true
+                channelCarry = ""
+                let rest = String(read.unicodeScalars.dropFirst(open.unicodeScalars.count))
+                if !rest.isEmpty { followChannel(rest, markers: markers) }
+            } else if [open, markers.closeMarker].contains(where: {
+                $0.unicodeScalars.starts(with: read.unicodeScalars)
+            }) {
+                beforeThought = .framing(pending: read)
+            } else {
+                followAnswer(read, open: open)
+            }
+        }
+    }
+
+    private func startsWith(_ text: String, _ marker: String) -> Bool {
+        byScalar ? ProviderScalarMarkers.hasPrefix(text, marker) : text.hasPrefix(marker)
+    }
+
+    /// Answer text before any thought, the previous delta's carry included:
+    /// an open marker in it makes every marker text; otherwise its end, which
+    /// may start one, is carried.
+    private mutating func followAnswer(_ scanned: String, open: String) {
+        let found = byScalar ? scanned.range(of: open, options: .literal) : scanned.range(of: open)
+        guard found == nil else {
+            beforeThought = .markersAreText
+            return
+        }
+        beforeThought = .answer(carry: byScalar
+            ? ProviderScalarMarkers.last(scanned, scalars: max(0, open.unicodeScalars.count - 1))
+            : String(scanned.suffix(max(0, open.count - 1))))
+    }
+
+    /// `ToolChoiceEnforcementPolicy.isFramingWhitespace`'s scalars.
+    private static let framing: Set<Unicode.Scalar> = [" ", "\t", "\n", "\r"]
 }

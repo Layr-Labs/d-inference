@@ -17,6 +17,7 @@ struct BetaFeaturesTests {
         #expect(BetaFeatures.all.contains { $0.id == "gemma-prefill-layer18" })
         #expect(BetaFeatures.all.contains { $0.id == "gemma-weighted-r1" })
         #expect(BetaFeatures.all.contains { $0.id == "mtp" })
+        #expect(BetaFeatures.all.contains { $0.id == "pressure-signals" })
         #expect(!BetaFeatures.all.contains { $0.id == "gemma-expert-packing" })
         #expect(!BetaFeatures.all.contains { $0.id == "gemma-dense-packing" })
         // adaptive-prefill was retired with the legacy engine (v0.7.5);
@@ -120,14 +121,45 @@ struct BetaFeaturesTests {
     func enabledIDsReflectsConfig() {
         var config = freshConfig()
         #expect(BetaFeatures.enabledIDs(in: config) == [
-            "gemma-prefill-layer18", "gemma-weighted-r1", "mtp",
+            "gemma-prefill-layer18", "gemma-weighted-r1", "mtp", "oom-containment",
         ])
 
         BetaFeatures.feature(id: "gemma-weighted-r1")!.apply(false, to: &config)
         BetaFeatures.feature(id: "mtp")!.apply(true, to: &config)
         #expect(BetaFeatures.enabledIDs(in: config) == [
-            "gemma-prefill-layer18", "mtp",
+            "gemma-prefill-layer18", "mtp", "oom-containment",
         ])
+    }
+
+    @Test("pressure-signals beta defaults off, toggles [provider] pressure_signals, and round-trips")
+    func pressureSignalsDefaultsOffAndToggles() {
+        let config = freshConfig()
+        let feature = BetaFeatures.feature(id: "pressure-signals")!
+        #expect(config.provider.pressureSignals == false)
+        #expect(!feature.isEnabled(in: config))
+        #expect(feature.state(in: config) == .off)
+        #expect(feature.requiresRestart)
+        #expect(feature.configAddress?.section == "provider")
+        #expect(feature.configAddress?.key == "pressure_signals")
+        #expect(!BetaFeatures.enabledIDs(in: config).contains("pressure-signals"))
+        #expect(BetaFeatures.feature(id: "PRESSURE-SIGNALS")?.id == "pressure-signals")
+
+        var toggled = config
+        feature.apply(true, to: &toggled)
+        #expect(toggled.provider.pressureSignals)
+        #expect(feature.isEnabled(in: toggled))
+        #expect(feature.state(in: toggled) == .on)
+        #expect(BetaFeatures.enabledIDs(in: toggled).contains("pressure-signals"))
+
+        let toml = ConfigManager.serialize(toggled)
+        var decoded = ConfigManager.parse(toml)
+        #expect(toml.contains("pressure_signals = true"))
+        #expect(decoded.provider.pressureSignals)
+
+        feature.apply(false, to: &decoded)
+        #expect(!decoded.provider.pressureSignals)
+        #expect(!feature.isEnabled(in: decoded))
+        #expect(!BetaFeatures.enabledIDs(in: decoded).contains("pressure-signals"))
     }
 
     @Test("toggling mtp survives a TOML round-trip")

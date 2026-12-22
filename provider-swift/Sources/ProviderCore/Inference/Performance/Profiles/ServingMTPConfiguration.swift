@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import MLXLMCommon
 
@@ -55,14 +54,7 @@ public struct ServingMTPConfiguration: Codable, Sendable, Equatable {
             guard let config = artifact.localConfigSHA256, ServingPerformanceProfiles.validDigest(config),
                 let weights = artifact.localWeightSHA256, !weights.isEmpty,
                 weights.values.allSatisfy(ServingPerformanceProfiles.validDigest) else { return nil }
-            struct Identity: Encodable {
-                let config_sha256: String
-                let weights_sha256: [String: String]
-            }
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-            guard let data = try? encoder.encode(Identity(config_sha256: config, weights_sha256: weights)) else { return nil }
-            return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            return SpecDecStore.localIdentityDigest(configSHA256: config, weightSHA256: weights)
         }
     }
 }

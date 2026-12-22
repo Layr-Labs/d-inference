@@ -6,6 +6,7 @@ struct MTPAdmissionDrains {
     private var owners: [String: UUID] = [:]
     private(set) var generation: UInt64 = 0
 
+    var isEmpty: Bool { owners.isEmpty }
     func contains(_ modelID: String) -> Bool { owners[modelID] != nil }
 
     @discardableResult

@@ -8,7 +8,9 @@
 ///   - RDMA check: reports Thunderbolt RDMA status for coordinator policy
 ///   - Binary self-hash: SHA-256 of the running executable
 ///   - Core dump disabling: RLIMIT_CORE set to 0
-///   - Environment scrubbing: removes dangerous env vars (DYLD_*, etc.)
+///   - Environment scrubbing: removes dangerous env vars (DYLD_*, etc.), then
+///     keeps only the variables serving uses (`ServingProcessEnvironment`), Core
+///     Image's image-writing diagnostic held off
 ///   - Anti-debug detection: P_TRACED flag, sysctl kern.proc
 ///   - Secure Boot self-report (signed status fields)
 ///   - Hardened Runtime check: codesign entitlement verification
@@ -20,6 +22,7 @@
 /// guarantee that its memory cannot be read.
 
 import CryptoKit
+import DarkbloomSigningIdentity
 import Darwin
 import Foundation
 import os
@@ -55,8 +58,10 @@ public enum SecurityError: Error, CustomStringConvertible, Sendable {
 
 /// Signed SIP self-report (`sip_enabled`): true only for Apple's default
 /// configuration, never for a custom configuration with any protection off.
+/// `csrutil status` runs only when the kernel value can't be read, bounded
+/// (`BootSecuritySnapshot.liveRunner`); no answer in time is not enabled.
 public func checkSIPEnabled(
-    runner: SecurityCommandRunner = .live,
+    runner: SecurityCommandRunner = BootSecuritySnapshot.liveRunner,
     configuration: SIPConfiguration? = SIPConfigurationReader.current()
 ) -> Bool {
     if let configuration {
@@ -98,9 +103,12 @@ public func checkSIPEnabled(
 /// Security, after a restart); before that it requires booting into Recovery
 /// OS and running `rdma_ctl enable`.
 ///
-/// Returns true only when rdma_ctl confirms RDMA is disabled.
+/// Returns true only when rdma_ctl confirms RDMA is disabled: it exits 0 and
+/// prints `disabled`. `rdma_ctl` is bounded (`BootSecuritySnapshot.liveRunner`):
+/// one that is missing, fails, doesn't answer in time, or whose output can't be
+/// read, is not confirmed disabled.
 public func checkRDMADisabled() -> Bool {
-    checkRDMADisabled(runner: .live)
+    checkRDMADisabled(runner: BootSecuritySnapshot.liveRunner)
 }
 
 func checkRDMADisabled(runner: SecurityCommandRunner) -> Bool {
@@ -109,6 +117,9 @@ func checkRDMADisabled(runner: SecurityCommandRunner) -> Bool {
         let result = try runner.run("/usr/bin/rdma_ctl", ["status"])
         guard result.terminationStatus == 0 else { return false }
         output = result.stdout
+    } catch let error as SecurityCommandRunner.CommandError {
+        logger.error("RDMA check: rdma_ctl gave no reading (\(String(describing: error), privacy: .public)); not confirmed disabled")
+        return false
     } catch {
         logger.debug("RDMA check: rdma_ctl could not report status")
         return false
@@ -127,7 +138,7 @@ func checkRDMADisabled(runner: SecurityCommandRunner) -> Bool {
 
 /// Historical Authenticated Root proxy retained for wire compatibility. It is
 /// not presented as a local Secure Boot verdict.
-public func checkSecureBootEnabled(runner: SecurityCommandRunner = .live) -> Bool {
+public func checkSecureBootEnabled(runner: SecurityCommandRunner = BootSecuritySnapshot.liveRunner) -> Bool {
     checkAuthenticatedRootEnabled(runner: runner)
 }
 
@@ -136,14 +147,15 @@ public func checkSecureBootEnabled(runner: SecurityCommandRunner = .live) -> Boo
 /// Signed Authenticated Root Volume self-report. `csrutil authenticated-root`
 /// is primary and `diskutil info /` is the fallback; only a positive enabled or
 /// sealed result returns true. "Broken" remains unconfirmed rather than being
-/// treated as healthy.
-public func checkAuthenticatedRootEnabled(runner: SecurityCommandRunner = .live) -> Bool {
+/// treated as healthy. Each command is bounded (`BootSecuritySnapshot.liveRunner`);
+/// one that doesn't answer in time gives no reading.
+public func checkAuthenticatedRootEnabled(runner: SecurityCommandRunner = BootSecuritySnapshot.liveRunner) -> Bool {
     authenticatedRootStatus(runner: runner) ?? false
 }
 
 /// Tri-state form of `checkAuthenticatedRootEnabled`: nil when neither
 /// `csrutil` nor `diskutil` produced a usable reading.
-public func authenticatedRootStatus(runner: SecurityCommandRunner = .live) -> Bool? {
+public func authenticatedRootStatus(runner: SecurityCommandRunner = BootSecuritySnapshot.liveRunner) -> Bool? {
     // csrutil primary: check "disabled" before "enabled" to prefer the explicit
     // downgrade reading and guard against any substring overlap.
     if let result = try? runner.run("/usr/bin/csrutil", ["authenticated-root", "status"]),
@@ -222,8 +234,10 @@ func checkHardenedRuntimeEnabled(runner: SecurityCommandRunner) -> Bool {
         return false
     }
 
-    // Look for "flags=0x10000(runtime)" which indicates hardened runtime
-    let hasRuntime = output.contains("runtime")
+    // codesign writes "CodeDirectory ... flags=0x10000(runtime) ..." to
+    // stderr. Read the flag names inside that flags field, never the whole
+    // output: an executable path containing "runtime" is not the flag.
+    let hasRuntime = hardenedRuntimeFlag(in: output)
     if hasRuntime {
         logger.info("Hardened Runtime is enabled")
     } else {
@@ -232,15 +246,39 @@ func checkHardenedRuntimeEnabled(runner: SecurityCommandRunner) -> Bool {
     return hasRuntime
 }
 
+/// Whether a flags field in `codesign --display --verbose` output names the
+/// hardened runtime, e.g. `flags=0x10000(runtime)` or
+/// `flags=0x10000(runtime,library-validation)`.
+func hardenedRuntimeFlag(in output: String) -> Bool {
+    for line in output.components(separatedBy: .newlines) {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix("CodeDirectory "),
+              let start = trimmed.range(of: "flags=")?.upperBound,
+              trimmed[start...].hasPrefix("0x"),
+              let open = trimmed[start...].firstIndex(of: "("),
+              let close = trimmed[open...].firstIndex(of: ")") else { continue }
+        let names = trimmed[trimmed.index(after: open)..<close]
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+        if names.contains("runtime") { return true }
+    }
+    return false
+}
+
 // MARK: - Bundle Signature Verification
 
 /// Verify the app bundle's code signature using macOS codesign.
 ///
 /// If the binary is running from within a .app bundle, verify the
-/// bundle's code signature is valid. A modified bundle (any file changed)
-/// will fail this check.
+/// bundle's code signature is valid and satisfies Darkbloom's designated
+/// requirement (Developer ID team and pinned signing certificate). A modified
+/// bundle (any file changed) or one re-signed with another certificate,
+/// ad-hoc included, fails this check.
 ///
-/// Verifies the app bundle signature. Release builds require an app bundle.
+/// Release builds (`ServiceLaunchCheck.enforcedInThisBuild`) also require an
+/// app bundle: an unreadable executable path, an executable outside an app
+/// bundle, or a missing bundle throws `bundleSignatureInvalid`. Debug builds
+/// skip the check outside an app bundle.
 public func verifyBundleSignature() throws {
     try verifyBundleSignature(executable: executablePath(), codesign: "/usr/bin/codesign")
 }
@@ -281,9 +319,10 @@ func verifyBundleSignature(
 
     logger.info("Verifying app bundle signature: \(bundlePath, privacy: .public)")
 
+    let requirement = DarkbloomSigningIdentity.requirement(identifier: DarkbloomCodeSignature.bundleIdentifier)
     let process = Process()
     process.executableURL = URL(fileURLWithPath: codesign)
-    process.arguments = ["--verify", "--verbose=0", bundlePath]
+    process.arguments = ["--verify", "--strict", "--verbose=0", "-R=\(requirement)", bundlePath]
 
     let errPipe = Pipe()
     process.standardOutput = FileHandle.nullDevice
@@ -480,6 +519,7 @@ private func collectPosture(
 
     var antiDebugOk = false
     var coreDumpsOk = false
+    var envScrubbed = false
     var metalCaptureViolation: String?
     if hardenProcess {
         // Anti-debug: PT_DENY_ATTACH + P_TRACED check
@@ -501,6 +541,7 @@ private func collectPosture(
         }
 
         scrubDangerousEnvironment()
+        envScrubbed = ServingProcessEnvironment.scrub()
         do {
             _ = try MetalCaptureGuard.verifyNativeMetalDevice()
         } catch {
@@ -527,7 +568,7 @@ private func collectPosture(
         hardenedRuntimeEnabled: checkHardenedRuntimeEnabled(),
         antiDebugEnabled: antiDebugOk,
         coreDumpsDisabled: coreDumpsOk,
-        envScrubbed: hardenProcess,
+        envScrubbed: envScrubbed,
         bundleSignatureValid: bundleOk,
         binaryHash: selfBinaryHash(),
         bootSecurity: bootSecurity,

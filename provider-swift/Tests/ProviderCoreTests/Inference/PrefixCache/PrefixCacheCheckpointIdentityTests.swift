@@ -8,7 +8,7 @@ import Testing
 
 @Suite("Complete checkpoint identity")
 struct PrefixCacheCheckpointIdentityTests {
-    @Test("Normalization v9 and renderer v4 separate prior memory and disk cache identities")
+    @Test("Normalization v10 and renderer v4 separate prior memory and disk cache identities")
     func normalizationVersionFence() throws {
         struct Vector: Decodable {
             let artifacts: [ManifestFile]
@@ -16,6 +16,7 @@ struct PrefixCacheCheckpointIdentityTests {
             let legacy_v6_prompt_contract_id: String
             let legacy_v7_prompt_contract_id: String
             let legacy_v8_prompt_contract_id: String
+            let legacy_v9_prompt_contract_id: String
         }
         struct Corpus: Decodable { let vectors: [Vector] }
         var root = URL(fileURLWithPath: #filePath)
@@ -27,7 +28,7 @@ struct PrefixCacheCheckpointIdentityTests {
             let current = try PromptContractIdentity.compute(files: vector.artifacts)
             #expect(current == vector.expected_prompt_contract_id)
             for old in [vector.legacy_v6_prompt_contract_id, vector.legacy_v7_prompt_contract_id,
-                vector.legacy_v8_prompt_contract_id] {
+                vector.legacy_v8_prompt_contract_id, vector.legacy_v9_prompt_contract_id] {
                 #expect(current != old)
                 let oldIdentity = try #require(identity(prompt: old))
                 let newIdentity = try #require(identity(prompt: current))
@@ -81,6 +82,27 @@ struct PrefixCacheCheckpointIdentityTests {
         #expect(identity(os: "") == nil)
     }
 
+    @Test("Attention blocks name the program, the Metal library and macOS that computed them")
+    func attentionBlocksNameTheirBuild() {
+        func epoch(_ binary: String?, _ metallib: String?, _ os: String) -> String {
+            PrefixCachePolicy.attentionCheckpointEpoch(
+                build: .init(binary: binary, metallib: metallib, osVersion: os), layout: "layout",
+                environment: [:], processEnvironment: [:])
+        }
+        let (a, b, c) = (String(repeating: "a", count: 64), String(repeating: "b", count: 64), String(repeating: "c", count: 64))
+        let base = epoch(a, b, "27.2")
+        #expect(base == epoch(a, b, "27.2") && base.hasPrefix("layout|"))
+        #expect(Set([base, epoch(c, b, "27.2"), epoch(a, c, "27.2"), epoch(b, a, "27.2"), epoch(a, b, "27.3")]).count == 5)
+        // A hash that can't be read never matches a readable one, and never another process's.
+        for missing in [nil, "", "unknown"] as [String?] {
+            #expect(epoch(missing, b, "27.2") != base && epoch(a, missing, "27.2") != base)
+            #expect(epoch(missing, b, "27.2") == epoch(missing, b, "27.2"))
+        }
+        let unreadable = PrefixCachePolicy.CheckpointBuild(binary: nil, metallib: b, osVersion: "27.2")
+        #expect(unreadable.fields["build.binary"]?.hasPrefix("unreadable-") == true)
+        #expect(PrefixCachePolicy.CheckpointBuild.current() == .current())
+    }
+
     @Test("Artifact, codec and numerical changes cannot reuse a disk identity")
     func compatibilityBindings() throws {
         let base = try #require(identity())
@@ -103,7 +125,10 @@ struct PrefixCacheCheckpointIdentityTests {
         #expect(identity(process: ["DARKBLOOM_QWEN_KERNEL": "1"])?.numericsFingerprint != base.numericsFingerprint)
     }
 
-    @Test("Model optimization changes separate persistent checkpoint namespaces", arguments: [
+    @Test("Model optimization changes separate persistent checkpoint namespaces", arguments: SDKWave4LaunchAgentSwitchesTests.keys + [
+        "DARKBLOOM_GEMMA4_IDLE_WAKE", "DARKBLOOM_GEMMA4_PARALLEL_ARGMAX",
+        "DARKBLOOM_GEMMA4_RECT_ATTENTION", "DARKBLOOM_GEMMA4_MTP_RECT_VERIFY",
+        "DARKBLOOM_GEMMA4_CB_OPS", "DARKBLOOM_QWEN35_DECODE_COMMAND_BUFFERS",
         "DARKBLOOM_GPTOSS_FUSED_GATE_UP",
         "DARKBLOOM_GPTOSS_COMPILED_EXPERTS",
         "DARKBLOOM_GPTOSS_PREFILL_OUTPUT",
@@ -113,6 +138,8 @@ struct PrefixCacheCheckpointIdentityTests {
         "DARKBLOOM_GEMMA4_PREFILL_TAIL_ROWS",
         "DARKBLOOM_DIFFUSION_KERNEL_PROFILE",
         "DARKBLOOM_QWEN_MTP_MAX_DRAFT",
+        "DARKBLOOM_QWEN36_DEMANDED_SHORT_CHECKPOINT",
+        "DARKBLOOM_QWEN36_DEMANDED_LATEST_CHECKPOINT",
         "DARKBLOOM_QWEN4_BF16_HIDDEN",
         "DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD",
         "DARKBLOOM_QWEN4_GATHER_QMM",
@@ -153,14 +180,41 @@ struct PrefixCacheCheckpointIdentityTests {
                     environment: processSetting ? [:] : [key: value],
                     process: processSetting ? [key: value] : [:]))
             }
+            let epoch = PrefixCachePolicy.attentionCheckpointEpoch(layout: "layout",
+                environment: processSetting ? [:] : [key: optimized],
+                processEnvironment: processSetting ? [key: optimized] : [:])
+            #expect(epoch != "layout")
             let enabled = try configured(optimized)
             let disabled = try configured(rollback)
             #expect(enabled.buildID == disabled.buildID && disabled.buildID == base.buildID)
             #expect(enabled.modelAggregateHash == disabled.modelAggregateHash)
             #expect(enabled.numericsFingerprint != disabled.numericsFingerprint)
             #expect(namespace(enabled) != namespace(disabled))
+            #expect(namespace(enabled) != namespace(base))
             #expect(namespace(base) != namespace(disabled))
             #expect(try configured(rollback) == disabled)
+        }
+    }
+
+    @Test("A kernel rollback cannot stage a checkpoint from the opted-in process")
+    func kernelRollbackRestart() async throws {
+        try await Device.withDefaultDevice(.cpu) {
+            let on = try #require(identity(process: ["DARKBLOOM_RESIDUAL_RMS_NORM_M4": "1"]))
+            let off = try #require(identity())
+            let fixture = try SSDHybridCheckpointTestFixture(tokenCount: 257, identity: on)
+            defer { fixture.remove() }
+            let writer = try fixture.makeStore()
+            #expect(try await fixture.donate(writer) == [256])
+            await writer.closeAndWait()
+            // Force the same directory and key, even though production also
+            // separates directories. Verify the positive control before rollback.
+            for (profile, expected) in [(on, true), (off, false)] {
+                let reader = try fixture.makeStore(identity: profile)
+                let result = await reader.stage(requestID: .init(7), request: fixture.request(),
+                    reserveReadScratch: fixture.reserveReadScratch, makeImportPlan: fixture.plan)
+                #expect(result.staged == expected)
+                await reader.closeAndWait()
+            }
         }
     }
 
@@ -175,13 +229,34 @@ struct PrefixCacheCheckpointIdentityTests {
         #expect(identity(process: ["HOME": "/different/home"]) == identity())
     }
 
-    @Test("Media-preparation stream switches keep every checkpoint namespace", arguments: [
+    @Test("Terminal generated checkpoints bind their switch to identity without changing switch-off")
+    func terminalGeneratedCheckpointIdentity() throws {
+        let key = "DARKBLOOM_PREFIX_CHECKPOINT_GENERATED"
+        let base = try #require(identity())
+        let slotOn = try #require(identity(environment: [key: "1"]))
+        let processOn = try #require(identity(process: [key: "1"]))
+        #expect(base.numericsFingerprint != slotOn.numericsFingerprint)
+        #expect(base.numericsFingerprint != processOn.numericsFingerprint)
+        #expect(slotOn.numericsFingerprint == processOn.numericsFingerprint)
+        for off in ["0", "false", "off", "no", "bogus"] {
+            #expect(identity(environment: [key: off]) == base)
+            #expect(identity(process: [key: off]) == base)
+        }
+        #expect(identity() == base)
+    }
+
+    @Test("Media-preparation and residency switches keep every checkpoint namespace", arguments: [
         EngineV2VisionPrefill.gemmaMediaPrepStreamEnvironmentKey,
         EngineV2VisionPrefill.mediaPrepStreamEnvironmentKey,
+        FastBase64Media.environmentKey, FastImagePreparation.environmentKey,
+        GemmaImageByImage.environmentKey,
+        ImageResizeWarmup.environmentKey,
+        LaunchAgentForwardingRegistry.gemmaVisionFastPathKey,
+        Qwen4WiredResidency.environmentKey, Qwen4WiredResidency.heartbeatEnvironmentKey,
     ])
     func mediaPrepStreamSwitchesAreNotNumerics(key: String) throws {
-        // Which GPU stream prepares media changes no numerics, so neither
-        // switch may cold-start a model's checkpoints.
+        // Which GPU stream prepares media, or whether memory stays resident,
+        // changes no numerics, so no switch may cold-start a model's checkpoints.
         #expect(!key.hasPrefix("DARKBLOOM_GEMMA4_"))
         let base = try #require(identity())
         for value in ["1", "0"] {

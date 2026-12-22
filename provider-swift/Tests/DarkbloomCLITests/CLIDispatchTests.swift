@@ -112,12 +112,13 @@ private final class BundleAnchor {}
         let home = try makeTempHome()
         defer { try? FileManager.default.removeItem(at: home) }
         let config = home.appendingPathComponent("provider.toml").path
-        // A tool beside a saved Darkbloom network is refused once `start` runs (`Start.resolveServing`), not at parse.
-        try "[provider]\nname = \"j10\"\n\n[local]\nmode = \"network\"\n".write(toFile: config, atomically: true,
+        // --foreground skips host pairing. Start.run refuses --schedule after parsing.
+        try "[provider]\nname = \"j10\"\n\n[local]\nmode = \"local\"\n".write(toFile: config, atomically: true,
                                                                               encoding: .utf8)
-        let (out, status) = try runWithStatus(["start", "--opencode", "--config", config], home: home)
+        let (out, status) = try runWithStatus(["start", "--foreground", "--schedule", "--config", config], home: home)
         #expect(status == 64)
-        #expect(out.contains("Error: This Mac serves only the Darkbloom network, so OpenCode has no local address"),
+        #expect(out.contains("Error: --schedule configures a background provider. Use `darkbloom schedule` "
+            + "before --foreground; standalone --local does not use availability windows."),
                 "Got:\n\(out)")
         #expect(!out.contains("Usage: darkbloom") && !out.contains("for more information"), "Got:\n\(out)")
     }

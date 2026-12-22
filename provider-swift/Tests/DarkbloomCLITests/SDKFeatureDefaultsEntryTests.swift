@@ -17,6 +17,10 @@ import Testing
         let apply = try #require(code.firstIndex(of: "SDKFeatureDefaults.apply()"))
         let firstBranch = try #require(code.firstIndex { $0.hasPrefix("if ") })
         #expect(apply < firstBranch)
+        // A serving start's environment scrub comes first, so the defaults never
+        // defer to an operator value the scrub then removes.
+        let scrub = try #require(code.firstIndex { $0.hasPrefix("StartupHardeningGate.scrubServingEnvironmentAtLaunch(") })
+        #expect(scrub < apply)
         #expect(code.filter { $0.contains("SDKFeatureDefaults.apply(") }.count == 1)
     }
 }

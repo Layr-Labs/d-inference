@@ -66,7 +66,14 @@ NO_GUARD_OBJECTS_ENTITLEMENT = "com.apple.security.hardened-process.no-guard-obj
 CHECKED_ALLOCATIONS_SOFT_MODE_ENTITLEMENT = "com.apple.security.hardened-process.checked-allocations.soft-mode"
 FORBIDDEN_LINKED_DYLIBS = ("AppKit.framework", "HIToolbox.framework", "Carbon.framework",
                            "GPUToolsCapture.framework", "MetalTools.framework")
-APPKIT_EXEMPT_HELPERS = ("Contents/Helpers/darkbloom-apns-relay",)
+# The serving CLI registers for APNs in its own process under NSApplication, as
+# 0.10.28 does (provider-swift/Sources/darkbloom/ProviderAppKitHost.swift), so
+# the main CLI alone may link AppKit directly. The other frameworks above stay
+# refused for it, and AppKit stays refused for every other executable.
+CLI_PERMITTED_FRAMEWORKS = ("AppKit.framework",)
+# The main CLI's names: the SwiftPM product and each environment's packaged name.
+CLI_NAMES = frozenset([DOCUMENT["swiftProducts"]["cli"]]
+                      + [names["cliName"] for names in DOCUMENT["environments"].values()])
 DYLIB_LINE = re.compile(r"[ \t]+(\S.*?) \(compatibility version [0-9]+\.[0-9]+\.[0-9]+, "
                         r"current version [0-9]+\.[0-9]+\.[0-9]+(?:, (?:weak|reexport|upward|lazy))?\)")
 ENHANCED_SECURITY_VERSION = "2"
@@ -532,20 +539,25 @@ def forbidden_frameworks(paths):
     return [framework for framework in FORBIDDEN_LINKED_DYLIBS if framework in components]
 
 
-def binary_policy_problem(path):
+def binary_policy_problem(path, permitted=()):
+    """None for a thin arm64 Mach-O file that links none of the forbidden
+    frameworks but `permitted`."""
     if path.is_symlink() or not path.is_file():
         return "is missing or not a regular file"
     try:
         if problem := architecture_problem(path):
             return problem
-        if forbidden := forbidden_frameworks(linked_dylibs(path)):
+        forbidden = [framework for framework in forbidden_frameworks(linked_dylibs(path)) if framework not in permitted]
+        if forbidden:
             return "links forbidden frameworks: " + ", ".join(forbidden)
     except (OSError, ValueError) as error:
         return str(error)
     return None
 
 
-def secret_holding_executables(app):
+def policy_executables(app):
+    """Every executable of a staged app with the frameworks it may link: AppKit
+    for the main CLI (`Contents/MacOS/<CFBundleExecutable>`), none for any other."""
     if app.is_symlink() or not app.is_dir():
         raise ValueError(f"{app} is missing or not an app directory")
     if symlinks := symlink_problems(app):
@@ -555,31 +567,34 @@ def secret_holding_executables(app):
     main = info.get("CFBundleExecutable") if isinstance(info, dict) else None
     if not isinstance(main, str) or not main or main.startswith(".") or "/" in main:
         raise ValueError("Info.plist has no valid CFBundleExecutable")
+    if main not in CLI_NAMES:
+        raise ValueError(f"Info.plist names {main}, which is not a provider CLI")
     for name, form in REVIEWED_DATA_FILES.items():
         path = app / name
         if path.is_file() and (problem := data_file_problem(path, form)):
             raise ValueError(f"{name} {problem}")
     executables = bundle_executables(app)
-    for required in (f"Contents/MacOS/{main}", "Contents/Helpers/darkbloom-cluster-worker"):
+    cli = f"Contents/MacOS/{main}"
+    for required in (cli, "Contents/Helpers/darkbloom-cluster-worker"):
         if required not in executables:
             raise ValueError(f"{required} is missing")
-    return [name for name in executables if name not in APPKIT_EXEMPT_HELPERS]
+    return [(name, CLI_PERMITTED_FRAMEWORKS if name == cli else ()) for name in executables]
 
 
-def check_binary_policy(app=None, binaries=None):
-    if app is None and not binaries:
-        raise ValueError("binary-policy requires --app or --binary")
-    paths = list(binaries or [])
+def check_binary_policy(app=None, binaries=None, cli=None):
+    """`cli`: the built main CLI, which alone may link AppKit; `binaries`:
+    any other executable."""
+    if app is None and not binaries and cli is None:
+        raise ValueError("binary-policy requires --app, --cli or --binary")
+    checks = [(path, ()) for path in binaries or []]
+    if cli is not None:
+        if cli.name not in CLI_NAMES:
+            raise ValueError(f"{cli} is not a provider CLI; check it with --binary")
+        checks.append((cli, CLI_PERMITTED_FRAMEWORKS))
     if app is not None:
-        paths.extend(app / name for name in secret_holding_executables(app))
-        for name in APPKIT_EXEMPT_HELPERS:
-            helper = app / name
-            if helper.exists():
-                problem = architecture_problem(helper) if helper.is_file() else "is not a regular file"
-                if problem:
-                    raise ValueError(f"{helper} {problem}")
-    for path in paths:
-        if problem := binary_policy_problem(path):
+        checks.extend((app / name, permitted) for name, permitted in policy_executables(app))
+    for path, permitted in checks:
+        if problem := binary_policy_problem(path, permitted):
             raise ValueError(f"{path} {problem}")
         print(f"{path}: binary policy passed")
 
@@ -959,6 +974,7 @@ def main():
         entitlement_parser.add_argument("--checked-allocations-soft-mode", action="store_true")
     binary_parser = commands.add_parser("binary-policy")
     binary_parser.add_argument("--app", type=Path)
+    binary_parser.add_argument("--cli", type=Path, help="The built main CLI, the one executable that may link AppKit")
     binary_parser.add_argument("--binary", type=Path, action="append")
     pin_parser = commands.add_parser("coordinator-pin")
     pin_parser.add_argument("--app", type=Path, required=True)
@@ -983,7 +999,7 @@ def main():
     arguments = parser.parse_args()
     if arguments.command == "binary-policy":
         try:
-            check_binary_policy(app=arguments.app, binaries=arguments.binary)
+            check_binary_policy(app=arguments.app, binaries=arguments.binary, cli=arguments.cli)
         except (ValueError, OSError) as error:
             binary_parser.exit(1, f"binary-policy: {error}\n")
         return

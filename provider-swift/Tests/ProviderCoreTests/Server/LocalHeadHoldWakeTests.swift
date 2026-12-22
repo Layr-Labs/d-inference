@@ -42,13 +42,15 @@ struct LocalHeadHoldWakeTests {
             prefillTicker: PrefillTestClock().ticker, memoryWaitLimit: nil)
     }
 
-    @Test func theSwitchIsOffUnlessAnOnWordAndIsForwarded() {
+    @Test func theWakeIsOnUnlessAnOffWordAndIsForwarded() {
         let key = LocalHeadHoldWake.environmentKey
         #expect(key == "DARKBLOOM_LOCAL_HEAD_HOLD_WAKE")
-        #expect(!LocalHeadHoldWake.isEnabled(environment: [:]))
-        for on in ["1", "on", " TRUE ", "Yes"] { #expect(LocalHeadHoldWake.isEnabled(environment: [key: on]), "\(on)") }
-        for off in ["", "0", "off", "2"] { #expect(!LocalHeadHoldWake.isEnabled(environment: [key: off]), "\(off)") }
-        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
+        #expect(LocalHeadHoldWake.isEnabled(environment: [:]))
+        for on in ["", "1", " TRUE ", "2"] { #expect(LocalHeadHoldWake.isEnabled(environment: [key: on]), "\(on)") }
+        for off in ["0", " OFF ", "false", "No"] {
+            #expect(!LocalHeadHoldWake.isEnabled(environment: [key: off]), "\(off)")
+            #expect(KillSwitchForwardingTests.forwarded(key, off) == off, "\(off)")
+        }
     }
 
     /// The submit's looks are ~1 s apart when the first token comes (at 1,023 and 2,047 ms). With the wake the head and

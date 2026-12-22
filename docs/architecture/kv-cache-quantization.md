@@ -1,6 +1,6 @@
 # KV execution and checkpoint quantization
 
-> Last updated: 2026-11-22
+> Last updated: 2026-12-16
 
 The provider defaults to native attention execution and independently requests
 `balanced` storage for eligible encrypted checkpoints, the two-Mac cluster's
@@ -327,6 +327,88 @@ keeps exact-native controls and lossy comparisons separate. Neither a codec
 ratio, tiny-model regression nor the earlier live-packed report establishes a
 whole-model quality or performance guarantee for this path.
 
+### Live KV precision quality gate
+
+Live `balanced`, `k8v4` and `k8v8` remain lossy and opt-in; the serving default
+stays `native`. `KVQuantizationQualityGate` compares a native and a quantized
+teacher-forced report pair from `darkbloom benchmark --teacher-forced-input`
+without loading a model or changing any serving setting. The gate is evaluation
+tooling, not a runtime quality policy: a model/profile is not enabled by a PASS
+and no profile is enabled by this code.
+
+Packed rows use affine groups of 64 with FP32 scale/offset metadata, normalized
+signed Hadamard rotation for keys, and the newest 128 confirmed tokens retained
+natively. Relative to FP16/BF16 native K/V rows (4 bytes per head element) and
+before the exact recent band, pending tokens and page padding:
+
+| Profile | Keys | Values | Packed / native bytes per KV head token | Bytes removed |
+|---|---|---|---:|---:|
+| `balanced` | 4-bit | 4-bit | 0.3125 (3.20x smaller) | 68.75% |
+| `k8v4` | 8-bit | 4-bit | 0.4375 (2.29x smaller) | 56.25% |
+| `k8v8` | 8-bit | 8-bit | 0.5625 (1.78x smaller) | 43.75% |
+| `native` | FP16/BF16/FP32 | FP16/BF16/FP32 | 1 | 0% |
+
+The historical [live-packed qualification](../reports/2026-10-09-runtime-kv-quantization.md)
+measured `balanced` only, not `k8v4`/`k8v8`: long-retrieval TTFT was 2.15x to
+10.77x slower while committed paged KV fell 68.7% to 84.4% and observed peak
+KV fell 35.9% to 69.7%, with whole-process MLX peaks moving modestly because
+weights dominate. Its nine matched native/balanced score pairs had top-1
+agreement 71.65% to 97.25% and mean NLL deltas -0.194485 to +0.165784 on
+synthetic ~4.2k-5.3k prompt plus 252-255 continuation tokens. All nine fail the
+strict quality-neutral top-1 gate below. Those are historical authored
+measurements, not rerun here, and do not establish general model quality.
+
+The gate binds both reports to the same model ID and aggregate, teacher-forced
+input hash, executable, metallib, resolved `paged` backend, checkpoint KV
+precision, KV capacity, effective Gemma optimization settings, forward activity
+and per-position forced context, vocabulary and logit dtype. It rechecks the
+existing controls: `observed` status, ordinary/diagnostic top-1 equality,
+bit-identical repeated diagnostic records, finite score bits and complete
+forward activity. Structural or control failures are `INCONCLUSIVE`; only a
+fully bound pair with scored tokens produces metrics and a threshold verdict.
+The candidate must name `balanced`, `k8v4` or `k8v8`; the reference must be
+`native`.
+
+| Criterion | Report metric | Quality-neutral threshold |
+|---|---|---:|
+| Mean NLL drift | candidate mean NLL - native mean NLL, recomputed from FP32 bits | <= 0.005 nats |
+| Worst position NLL regression | max per-token (candidate NLL - native NLL) | <= 0.05 nats |
+| Prediction agreement | matching top-1 IDs / all scored positions | >= 1.0 |
+| Forced-token logit error | max abs candidate - native logit at the forced token | <= 0.05 |
+| Matched argmax logit error | max abs candidate - native top logit where the argmax IDs match | <= 0.05 |
+| Logit normalizer error | max abs candidate - native log-sum-exp | <= 0.05 |
+| Top-two margin error | max abs candidate - native top-two margin | <= 0.05 |
+
+The result also reports the first top-1 divergence index and matched argmax
+count. The CLI prints JSON and exits 0 only for `PASS`, 1 for a threshold
+`FAIL`, and 2 for `INCONCLUSIVE` or unreadable/malformed input
+([`KVQuantizationQualityGate.swift`](../../provider-swift/Sources/ProviderBenchmark/KVQuantizationQualityGate.swift),
+`KVQuantizationQualityGate`, `BenchmarkCommand.swift`). It validates report
+fields and cross-report binding; it does not re-hash model weights, executables
+or inputs. The current teacher-forced report exposes only summary reductions
+(top two, forced token, log-sum-exp, margin, NLL, top-1); full-vocabulary
+maximum logit error requires a separate dense-logit diagnostic and is not
+claimed here.
+
+Qualification runs stay in the assigned GPU lane. Use matched real artifacts
+and identical executable, metallib, model aggregate, input tokens and Gemma
+settings; vary only `--kv-quantization` between `native` and one candidate, with
+`--kv-backend paged`. Each teacher-forced input accepts up to 32,768 prompt
+tokens and 1-256 continuation tokens, so score multiple windows placed across at
+least 32K real tokens at several positions instead of one synthetic passage.
+Run the native and candidate commands separately, then:
+
+```sh
+darkbloom benchmark --kv-quality-gate-reference native.json \
+  --kv-quality-gate-candidate candidate.json
+```
+
+PASS is a necessary bounded-drift observation on that input, not task accuracy,
+free-generation exactness or release approval. Keep a separate generation or
+retrieval control on the same prompts and artifact before proposing any manual
+live precision change. This change adds no runtime switch; rollback is reverting
+the commits, and live KV precision remains native by default.
+
 ## Code map
 
 | Concern | Owner |
@@ -345,6 +427,7 @@ whole-model quality or performance guarantee for this path.
 | Exact checkpoint band capture | `QuantizedCheckpointRecent.swift` |
 | Packed complete formats | `CompleteCheckpointContract.swift`, `QuantizedCheckpointLayout.swift` |
 | Diffusion committed cache and canvas | `DiffusionGemmaRequestCache.swift`, `DiffusionGemmaBlocks.swift`, `NativeBlockPagedExecution.swift` |
+| Live KV quality gate evaluation | `provider-swift/Sources/ProviderBenchmark/KVQuantizationQualityGate.swift` (`KVQuantizationQualityGate`) |
 
 ## Related
 

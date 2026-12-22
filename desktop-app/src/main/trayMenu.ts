@@ -92,7 +92,8 @@ export function trayMenuUpdater(render: (model: TrayMenuModel) => void) {
 // acts on a stale model selection.
 export function startableModels(state: Snapshot | undefined) {
   return (
-    state?.models.filter((model) => model.serving && model.downloaded).map((model) => model.id) ||
-    []
+    state?.models
+      .filter((model) => model.serving && model.downloaded && model.network !== false)
+      .map((model) => model.id) || []
   );
 }

@@ -49,6 +49,8 @@ final class MiMoV26CombinedPrefixMediaTests: XCTestCase {
         let flags = ProcessInfo.processInfo.environment
         try MiMoTestPrerequisites.requireOptIn("MIMO_V26_SERIAL_NATIVE_TESTS", environment: flags)
         try MiMoTestPrerequisites.requireOptIn("MIMO_V26_MANAGED_AUDIO_PROVIDER_TESTS", environment: flags)
+        // Before the model loads: MLX takes its library bytes only before the first GPU work.
+        guard bindRuntimeMetallibForMLX() != nil else { throw Failure.requiredInput }
         let path = try XCTUnwrap(flags["MIMO_V26_MANAGED_AUDIO_FIXTURE_ROOT"])
         let root = URL(fileURLWithPath: path)
         let data = try MiMoV26ServingLoad.readMetadata(root.appendingPathComponent("config.json"), limit: 1 << 20).bytes
@@ -73,7 +75,6 @@ final class MiMoV26CombinedPrefixMediaTests: XCTestCase {
             SSDPrefixCacheFactory.testRootEnvironmentKey: cacheRoot.path]
         XCTAssertTrue(SSDPrefixCacheFactory.forceEphemeralKey(environment: environment),
                       "this selector must never open production credentials or persistent keys")
-        guard bindRuntimeMetallibForMLX() != nil else { throw Failure.requiredInput }
         let weightHash = try XCTUnwrap(WeightHasher.computeHash(snapshotDir: root, modelID: modelID))
         let intent = try MiMoV26ServingLoad.preparation(mode: mtp ? .on : .off,
             externalPath: nil, environment: environment)

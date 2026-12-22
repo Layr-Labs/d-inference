@@ -93,6 +93,7 @@ public enum BackendParityHarness {
         assistantDirectory: URL? = nil,
         configuration: Configuration = Configuration()
     ) async throws -> BackendParityReport {
+        try FlashNextLoadRefusal.checkBenchmark(modelID, directory: modelDirectory)
         log("loading target \(modelID)")
         log("  path: \(modelDirectory.path)")
         log("  KV precision: native for both backend parity arms")

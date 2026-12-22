@@ -11,7 +11,9 @@ import Testing
 /// Gemma 4 `auto` calls are checked like `strict` ones until the response
 /// starts, and leave whole so that a call can still be refused
 /// (`GemmaAutoCallCheck`).
-@Suite("Gemma auto calls: checked before the response starts")
+// Pins the pre-guard rules (`DARKBLOOM_TOOL_CALL_SCHEMA_GUARD=0`, the rollback);
+// `ToolCallSchemaGuardTests` covers the default (TC).
+@Suite("Gemma auto calls: checked before the response starts", .toolCallSchemaGuardOff)
 struct GemmaAutoCallCheckTests {
     static let tools = #","tools":[{"type":"function","function":{"name":"get_weather","parameters":{"type":"object","properties":{"location":{"type":"string"},"days":{"type":"integer"}},"required":["location"],"additionalProperties":false}}}]"#
 
@@ -45,7 +47,8 @@ struct GemmaAutoCallCheckTests {
         var prepared = try Self.prepared(request, checked: checked)
         prepared.settlesGemmaFrameAtLimit = settleAtLimit
         let handler = try ToolStreamPreparation.makeHandler(
-            request: request, prepared: prepared, modelType: "gemma4", streamToolCalls: true)
+            request: request, prepared: prepared, modelType: "gemma4", streamToolCalls: true,
+            gemmaAutoToolGrammar: false)
         let upstream = AsyncStream<GenerationEvent>.makeStream()
         for chunk in text { upstream.continuation.yield(.chunk(chunk)) }
         upstream.continuation.yield(.info(promptTokens: 9, completionTokens: 12, tokensPerSecond: 0,
@@ -98,15 +101,16 @@ struct GemmaAutoCallCheckTests {
         #expect(!GemmaAutoCallCheck.applies(modelType: nil, enabled: true))
     }
 
-    @Test func checkedAutoCallsLeaveWholeAndForcedCallsStillStream() throws {
-        func streams(_ request: OpenAIChatCompletionRequest, checked: Bool) throws -> Bool {
+    @Test func checkedAutoCallsLeaveWholeWithoutAutoGrammarAndStreamWhenCovered() throws {
+        func streams(_ request: OpenAIChatCompletionRequest, checked: Bool, autoGrammar: Bool) throws -> Bool {
             try ToolStreamPreparation.makeHandler(request: request,
                 prepared: Self.prepared(request, checked: checked), modelType: "gemma4",
-                streamToolCalls: true)?.streamsCalls == true
+                streamToolCalls: true, gemmaAutoToolGrammar: autoGrammar)?.streamsCalls == true
         }
-        #expect(try streams(Self.request(), checked: false))
-        #expect(try !streams(Self.request(), checked: true))
-        #expect(try streams(Self.request(choice: "required"), checked: true))
+        #expect(try streams(Self.request(), checked: false, autoGrammar: false))
+        #expect(try !streams(Self.request(), checked: true, autoGrammar: false))
+        #expect(try streams(Self.request(), checked: true, autoGrammar: true))
+        #expect(try streams(Self.request(choice: "required"), checked: true, autoGrammar: false))
     }
 
     @Test func aBreakingCallIsRefusedBeforeTheResponseStartsAndReturnedAfter() throws {

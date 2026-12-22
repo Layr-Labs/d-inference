@@ -1,7 +1,7 @@
 import Foundation
 
 public final class InferenceCancellationToken: @unchecked Sendable {
-    private let lock = NSLock()
+    private let lock = OSAllocatedUnfairLock()
     private var cancelled = false
     private var cause: InferenceEarlyEndCause?
     private var output = OutputState.pending
@@ -15,9 +15,7 @@ public final class InferenceCancellationToken: @unchecked Sendable {
     public init() {}
 
     public var isCancelled: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return cancelled || Task.isCancelled
+        lock.withLock { cancelled } || Task.isCancelled
     }
 
     /// The first cancel's cause is the one an early end is counted under.
@@ -67,7 +65,13 @@ public final class InferenceCancellationToken: @unchecked Sendable {
     }
 }
 
-public actor InferenceCancellationRegistry {
+/// Lock-backed registry of active request cancellation tokens.
+///
+/// Uses `OSAllocatedUnfairLock` instead of a Swift `actor` so request
+/// registration, lookup, cancellation, and cleanup execute synchronously with
+/// zero actor-hop latency on the TTFT critical path.
+public final class InferenceCancellationRegistry: @unchecked Sendable {
+    private let lock = OSAllocatedUnfairLock()
     private var tokens: [String: InferenceCancellationToken] = [:]
 
     public init() {}
@@ -75,17 +79,19 @@ public actor InferenceCancellationRegistry {
     @discardableResult
     public func register(requestId: String) -> InferenceCancellationToken {
         let token = InferenceCancellationToken()
-        tokens[requestId] = token
+        lock.withLock {
+            tokens[requestId] = token
+        }
         return token
     }
 
     public func token(for requestId: String) -> InferenceCancellationToken? {
-        tokens[requestId]
+        lock.withLock { tokens[requestId] }
     }
 
     @discardableResult
     public func cancel(requestId: String, cause: InferenceEarlyEndCause? = nil) -> Bool {
-        guard let token = tokens.removeValue(forKey: requestId) else {
+        guard let token = lock.withLock({ tokens.removeValue(forKey: requestId) }) else {
             return false
         }
         token.cancel(cause: cause)
@@ -93,10 +99,12 @@ public actor InferenceCancellationRegistry {
     }
 
     public func finish(requestId: String) {
-        tokens.removeValue(forKey: requestId)
+        lock.withLock {
+            _ = tokens.removeValue(forKey: requestId)
+        }
     }
 
     public var activeRequestIds: [String] {
-        tokens.keys.sorted()
+        lock.withLock { Array(tokens.keys) }.sorted()
     }
 }

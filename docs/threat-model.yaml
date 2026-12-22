@@ -58,6 +58,9 @@ methodology: STRIDE
 # Darkbloom Sandbox CLI reviewed 2026-10-28: TB-013, A-019 and T-061 describe
 # darkbloom sandbox setup downloading and running the add-on's installer, and the
 # CLI running the installed add-on's command, as the Mac's owner.
+# Darkbloom Sandbox setup updated 2026-12-16: TB-013, A-019 and T-061 now describe
+# setup verifying the add-on release natively (pinned release keys, version floor,
+# archive digest, code signature) before it runs the release's own installer.
 # GPU limit for a GLM pair reviewed 2026-11-01: TB-014, A-020 and T-062 describe
 # darkbloom cluster gpu-limit raising the macOS GPU and wire limits and installing
 # a boot job as root, behind the owner's confirmation and an administrator prompt.
@@ -277,8 +280,8 @@ assets:
       and processes, which any code the CLI starts can use.
     sensitivity: high
     notes: >
-      darkbloom sandbox setup runs the add-on's downloaded installer, and the CLI runs
-      the installed add-on's command, with this account's rights.
+      darkbloom sandbox setup runs the installer of an add-on release it verified,
+      and the CLI runs the installed add-on's command, with this account's rights.
       Code: provider-swift/Sources/darkbloom/Sandbox/.
 
   - id: A-020
@@ -413,12 +416,26 @@ trust_boundaries:
       SecurityError.ptDenyAttachFailed ("refusing to continue without anti-debug
       protection") with no environment override; checkDebuggerAttached reads P_TRACED
       via sysctl as a belt-and-suspenders check. At the same point the process
-      disables core dumps (setrlimit RLIMIT_CORE=0) and EnvironmentScrubber unsets
-      13 loader/malloc-debug variables (DYLD_INSERT_LIBRARIES, DYLD_LIBRARY_PATH,
-      DYLD_FRAMEWORK_PATH, LD_PRELOAD, MallocStackLogging,
-      MallocStackLoggingNoCompact, MallocScribble, MallocGuardEdges, MallocLogFile,
-      MallocErrorAbort, NSZombieEnabled, OBJC_DEBUG_POOL_ALLOCATION,
-      CFNETWORK_DIAGNOSTICS).
+      disables core dumps (setrlimit RLIMIT_CORE=0), scrubDangerousEnvironment
+      removes the loader, allocator and Metal names PreDyldTrampoline forbids, and
+      ServingProcessEnvironment checks again what it removed when the serving
+      start began (scrubAtLaunch, before the SDK or MLX read the environment):
+      every variable serving has no use for (an allowlist: launchd and session
+      variables, DARKBLOOM_* settings under the LaunchAgent's value rules, the
+      documented MLX settings and the values the provider set itself), so
+      Objective-C, Core Image, ImageIO, other Metal and MLX variables do not
+      reach it or its children. A release build also removes the settings that
+      write request content (logits, token IDs, error text) whether or not it
+      reads them, and a cluster worker it starts gets only the environment its
+      owner builds, which never holds one. Core Image's and ImageIO's settings that write,
+      print, capture or change what is decoded or rendered (CI_PRINT_TREE,
+      IIO_SAVEINPUTDATA and others; Core Image also reads its settings from the
+      com.apple.coreimage preferences) are held at 0 in darkbloom and the
+      cluster worker from right after start-up hardening (CoreImageDiagnostics);
+      one that cannot be held at 0 (a log file or a filter directory) may not be
+      stored as a preference. A start where either fails runs only diagnostics,
+      and each request image is refused while either fails. env_scrubbed is
+      computed from all of these, not asserted.
 
       Before that, as the first statement of main, every Darkbloom executable
       (provider, enclave and fan helpers, cluster worker and planner) applies
@@ -906,30 +923,53 @@ trust_boundaries:
   - id: TB-013
     name: provider_cli_to_sandbox_installer_and_addon
     description: >
-      darkbloom sandbox setup downloads the Darkbloom Sandbox add-on's installer
-      (install.sh) from the sandbox service and runs it as the Mac's owner, and
-      darkbloom sandbox and darkbloom status run the installed add-on's command. The
-      add-on is separately signed, closed-source code that runs as the same user.
+      darkbloom sandbox setup downloads a Darkbloom Sandbox add-on release from the
+      sandbox service, verifies it, and runs the release's own installer as the
+      Mac's owner; darkbloom sandbox and darkbloom status run the installed add-on's
+      command. The add-on is separately signed, closed-source code that runs as the
+      same user.
     how_it_works: >
-      setup refuses to run as root and asks first (or takes --yes), then fetches
-      <server>/install.sh, by default
-      from https://api-sandbox.darkbloom.dev. --server must be an https URL without
-      credentials, query or fragment; a redirect is followed only to another https
-      URL; the response must be HTTP 200 over https, at most 1 MiB, with a #! first
-      line naming a shell. The script is written 0600 into a new 0700 temporary
-      directory, run with /bin/sh and removed afterwards; Ctrl-C reaches the script,
-      not the CLI. The installer verifies the add-on release (publisher signature,
-      archive digest, Developer ID team) before it installs the app; the CLI checks
-      nothing about the script beyond TLS. The CLI runs
+      setup refuses to run as root. It fetches the release's signed manifest from
+      <server>/v1/addon/install (on 404 <server>/v1/addon/release; 409 stops), by
+      default from https://api-sandbox.darkbloom.dev. --server must be an https URL
+      without credentials, query or fragment; a redirect is followed only to another
+      https URL; a manifest must be HTTP 200 over https and at most 48 KiB. The
+      manifest's Ed25519 signature, over a domain-separated message, must verify
+      under an add-on release key compiled into the CLI (SandboxReleaseKeys:
+      production's key IDs in every build, development's also in dev and staging
+      builds, by key-ID prefix; a list that is empty or names a published test key
+      pins nothing, and setup refuses). Its strictly decoded payload must name the
+      add-on's bundle and team, a version of at least 1.3.8 and not older than the
+      installed app (only the newest release, when it is the installed version,
+      replaces a newer pointer), and a minimum macOS this Mac meets. The archive is
+      streamed into a 0600 file in a new 0700 temporary directory (mkdtemp), stopped
+      past the signed size, and its size and SHA-256 must equal the manifest's
+      before ditto unpacks it. The app must pass a strict code-signature check with
+      its nested code against the add-on's designated requirement (Developer ID,
+      team, identifier; AddonPeerPolicy.sandbox), name darkbloom-sandbox as its main
+      executable, and have the manifest's agent code-directory hash. Only then does
+      setup run that app's installer (install --manifest <the verified manifest>
+      --server <server>), first with --plan, before the owner's confirmation, then
+      to install; the installer verifies the manifest again under the keys the app
+      pins. A failed check runs nothing; the directory is removed afterwards; Ctrl-C
+      reaches the installer, not the CLI. No setup path downloads or runs a shell
+      script. The CLI runs
       ~/DarkbloomSandbox/darkbloom-sandbox (DARKBLOOM_SANDBOX_ROOT moves it, for
       tests): status --json for at most 2 seconds from darkbloom status and 10 seconds
       otherwise, pause and resume for at most 60 seconds, and uninstall --yes and an
       older add-on's status with the terminal. Code:
       provider-swift/Sources/darkbloom/Sandbox/.
     current_limitations:
-      - "Trust in install.sh is trust in TLS and in whoever controls the sandbox
-        service, or a --server the owner names: either can serve any script, as with
-        the documented curl | sh install."
+      - "The sandbox service, or a --server the owner names, chooses which release a
+        Mac installs: any release signed with a pinned key, at least 1.3.8 and not
+        older than the installed app; it can also hold releases (409). Raising the
+        floor needs a CLI release."
+      - "A new add-on release key is trusted only once a CLI release pins it, so a
+        release signed with it must wait for that CLI; a key stays pinned while a
+        release it signed can still be offered."
+      - "Setup checks the app's code signature in the temporary directory and then
+        runs it from there; same-UID code that changes it in between is outside this
+        boundary."
       - "Same-UID code can replace the add-on command, which darkbloom status then
         runs for up to 2 seconds."
       - "The add-on's status JSON is shown, not verified: a tampered add-on can
@@ -1022,12 +1062,30 @@ threats:
     affected_assets: [A-001]
     affected_files:
       - provider-swift/Sources/ProviderCore/ProviderLoop+InferenceHandler.swift
+      - provider-swift/Sources/ProviderCore/Crypto/ResponseFrameSealer.swift
+      - provider-swift/Sources/ProviderCore/Crypto/ResponseFramePadding.swift
       - https://github.com/Layr-Labs/d-inference/blob/48d2be458b3ce511a2a9006238b923295c9c6718/coordinator/api/provider.go
     mitigations:
       - description: Coordinator rejects plaintext inference chunks and marks provider untrusted.
         status: implemented
       - description: Provider fails closed with inference_error on key setup or chunk-encryption failure.
         status: implemented
+      - description: >
+          A sealed chunk's length shows its bucket, not the length of the delta
+          in it: for a coordinator that asks (inference_request.response_padding,
+          sent only to a provider that registered the same version), the provider
+          pads each response frame's plaintext before sealing it
+          (ResponseFramePadding: a 0x80 marker, then zeros to a multiple of 256
+          bytes, Padmé past 8 KiB), and the coordinator strips it
+          (responsepad.Strip), refusing malformed padding like a chunk that does
+          not open. Blind requests, whose frames the client opens, are never padded.
+        status: implemented
+      - description: >
+          Padding hides lengths within a bucket only: the number and timing of
+          chunks still show the stream's pace, a delta that crosses a bucket
+          boundary shows one bit, the sealed usage and inference_complete are not
+          padded, and an older coordinator or provider keeps unpadded frames.
+        status: accepted
     open_findings: []
     severity: medium
     detection_hint: >
@@ -1565,6 +1623,7 @@ threats:
       - provider-swift/Sources/ProviderCore/KVCacheSSD/CacheVolume.swift
       - provider-swift/Sources/ProviderCore/KVCacheSSD/SSDNoFollowIO.swift
       - provider-swift/Sources/ProviderCore/Inference/PrefixCache/PrefixCachePolicy.swift
+      - provider-swift/Sources/ProviderCore/Inference/PrefixCache/SealedPrefixCacheMetadata.swift
       - provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2SlotFactory.swift
       - provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2Factory+Production.swift
       - provider-swift/Sources/ProviderCore/Inference/Engine/Bridge/EngineV2Bridge.swift
@@ -1658,6 +1717,17 @@ threats:
           denial of service or every replay of still-valid ciphertext; operators
           must source trusted hardware. See encryption.md, Provider cache storage.
         status: implemented
+      - description: >
+          A release build serves a coordinator request's prefix cache only under
+          a scope that reached it sealed: the attempt's _darkbloom_cache copy in
+          the encrypted body (bound by its receipt nonce), or a blind request's
+          signed scope narrowed by the client's sealed salt. A scope that arrived
+          only in the clear cache_scope serves the request cold
+          (SealedCacheScopeRequirement; promptCacheSkippedUnsealedScope in the
+          daemon state). The provider registers sealed_cache_scope, and the
+          coordinator sends such a provider the sealed copy alone, leaving
+          cache_scope out of the frame. Local and test builds keep the clear scope.
+        status: implemented
     open_findings: [SEC-035]
     severity: medium
     detection_hint: >
@@ -1748,10 +1818,13 @@ threats:
       over the WebSocket (code_attestation_resume_challenge, 30 s) that costs no APNs
       budget. Pushes are throttled (20 min background / 75 s alert cooldown per device,
       3 attempts per loop, 300 s challenge validity; code_attest_throttle.go).
-      The optional APNs relay moves the receive path out of the serving process.
-      Socket ownership and peer UID/PID checks bind the local exchange. A provisioned
-      relay also needs enforcement of the serving parent's signing identity to
-      establish the original code-identity premise. Standard releases omit the relay.
+      Releases receive the push in the serving process itself, which registers under
+      its AppKit host as 0.10.28 does (APNs in-process; the AppKit split is deferred
+      to 0.11.1), so the binary that receives the push is the one that holds K. The
+      optional APNs relay, which would move the receive path out of the serving
+      process, is not shipped. Socket ownership and peer UID/PID checks bind its
+      local exchange; a provisioned relay also needs enforcement of the serving
+      parent's signing identity to establish the original code-identity premise.
     adversaries: [ADV-001]
     affected_assets: [A-010, A-011]
     affected_files:
@@ -1759,6 +1832,7 @@ threats:
       - https://github.com/Layr-Labs/d-inference/blob/48d2be458b3ce511a2a9006238b923295c9c6718/coordinator/api/provider.go
       - https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/registry/registry.go
       - provider-swift/Sources/ProviderCore/ProviderLoop.swift
+      - provider-swift/Sources/darkbloom/ProviderAppKitHost.swift
       - provider-swift/Sources/darkbloom-apns-relay/main.swift
     mitigations:
       - description: >
@@ -1919,7 +1993,7 @@ threats:
     affected_assets: [A-001, A-010]
     affected_files:
       - https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/apns/attestor.go
-      - provider-swift/Sources/darkbloom-apns-relay/main.swift
+      - provider-swift/Sources/darkbloom/ProviderAppKitHost.swift
       - provider-swift/Sources/ProviderCore/Apns/APNsBridge.swift
     mitigations:
       - description: >
@@ -1933,7 +2007,9 @@ threats:
           INVARIANT — the provider requests no UNUserNotificationCenter authorization,
           so an alert-mode push is never presented/persisted to the root-readable
           Notification Center DB. Enforced by code review + comments at both ends
-          (darkbloom-apns-relay main.swift, coordinator/apns/attestor.go).
+          (ProviderAppKitHost.swift, coordinator/apns/attestor.go), and by
+          ProviderAppKitHostAPNsTests, which refuses UNUserNotificationCenter and
+          requestAuthorization anywhere in the CLI's sources.
         status: implemented
       - description: >
           Challenge encrypted as E_K(nonce) (defense-in-depth for older macOS / a
@@ -2608,32 +2684,43 @@ threats:
     title: A tampered installer or add-on command runs as the Mac's owner
     description: >
       An attacker on the network with a misissued certificate, or one who controls the
-      sandbox service, could serve a malicious install.sh that setup runs as the user;
-      same-UID code could swap the add-on command that the CLI runs.
+      sandbox service or its release storage, could serve a release that setup runs
+      as the user; same-UID code could swap the add-on command that the CLI runs.
     adversaries: [ADV-003]
     affected_assets: [A-019]
     affected_files:
+      - provider-swift/Sources/darkbloom/Sandbox/SandboxBootstrap.swift
+      - provider-swift/Sources/darkbloom/Sandbox/SandboxRelease.swift
+      - provider-swift/Sources/darkbloom/Sandbox/SandboxReleaseKeys.swift
       - provider-swift/Sources/darkbloom/Sandbox/SandboxInstaller.swift
       - provider-swift/Sources/darkbloom/Sandbox/SandboxSetupCommand.swift
       - provider-swift/Sources/darkbloom/Sandbox/SandboxAddon.swift
     mitigations:
       - description: >
-          HTTPS for the download and every redirect, system TLS validation, a size
-          bound, a shell-script check, owner-only staging, the owner's confirmation
-          before any download, bounded add-on command runs, and the installer's own
-          release signature, digest and Developer ID checks before it installs the app.
+          Before anything from a release runs: the manifest's Ed25519 signature under
+          release keys compiled into the CLI (a list that is empty or names a
+          published test key pins nothing), strict decoding, the add-on's bundle and
+          team, a version floor of 1.3.8 and no release older than the installed app,
+          the archive's signed size and SHA-256 checked while and after it streams
+          over HTTPS, owner-only staging, and a strict Developer ID code-signature
+          check whose code-directory hash must be the manifest's agent build. No
+          setup path downloads or runs a shell script. The release's installer
+          verifies the manifest again under its own pinned keys. Add-on command runs
+          are bounded.
         status: implemented
       - description: >
-          The script carries no signature the CLI checks: trust rests on TLS and the
-          sandbox service, as for the documented curl | sh install. Same-UID tampering
-          is outside this boundary.
+          The service chooses among validly signed releases at or above the floor and
+          the installed version, and can hold releases. A new release key needs a CLI
+          release that pins it. Same-UID tampering is outside this boundary.
         status: accepted
     open_findings: []
     severity: medium
     detection_hint: >
       Test http and credential URLs, redirects to http, non-200 and oversized
-      responses, non-script bodies, a hung or failing add-on command, and Ctrl-C
-      while the installer runs.
+      manifests, manifests signed with an unpinned key or changed after signing,
+      downgrades, archives that differ from or run past their signed size, an app
+      whose signature or code-directory hash does not match, a hung or failing
+      add-on command, and Ctrl-C while the installer runs.
 
   - id: T-062
     trust_boundary: TB-014
@@ -2961,6 +3048,7 @@ threats:
       - provider-swift/Sources/ProviderCore/Service/ProviderLogFile.swift
       - provider-swift/Sources/ProviderCore/Service/DaemonRunningRequests.swift
       - provider-swift/Sources/ProviderCore/Service/ProviderUsageHistory.swift
+      - provider-swift/Sources/ProviderCore/Service/UsageJournal.swift
       - provider-swift/Sources/ProviderCore/Inference/Engine/Bridge/EngineV2Bridge+LoopGuard.swift
     mitigations:
       - description: >
@@ -2981,7 +3069,16 @@ threats:
       - description: >
           Request IDs at rest are keyed digests: the usage history under its
           per-install key, the daemon state's running-request reference under a
-          random in-memory key per process.
+          random in-memory key per process. The usage history's SQLite journal,
+          its WAL and shared-memory files, and a journal the provider sets aside
+          as unusable hold only digests; importing an earlier version's JSON
+          digests its raw IDs before removing it, and an unreadable one is removed.
+        status: implemented
+      - description: >
+          The usage journal and its sidecars must be this user's owner-only regular
+          files with a single link. The provider restores a loosened mode at its
+          next record and moves a linked, foreign-owned or corrupt journal aside
+          without following it; the desktop reader refuses such a journal.
         status: implemented
       - description: >
           The Mac's owner can still read what the process holds in memory and any

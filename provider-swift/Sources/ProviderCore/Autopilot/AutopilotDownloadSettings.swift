@@ -15,17 +15,23 @@ public struct AutopilotDownloadSettings: Codable, Sendable, Equatable {
     /// GiB of free disk to keep after a download; nil uses
     /// `AutopilotDiskGuard.defaultReserveGiB`.
     public var reserveGb: UInt64?
+    /// Whether a build the operator downloads while the provider runs joins the
+    /// set without a restart (`rescanAutopilotOperatorDownloads`). On by
+    /// default; false keeps 0.10.24's behaviour, where it waits for a restart.
+    public var joinOperatorDownloads: Bool
 
     public init(enabled: Bool = true, maxStorageGb: UInt64? = nil, maxModels: UInt64? = nil,
-                reserveGb: UInt64? = nil) {
+                reserveGb: UInt64? = nil, joinOperatorDownloads: Bool = true) {
         self.enabled = enabled
         self.maxStorageGb = maxStorageGb
         self.maxModels = maxModels
         self.reserveGb = reserveGb
+        self.joinOperatorDownloads = joinOperatorDownloads
     }
 
     enum CodingKeys: String, CodingKey {
         case enabled, maxStorageGb = "max_storage_gb", maxModels = "max_models", reserveGb = "reserve_gb"
+        case joinOperatorDownloads = "join_operator_downloads"
     }
 
     public init(from decoder: Decoder) throws {
@@ -34,6 +40,7 @@ public struct AutopilotDownloadSettings: Codable, Sendable, Equatable {
         maxStorageGb = try c.decodeIfPresent(UInt64.self, forKey: .maxStorageGb)
         maxModels = try c.decodeIfPresent(UInt64.self, forKey: .maxModels)
         reserveGb = try c.decodeIfPresent(UInt64.self, forKey: .reserveGb)
+        joinOperatorDownloads = try c.decodeIfPresent(Bool.self, forKey: .joinOperatorDownloads) ?? true
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -42,6 +49,8 @@ public struct AutopilotDownloadSettings: Codable, Sendable, Equatable {
         try c.encodeIfPresent(maxStorageGb, forKey: .maxStorageGb)
         try c.encodeIfPresent(maxModels, forKey: .maxModels)
         try c.encodeIfPresent(reserveGb, forKey: .reserveGb)
+        // Written only when off, so a saved default configuration is unchanged.
+        if !joinOperatorDownloads { try c.encode(false, forKey: .joinOperatorDownloads) }
     }
 
     var reserveBytes: Int64 { AutopilotDiskGuard.bytes(gib: reserveGb ?? AutopilotDiskGuard.defaultReserveGiB) }

@@ -106,6 +106,7 @@ extension ProviderLoop {
         guard loadedModelsPersistenceEnabled, !addonHoldActive else { return }
         let loaded = modelSlots.keys.filter { !modelsUnloading.contains($0) }.sorted()
         LoadedModelsStore.write(loaded, to: loadedModelsFileURL())
+        pruneAutopilotPlacementEntries(resident: Set(loaded))
     }
 
     // MARK: - Preload plan
@@ -141,6 +142,10 @@ extension ProviderLoop {
             }
         }
 
+        // A model Autopilot keeps off this Mac waits for its exclusion to end
+        // (`ProviderLoop+AutopilotExclusions`); the operator's own lists win.
+        ids.removeAll { autopilotExcludes($0) }
+
         var seen = Set<String>()
         var plan: [StartupPreloader.Candidate] = []
         for id in ids {
@@ -149,6 +154,19 @@ extension ProviderLoop {
                 logger.warning("Startup preload: '\(id)' is not in the advertised model set — skipping")
                 continue
             }
+            plan.append(
+                StartupPreloader.Candidate(
+                    modelId: id,
+                    requiredGb: ModelLoadAdmission.requiredToLoadGb(
+                        weightsGb: info.estimatedMemoryGb,
+                        headroomGb: loadHeadroomGb)))
+        }
+        // Autopilot's kept placements load LAST, into the room the operator's
+        // own models leave (`ProviderLoop+AutopilotRelaunch`); none is kept
+        // when the operator lists `preload_models`.
+        plan.removeAll { autopilotRelaunchKept.contains($0.modelId) }
+        for id in autopilotRelaunchKept {
+            guard let info = advertisedModels[id] else { continue }
             plan.append(
                 StartupPreloader.Candidate(
                     modelId: id,
@@ -203,6 +221,7 @@ extension ProviderLoop {
             logger.info("Startup preload disabled (startup_preload=false)")
             return .disabled
         }
+        prepareAutopilotRelaunch()
         let plan = startupPreloadPlan()
         guard !plan.isEmpty else {
             logger.info("Startup preload: nothing to preload — registering immediately")
@@ -311,6 +330,8 @@ extension ProviderLoop {
             enqueueSelectedModelRecovery(summary.skippedInsufficientMemory + summary.failedInsufficientMemory
                 + summary.notAttempted)
         }
+        // Autopilot's kept placements: adopted once verified, else withdrawn.
+        await settleAutopilotRelaunch()
         // Also runs when registration already proceeded after the preload timeout.
         // Self-tests and their foreground leases have finished before this point.
         await refreshModelCalibration()
@@ -359,7 +380,8 @@ extension ProviderLoop {
         // require evicting an earlier preload (or any resident model) fails
         // here and is WARN-logged by the preloader; the lazy-load path (which
         // MAY evict, as always) remains the fallback for live traffic.
-        try await ensureModelLoaded(modelId: modelId, allowEviction: false)
+        try await ensureModelLoaded(modelId: modelId, allowEviction: false,
+            autopilotRelaunch: autopilotRelaunchKept.contains(modelId))
     }
 
     /// Before registration only a local-endpoint request can preempt the
@@ -450,9 +472,11 @@ extension ProviderLoop {
         // immediately for modelsUnloading ids) — hold the tombstone until
         // the slot is actually gone, or a same-id prefetch landing between
         // our defer and the real unload end would re-advertise the failed
-        // build against a still-resident slot.
+        // build against a still-resident slot. A failed unload (`failUnload`)
+        // keeps its slot until restart; the durable mark above still refuses
+        // its bytes, so the retirement finishes without waiting for it.
         if modelsUnloading.contains(modelId) {
-            await waitForModelUnload(modelId)
+            try? await waitForModelUnload(modelId)
         }
         // Cold retirement (the model never held a slot): unloadModel
         // no-ops, so relax the reserve and regrow survivors here.

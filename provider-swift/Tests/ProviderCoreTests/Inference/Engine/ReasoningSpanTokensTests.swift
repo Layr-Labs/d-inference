@@ -13,13 +13,15 @@ import Testing
 @Suite("Reasoning tokens: the thought's generated token ids")
 struct ReasoningSpanTokensTests {
     static let open = 248_068, close = 248_069, endOfTurn = 248_046
+    /// Every token here is answer text, never framing whitespace.
+    static func neverFraming(_ token: Int) -> Bool { false }
 
     @Test func aThinkingPromptCountsEveryTokenUpToTheClose() {
         var counter = ReasoningSpanCounter(open: Self.open, close: Self.close, promptTokens: [1, 2, Self.open])
         #expect(counter.inside)
-        counter.observe([10, 11], stopTokenIds: [])
-        counter.observe([12, Self.close, 13, 14], stopTokenIds: [])
-        counter.observe([15, Self.endOfTurn], stopTokenIds: [Self.endOfTurn])
+        counter.observe([10, 11], stopTokenIds: [], isFraming: Self.neverFraming)
+        counter.observe([12, Self.close, 13, 14], stopTokenIds: [], isFraming: Self.neverFraming)
+        counter.observe([15, Self.endOfTurn], stopTokenIds: [Self.endOfTurn], isFraming: Self.neverFraming)
         #expect(counter.count == 3 && !counter.inside)
     }
 
@@ -28,18 +30,18 @@ struct ReasoningSpanTokensTests {
         let prompt = [1, Self.open, 198, Self.close, 271]
         var off = ReasoningSpanCounter(open: Self.open, close: Self.close, promptTokens: prompt)
         #expect(!off.inside)
-        off.observe([20, 21, Self.endOfTurn], stopTokenIds: [Self.endOfTurn])
+        off.observe([20, 21, Self.endOfTurn], stopTokenIds: [Self.endOfTurn], isFraming: Self.neverFraming)
         #expect(off.count == 0)
         // An earlier turn's closed thought does not open this one; a thought the model opens does.
         var opened = ReasoningSpanCounter(open: Self.open, close: Self.close, promptTokens: prompt)
-        opened.observe([Self.open, 30, 31, Self.close, 32], stopTokenIds: [])
+        opened.observe([Self.open, 30, 31, Self.close, 32], stopTokenIds: [], isFraming: Self.neverFraming)
         #expect(opened.count == 2)
     }
 
     /// Cut inside the thought (a length finish): every generated token so far, no stop token.
     @Test func aThoughtCutShortCountsWhatWasGenerated() {
         var counter = ReasoningSpanCounter(open: Self.open, close: Self.close, promptTokens: [Self.open])
-        counter.observe([40, 41, 42, Self.endOfTurn], stopTokenIds: [Self.endOfTurn])
+        counter.observe([40, 41, 42, Self.endOfTurn], stopTokenIds: [Self.endOfTurn], isFraming: Self.neverFraming)
         #expect(counter.count == 3 && counter.inside)
     }
 
@@ -94,7 +96,8 @@ struct ReasoningSpanTokensQwenTokenizerTests {
         let reencoded = tokenizer.encode(text: text, addSpecialTokens: false).count
         #expect(reencoded < thought.count, "the text re-encodes canonically, shorter")
         var counter = try #require(ReasoningSpanCounter(tokenizer: tokenizer, promptTokens: [open]))
-        counter.observe(thought + [close] + tokenizer.encode(text: "Answer.", addSpecialTokens: false), stopTokenIds: [])
+        counter.observe(thought + [close] + tokenizer.encode(text: "Answer.", addSpecialTokens: false),
+            stopTokenIds: [], isFraming: ReasoningSpanTokensTests.neverFraming)
         #expect(counter.count == thought.count)
         #expect(counter.open == open && counter.close == close)
     }

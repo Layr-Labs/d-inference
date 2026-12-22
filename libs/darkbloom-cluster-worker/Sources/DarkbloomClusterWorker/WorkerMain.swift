@@ -14,6 +14,12 @@ import Foundation
         ProcessStartupHardening.applyAtLaunch()
         ProcessStartupHardening.reportIfRequested()
         ProcessStartupHardening.exitUnlessClean(as: "darkbloom-cluster-worker")
+        // Rank 0 decodes and renders a pair request's images through ImageIO
+        // and Core Image: their diagnostics are off before any image exists,
+        // and the worker exits while one that cannot be held off is stored
+        // (`CoreImageDiagnostics`).
+        CoreImageDiagnostics.disableAtLaunch()
+        CoreImageDiagnostics.exitUnlessDisabled(as: "darkbloom-cluster-worker")
         // The start-up record's clock (`WorkerOwnerPhases`): from the end of the
         // hardening (which stays the first statement) to the published readiness.
         let phases = WorkerOwnerPhases()
@@ -36,10 +42,12 @@ import Foundation
             try servingGate.requireAtStart()
             try WorkerProcessHardening.applyForServing(enforced: servingGate.enforced)
             if arguments.first == "--glm-calibration-quote" {
+                try WorkerMetallibBinding.bindProcess()
                 try GLM5NextCalibrationQuoteCommand.run(arguments: Array(arguments.dropFirst()))
                 Darwin.exit(0)
             }
             if arguments.first == "--glm-calibrate" {
+                try WorkerMetallibBinding.bindProcess()
                 try GLM5NextCalibrationCommand.run(arguments: Array(arguments.dropFirst()))
                 // Observations never prove retirement or permit process reuse.
                 ProcessForcedExit.finish(status: 0, reason: "glm-calibration-process-exit-only")
@@ -80,6 +88,20 @@ import Foundation
             let qualification = try WorkerQualificationGate.admit(
                 permitted: configuration.qualificationSwitchesPermitted, environment: environment)
             let stageResidency = try qualification.stageResidencyRequested(environment: environment)
+            // After the configuration refusals, before any GPU work: MLX creates
+            // its default library from the bytes read and hashed here. They and
+            // the paged-attention source built into this binary must be what
+            // the launcher checked.
+            let boundMetallib = try WorkerMetallibBinding.bindProcess()
+            for digest in ClusterWorkerLaunchDigest.allCases {
+                let running = switch digest {
+                case .metallib: boundMetallib
+                case .resourceLibrary: ClusterKernelSources.pagedAttentionSHA256
+                }
+                let line = try WorkerLaunchDigestCheck.require(digest, running: running,
+                    expected: configuration.launchDigests[digest], required: servingGate.enforced)
+                FileHandle.standardError.write(Data((line + "\n").utf8))
+            }
             let deadline = configuration.load.deadlineUptimeNanoseconds
             phases.mark("configure")
             // Fixed before any native initialization and before any other
@@ -180,6 +202,7 @@ import Foundation
                 } ?? NativeWorkerRuntime(configuration.load, family: family, attachment: attachment,
                         generationMode: configuration.generationMode, speculativeTerms: configuration.speculativeTerms,
                         tensorAssistantPolicy: configuration.tensorAssistantPolicy,
+                        gemmaAssistant: configuration.gemmaAssistant,
                         qualification: qualification, dataPlane: dataPlane, prefixSSDKey: prefixSSDKey,
                         tensorShares: configuration.tensorShares)
             }

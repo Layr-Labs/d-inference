@@ -61,6 +61,9 @@ final class SSDWholeRootMaintainer: @unchecked Sendable {
     // Heartbeat snapshots must not wait for filesystem traversal or epoch I/O.
     private let statsLock = NSLock()
     private var totals = Stats()
+    /// Bytes after the last pass per maintained root, for the auto disk budget.
+    private let bytesLock = NSLock()
+    private var lastKnownBytes: [String: Int] = [:]
 
     func statsSnapshot() -> Stats { statsLock.withLock { totals } }
     private let tasksLock = NSLock()
@@ -167,13 +170,32 @@ final class SSDWholeRootMaintainer: @unchecked Sendable {
 
             var total = files.reduce(tempBytes) { $0 + $1.bytes }
             let limit = max(0, budgetBytes)
+            var retentionPriorities: [String: SSDEvictionPriority] = [:]
+            if total > limit, SSDDiskBudget.shared.hasActiveUtilityRetentionStore {
+                for group in Dictionary(grouping: files, by: { $0.modelRoot }).values {
+                    guard let modelRoot = group.first?.modelRoot else { continue }
+                    retentionPriorities.merge(SSDDiskBudget.shared.retentionPriorities(
+                        root: modelRoot, urls: group.map(\.url), now: nowSeconds), uniquingKeysWith: { _, new in new })
+                }
+            }
+
+            func priority(_ file: OwnedFile) -> SSDEvictionPriority {
+                let measured = retentionPriorities[file.url.standardizedFileURL.path]
+                return .init(probationary: measured?.probationary ?? false,
+                    savedMillisPerByte: measured?.savedMillisPerByte ?? 0,
+                    lastAccess: file.modifiedAt, tieBreak: file.url.path)
+            }
+
             var attempted = Set<String>()
             while total > limit {
                 let candidates = files.filter {
                     !attempted.contains($0.url.standardizedFileURL.path)
                 }.sorted {
-                    if $0.modifiedAt != $1.modifiedAt { return $0.modifiedAt < $1.modifiedAt }
-                    return $0.url.path < $1.url.path
+                    if retentionPriorities.isEmpty {
+                        if $0.modifiedAt != $1.modifiedAt { return $0.modifiedAt < $1.modifiedAt }
+                        return $0.url.path < $1.url.path
+                    }
+                    return priority($0) < priority($1)
                 }
                 guard !candidates.isEmpty else { break }
                 var planned: [OwnedFile] = []
@@ -196,12 +218,27 @@ final class SSDWholeRootMaintainer: @unchecked Sendable {
                 }
             }
             result.bytesAfter = total
+            bytesLock.withLock { lastKnownBytes[root.standardizedFileURL.path] = total }
             statsLock.withLock {
                 totals.ttlExpired += result.ttlExpired
                 totals.budgetEvicted += result.budgetEvicted
                 totals.tempFilesRemoved += result.tempFilesRemoved
             }
             return result
+        }
+    }
+
+    /// Bytes last observed under `root` (or a maintained ancestor of it) by a
+    /// whole-root pass; zero before the first pass. Published block files and
+    /// live (non-stale) temp files are counted; a write not yet on disk is not.
+    func existingBytes(under root: URL) -> Int {
+        let key = root.standardizedFileURL.path
+        return bytesLock.withLock {
+            lastKnownBytes.reduce(0) { sum, entry in
+                let path = entry.key
+                let covers = key == path || key.hasPrefix(path.hasSuffix("/") ? path : path + "/")
+                return sum + (covers ? entry.value : 0)
+            }
         }
     }
 

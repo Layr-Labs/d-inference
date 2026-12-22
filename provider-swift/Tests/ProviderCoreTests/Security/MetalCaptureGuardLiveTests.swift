@@ -11,38 +11,29 @@ import ProviderCore
 @Suite("Metal capture guard on the native GPU", .serialized,
        .enabled(if: NativeAppleGPU.present, "needs a native Apple-silicon GPU; virtual machines (CI) have none"))
 struct MetalCaptureGuardLiveTests {
-    @Test("pentest: a plain process with MetalTools loaded and capture off has a native device")
-    func pentestPlainProcessPasses() throws {
-        let result = try Self.run(.pentest, [:])
+    @Test("a plain process with MetalTools loaded and capture off has a native device",
+          arguments: BuildEnvironment.allCases)
+    func plainProcessPasses(environment: BuildEnvironment) throws {
+        let result = try Self.run(environment, [:])
         #expect(result["metal_tools_loaded"] as? Bool == true, "MetalTools is loaded, as in every Foundation process")
         #expect(result["verdict"] as? String == "native", "\(result)")
         #expect((result["device_class"] as? String)?.hasPrefix("AGX") == true, "\(result)")
     }
 
-    @Test("pentest: Metal capture turned on by the environment is refused")
-    func pentestCaptureEnabledRefuses() throws {
-        let result = try Self.run(.pentest, ["MTL_CAPTURE_ENABLED": "1"])
+    @Test("Metal capture turned on by the environment is refused", arguments: BuildEnvironment.allCases)
+    func captureEnabledRefuses(environment: BuildEnvironment) throws {
+        let result = try Self.run(environment, ["MTL_CAPTURE_ENABLED": "1"])
         #expect(result["verdict"] as? String == "refused", "\(result)")
         let captureViolations: [MetalCaptureGuard.Violation] = [.wrappedDevice, .gpuTraceDocumentSupported,
                                                                  .captureImageLoaded]
         #expect(captureViolations.map(\.description).contains(result["violation"] as? String ?? ""), "\(result)")
     }
 
-    @Test("pentest: the Metal API validation layer is refused for the wrapped device")
-    func pentestDebugLayerRefuses() throws {
-        let result = try Self.run(.pentest, ["MTL_DEBUG_LAYER": "1"])
+    @Test("the Metal API validation layer is refused for the wrapped device", arguments: BuildEnvironment.allCases)
+    func debugLayerRefuses(environment: BuildEnvironment) throws {
+        let result = try Self.run(environment, ["MTL_DEBUG_LAYER": "1"])
         #expect(result["verdict"] as? String == "refused", "\(result)")
         #expect(result["violation"] as? String == MetalCaptureGuard.Violation.wrappedDevice.description, "\(result)")
-    }
-
-    @Test("prod, dev, staging: a plain process with MetalTools loaded is still refused",
-          arguments: BuildEnvironment.allCases.filter { $0 != .pentest })
-    func otherEnvironmentsRefuseMetalTools(environment: BuildEnvironment) throws {
-        let result = try Self.run(environment, [:])
-        #expect(result["metal_tools_loaded"] as? Bool == true, "\(result)")
-        #expect(result["verdict"] as? String == "refused", "\(result)")
-        #expect(result["violation"] as? String == MetalCaptureGuard.Violation.captureImageLoaded.description,
-                "\(result)")
     }
 
     private static func fixture() -> URL {

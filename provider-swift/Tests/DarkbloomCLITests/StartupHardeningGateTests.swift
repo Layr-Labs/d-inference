@@ -23,7 +23,8 @@ import Testing
     @Test func cleanProcessRunsEveryCommand() {
         for arguments in [["start", "--foreground"], ["start", "--local", "--here"], ["login"], ["models", "download"],
                           [AppAttestWorkerHost.argument], [NativeServeQualificationCommand.argument], ["cluster", "member-identity"], []] {
-            #expect(StartupHardeningGate.admits(arguments, outcome: Self.clean), "\(arguments)")
+            #expect(StartupHardeningGate.admits(arguments, outcome: Self.clean, coreImageDiagnosticsOff: true),
+                    "\(arguments)")
         }
     }
 
@@ -31,17 +32,64 @@ import Testing
     func otherwiseOnlyDiagnosticsRun(outcome: ProcessStartupHardening.Outcome) {
         #expect(!outcome.isClean)
         #expect(!StartupHardeningGate.allowsSecretReads(outcome))
+        Self.expectOnlyDiagnostics(outcome: outcome, coreImageDiagnosticsOff: true)
+        Self.expectOnlyDiagnostics(outcome: outcome, coreImageDiagnosticsOff: false)
+        let refusal = StartupHardeningGate.refusal(outcome: outcome)
+        #expect(refusal.contains("startup hardening could not be applied; this process will not serve"))
+        #expect(refusal.contains("doctor"))
+    }
+
+    /// A clean process whose Core Image diagnostics could not be turned off
+    /// runs only the diagnostics too, and says why.
+    @Test func coreImageDiagnosticsLeftOnAdmitOnlyDiagnostics() {
+        Self.expectOnlyDiagnostics(outcome: Self.clean, coreImageDiagnosticsOff: false)
+        let refusal = StartupHardeningGate.refusal(outcome: Self.clean)
+        #expect(refusal.contains("Core Image and ImageIO diagnostics could not be turned off; this process will not serve"))
+        #expect(refusal.contains("doctor"))
+    }
+
+    /// So does one in which a Core Image or ImageIO setting that cannot be
+    /// held off is stored as a preference; the refusal names it.
+    @Test func aStoredCoreImageSettingAdmitsOnlyDiagnostics() {
+        Self.expectOnlyDiagnostics(outcome: Self.clean, coreImageDiagnosticsOff: true,
+                                   storedCoreImageSettings: ["CI_FILTERS_DIR"])
+        let refusal = StartupHardeningGate.refusal(outcome: Self.clean, coreImageDiagnosticsOff: true,
+                                                   storedCoreImageSettings: ["CI_FILTERS_DIR", "CI_LOG_FILE"])
+        #expect(refusal.contains("(CI_FILTERS_DIR, CI_LOG_FILE)"))
+        #expect(refusal.contains("will not serve"))
+        #expect(StartupHardeningGate.refusal(outcome: Self.handlerLeft, coreImageDiagnosticsOff: true,
+                                             storedCoreImageSettings: ["CI_LOG_FILE"])
+            .contains("startup hardening could not be applied"), "what failed first")
+    }
+
+    /// The commands whose process serves have their environment scrubbed at
+    /// launch, before MLX reads it; no other command's is.
+    @Test func servingCommandsScrubTheirEnvironmentAtLaunch() {
+        for arguments in [["start"], ["start", "--foreground"], ["start", "--local", "--here"],
+                          [NativeServeQualificationCommand.argument], Darkbloom.expandingToolShortcuts(["--opencode"])] {
+            #expect(StartupHardeningGate.scrubsServingEnvironment(arguments), "\(arguments)")
+        }
+        for arguments in [["doctor"], ["benchmark"], ["cluster", "worker-owner"], ["models", "download"],
+                          [AppAttestWorkerHost.argument], []] {
+            #expect(!StartupHardeningGate.scrubsServingEnvironment(arguments), "\(arguments)")
+        }
+    }
+
+    private static func expectOnlyDiagnostics(outcome: ProcessStartupHardening.Outcome, coreImageDiagnosticsOff: Bool,
+                                              storedCoreImageSettings: [String] = []) {
+        func admits(_ arguments: [String]) -> Bool {
+            StartupHardeningGate.admits(arguments, outcome: outcome, coreImageDiagnosticsOff: coreImageDiagnosticsOff,
+                                        storedCoreImageSettings: storedCoreImageSettings)
+        }
         for arguments in [["start", "--foreground"], ["start", "--local", "--here"], ["start"], ["serve"],
                           [AppAttestWorkerHost.argument], [NativeServeQualificationCommand.argument],
                           [AppAttestQualificationCommand.argument], ["--opencode"], ["cluster", "member-identity"],
                           ["login"], ["benchmark"], ["unknown-command"]] {
-            #expect(!StartupHardeningGate.admits(arguments, outcome: outcome), "\(arguments)")
+            #expect(!admits(arguments), "\(arguments)")
         }
         for arguments in [["doctor"], ["verify"], ["status"], ["logs"], ["--version"], ["--help"], ["help"], []] {
-            #expect(StartupHardeningGate.admits(arguments, outcome: outcome), "\(arguments)")
+            #expect(admits(arguments), "\(arguments)")
         }
-        #expect(StartupHardeningGate.refusal.contains("will not serve"))
-        #expect(StartupHardeningGate.refusal.contains("doctor"))
     }
 
     /// Apple's platform restrictions: the enhanced policy at V1 or later, not

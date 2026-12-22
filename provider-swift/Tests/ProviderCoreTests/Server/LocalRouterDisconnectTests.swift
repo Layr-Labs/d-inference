@@ -46,10 +46,12 @@ final class RouterLiveEndpoint: @unchecked Sendable {
     private let task: Task<Void, Error>
 
     init(upstreamPort: Int) async throws {
+        let upstreamBase = URL(string: "http://127.0.0.1:\(upstreamPort)")!
         let router = LocalRouterConfig(
             settings: LocalSettings(route: .myMacs),
-            upstreamBaseURL: URL(string: "http://127.0.0.1:\(upstreamPort)")!, takesCoordinatorWork: false,
-            accountKeys: InMemoryLocalRouterAccountKeyStore(RouterFixture.accountKey), log: { _ in })
+            upstreamBaseURL: upstreamBase, takesCoordinatorWork: false,
+            accountKeys: InMemoryLocalRouterAccountKeyStore(
+                RouterFixture.accountKey, issuer: AuthTokenStore.normalizedOrigin(of: upstreamBase)), log: { _ in })
         let (bound, continuation) = AsyncStream<Int>.makeStream()
         let app = RouterFixture.makeApp(router: router, engine: RouterStubEngine(),
                                         localModels: RouterStubEngine.servedModels,

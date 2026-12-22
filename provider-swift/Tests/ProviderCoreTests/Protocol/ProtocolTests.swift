@@ -497,6 +497,8 @@ private func fullyPopulatedRegister(attestation: RawJSON) throws -> ProviderMess
         toolConstraintProtocol: 1,
         toolConstraintModels: ["model"],
         appAttestProtocol: 3,
+        appAttestTranscript: 4,
+        modelArtifactProtocol: 1,
         appAttestResumeProtocol: 1,
         appAttestResumeNonce: "bm9uY2U=",
         modelAutopilot: ModelAutopilotSnapshot(enabled: true, pinnedModels: ["model"]),
@@ -508,9 +510,34 @@ private func fullyPopulatedRegister(attestation: RawJSON) throws -> ProviderMess
         busy: ProviderBusy(reason: .addon, sinceMs: 1_700_000_000_000, addon: "io.darkbloom.sandbox"),
         gemmaPromptContract: 2,
         terminalFieldsSealed: 1,
+        responsePadding: 1,
+        sealedCacheScope: 1,
         blindProtocol: 1,
         requestSigning: ProviderRequestSigning(keys: [.init(keyID: "kid-1", expiresAtMs: 1_900_000_000_000)]),
         attestationSigningProtocol: 1,
+        chunkFramingProtocol: 1,
+        wireProtocol: 2,
+        wireSessionID: "c2Vzc2lvbi1pZC0xMjM0NQ==",
+        wireSessionPublicKey: "cHVibGlj",
+        pressureProtocol: ProviderPressureSignal.protocolVersion,
+        pressure: ProviderPressureSignal(
+            state: .elevated,
+            drainReason: .thermal,
+            admitAfterMs: 2_000,
+            shedFraction: 0.25,
+            queueDepth: 1,
+            queueLimit: 8,
+            inflight: 2,
+            effectiveConcurrency: 4,
+            thermal: .serious,
+            memoryPressure: .warning,
+            acceptingNewWork: false,
+            drainDeadlineMs: 1_800_000_000_500,
+            availableSlots: 0,
+            observedAtMs: 1_800_000_000_000,
+            seq: 9),
+        requestResumeProtocol: 1,
+        resumableRequests: ["resume-1", "resume-2"],
         sepEphemeralKeyAgreement: sampleSEPAdvertisement())
 }
 
@@ -1457,6 +1484,20 @@ private func isSetRegisterValue(_ value: Any) -> Bool {
     #expect(CoordinatorMessage.InferenceRequest(requestId: "neg", cacheRepeatedPrefixTokens: -3)
         .cacheRepeatedPrefixTokens == 0)
 
+    // A first-sight admission is a positive count; anything else means none.
+    let firstSight = #"{"type":"inference_request","request_id":"r","body":null,"cache_scope":"s","cache_repeated_prefix_tokens":0,"cache_first_sight_tokens":1537}"#
+    guard case .inferenceRequest(let firstSightRequest) = try ProviderProtocolCodec.decodeCoordinatorMessage(
+        from: Data(firstSight.utf8))
+    else { throw TestFailure.unexpectedMessage }
+    #expect(firstSightRequest.cacheFirstSightTokens == 1537)
+    #expect(try jsonObject(ProviderProtocolCodec.encodeCoordinatorMessage(.inferenceRequest(firstSightRequest)))[
+        "cache_first_sight_tokens"] as? Int == 1537)
+    for invalid in [0, -4] {
+        #expect(CoordinatorMessage.InferenceRequest(requestId: "x", cacheFirstSightTokens: invalid)
+            .cacheFirstSightTokens == nil)
+    }
+    #expect(object["cache_first_sight_tokens"] == nil)
+
     let legacy = #"{"type":"inference_request","request_id":"r","body":null}"#
     guard case .inferenceRequest(let decoded) = try ProviderProtocolCodec.decodeCoordinatorMessage(
         from: Data(legacy.utf8))
@@ -1466,6 +1507,7 @@ private func isSetRegisterValue(_ value: Any) -> Bool {
     #expect(decoded.prefixCacheProtocol == nil)
     #expect(decoded.cacheReceiptBoundaryMode == nil)
     #expect(decoded.cacheRepeatedPrefixTokens == nil)
+    #expect(decoded.cacheFirstSightTokens == nil)
     #expect(decoded.toolSchemaMetadataProtocol == nil)
 }
 
@@ -1565,7 +1607,7 @@ private func isSetRegisterValue(_ value: Any) -> Bool {
 /// Every `InferenceProfile` field set to the top of the coordinator's
 /// accepted range (`_us` ≤ 3.6e9, `_ns` ≤ 3.6e12, counts ≤ 1e9, bytes ≤ 2^48)
 /// so the size-cap tests exercise the widest encoding, not a toy one.
-private func fullInferenceProfile() -> InferenceProfile {
+func fullInferenceProfile() -> InferenceProfile {
     let maxUs: Int64 = 3_600_000_000
     let maxNs: Int64 = 3_600_000_000_000
     let maxCount: Int64 = 1_000_000_000
@@ -1593,6 +1635,8 @@ private func fullInferenceProfile() -> InferenceProfile {
     p.totalUs = maxUs
     p.toolConstraintUs = maxUs
     p.visionPrepUs = maxUs
+    p.visionFeatureCacheHits = 1024
+    p.visionEncoderImages = 1024
     p.ssdStageUs = maxUs
     p.kvReserveUs = maxUs
     p.flushUs = maxUs
@@ -1658,6 +1702,7 @@ private func fullInferenceProfile() -> InferenceProfile {
     e.prefixLookupNs = maxNs
     e.prefixAdoptionNs = maxNs
     e.finishReason = .stopSequence
+    e.mtpIneligible = allMTPGatesFailed()
     p.engine = e
     var d = DeadlineDecisionProfile()
     d.verdict = .expiredBeforeSubmit
@@ -1702,6 +1747,27 @@ private func fullCapacityTelemetry() -> CapacityTelemetry {
         mlxNumResources: 1_000_000_000,
         inAdmission: 1_000_000_000,
         inflightTasks: 1_000_000_000)
+}
+
+/// The fixed `engine.mtp_ineligible` keys (shared with the coordinator).
+private let mtpIneligibleKeys: Set<String> = [
+    "media", "reasoning_budget", "grammar", "sampling", "logprobs", "logit_bias",
+    "repetition_penalty", "penalties", "stop_strings", "multimodal_history",
+]
+
+private func allMTPGatesFailed() -> EngineMTPIneligibility {
+    var gates = EngineMTPIneligibility()
+    gates.media = true
+    gates.reasoningBudget = true
+    gates.grammar = true
+    gates.sampling = true
+    gates.logprobs = true
+    gates.logitBias = true
+    gates.repetitionPenalty = true
+    gates.penalties = true
+    gates.stopStrings = true
+    gates.multimodalHistory = true
+    return gates
 }
 
 /// Exact key set of `object`, recursing into nested objects as "a.b" paths.
@@ -2097,12 +2163,14 @@ private func keyPaths(_ object: [String: Any], prefix: String = "") -> Set<Strin
     let profile = fullInferenceProfile()
     assertNoStrings(profile, label: "InferenceProfile")
     assertNoStrings(try #require(profile.engine), label: "EngineProfile")
+    assertNoStrings(try #require(profile.engine?.mtpIneligible), label: "EngineMTPIneligibility")
     assertNoStrings(try #require(profile.deadlineDecision), label: "DeadlineDecisionProfile")
     assertNoStrings(fullSlotTelemetry(), label: "SlotTelemetry")
     assertNoStrings(fullCapacityTelemetry(), label: "CapacityTelemetry")
-    // 2 anchors + 20 offsets + 7 durations + 30 counts/flags + 3 enums + engine + deadline decision.
-    #expect(Mirror(reflecting: profile).children.count == 64)
-    #expect(Mirror(reflecting: try #require(profile.engine)).children.count == 30)
+    // 2 anchors + 20 offsets + 7 durations + 32 counts/flags + 3 enums + engine + deadline decision.
+    #expect(Mirror(reflecting: profile).children.count == 66)
+    #expect(Mirror(reflecting: try #require(profile.engine)).children.count == 31)
+    #expect(Mirror(reflecting: try #require(profile.engine?.mtpIneligible)).children.count == 10)
 }
 
 @Test func profilerSharedFixtureRoundTripsAndKeySetsMatch() throws {
@@ -2145,12 +2213,18 @@ private func keyPaths(_ object: [String: Any], prefix: String = "") -> Set<Strin
     guard case .inferenceComplete(let c) = completeFull else { throw TestFailure.unexpectedMessage }
     let fullProfile = try #require(c.profile)
     #expect(fullProfile.schema == 1)
+    #expect(fullProfile.visionFeatureCacheHits == 2)
+    #expect(fullProfile.visionEncoderImages == 0)
     #expect(fullProfile.wallMs == 1_788_307_200_123)
     #expect(fullProfile.engineAdmittedUs == 41_200)
     #expect(fullProfile.deadlineMode == .projected)
     #expect(fullProfile.cancelStage == .postTerminal)
     #expect(fullProfile.engine?.finishReason == .stop)
     #expect(fullProfile.engine?.mtpAccepted == 96)
+    #expect(fullProfile.engine?.mtpIneligible == allMTPGatesFailed())
+    let fixtureEngine = (completeFrame["profile"] as? [String: Any])?["engine"] as? [String: Any]
+    let fixtureIneligible = try #require(fixtureEngine?["mtp_ineligible"] as? [String: Any])
+    #expect(Set(fixtureIneligible.keys) == mtpIneligibleKeys)
     try expectSameKeys(
         completeFrame["profile"] as? [String: Any],
         completeReencoded["profile"] as? [String: Any], "inference_complete_full.profile")
@@ -2504,4 +2578,6 @@ private enum TestFailure: Error {
     #expect(try JSONDecoder().decode(CoordinatorMessage.self, from: encoded) == inbound)
     let legacy = ProviderMessage.register(ProviderMessage.Register(hardware: sampleHardware(), models: [sampleModel()], backend: "mlx_swift_lm"))
     #expect(try jsonObject(ProviderProtocolCodec.encodeProviderMessage(legacy))["app_attest_protocol"] == nil)
+    #expect(try jsonObject(ProviderProtocolCodec.encodeProviderMessage(legacy))["app_attest_transcript"] == nil)
+    #expect(try jsonObject(ProviderProtocolCodec.encodeProviderMessage(legacy))["model_artifact_protocol"] == nil)
 }

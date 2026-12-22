@@ -70,6 +70,14 @@ final class GPTOSSCommentaryConformanceTests: XCTestCase {
 
     #if DEBUG
     func testPreambleArrivesBeforeTheToolThroughTheEngineStream() async throws {
+        for guarded in [true, false] {
+            try await ToolCallSchemaGuard.$enabled.withValue(guarded) {
+                try await checkPreamble(guarded: guarded)
+            }
+        }
+    }
+
+    private func checkPreamble(guarded: Bool) async throws {
         let body = Data(#"{"model":"gpt-oss-20b","messages":[{"role":"user","content":"Check Paris"}],"stream":true,"reasoning_parser":"harmony","tools":[{"type":"function","function":{"name":"get_weather","parameters":{"type":"object","properties":{"city":{"type":"string"}}}}}]}"#.utf8)
         var request = try JSONDecoder().decode(OpenAIChatCompletionRequest.self, from: body)
         request.streamToolCallDeltas = true
@@ -97,7 +105,13 @@ final class GPTOSSCommentaryConformanceTests: XCTestCase {
             var calls = [ToolCall]()
             for try await event in stream {
                 if case .content(let text) = event { content += parser.parse(text).map(\.content).joined() }
+                if case .toolCall(let call) = event {
+                    XCTAssertTrue(guarded)
+                    XCTAssertEqual(content, "Checking Paris.", "The preamble must precede the call")
+                    calls.append(call)
+                }
                 if case .toolCallDelta(let delta) = event {
+                    XCTAssertFalse(guarded)
                     XCTAssertEqual(content, "Checking Paris.", "The preamble must precede the call")
                     if let call = delta.completed { calls.append(call) }
                 }

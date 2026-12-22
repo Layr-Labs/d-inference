@@ -1,6 +1,6 @@
 # Set provider cache writes and storage
 
-> Last updated: 2026-12-03
+> Last updated: 2026-12-20
 
 Set a persistent write limit and optionally store encrypted inference caches on
 a separate disk. These commands affect cache payloads; use
@@ -22,6 +22,11 @@ a separate disk. These commands affect cache payloads; use
   permission or write-granting ACL entries (including inherited grants). Read-only
   and deny ACL entries are allowed. On an external volume, ensure **Ignore ownership on this volume**
   is off in Finder's Get Info panel.
+- The default is 4,000 decimal GB per rolling day
+  (`SSDPrefixCachePolicy.defaultMaxWriteBytesPerDay`). A saved allowance takes
+  precedence over `DARKBLOOM_PREFIX_CACHE_SSD_MAX_WRITE_GB_PER_DAY`. This
+  inference-cache limit does not cover Darkbloom Sandbox writes. If a busy
+  provider approaches your disk’s endurance budget, choose a lower allowance.
 
 ## Steps
 
@@ -30,11 +35,35 @@ a separate disk. These commands affect cache payloads; use
    window. `0` means unlimited. Failed writes consume their reservation;
    metadata writes and the drive's internal write amplification are additional.
    The [accounting reference](../reference/ssd-kv-cache.md#size-and-eviction-rules)
-   defines the window and disk-space safeguards.
+   defines the window, contention-free ledger serialization and coalesced
+   flushing, and disk-space safeguards. The ledger is root-wide across
+   all model slots; set `DARKBLOOM_PREFIX_CACHE_SSD_SHARED_WRITE_BUDGET=1` to
+   also share one in-process admission bucket per root (default off), and
+   `DARKBLOOM_PREFIX_CACHE_SSD_EXACT_BUDGET_ADMISSION=1` to reserve serialized
+   on-disk bytes at complete-checkpoint admission instead of the parent
+   plaintext-byte estimate (default off). The ReadyV2 full-anchor publication
+   (`DARKBLOOM_PREFIX_CACHE_READY_FULL_ANCHORS`) and unmeasured SSD hit stage
+   floor (`DARKBLOOM_PREFIX_CACHE_SSD_HIT_STAGE_FLOOR`) are also default off;
+   the byte-identical complete-checkpoint codec fast paths
+   (`DARKBLOOM_PREFIX_CACHE_SSD_FAST_CHECKPOINT_CODEC`) are default on
+   (`0`/`false`/`no`/`off` disables);
+   the provider media key derivation is an unwired proposal and must not be
+   enabled with the SDK media flag until the shared contract lands. The
+   LaunchAgent forwards all provider switches above and the SDK-read
+   `DARKBLOOM_PREFIX_MEDIA_BLOCK_KEYS`, `DARKBLOOM_PREFIX_REQUIRE_TENANT_SALT`,
+   `DARKBLOOM_PREFIX_SHARED_MEDIA_PREFIX`,
+   `DARKBLOOM_PREFIX_RECURRENT_PROMPT_END` at their exact values. Denials are
+   counted at `GET /metrics` as
+   `darkbloom_ssd_write_budget_admissions_total{reason="..."}` with fixed
+   reasons (`admitted`, `token_bucket_exhausted`, `priority_limited`,
+   `ledger_cap_exhausted`, `ledger_contended`, `ledger_unavailable`).
 
    ```sh
    darkbloom cache set --daily-write-gb 100
    ```
+
+   For a 2 GB allowance, use `darkbloom cache set --daily-write-gb 2` instead.
+   Restart with `darkbloom restart` as in step 3 to apply the change.
 
 2. To select a separate disk, create a private directory on the mounted volume,
    then save it. You can combine both settings in one command:

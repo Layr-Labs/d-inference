@@ -63,24 +63,18 @@ public enum MetalCaptureGuard {
         return VerifiedDevice(name: deviceName, className: className)
     }
 
-    /// Whether a loaded image refuses serving, per build environment. This switch is the only place the
-    /// rule differs between environments; `BuildEnvironment.current` is fixed when the binary is compiled.
-    ///
-    /// - pentest: only the image that captures this process's Metal work, matched by its exact file
-    ///   name: the capture layer Metal loads when capture is on (`GPUToolsCapture`) or Xcode's view
-    ///   debugger. MPSCore links MetalTools, so MetalTools is loaded in every process that links
-    ///   Foundation, with capture off (macOS 27.2.1); the pen-test build does not refuse it.
-    /// - prod, dev, staging: any image whose path contains one of the capture or GPU tools names.
-    static func refusesLoadedImage(_ path: String, environment: BuildEnvironment) -> Bool {
-        switch environment {
-        case .pentest:
-            guard let name = path.split(separator: "/").last else { return false }
-            return name == "GPUToolsCapture" || name == "libViewDebuggerSupport.dylib"
-        case .prod, .dev, .staging:
-            let normalizedPath = path.lowercased()
-            return ["gputoolscapture", "metaltools", "gputoolscore", "libviewdebuggersupport"]
-                .contains(where: { normalizedPath.contains($0) })
-        }
+    /// Whether a loaded image refuses serving. The rule is the same in every build environment: an
+    /// image that captures, transports or replays this process's Metal work, matched by its file name.
+    /// Case-insensitive, on the file name only. That is any `GPUTools` image (`GPUToolsCapture`, `GPUToolsCaptureODIE`, `GPUToolsCaptureCoreAI`,
+    /// `GPUToolsTransport`, `GPUToolsCore`, ...) or Xcode's view debugger (`libViewDebuggerSupport.dylib`).
+    /// MetalTools is not refused: it is in Foundation's own dependency tree (MPSCore links it), so it is
+    /// loaded in every process with capture off (macOS 27.2.1). Capture turned on is still refused by the
+    /// pre-dyld environment strip, the device-wrapper and trace-document checks above and the absence
+    /// of get-task-allow.
+    static func refusesLoadedImage(_ path: String, environment _: BuildEnvironment) -> Bool {
+        // The file system is case-insensitive by default, so any casing of these names loads the same image.
+        guard let name = path.split(separator: "/").last?.lowercased() else { return false }
+        return name.hasPrefix("gputools") || name == "libviewdebuggersupport.dylib"
     }
 
     public static func verifyNativeMetalDevice() throws -> VerifiedDevice {

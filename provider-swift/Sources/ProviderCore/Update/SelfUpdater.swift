@@ -192,14 +192,14 @@ public struct SelfUpdater: Sendable {
     /// The coordinator's origin for release checks: its HTTP base (`coordinatorHTTPBaseURL`) without any path or user
     /// info. An address that can't be read is kept as given, so the release check fails.
     static func releaseCheckBase(_ address: String) -> String {
-        guard let url = coordinatorHTTPBaseURL(address),
-              var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+        guard let base = coordinatorHTTPBaseURL(address),
+              var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
             return coordinatorHTTPBase(address)
         }
         components.user = nil
         components.password = nil
         components.percentEncodedPath = ""
-        return components.url?.absoluteString ?? coordinatorHTTPBase(address)
+        return components.url?.absoluteString ?? base.absoluteString
     }
 
     // MARK: - Version Check

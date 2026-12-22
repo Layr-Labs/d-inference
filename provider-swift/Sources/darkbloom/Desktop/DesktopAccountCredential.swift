@@ -38,8 +38,8 @@ struct DesktopAccountCredential: Codable, Sendable {
     try DesktopStorage.write(true, name: "disabled-" + filename(base: base))
     // Cap local dashboard use at 30 days. Scoped sessions also expire on the server;
     // older coordinator provider grants have no server-side account-session expiry.
-    try DesktopStorage.write(Self(token: token, base: base, expiresAt: Date().addingTimeInterval(30 * 86400 - 60), issuer: issuer),
-      name: filename(base: base))
+    let session = Self(token: token, base: base, expiresAt: Date().addingTimeInterval(30 * 86400 - 60), issuer: issuer)
+    try DesktopStorage.write(session, name: filename(base: base))
   }
   /// Whether `origin` issued this session's token. A session saved by an older build records no issuer: that build
   /// signed in at `olderSignInBase(base)`, so the token is `origin`'s only when that address has the same origin.

@@ -369,7 +369,7 @@ public enum Qwen4KillSwitches {
         // every call as generated, as in 0.10.24 (`Qwen4AutoCallCheck`, `Qwen4AutoCallRetry`).
         Switch("DARKBLOOM_QWEN4_AUTO_CALL_CHECK", .offWord),
         Switch("DARKBLOOM_QWEN4_AUTO_CALL_RETRY", .offWord),
-        // Added in 0.11.1, provider-side: an `auto` call streams while it is generated when the call
+        // Added in 0.11.2, provider-side: an `auto` call streams while it is generated when the call
         // grammar holds its tool to the whole declared schema; an off word holds every Qwen4 call
         // until it is complete and checked, as in 0.11.0 (`Qwen4StreamedCallCoverage`).
         Switch("DARKBLOOM_QWEN4_STREAM_TOOL_CALLS", .offWord),

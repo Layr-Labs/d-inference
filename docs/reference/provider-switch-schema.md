@@ -14,17 +14,17 @@ no setting.
 
 | Group | Count |
 |---|---|
-| Total entries | 268 |
-| Environment switches | 263 |
+| Total entries | 277 |
+| Environment switches | 272 |
 | `provider.toml` toggles | 5 |
 | Changes capacity | 19 |
-| On by default | 176 |
-| Off or per-model by default | 91 |
+| On by default | 179 |
+| Off or per-model by default | 97 |
 | Automatic | 1 |
 
 | Family | Environment | `provider.toml` |
 |---|---|---|
-| qwen4 | 206 | 0 |
+| qwen4 | 215 | 0 |
 | gemma4 | 45 | 2 |
 | mtp | 0 | 1 |
 | provider | 0 | 2 |
@@ -131,7 +131,9 @@ capacity); `gemma4_serving_profile` classifies reviewed serving profiles;
 | `DARKBLOOM_QWEN4_GDN_ROW_BATCH` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_GDN_ROW_STATES` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_GDN_STACKED_VERIFY` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
+| `DARKBLOOM_QWEN4_GDN_STATES_IN_PLACE` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_GDN_VEC_STATE` | environment | qwen4 | environment_word | off_or_per_model | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
+| `DARKBLOOM_QWEN4_GDN_WIDE_GATED_NORM` | environment | qwen4 | environment_word | off_or_per_model | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_GREEDY_PICK` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_HC_ACT_ONCE` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_HC_COMPILE` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
@@ -140,6 +142,7 @@ capacity); `gemma4_serving_profile` classifies reviewed serving profiles;
 | `DARKBLOOM_QWEN4_HC_FUSE_RESIDUAL` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_HC_HYBRID` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_HC_PREFILL` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
+| `DARKBLOOM_QWEN4_HC_PREFILL_DOWN_WIDE` | environment | qwen4 | environment_word | off_or_per_model | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_HC_PREFILL_NAX` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_HC_RPT8` | environment | qwen4 | environment_word | off_or_per_model | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_HC_SPLIT` | environment | qwen4 | environment_word | off_or_per_model | `16` (exact) | no | qwen4_kill_switch |
@@ -154,6 +157,7 @@ capacity); `gemma4_serving_profile` classifies reviewed serving profiles;
 | `DARKBLOOM_QWEN4_INDEX_CAPACITY_V2` | environment | qwen4 | environment_word | off_or_per_model | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_INDEX_QUERY_KERNEL` | environment | qwen4 | environment_word | on | `0` (exact) | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_INDEX_ROW_BATCH` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
+| `DARKBLOOM_QWEN4_LAST_LAYER_HISTORY_TAIL` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_LAYER_ASYNC` | environment | qwen4 | environment_word | on | `0` (exact) | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_MIRROR_BOUNDED` | environment | qwen4 | environment_word | off_or_per_model | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_MIXED_DENSE_ROWS` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
@@ -195,6 +199,8 @@ capacity); `gemma4_serving_profile` classifies reviewed serving profiles;
 | `DARKBLOOM_QWEN4_MTP_GRAMMAR_ALONE` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_MTP_GRAMMAR_PAIR` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_MTP_HISTORY_COMPACT` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
+| `DARKBLOOM_QWEN4_MTP_IMAGE_ALONE` | environment | qwen4 | environment_word | off_or_per_model | `1` / `true` / `yes` / `on` | no | qwen4_kill_switch |
+| `DARKBLOOM_QWEN4_MTP_IMAGE_REQUESTS` | environment | qwen4 | environment_word | off_or_per_model | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_MTP_ORDINARY_HISTORY` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_MTP_PREFOLD` | environment | qwen4 | environment_word | off_or_per_model | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_MTP_PRIME_TOKENS` | environment | qwen4 | environment_word | off_or_per_model | `0` (exact) | no | qwen4_kill_switch |
@@ -215,6 +221,7 @@ capacity); `gemma4_serving_profile` classifies reviewed serving profiles;
 | `DARKBLOOM_QWEN4_MULTIROW_MOE_FOLDS` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_MULTIROW_MOE_ROUTER_LAUNCH` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_MULTIROW_MOE_ROWS_ADJACENT` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
+| `DARKBLOOM_QWEN4_MULTIROW_POSITIONS` | environment | qwen4 | environment_word | off_or_per_model | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_MULTIROW_QMV_GROUPED` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_MULTIROW_QMV_MULTI_TOKEN` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_MULTIROW_QMV_SPLIT_WINDOW` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
@@ -287,12 +294,14 @@ capacity); `gemma4_serving_profile` classifies reviewed serving profiles;
 | `DARKBLOOM_QWEN4_ROUTER_WIDE` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_ROW_OWNED_ROUTER` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_SAMPLER_FUSED` | environment | qwen4 | environment_word | off_or_per_model | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
+| `DARKBLOOM_QWEN4_SHARED_GATE_UP_WIDE` | environment | qwen4 | environment_word | off_or_per_model | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_SHARED_SWIGLU` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_SMALL_LIMIT_THINKING_OFF` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_SPARSE_ROWS_BATCH` | environment | qwen4 | environment_word | off_or_per_model | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_SPARSE_ROWS_SELECT_BATCH` | environment | qwen4 | environment_word | off_or_per_model | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_SPARSE_SELECT_WIDE` | environment | qwen4 | environment_word | off_or_per_model | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_SPARSE_VERIFY_BATCH` | environment | qwen4 | environment_word | off_or_per_model | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
+| `DARKBLOOM_QWEN4_STREAM_TOOL_CALLS` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_TOOL_ARGUMENT_CHECKS` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_TOPK_FIRST_DRAW` | environment | qwen4 | environment_word | off_or_per_model | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_VERIFY_CAUSAL_SDPA` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |

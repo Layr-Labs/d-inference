@@ -12,7 +12,7 @@ import Foundation
 ///
 /// `DARKBLOOM_MODEL_ARTIFACT_PROTOCOL`: on unless `0`, `off`, `false` or `no`
 /// (trimmed, any case). Off, the provider neither offers nor answers it, as a
-/// provider before 0.11.1: the registration and every signed status are that
+/// provider before 0.11.2: the registration and every signed status are that
 /// provider's. Read once per process; tests set `enabled`.
 public enum ModelArtifactProtocol {
     public static let v1 = 1

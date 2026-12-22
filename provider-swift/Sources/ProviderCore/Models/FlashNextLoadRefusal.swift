@@ -4,7 +4,7 @@ import Foundation
 /// this separate from Qwen4 MoE and from the network's memory-budget policy.
 public struct FlashNextLoadRefusal: LocalizedError, Equatable {
     public static let code = "model_load_refused_unsupported"
-    public static let message = "Flash-Next is unavailable in 0.11.0. Select another model."
+    public static let message = "Flash-Next is unavailable in this version. Select another model."
     public var errorDescription: String? { "\(Self.code): \(Self.message)" }
 
     // Tests may tighten the debug build. No override can relax a release build.

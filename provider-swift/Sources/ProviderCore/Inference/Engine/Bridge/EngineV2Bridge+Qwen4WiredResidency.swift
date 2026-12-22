@@ -19,7 +19,7 @@ import MLXLMCommon
 /// `DARKBLOOM_QWEN4_WIRED_RESIDENCY`: `1`, `on`, `true` or `yes` (any case,
 /// surrounding spaces ignored) holds the ticket for a Qwen4-35B-A3B slot's
 /// lifetime. Any other value, and any other model type, is off. On an M5 Ultra
-/// that may serve other models too, unset means `1`
+/// with 256 GB or more that may serve other models too, unset means `1`
 /// (`SDKFeatureDefaults.slotEnvironment`): on such a Mac a 500-token prompt's
 /// first token took 250 ms instead of 80 ms once the model had not worked for
 /// about 1 s, and it stays at 80 ms with the ticket. It keeps every model's

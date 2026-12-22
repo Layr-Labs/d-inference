@@ -381,8 +381,8 @@ public enum LaunchAgentForwardingRegistry {
     /// `DARKBLOOM_GLM_PERSISTENT_WIRED_RESIDENCY`: the same default-on standing
     /// residency for a published GLM engine, with the same rollback values.
     /// `DARKBLOOM_QWEN4_WIRED_RESIDENCY`: the same standing residency for a
-    /// Qwen4-35B-A3B slot, on by default beside other models on an M5 Ultra and
-    /// off elsewhere; an on word and the rollback `0` must both reach the job.
+    /// Qwen4-35B-A3B slot, on by default beside other models on an M5 Ultra with
+    /// 256 GB or more, off elsewhere; an on word and the rollback `0` must both reach the job.
     /// `DARKBLOOM_QWEN4_WIRED_HEARTBEAT_MS`: that residency's idle heartbeat,
     /// 1000 ms by default; `0` is its rollback.
     /// `DARKBLOOM_MIMO_COMPLETE_PREFIX`: model-scoped SSD prefix caching is

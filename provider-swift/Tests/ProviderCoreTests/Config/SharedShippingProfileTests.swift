@@ -324,12 +324,14 @@ struct SharedShippingProfileTests {
         #expect(config.defersRecurrentCommits == nil, "the SDK reads the operator's process switch")
     }
 
-    /// Beside other models on an M5 Ultra the A3B holds standing wired residency unless the operator turns it off.
+    /// Beside other models on an M5 Ultra with enough memory the A3B holds standing wired residency unless the operator turns it off.
     @Test func theA3BHoldsItsMemoryResidentBesideOtherModels() {
         let key = Qwen4WiredResidency.environmentKey
-        func held(_ environment: [String: String], applied: Defaults.AppliedShippingProfile?) -> Bool {
+        func held(_ environment: [String: String], _ memory: UInt64 = 256,
+                  applied: Defaults.AppliedShippingProfile?) -> Bool {
             let slot = Defaults.slotEnvironment(
-                environment, modelID: Self.a3b, modelType: "qwen4_moe", applied: applied, onByDefault: [])
+                environment, modelID: Self.a3b, modelType: "qwen4_moe", applied: applied, onByDefault: [],
+                physicalMemory: memory << 30)
             return Qwen4WiredResidency.isEnabled(modelType: "qwen4_moe", environment: slot)
         }
         for value in [nil, "", "1", "on", "0", "off", "false", "no"] {
@@ -348,8 +350,15 @@ struct SharedShippingProfileTests {
         // Served alone (its wired limit does this), on an M5 Max and without a profile it stays an opt-in.
         let alone = Defaults.AppliedShippingProfile(name: "", model: Self.a3b, settings: Self.installed)
         let max = Defaults.AppliedShippingProfile(name: "", model: Self.a3b, settings: [:], isShared: true)
-        for applied in [alone, max, nil] {
-            #expect(!held([:], applied: applied) && held([key: "1"], applied: applied))
+        let ultra = Self.started([:], shared: true, onByDefault: [])
+        for memory in [36, 96, 128, 192, 255, 256, 512] as [UInt64] {
+            for applied in [alone, max, nil] {
+                #expect(!held([:], memory, applied: applied) && held([key: "1"], memory, applied: applied))
+            }
+            // An M5 Ultra with less memory leaves it to the owner's other programs.
+            #expect(held(ultra.environment, memory, applied: ultra.applied) == (memory >= 256), "\(memory) GB")
+            #expect(held(ultra.environment.merging([key: "1"]) { $1 }, memory, applied: ultra.applied))
+            #expect(!held(ultra.environment.merging([key: "0"]) { $1 }, memory, applied: ultra.applied))
         }
     }
 

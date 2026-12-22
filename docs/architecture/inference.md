@@ -2422,7 +2422,7 @@ paused across surviving slots during active Autopilot swaps or model loads via
 `syncIdleResidencyHeartbeatSuppression`, and stopped cleanly on unload/shutdown)
 to avoid ~200–300 ms Token-1 re-wiring stalls after idle gaps. The heartbeat
 keeps only what MLX's residency sets hold, and without a wired limit or ticket
-they are empty; so on an M5 Ultra that may serve other models too, a
+they are empty; so on an M5 Ultra with 256 GB or more that may serve other models too, a
 Qwen4-35B-A3B slot holds standing wired residency
 (`DARKBLOOM_QWEN4_WIRED_RESIDENCY`), which covers every model in the process.
 Independent 5 s

@@ -153,15 +153,21 @@ extension SDKFeatureDefaults {
 
     // MARK: - Per slot and engine
 
+    /// The least memory an M5 Ultra needs to hold every loaded model resident by
+    /// default beside other models. macOS can't swap held memory out, and with 96 GB
+    /// the owner's other programs would miss it; measured with 256 and 512 GB.
+    static let sharedResidencyMemory: UInt64 = 256 << 30
+
     /// The environment a slot is built from. In a shared process the A3B's adds
     /// its `.slot` settings, marked as built in, and another family's leaves out
     /// every `.process` setting; otherwise it is `environment` unchanged. Only
     /// that A3B's slot sees `sharedHoldSpanKey`, and no slot `sharedStepTokensKey`, which the
-    /// profile already carries. On an M5 Ultra that slot also holds standing
-    /// wired residency unless the process says otherwise (`Qwen4WiredResidency`).
+    /// profile already carries. On an M5 Ultra with `sharedResidencyMemory` that slot also
+    /// holds standing wired residency unless the process says otherwise (`Qwen4WiredResidency`).
     static func slotEnvironment(
         _ environment: [String: String], modelID: String, modelType: String?,
-        applied: AppliedShippingProfile? = appliedProfile, onByDefault: @autoclosure () -> [String] = resolvedOnByDefault
+        applied: AppliedShippingProfile? = appliedProfile, onByDefault: @autoclosure () -> [String] = resolvedOnByDefault,
+        physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory
     ) -> [String: String] {
         var slot = environment
         let holdSpan = slot.removeValue(forKey: sharedHoldSpanKey) ?? ""
@@ -180,7 +186,7 @@ extension SDKFeatureDefaults {
                 // Beside other models nothing else keeps the weights resident
                 // (the profile's wired limit is for the A3B alone), and macOS
                 // lets go of them after about 1 s without work.
-                if (slot[Qwen4WiredResidency.environmentKey] ?? "").isEmpty {
+                if physicalMemory >= sharedResidencyMemory, (slot[Qwen4WiredResidency.environmentKey] ?? "").isEmpty {
                     slot[Qwen4WiredResidency.environmentKey] = "1"
                     marked.insert(Qwen4WiredResidency.environmentKey)
                 }

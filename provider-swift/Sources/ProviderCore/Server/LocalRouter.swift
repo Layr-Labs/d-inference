@@ -347,25 +347,10 @@ public enum LocalRouterPolicy {
     /// `self` or `prefer` on an upstream answer: the route the router used.
     public static let routeUsedHeader = HTTPField.Name("X-Darkbloom-Route-Used")!
 
-    /// The coordinator's HTTP base: `[coordinator] url` or `--coordinator-url` with `ws` → `http`, `wss` → `https` and
-    /// the provider socket path dropped (`ws://h:8080/ws/provider` → `http://h:8080`); the build's coordinator otherwise.
+    /// The coordinator's HTTP base (`coordinatorHTTPBaseURL`) for `[coordinator] url` or `--coordinator-url`
+    /// (`ws://h:8080/ws/provider` → `http://h:8080`); the build's coordinator when it is absent or unusable.
     public static func upstreamBaseURL(coordinatorURL: String?) -> URL {
-        let fallback = URL(string: BuildEnvironment.current.coordinatorHTTPURL)!
-        let httpSchemes = ["ws": "http", "wss": "https", "http": "http", "https": "https"]
-        guard let raw = coordinatorURL?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty,
-              var components = URLComponents(string: raw),
-              let scheme = components.scheme.flatMap({ httpSchemes[$0.lowercased()] }),
-              components.host?.isEmpty == false
-        else { return fallback }
-        components.scheme = scheme
-        var path = components.path
-        while path.hasSuffix("/") { path.removeLast() }
-        if path.hasSuffix("/ws/provider") { path.removeLast("/ws/provider".count) }
-        while path.hasSuffix("/") { path.removeLast() }
-        components.path = path
-        components.query = nil
-        components.fragment = nil
-        return components.url ?? fallback
+        coordinatorURL.flatMap(coordinatorHTTPBaseURL) ?? URL(string: BuildEnvironment.current.coordinatorHTTPURL)!
     }
 
     /// The coordinator path for a local inference path this router may pass on; nil for every other path, which

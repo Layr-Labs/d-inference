@@ -77,6 +77,49 @@ struct DesktopAccountOriginTests {
         }
     }
 
+    /// Writes a dashboard session as builds before issuer records saved it: no issuer.
+    static func writeOlderSession(base: String, token: String) throws {
+        let older = DesktopAccountCredential(token: token, base: base, expiresAt: Date().addingTimeInterval(86_400))
+        try DesktopStorage.write(older, name: DesktopAccountCredential.filename(base: base))
+    }
+
+    /// A dashboard session is used only with the origin that issued it. Older builds converted the saved base a
+    /// second time to sign in, so an older session whose base that conversion moved to another host or port was
+    /// issued there: no read, refresh or remote sign-out loads it, and signing out still removes it locally. Older
+    /// sessions on their own origin, explicit default ports included, keep working, and new ones record their issuer.
+    @Test func aSessionIsUsedOnlyWithTheOriginThatIssuedIt() async {
+        await #expect(processExitsWith: .success) {
+            let sandbox = try Self.enter()
+            defer { sandbox.remove() }
+            let moved = "http://127.0.0.1:5278/ws/provider3"
+            #expect(DesktopAccountCredential.olderSignInBase(moved) == "http://127.0.0.1:52783")
+            try Self.writeOlderSession(base: moved, token: "darkbloom-at-older")
+            #expect(DesktopAccountCredential.load(base: moved) == nil)
+            try DesktopAccountCredential.remove(base: moved)
+            #expect(DesktopStorage.read(DesktopAccountCredential.self, name: DesktopAccountCredential.filename(base: moved)) == nil)
+
+            for base in ["https://coordinator.invalid:443", "http://127.0.0.1:5278", "https://h.invalid/prefix"] {
+                try Self.writeOlderSession(base: base, token: "darkbloom-at-older")
+                #expect(DesktopAccountCredential.load(base: base)?.token == "darkbloom-at-older", "\(base)")
+            }
+            let backend = DesktopBackend(configPath: sandbox.config.path)
+            try Self.writeOlderSession(base: Self.base, token: "darkbloom-at-older")
+            #expect(await backend.accountRead() == DesktopAccountRead(base: Self.base, token: "darkbloom-at-older"))
+            #expect(await backend.accountStatus().field("signed_in") == .bool(true))
+
+            try DesktopAccountCredential.save(token: "darkbloom-at-new", base: Self.base)
+            #expect(DesktopAccountCredential.load(base: Self.base)?.issuer == AuthTokenStore.normalizedOrigin(of: Self.base))
+            let recordedElsewhere = DesktopAccountCredential(
+                token: "darkbloom-at-elsewhere", base: Self.base, expiresAt: Date().addingTimeInterval(86_400),
+                issuer: AuthTokenStore.normalizedOrigin(of: "https://elsewhere.invalid"))
+            try DesktopStorage.write(recordedElsewhere, name: DesktopAccountCredential.filename(base: Self.base))
+            #expect(DesktopAccountCredential.load(base: Self.base) == nil)
+            #expect(await backend.accountRead() == nil)
+            #expect(await backend.usageAccountRead() == nil)
+            #expect(await backend.accountStatus().field("signed_in") == .bool(false))
+        }
+    }
+
     /// A dashboard sign-in is kept per coordinator: the new coordinator's own session is used there, and a sign-out
     /// there turns off the provider-token fallback even for the coordinator that issued the token.
     @Test func aDashboardSessionIsTheConfiguredCoordinatorsOwn() async {

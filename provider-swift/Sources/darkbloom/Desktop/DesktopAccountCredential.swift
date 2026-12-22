@@ -8,6 +8,9 @@ struct DesktopAccountCredential: Codable, Sendable {
   let base: String
   let expiresAt: Date
   var email: String? = nil
+  /// The origin that issued `token`: the origin of `base`, the only one sign-in accepts a token from. Nil in sessions
+  /// saved by older builds.
+  var issuer: AuthTokenStore.Origin? = nil
 
   static func supports(token: String) -> Bool {
     token.hasPrefix("darkbloom-at-") || token.hasPrefix("eigeninference-pt-")
@@ -19,18 +22,38 @@ struct DesktopAccountCredential: Codable, Sendable {
   static func legacyAllowed(base: String) -> Bool {
     !(DesktopStorage.read(Bool.self, name: "disabled-" + filename(base: base)) ?? false)
   }
+  /// The saved session for `base`, only when `base`'s origin issued it: every read, refresh and remote sign-out sends
+  /// its token to `base`. Signing out locally (`remove`) needs no session.
   static func load(base: String) -> Self? {
     guard let value = DesktopStorage.read(Self.self, name: filename(base: base)),
-      value.base == base, Self.supports(token: value.token), value.expiresAt > Date()
+      value.base == base, Self.supports(token: value.token), value.expiresAt > Date(),
+      let origin = AuthTokenStore.normalizedOrigin(of: base), value.issued(by: origin)
     else { return nil }
     return value
   }
   static func save(token: String, base: String) throws {
-    guard supports(token: token) else { throw URLError(.userAuthenticationRequired) }
+    guard supports(token: token), let issuer = AuthTokenStore.normalizedOrigin(of: base) else {
+      throw URLError(.userAuthenticationRequired)
+    }
     try DesktopStorage.write(true, name: "disabled-" + filename(base: base))
     // Cap local dashboard use at 30 days. Scoped sessions also expire on the server;
     // older coordinator provider grants have no server-side account-session expiry.
-    try DesktopStorage.write(Self(token: token, base: base, expiresAt: Date().addingTimeInterval(30 * 86400 - 60)), name: filename(base: base))
+    try DesktopStorage.write(Self(token: token, base: base, expiresAt: Date().addingTimeInterval(30 * 86400 - 60), issuer: issuer),
+      name: filename(base: base))
+  }
+  /// Whether `origin` issued this session's token. A session saved by an older build records no issuer: that build
+  /// signed in at `olderSignInBase(base)`, so the token is `origin`'s only when that address has the same origin.
+  private func issued(by origin: AuthTokenStore.Origin) -> Bool {
+    if let issuer { return issuer == origin }
+    return AuthTokenStore.normalizedOrigin(of: Self.olderSignInBase(base)) == origin
+  }
+  /// The address older builds signed in at for a saved base: they converted it a second time by text replacement,
+  /// which could change the host or port of an unusual address. Used only to judge the sessions they saved.
+  static func olderSignInBase(_ base: String) -> String {
+    base.replacingOccurrences(of: "wss://", with: "https://")
+      .replacingOccurrences(of: "ws://", with: "http://")
+      .replacingOccurrences(of: "/ws/provider", with: "")
+      .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
   }
   static func remove(base: String) throws {
     try DesktopStorage.write(true, name: "disabled-" + filename(base: base))

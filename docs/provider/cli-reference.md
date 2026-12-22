@@ -119,7 +119,12 @@ signs out without changing provider linkage or serving state. Both use the same
 CLI and native account store as Electron (`Desktop.Login`, `Desktop.Logout`).
 It prefers a scoped account session and supports existing coordinator device-code
 grants when the desktop scope is not reported. Dashboard credentials stay separate
-from the running provider (`DeviceLoginScope`, `DesktopAccountCredential`).
+from the running provider (`DeviceLoginScope`, `DesktopAccountCredential`). The
+session is saved for, and sent only to, the coordinator origin that issued it; a
+session an older build saved for an address whose sign-in went to another host or
+port is never sent, and `desktop logout` removes it locally. Every command derives
+coordinator URLs from the configured address the same way, changing only its path
+(`coordinatorHTTPBaseURL`).
 See [desktop control](../reference/desktop-control.md) for the exact routes,
 credentials, outcomes, and limits (`Desktop`, `DesktopBackend`).
 

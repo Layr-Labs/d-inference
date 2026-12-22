@@ -1096,7 +1096,7 @@ A process that may serve other models gives the A3B the profile without changing
 | Settings | In a shared process |
 |---|---|
 | Read on Qwen4 model paths only (`DARKBLOOM_QWEN4_*`, `MLXFAST_QWEN4_*`, `DARKBLOOM_CBV2_SHARED_INDEX_RAMP`), less the rows below | Set when the process starts. Another family's slot is built without them (`slotEnvironment`), so its saved prefix cache stays valid |
-| `DARKBLOOM_CBV2_STEP_TOKENS`, `DARKBLOOM_CBV2_MAX_PARTIAL_PREFILLS`, `DARKBLOOM_CBV2_ARRIVAL_ORDER_PREFILL`, `DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE`, `DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS` | Given to the A3B's slot, never set in the process. Its decode-only steps follow each 4,096 prompt tokens instead of each chunk (`DARKBLOOM_QWEN4_SHARED_HOLD_SPAN`). `DARKBLOOM_CBV2_STEP_TOKENS` is `2112` here, `6208` where the A3B is served alone: one 2,048-token prompt chunk a step (`DARKBLOOM_QWEN4_SHARED_STEP_TOKENS`) |
+| `DARKBLOOM_CBV2_STEP_TOKENS`, `DARKBLOOM_CBV2_MAX_PARTIAL_PREFILLS`, `DARKBLOOM_CBV2_ARRIVAL_ORDER_PREFILL`, `DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE`, `DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS` | Given to the A3B's slot, never set in the process. One decode-only step follows each 4,096 prompt tokens, where the A3B served alone has two after each chunk (`DARKBLOOM_QWEN4_SHARED_HOLD_SPAN`, `sharedShippingValues`). `DARKBLOOM_CBV2_STEP_TOKENS` is `2112` here, `6208` where the A3B is served alone: one 2,048-token prompt chunk a step (`DARKBLOOM_QWEN4_SHARED_STEP_TOKENS`) |
 | `DARKBLOOM_CBV2_MTP_ACCOUNTING`, `DARKBLOOM_MTP_DEFER_RECURRENT_COMMIT` | Set on the A3B's engine (`CBv2MTPConfig.countsPlainEmissions`, `defersRecurrentCommits`) |
 | `MLX_ENABLE_TF32`, `DARKBLOOM_QWEN4_WIRED_LIMIT` | Left at their defaults: they reach every model |
 | `DARKBLOOM_CBV2_MTP_COLD_REFRESH`, `DARKBLOOM_CBV2_MTP_FIXED_DEPTH_GATE` | Left at their defaults: they change nothing for the A3B at the profile's fixed draft depth |
@@ -1126,7 +1126,7 @@ The profile fills only keys the operator left unset or empty; any other operator
 
 `DARKBLOOM_QWEN4_M5_MAX_PROFILE`, off by default, tries a subset on an M5 Max, which has no measured profile: exactly `1` applies `SDKFeatureDefaults.m5MaxCandidateSettings` in the [shared form](#shared-form-beside-other-models), and `0` or unset applies none. The LaunchAgent forwards `0` and `1`.
 
-`DARKBLOOM_QWEN4_SHARED_HOLD_SPAN` sets how many tokens of one prompt the A3B reads between the steps its writing requests get to themselves, in a process that may serve other models on an M5 Ultra: exactly `4096` or `2048`; unset or any other value is `4096` (`SDKFeatureDefaults.sharedHoldSpanDefault`, `CBv2SchedulerConfig.decodeHoldSpanTokens`). Prompts are cut at 2,048 tokens either way; `4096` leaves out the step between the two halves, so a prompt of up to 4,096 tokens is read without a pause. `2048` holds a step after every chunk, as where the A3B is served alone. Only the A3B's slot sees it (`slotEnvironment`), so other models keep their own schedule, saved prefix cache and reviewed profile. The LaunchAgent forwards both values.
+`DARKBLOOM_QWEN4_SHARED_HOLD_SPAN` sets how many tokens of one prompt the A3B reads between the steps its writing requests get to themselves, in a process that may serve other models on an M5 Ultra: exactly `4096` or `2048`; unset or any other value is `4096` (`SDKFeatureDefaults.sharedHoldSpanDefault`, `CBv2SchedulerConfig.decodeHoldSpanTokens`). Prompts are cut at 2,048 tokens either way; `4096` leaves out the step between the two halves, so a prompt of up to 4,096 tokens is read without a pause. `2048` holds a step after every chunk; served alone, the A3B holds two there. Only the A3B's slot sees it (`slotEnvironment`), so other models keep their own schedule, saved prefix cache and reviewed profile. The LaunchAgent forwards both values.
 
 `DARKBLOOM_QWEN4_SHARED_STEP_TOKENS` sets the A3B's step budget in a process that may serve other models on an M5 Ultra: exactly `2112` or `6208`; unset or any other value is `2112` (`SDKFeatureDefaults.sharedStepTokensDefault`). At `2112` a step reads one 2,048-token prompt chunk and leaves 64 tokens for the requests already writing, so prompts that arrive together get their first tokens one after another, and requests already writing wait for one chunk at most; `6208` reads up to three side by side, as where the A3B is served alone. Prompts are cut at the same places either way. It is read at start and hidden from every model's slot, so other models keep their own budget and saved prompts. An operator's `DARKBLOOM_CBV2_STEP_TOKENS` still wins, for every model in the process. The LaunchAgent forwards both values.
 
@@ -1152,7 +1152,7 @@ A profile value is not operator input: a Qwen4 kill switch forwards only its res
 | `DARKBLOOM_CBV2_STEP_TOKENS` | `6208` | `2048` |
 | `DARKBLOOM_MTP_DEFER_RECURRENT_COMMIT` | `1` | `0` |
 | `DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE` | `2048` | `4096` |
-| `DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS` | `1` | `1` |
+| `DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS` | `2` (`1` in the [shared form](#shared-form-beside-other-models)) | `1` |
 | `DARKBLOOM_QWEN4_DRAFT_LIST_FUSED` | `1` | `0` |
 | `DARKBLOOM_QWEN4_DRAFT_RESCORE_FAST` | `1` | `0` |
 | `DARKBLOOM_QWEN4_DRAFT_RESCORE_FUSED` | `1` | `0` |

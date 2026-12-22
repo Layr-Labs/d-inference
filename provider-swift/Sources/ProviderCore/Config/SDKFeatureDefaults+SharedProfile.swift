@@ -45,9 +45,9 @@ extension SDKFeatureDefaults {
     /// How many tokens of one prompt the A3B reads between the steps its
     /// writing requests get to themselves, in a shared process on an M5 Ultra
     /// (`CBv2SchedulerConfig.decodeHoldSpanTokens`): `4096`, the default, or
-    /// `2048`, after every prompt chunk as where it is served alone. Read from
-    /// the process and carried to the A3B's slot only (`slotEnvironment`), so
-    /// setting it changes no other model.
+    /// `2048`, after every prompt chunk. Read from the process and carried to
+    /// the A3B's slot only (`slotEnvironment`), so setting it changes no other
+    /// model.
     public static let sharedHoldSpanKey = "DARKBLOOM_QWEN4_SHARED_HOLD_SPAN"
     static let sharedHoldSpanValues: Set<String> = ["2048", "4096"]
     static let sharedHoldSpanDefault = "4096"
@@ -63,11 +63,14 @@ extension SDKFeatureDefaults {
     static let sharedStepTokensValues: Set<String> = ["2112", "6208"]
     static let sharedStepTokensDefault = "2112"
 
-    /// The values a shared process takes instead of the profile's.
+    /// The values a shared process takes instead of the profile's: its step
+    /// budget, and one decode-only step per hold span (`sharedHoldSpanKey`)
+    /// where the A3B served alone has two per chunk.
     static func sharedShippingValues(environment: [String: String]) -> [String: String] {
         let asked = environment[sharedStepTokensKey] ?? ""
         return [EngineV2Factory.stepTokenBudgetKey:
-            sharedStepTokensValues.contains(asked) ? asked : sharedStepTokensDefault]
+                    sharedStepTokensValues.contains(asked) ? asked : sharedStepTokensDefault,
+                EngineV2Factory.qwen4DecodeStepsKey: "1"]
     }
 
     /// Where a profile setting is applied in a shared process. A key that is

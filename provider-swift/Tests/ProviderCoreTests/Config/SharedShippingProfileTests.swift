@@ -71,7 +71,7 @@ struct SharedShippingProfileTests {
         #expect(shared.slotSettings.keys.sorted()
             == Defaults.slotShippingKeys.union(Defaults.engineShippingKeys).sorted())
         #expect(shared.slotSettings.allSatisfy { Self.sharedValue($0.key) == $0.value })
-        // Only the step budget differs from the profile served alone.
+        // Only the step budget and the decode-only steps differ from the profile served alone.
         #expect(shared.slotSettings.filter { Self.installed[$0.key] != $0.value }
             == Defaults.sharedShippingValues(environment: [:]))
         let open: [[String]] = [Self.start, Self.start + ["--all"], ["/bin/darkbloom", "start", "--local", "--here"]]
@@ -381,9 +381,12 @@ struct SharedShippingProfileTests {
             let forwarded = LaunchAgent.passthroughEnvironment(from: [key: value], qwen4ResidencyProjected: false)
             #expect(forwarded[key] == (Defaults.sharedStepTokensValues.contains(value) ? value : nil), "\(value)")
         }
-        // The way back gives the A3B every value the profile has for it served alone.
+        // The way back gives the A3B every value the profile has for it served alone, but for its decode-only steps.
         let back = slots([key: "6208"]).a3b
-        for name in Defaults.slotShippingKeys { #expect(back[name] == Self.installed[name], "\(name)") }
+        for name in Defaults.slotShippingKeys where name != EngineV2Factory.qwen4DecodeStepsKey {
+            #expect(back[name] == Self.installed[name], "\(name)")
+        }
+        #expect(back[EngineV2Factory.qwen4DecodeStepsKey] == "1")
         // Served alone, the model keeps the profile's budget, and no slot sees the switch.
         let alone = Self.profile(Self.start + ["--model", Self.a3b], environment: [key: "2112"])
         #expect(alone?.settings == Self.installed && alone?.slotSettings.isEmpty == true)
@@ -394,6 +397,41 @@ struct SharedShippingProfileTests {
             #expect(max?.slotSettings[own] == nil && max?.settings[own] == nil, "\(asked)")
         }
         #expect(Defaults.slotEnvironment([key: "2112"], modelID: Self.gemma, modelType: "gemma4", applied: nil, onByDefault: []).isEmpty)
+    }
+
+    /// Decode-only steps after a prompt chunk: two where an M5 Ultra serves the A3B alone, one beside other models, and
+    /// the code default, one per 4,096-token chunk, on an M5 Max, as in 0.11.0.
+    @Test func decodeOnlyStepsFollowWhatTheProcessServes() throws {
+        let key = EngineV2Factory.qwen4DecodeStepsKey
+        func steps(_ environment: [String: String]) -> Int {
+            EngineV2Factory.qwen4DecodeStepsBetweenChunks(modelType: "qwen4_moe_text", environment: environment)
+        }
+        func slot(_ profile: Defaults.ShippingProfile, _ operatorValues: [String: String] = [:]) -> [String: String] {
+            let plan = Defaults.plan(onByDefault: [], shippingProfile: profile.settings, environment: operatorValues)
+            let held = operatorValues.merging(plan.set) { _, set in set }
+            let applied = Defaults.applied(profile, changes: plan, environment: operatorValues).profile
+            return Defaults.slotEnvironment(
+                held, modelID: Self.a3b, modelType: "qwen4_moe", applied: applied, onByDefault: [])
+        }
+        let alone = try #require(Self.profile(Self.start + ["--model", Self.a3b]))
+        #expect(alone.settings[key] == "2" && steps(slot(alone)) == 2)
+        let shared = try #require(Self.profile())
+        for budget in [nil, "6208"] as [String?] {
+            let profile = try #require(Self.profile(environment: budget.map { [Defaults.sharedStepTokensKey: $0] } ?? [:]))
+            #expect(profile.slotSettings[key] == "1" && steps(slot(profile)) == 1)
+            #expect(EngineV2Factory.qwen4DecodeHoldSpan(modelType: "qwen4_moe_text", environment: slot(profile)) == 4_096)
+        }
+        for own in ["0", "1", "2", "3"] {
+            #expect(steps(slot(shared, [key: own])) == Int(own), "an operator's \(own) wins beside other models")
+            #expect(steps(slot(alone, [key: own])) == Int(own), "an operator's \(own) wins alone")
+        }
+        // An M5 Max, with its settings on or off, has none of its own.
+        for asked in ["0", "1"] {
+            let max = Self.profile(
+                environment: [Defaults.m5MaxProfileKey: asked], device: ("Apple M5 Max", "applegpu_g17s"))
+            #expect(max?.settings[key] == nil && max?.slotSettings[key] == nil, "\(asked)")
+        }
+        #expect(steps([:]) == 1)
     }
 
     // MARK: - Loading

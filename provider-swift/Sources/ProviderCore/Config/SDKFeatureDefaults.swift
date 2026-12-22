@@ -345,10 +345,10 @@ public enum SDKFeatureDefaults {
         ShippingSetting(key: "DARKBLOOM_CBV2_STEP_TOKENS", value: "6208", rollback: "2048"),
         ShippingSetting(key: "DARKBLOOM_MTP_DEFER_RECURRENT_COMMIT", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE", value: "2048", rollback: "4096"),
-        // One turn per 2,048 chunk is the writing share two give at 4,096. In
-        // arrival order, the last of three long requests then finishes about 4%
-        // later than side by side; with two turns, 5% or more.
-        ShippingSetting(key: "DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS", value: "1", rollback: "1"),
+        // Two turns per 2,048 chunk where the A3B is served alone, as in 0.11.0:
+        // with one, a short request beside a 40,000-token prompt finished later.
+        // Beside other models it takes one (`sharedShippingValues`).
+        ShippingSetting(key: "DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS", value: "2", rollback: "1"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_DRAFT_LIST_FUSED", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_DRAFT_RESCORE_FAST", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_DRAFT_RESCORE_FUSED", value: "1", rollback: "0"),

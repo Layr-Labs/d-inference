@@ -367,9 +367,9 @@ struct EngineV2SlotBuildTests {
             verification: (.automatic, 8), acceptance: .exact).enabled)
     }
 
-    /// M5 Ultra: a lone request drafts two tokens every round, two or more decode without drafts. `1` asks for the
-    /// probe there; `0` turns it off on the chips that keep it, which then have their own earlier policy.
-    @Test func aLoneGemmaRequestDraftsTwoTokensEveryRoundOnM5Ultra() {
+    /// Every chip probes unless the setting is `0`. M5 Ultra then drafts two tokens every round for a lone request
+    /// and none for two or more; the others have their own earlier policy.
+    @Test func gemmaProbesOnEveryChipAndZeroGivesTheFixedRule() {
         func build(_ chip: String, _ setting: String? = nil) -> CBv2MTPConfig {
             EngineV2SlotFactory.productionMTPConfig(
                 hasAssistant: true, usesRequestStatefulDrafter: false, modelID: "gemma-4-26b-qat-4bit",
@@ -378,15 +378,12 @@ struct EngineV2SlotBuildTests {
                 environment: setting.map { [MTPAutomaticVerificationPolicy.gemmaRequestProbeEnvironmentKey: $0] } ?? [:],
                 chipName: chip)
         }
-        for setting in [nil, "", "0", "off"] as [String?] {
-            let ultra = build("Apple M5 Ultra", setting)
-            #expect(ultra.requestProbeDepth == nil)
-            #expect(ultra.maxDraftTokens == 2 && ultra.fixedDraftTokens == 2)
-            #expect(ultra.fixedDraftTokensByDecodeRows
-                == [MTPAutomaticVerificationPolicy.gemmaM5UltraLoneDrafts, 0])
-            #expect(ultra.maxDraftPromptTokens == MTPAutomaticVerificationPolicy.gemmaM5UltraMaxDraftPromptTokens)
-        }
-        for setting in ["1", " On ", "true", "yes"] {
+        let fixed = build("Apple M5 Ultra", "0")
+        #expect(fixed.requestProbeDepth == nil)
+        #expect(fixed.maxDraftTokens == 2 && fixed.fixedDraftTokens == 2)
+        #expect(fixed.fixedDraftTokensByDecodeRows == [MTPAutomaticVerificationPolicy.gemmaM5UltraLoneDrafts, 0])
+        #expect(fixed.maxDraftPromptTokens == MTPAutomaticVerificationPolicy.gemmaM5UltraMaxDraftPromptTokens)
+        for setting in [nil, "", "off", "1", " On ", "true", "yes"] as [String?] {
             let probed = build("Apple M5 Ultra", setting)
             #expect(probed.requestProbeDepth == 2 && probed.maxDraftTokens == 4)
             #expect(probed.fixedDraftTokens == nil && probed.fixedDraftTokensByDecodeRows == nil)
@@ -407,10 +404,6 @@ struct EngineV2SlotBuildTests {
                 chipName: "Apple M5 Max", m5UltraLoneRow: true, m5UltraLoneDrafts: drafts)
             #expect(max?.byDecodeRows == [2, 0])
         }
-        // Without the two-draft policy there is no fixed rule to return to.
-        #expect(MTPAutomaticVerificationPolicy.requestProbeDepth(
-            usesRequestStatefulDrafter: false, modelID: "gemma-4-26b-qat-4bit",
-            chipName: "Apple M5 Ultra", twoDrafts: false) == 2)
     }
 
     @Test("production bounds adaptive Gemma QAT depth without widening other stateless models")

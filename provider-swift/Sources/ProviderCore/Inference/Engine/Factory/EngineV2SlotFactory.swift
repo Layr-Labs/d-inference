@@ -895,8 +895,7 @@ extension EngineV2SlotFactory {
                 usesRequestStatefulDrafter: usesRequestStatefulDrafter, modelID: modelID,
                 hasBenchmarkVerificationOverride: hasBenchmarkVerificationOverride,
                 quantizedLiveKV: liveKVPrecision != .native,
-                setting: environment[MTPAutomaticVerificationPolicy.gemmaRequestProbeEnvironmentKey],
-                chipName: chipName) : nil
+                setting: environment[MTPAutomaticVerificationPolicy.gemmaRequestProbeEnvironmentKey]) : nil
         let depth = MTPAutomaticVerificationPolicy.draftDepthPolicy(
             usesRequestStatefulDrafter: usesRequestStatefulDrafter, modelID: modelID,
             hasBenchmarkVerificationOverride: hasBenchmarkVerificationOverride, chipName: chipName,

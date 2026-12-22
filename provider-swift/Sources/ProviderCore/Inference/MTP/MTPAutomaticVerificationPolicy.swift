@@ -304,28 +304,18 @@ public enum MTPAutomaticVerificationPolicy {
     /// request's own acceptance against this engine's measured cost of a round
     /// at each depth, so chat stays near ordinary decode while tools and code
     /// go deep. nil keeps `draftDepthPolicy` (every other model, explicit
-    /// offline verification controls, quantized live KV, and M5 Ultra).
+    /// offline verification controls and quantized live KV).
     ///
-    /// On M5 Ultra the two-draft policy (`gemmaTwoDrafts`) is the default: its
-    /// envelope stops the probe at the same two drafts, so the probe could only
-    /// draft less, and a lone request wrote more slowly with it.
-    ///
-    /// `setting` is `DARKBLOOM_GEMMA4_REQUEST_PROBE`: `0` never probes; `1`,
-    /// `true`, `yes` or `on` probes on every chip; otherwise the chip's default.
+    /// `setting` is `DARKBLOOM_GEMMA4_REQUEST_PROBE`: `0` never probes. On
+    /// M5 Ultra a lone request then drafts two tokens every round
+    /// (`gemmaTwoDrafts`), which wrote faster there.
     static func requestProbeDepth(
         usesRequestStatefulDrafter: Bool, modelID: String?, hasBenchmarkVerificationOverride: Bool = false,
-        quantizedLiveKV: Bool = false, setting: String? = nil, chipName: String? = nil, twoDrafts: Bool? = nil
+        quantizedLiveKV: Bool = false, setting: String? = nil
     ) -> Int? {
         guard !usesRequestStatefulDrafter, modelID == gemmaQATModelID, !hasBenchmarkVerificationOverride,
             !quantizedLiveKV, setting != "0"
         else {
-            return nil
-        }
-        let asked = ["1", "true", "yes", "on"].contains(
-            setting?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "")
-        if !asked, twoDrafts ?? gemmaTwoDraftsEnabled,
-            case (.m5, .ultra) = parseChipIdentity(resolvedChipName(chipName))
-        {
             return nil
         }
         return 2

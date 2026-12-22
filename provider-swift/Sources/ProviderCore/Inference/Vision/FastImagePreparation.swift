@@ -4,10 +4,9 @@ import Foundation
 import Metal
 
 /// The default of the switches that move an image's GPU work: on for the GPU
-/// they were measured on, an M5 Ultra, and off for every other one. On an M5
-/// Max, text beside an image finished later with them. The switch itself decides
-/// anywhere: `1` is on, `0` is off. Deciding the default in code, not by setting
-/// the variable, keeps a Mac's saved prompts.
+/// they were measured on, an M5 Ultra, and off for every other one. The switch
+/// itself decides anywhere: `1` is on, `0` is off. Deciding the default in code,
+/// not by setting the variable, keeps a Mac's saved prompts.
 enum ImagePreparationDefault {
     static let measuredGPU = "applegpu_g17d"
 

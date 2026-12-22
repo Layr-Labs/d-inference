@@ -51,7 +51,7 @@ enum MediaFailure {
         /// `media_memory_unavailable`.
         case decodeUnavailable
         /// This provider could not build the submission. A retryable 503 with
-        /// the reason `capacity_busy`, which the coordinator reroutes.
+        /// the reason `media_preparation_refused`, which the coordinator reroutes.
         case constructionRefusal
     }
 

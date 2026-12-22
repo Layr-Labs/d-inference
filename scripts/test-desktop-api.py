@@ -206,7 +206,7 @@ idle_timeout_mins = 60
                 assert request(origin="https://untrusted.example")[0] == 401
                 code, snapshot = request()
                 assert code == 200 and snapshot["machine"]["name"] == "Desktop fixture", snapshot
-                assert snapshot["state"] == "stopped" and not snapshot["linked"]
+                assert snapshot["state"] == "stopped" and not snapshot["linked"] and not snapshot["linked_elsewhere"]
                 assert snapshot["machine"]["version"] == snapshot["version"] != "0.0.1", snapshot["machine"]
                 code, release_history = request("release-history")
                 assert code == 200 and "minimum_provider_version" not in release_history, release_history
@@ -222,16 +222,49 @@ idle_timeout_mins = 60
                 assert leaders["entries"][0]["tokens"] == "9007199254740993", leaders
                 initial_account = snapshot["account_revision"]
                 assert request("insights-week")[0] == 401
-                (root / "auth").write_text("fixture-provider-token")
-                (root / "auth").chmod(0o600)
+                base = f"http://127.0.0.1:{server.server_port}"
+
+                def save_token(token, issued_by=base):
+                    """The provider token as `login` saves it, with the record of the coordinator that issued it."""
+                    (root / "auth").write_text(token)
+                    (root / "auth").chmod(0o600)
+                    record = root / "auth.issuer.json"
+                    if issued_by is None:
+                        record.unlink(missing_ok=True)
+                        return
+                    record.write_text(json.dumps({"tokenHash": hashlib.sha256(token.encode()).hexdigest(),
+                                                  "coordinatorURL": issued_by + "/v1/device/token"}))
+                    record.chmod(0o600)
+
+                # A token with no issuer record counts as the build's own coordinator's, and one another coordinator
+                # issued is that one's: neither links this Mac here, no account read sends it to this coordinator,
+                # and `link` says to unlink first.
+                for issuer in (None, "https://elsewhere.invalid"):
+                    save_token("fixture-provider-token", issued_by=issuer)
+                    elsewhere = request()[1]
+                    assert not elsewhere["linked"] and elsewhere["linked_elsewhere"], elsewhere
+                    assert elsewhere["account_revision"] == initial_account, elsewhere
+                    assert request("insights-week")[0] == 401
+                code, operation = request("actions", {"id": str(uuid.uuid4()), "action": "link"})
+                assert code == 202, operation
+                for _ in range(40):
+                    snapshot = request()[1]
+                    if snapshot["operations"][0]["state"] != "running": break
+                    time.sleep(.1)
+                refused = snapshot["operations"][0]
+                assert refused["state"] == "failed", refused
+                assert refused["message"] == ("This Mac's saved login is for another coordinator, so it isn't sent to "
+                                              "this one. Unlink this Mac, then link it again."), refused
+                save_token("fixture-provider-token")
                 linked_snapshot = request()[1]
+                assert linked_snapshot["linked"] and not linked_snapshot["linked_elsewhere"], linked_snapshot
                 assert linked_snapshot["account_revision"] != initial_account
                 assert "fixture-provider-token" not in json.dumps(linked_snapshot)
                 for resource, window in (("insights-week", "7d"), ("insights-month", "30d")):
                     code, insights = request(resource)
                     assert code == 200 and insights["window"] == window, insights
                     assert insights["lifetime"]["completion_tokens"] == "9007199254740993"
-                (root / "auth").write_text("fixture-provider-token-2")
+                save_token("fixture-provider-token-2")
                 server.hold_insights = True
                 inflight_result = []
                 inflight = threading.Thread(target=lambda: inflight_result.append(request("insights-week")))
@@ -245,8 +278,7 @@ idle_timeout_mins = 60
                 assert request()[1]["account_revision"] != linked_snapshot["account_revision"]
                 assert request("insights-week")[0] == 401
                 # Native dashboard sign-out must leave provider linkage intact.
-                (root / "auth").write_text("fixture-provider-token")
-                base = f"http://127.0.0.1:{server.server_port}"
+                save_token("fixture-provider-token")
                 account_file = root / "desktop" / ("account-" + hashlib.sha256(base.encode()).hexdigest() + ".json")
                 account_file.write_text(json.dumps({"base":base,"token":"darkbloom-at-" + "a" * 64,"expiresAt":time.time()+86400-978307200}))
                 account_file.chmod(0o600)

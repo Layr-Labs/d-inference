@@ -26,12 +26,14 @@ public enum ClusterApprovalFetch {
     }
 
     /// The request URL for the provider's coordinator: HTTPS, or plain HTTP to this Mac's own loopback (a local test
-    /// coordinator). Nil for any other URL, so a plain request never leaves the Mac.
+    /// coordinator). Nil for any other URL, so a plain request never leaves the Mac. An address with a query or fragment
+    /// is refused, not asked without it (the HTTP base drops both).
     static func url(coordinatorURL: String) -> URL? {
-        guard var components = URLComponents(string: coordinatorHTTPBase(coordinatorURL)),
+        guard let given = URLComponents(string: coordinatorURL), given.query == nil, given.fragment == nil,
+              var components = URLComponents(string: coordinatorHTTPBase(coordinatorURL)),
               let scheme = components.scheme?.lowercased(), let host = components.host?.lowercased(),
-              scheme == "https" || (scheme == "http" && ["127.0.0.1", "localhost", "::1"].contains(host)),
-              components.query == nil, components.fragment == nil else { return nil }
+              scheme == "https" || (scheme == "http" && ["127.0.0.1", "localhost", "::1"].contains(host))
+        else { return nil }
         components.path = (components.path.hasSuffix("/") ? String(components.path.dropLast()) : components.path) + path
         return components.url
     }

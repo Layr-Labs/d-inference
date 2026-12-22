@@ -1,6 +1,6 @@
 # The local API: an OpenAI-compatible server on your Mac
 
-> Last updated: 2026-12-11
+> Last updated: 2026-12-18
 
 Serve your Mac's models through an OpenAI-compatible HTTP server for your tools.
 Use **Only me** with `darkbloom start --local` for personal requests or
@@ -338,6 +338,16 @@ next request reads it again, with no restart.
   ran, or with `this-mac`, the answer is this Mac's own, as before
   (`LocalRouter.needsAccountKey`,
   `provider-swift/Sources/ProviderCore/Server/LocalRouterResponder.swift`).
+- **The key goes only to the coordinator it was saved for.** `darkbloom route
+  key` records the origin (scheme, host and port) of the coordinator it checked
+  the key with. A key saved for another origin, or one saved by an older build
+  with no recorded origin, counts as no key: the router sends nothing upstream
+  (no inference request, model list or catalog read), answers
+  `account_key_needed` as above, and logs ``… needs an account key, and the
+  saved one isn't saved for this coordinator (`darkbloom route key` saves
+  one)``. The upstream request attaches the key only when its URL has the
+  recorded origin (`LocalRouterConfig.effectiveRoute`,
+  `LocalRouterAccountKey.issued(to:)`).
 - **What passes a request on:** only this Mac's own `404` (it doesn't serve
   the model), `429` (its queue is full) or `503` (draining, an add-on hold, a
   refused load, no capacity), before any byte reached the client. A client

@@ -61,7 +61,7 @@ extension Start {
         let loopConfig = ProviderLoopConfig(
             coordinatorURL: coordinator,
             hardware: hardware, models: [prepared.model], config: config,
-            authToken: AuthTokenStore.load(), runtimeHashes: hashes,
+            authToken: Self.providerToken(for: coordinator), runtimeHashes: hashes,
             runtimeCapabilities: capabilities,
             modelHashes: prepared.model.weightHash.map { [prepared.model.id: $0] } ?? [:],
             localEndpoint: endpoint,

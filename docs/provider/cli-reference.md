@@ -1,6 +1,6 @@
 # Provider CLI reference
 
-> Last updated: 2026-12-12
+> Last updated: 2026-12-21
 
 Reference for the `darkbloom` command-line tool: every subcommand and flag, the
 files and identifiers it creates, the `provider.toml` keys it reads with their
@@ -119,7 +119,12 @@ signs out without changing provider linkage or serving state. Both use the same
 CLI and native account store as Electron (`Desktop.Login`, `Desktop.Logout`).
 It prefers a scoped account session and supports existing coordinator device-code
 grants when the desktop scope is not reported. Dashboard credentials stay separate
-from the running provider (`DeviceLoginScope`, `DesktopAccountCredential`).
+from the running provider (`DeviceLoginScope`, `DesktopAccountCredential`). The
+session is saved for, and sent only to, the coordinator origin that issued it; a
+session an older build saved for an address whose sign-in went to another host or
+port is never sent, and `desktop logout` removes it locally. Every command derives
+coordinator URLs from the configured address the same way, changing only its path
+(`coordinatorHTTPBaseURL`).
 See [desktop control](../reference/desktop-control.md) for the exact routes,
 credentials, outcomes, and limits (`Desktop`, `DesktopBackend`).
 
@@ -1091,7 +1096,12 @@ this Mac serves, read from its state and `local.json` (`Status.servingLines`,
 With a local API it adds where your requests go and whether an account key is
 saved, never the key: `Your requests: this Mac first, then your other Macs
 (free) · account key saved`, or ``Your requests: this Mac only · no account key
-(`darkbloom route key` saves one)``. Only then is the Keychain asked. A local
+(`darkbloom route key` saves one)``. A key `route key` saved for another
+coordinator counts as none, since the local API never sends it to this one:
+``Your requests: this Mac only · the saved account key is for another
+coordinator, so it isn't sent to this one (`darkbloom route key` saves one for
+it)``; `local` and `start`'s summary say the same (`AccountKeyState`). Only then
+is the Keychain asked. A local
 API without a key (`--no-auth`) passes nothing on: `Your requests: this Mac
 only · no local key (--no-auth), so nothing is passed on`, without asking the
 Keychain.
@@ -1321,7 +1331,9 @@ The same choice again writes nothing (`✓ Already saved. …`).
 
 - **Without a saved account key,** `my-macs` and `my-macs-first` save nothing
   and exit 1: ``✗ Not saved: `darkbloom route my-macs` passes your requests on
-  with your account API key, and this Mac has none saved.``, then the command
+  with your account API key, and this Mac has none saved.`` (with a key saved
+  for another coordinator: ``… and the one saved on this Mac is for another
+  coordinator, so it isn't sent to this one.``), then the command
   that saves one (`darkbloom route key`) and the one to run again. It only asks
   whether a key is saved, and never prints one.
 - **A local API running now uses it from its next request,** with no restart
@@ -1367,7 +1379,17 @@ and exits 1; an unreachable coordinator saves it with a note. It is kept in the
 Keychain (service `<keychain prefix>.route`, account `account-api-key`; the
 data-protection Keychain in signed builds, the login keychain otherwise) and
 never printed (`RouteKeyFlow`, `provider-swift/Sources/darkbloom/RouteCommand.swift`;
-`KeychainLocalRouterAccountKeyStore`). After it saves or removes the key, it
+`KeychainLocalRouterAccountKeyStore`). Beside the key it saves, in a second
+item (account `account-api-key-issuer`, data-protection Keychain only), the
+origin of the `[coordinator] url` it checked the key with, bound to a hash of
+the key; the local API sends the key to that origin only, so after changing
+coordinators run `route key` again. The success line names it: ``✓ Account key
+saved in this Mac's Keychain. It goes to https://<host>:<port> only. …``. A
+coordinator URL with user info gets no key (`✗ Not saved: the configured
+coordinator URL can't be used with an account key.`, exit 1, nothing checked),
+and neither does a provider configuration that can't be read (`✗ Not saved: the
+provider configuration can't be read, …`, exit 1).
+After it saves or removes the key, it
 posts the Darwin notification `<keychain prefix>.route-key-changed`: a running
 local API keeps the key in memory and reads it again on its next request that
 needs it, so it says `Your local API uses it now.` (or, with none running, `It
@@ -1745,8 +1767,22 @@ SDK validation does not change coordinator normalization or model numerics
 `login` takes `--config` only and runs `performDeviceCodeLogin`
 (`provider-swift/Sources/ProviderCore/Auth/DeviceAuth.swift`): `POST
 /v1/device/code`, print URL and code, poll `POST /v1/device/token`, write
-`~/.darkbloom/auth_token`. It also records the successful token response's issuer
-in owner-only `auth_token.issuer.json`, bound to a hash of that token. The provider
+`~/.darkbloom/auth_token`. Neither device call follows a redirect, so the token
+response's URL, recorded in owner-only `auth_token.issuer.json` and bound to a hash
+of the token as saved (without surrounding whitespace), is the configured
+coordinator's. Everything that sends the saved token (`darkbloom start`'s
+registration, the desktop app's account fallback, `darkbloom waitlist`) sends it only
+to that issuer's origin (`AuthTokenStore.load(forOrigin:)`). A token with no record
+file at all, saved before records were kept, counts as the build's own
+coordinator's; a record that can't be read or names another token sends it nowhere.
+`logout` and `report` use the token only with a matching record. With another coordinator
+configured, `start` registers without the token and prints ``The saved login is for
+another coordinator, so this Mac registers without it. …`` (`Start.providerToken`).
+`login` opens the coordinator's sign-in link in the browser only when it is an
+`https` link, without user info, on the coordinator's host, or, when the coordinator
+is the build's own `https` origin, on its domain; any other link is only printed.
+The printed link and code show anything outside printable ASCII as `?`
+(`DeviceLoginBrowserLink`). The provider
 token is not a consumer API key. A failed save removes newly written credential
 files so login can be retried instead of leaving a partial local login.
 

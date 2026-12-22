@@ -63,3 +63,36 @@ it('does not request another link while one is pending', async () => {
   expect(screen.queryByRole('button', { name: 'Link account' })).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: /KXQF-7M2P/ })).toBeVisible();
 });
+
+it('says a login for another coordinator is not sent here, and offers unlinking before linking', async () => {
+  const backend = backendWith(snapshot({ linked: false, linked_elsewhere: true }));
+  render(<Settings backend={backend} />);
+  expect(screen.getByText('Linked to another coordinator')).toBeVisible();
+  expect(
+    screen.getByText(
+      'This Mac’s login is for another coordinator, so it isn’t sent to this one. Unlink this Mac, then link it again.',
+    ),
+  ).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Link account' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Unlink this Mac' }));
+  fireEvent.click(
+    within(screen.getByRole('dialog')).getByRole('button', { name: 'Unlink this Mac' }),
+  );
+  expect(backend.act).toHaveBeenCalledExactlyOnceWith({ action: 'unlink' });
+  cleanup();
+
+  const base = await previewBackend();
+  render(
+    <Home
+      backend={{ ...base, state: { ...base.state!, linked: false, linked_elsewhere: true } }}
+      navigate={() => {}}
+      openMachine={() => {}}
+    />,
+  );
+  expect(
+    screen.getByText(
+      'Linked to another coordinator: unlink this Mac in Settings, then link it again.',
+    ),
+  ).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Link account' })).not.toBeInTheDocument();
+});

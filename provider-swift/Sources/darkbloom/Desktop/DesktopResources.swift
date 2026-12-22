@@ -19,8 +19,9 @@ extension DesktopBackend {
     }
     if name == "request-history" { return try await requestHistory() }
     if name == "cooling" { return await cooling() }
-    let base = coordinatorHTTPBase(try configuration().config.coordinator.url)
-    let token = (name == "cloud" || name.hasPrefix("insights-")) ? accountReadToken() : nil
+    let account = (name == "cloud" || name.hasPrefix("insights-")) ? accountRead() : nil
+    let base = try account?.base ?? coordinatorHTTPBase(configuration().config.coordinator.url)
+    let token = account?.token
     if name == "cloud", token == nil {
       return .dict(["linked": .bool(false), "observed_at": .number(Date().timeIntervalSince1970), "machines": .array([])])
     }

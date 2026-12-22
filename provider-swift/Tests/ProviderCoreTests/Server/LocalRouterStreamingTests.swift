@@ -27,7 +27,8 @@ struct LocalRouterStreamingTests {
         let upstream = GatedUpstream(gate: gate)
         let router = LocalRouter(config: LocalRouterConfig(
             settings: LocalSettings(route: .myMacs), upstreamBaseURL: URL(string: "http://coordinator.invalid")!,
-            takesCoordinatorWork: false, accountKeys: InMemoryLocalRouterAccountKeyStore("sk-stream-fixture"),
+            takesCoordinatorWork: false, accountKeys: InMemoryLocalRouterAccountKeyStore(
+                "sk-stream-fixture", issuer: RouterFixture.issuer("http://coordinator.invalid")),
             makeTransport: { upstream }, log: { _ in }), localModels: { [] })
         let responder = LocalRouterResponder(inner: NotHere(), router: router)
         let request = Request(head: .init(method: .post, scheme: "http", authority: "localhost",

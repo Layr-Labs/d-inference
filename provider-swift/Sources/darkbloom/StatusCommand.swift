@@ -242,8 +242,10 @@ struct Status: AsyncParsableCommand {
         if let drain = Self.lifecycleDrainLine(state.lifecycle) { print(drain) }
         if let hold = Self.addonHoldLine(state.addonHold) { print(hold) }
         if let hold = Self.bootSecurityHoldLine(Self.liveBootSecurityHold(state, now: now)) { print(hold) }
+        let accountKey = AccountKeyState.once(coordinatorURL: config.coordinator.url)
         for line in Self.servingLines(state: state, liveEndpoint: LocalEndpoint.readLiveInfo(), route: config.local?.route,
-                                      accountKeySaved: { Start.accountKeySaved() },
+                                      accountKeySaved: { accountKey().usable },
+                                      accountKeyForAnotherCoordinator: { accountKey() == .forAnotherCoordinator },
                                       server: .of(state, paired: pair.paired)) {
             print(line)
         }

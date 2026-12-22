@@ -54,6 +54,8 @@ final class VerifiedWeightFiles: Sendable {
     private let roots: [String]
     fileprivate let failures: ReadFailures
     private let readers: [ChunkVerifiedWeightFile]
+    /// Set when the read left the files in the file cache for the load.
+    private let cached: CachedWeightFiles?
 
     /// The first read these files refused: bytes that changed since they
     /// were verified, or a file that was not among them.
@@ -63,23 +65,26 @@ final class VerifiedWeightFiles: Sendable {
     var entries: [String: Entry] { files.mapValues(\.entry) }
 
     private init(digest: String, files: [String: File], roots: [String], failures: ReadFailures,
-                 readers: [ChunkVerifiedWeightFile]) {
+                 readers: [ChunkVerifiedWeightFile], cached: CachedWeightFiles?) {
         self.digest = digest
         self.files = files
         self.roots = roots
         self.failures = failures
         self.readers = readers
+        self.cached = cached
     }
 
     /// Frees the descriptors and verified chunk copies once a load has
-    /// installed its weights; a later read reopens its file and checks it again.
+    /// installed its weights, and the file cache if the read filled it; a
+    /// later read reopens its file and checks it again.
     func releaseUntilNextRead() {
         for reader in readers { reader.releaseUntilNextRead() }
+        cached?.drop()
     }
 
     /// Reads every integrity file of `snapshotDir` once. Nil when it has none
     /// or one cannot be read.
-    static func read(snapshotDir: URL, workers: Int = 4) -> VerifiedWeightFiles? {
+    static func read(snapshotDir: URL, mode: VerifiedReadMode? = nil) -> VerifiedWeightFiles? {
         let (_, urls) = ModelScanner.collectWeightFiles(in: snapshotDir)
         guard !urls.isEmpty else { return nil }
         let roots = rootForms(of: snapshotDir)
@@ -91,12 +96,15 @@ final class VerifiedWeightFiles: Sendable {
         // leaves rows without block digests, and they are then read through
         // the chunk-checked reader.
         let tableRanges = (try? Qwen4ExpPLETableRanges.byteRanges(inSnapshot: snapshotDir)) ?? [:]
+        let mode = mode ?? .current(files: urls)
         let results = MeasuredFiles(count: sorted.count)
-        let count = min(max(1, workers), sorted.count)
+        let count = min(max(1, mode.workers), sorted.count)
+        // Dropped also when the read or the load fails.
+        let cached = mode.cached ? CachedWeightFiles(urls) : nil
         DispatchQueue.concurrentPerform(iterations: count) { worker in
             for index in stride(from: worker, to: sorted.count, by: count) {
                 let (url, name) = sorted[index]
-                results.store(index: index, try? measure(url, blockRanges: tableRanges[name] ?? []))
+                results.store(index: index, try? measure(url, blockRanges: tableRanges[name] ?? [], mode))
             }
         }
         let measured = results.all.compactMap { $0 }
@@ -113,12 +121,15 @@ final class VerifiedWeightFiles: Sendable {
         }
         return VerifiedWeightFiles(
             digest: hex(combined.finalize()), files: files, roots: roots, failures: failures,
-            readers: measured.map(\.reader))
+            readers: measured.map(\.reader), cached: cached)
     }
 
     /// The load reads each file through the descriptor it was measured with.
-    private static func measure(_ url: URL, blockRanges: [Range<Int>]) throws -> MeasuredFile {
-        let measured = try ChunkVerifiedWeightFile.measuring(url: url, blockRanges: blockRanges)
+    private static func measure(
+        _ url: URL, blockRanges: [Range<Int>], _ mode: VerifiedReadMode
+    ) throws -> MeasuredFile {
+        let measured = try ChunkVerifiedWeightFile.measuring(
+            url: url, blockRanges: blockRanges, cached: mode.cached, readsAhead: mode.readsAhead)
         return MeasuredFile(sha256: measured.sha256, reader: measured.file)
     }
 

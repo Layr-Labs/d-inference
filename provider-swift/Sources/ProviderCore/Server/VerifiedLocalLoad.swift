@@ -41,9 +41,11 @@ final class VerifiedLocalLoad: Sendable {
     }
 
     /// Nil when a file cannot be read.
-    static func read(directory: URL) async -> VerifiedLocalLoad? {
-        await Task.detached(priority: .utility) {
-            VerifiedWeightFiles.read(snapshotDir: directory).map {
+    static func read(
+        directory: URL, mode: VerifiedReadMode? = nil, priority: TaskPriority = .utility
+    ) async -> VerifiedLocalLoad? {
+        await Task.detached(priority: priority) {
+            VerifiedWeightFiles.read(snapshotDir: directory, mode: mode).map {
                 VerifiedLocalLoad(
                     directory: directory, registration: VerifiedWeightRegistry.shared.register($0))
             }
@@ -68,7 +70,7 @@ final class VerifiedLocalLoad: Sendable {
                 files.verifiedName(of: url).flatMap { names.contains($0) ? files.sha256(named: $0) : nil }
             }
         }.value
-        // Descriptors and chunk copies; a later read opens and checks again.
+        // Descriptors, chunk copies and cached files; a later read opens and checks again.
         files.releaseUntilNextRead()
         return hash
     }
@@ -76,6 +78,7 @@ final class VerifiedLocalLoad: Sendable {
     /// Tests only: force the digest of a load that needs none, and act between
     /// its steps.
     struct TestHooks: Sendable {
+        var readMode: VerifiedReadMode?
         var afterRead: @Sendable (URL) throws -> Void = { _ in }
         var afterWeights: @Sendable (URL) -> Void = { _ in }
     }

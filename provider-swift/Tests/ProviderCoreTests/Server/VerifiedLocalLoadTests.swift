@@ -161,6 +161,16 @@ extension TinyModelLoadTests {
 
         @Test(arguments: Change.allCases, Moment.allCases)
         func aChangeIsRefusedOrDoesNotReachTheModel(change: Change, moment: Moment) async throws {
+            try await load(change, moment, mode: .plain)
+        }
+
+        /// The same where the load reads its weights from the file cache.
+        @Test(arguments: Change.allCases, Moment.allCases)
+        func aChangeToCachedFilesIsRefusedOrDoesNotReachTheModel(change: Change, moment: Moment) async throws {
+            try await load(change, moment, mode: .fast)
+        }
+
+        private func load(_ change: Change, _ moment: Moment, mode: VerifiedReadMode) async throws {
             _ = LiveInferenceFixtures.ensureMetallibColocated()
             let checkpoint = try TinyModelCheckpoint(seed: 51)
             defer { checkpoint.remove() }
@@ -173,6 +183,7 @@ extension TinyModelLoadTests {
                     config: StandaloneServerConfig(mtpMode: .off), models: [try checkpoint.scannedModelInfo()],
                     kvBudgetForTesting: ScriptedProviderMemory.budget(modelIDs: [modelID]))
                 await server.setVerifiedLoadTestHooks(.init(
+                    readMode: mode,
                     afterRead: { if moment == .beforeTheLoad { try Self.apply(change, in: $0) } },
                     afterWeights: { url in
                         if moment == .afterTheWeights {

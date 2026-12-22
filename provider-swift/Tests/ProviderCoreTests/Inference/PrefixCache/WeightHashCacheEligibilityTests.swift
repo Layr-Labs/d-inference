@@ -178,8 +178,12 @@ struct WeightHashCacheEligibilityTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let files = try #require(VerifiedWeightFiles.read(snapshotDir: snapshot))
         #expect(files.digest == WeightHasher.computeHash(snapshotDir: snapshot))
-        let single = try #require(VerifiedWeightFiles.read(snapshotDir: snapshot, workers: 1))
-        #expect(single.digest == files.digest)
+        for mode in [
+            VerifiedReadMode(workers: 1, readsAhead: false, cached: false), .plain, .fast,
+        ] {
+            let other = try #require(VerifiedWeightFiles.read(snapshotDir: snapshot, mode: mode))
+            #expect(other.digest == files.digest && other.entries == files.entries)
+        }
         #expect(VerifiedWeightFiles.read(snapshotDir: root.appendingPathComponent("missing")) == nil)
     }
 

@@ -2187,7 +2187,9 @@ public actor StandaloneServer {
             let verifiedLoad =
                 artifactIdentityRequired && glmPlan == nil && v2TestHooks?.computeWeightHash == nil
                     && VerifiedLocalLoad.isEnabled()
-                ? await VerifiedLocalLoad.read(directory: modelPath) : nil
+                ? await VerifiedLocalLoad.read(
+                    directory: modelPath, mode: verifiedLoadTestHooks?.readMode,
+                    priority: VerifiedReadMode.priority(anotherModelIsLoaded: !slots.isEmpty)) : nil
             var preLoadArtifactHash: String?
             if let verifiedLoad {
                 preLoadArtifactHash = SSDPrefixCacheFactory.verifiedWeightHash(verifiedLoad.digest)

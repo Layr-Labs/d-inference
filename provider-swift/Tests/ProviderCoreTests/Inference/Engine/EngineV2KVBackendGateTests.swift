@@ -1176,11 +1176,11 @@ struct EngineV2KVBackendGateTests {
     /// `balanced` (`PrefixCachePolicy.defaultsToNativeCheckpoints`); Gemma QAT
     /// keeps the global `balanced`.
     @Test("Historical paged targets construct complete SSD checkpoints by default",
-          arguments: ["gpt-oss-20b", "gemma-4-26b-qat-4bit"])
+          arguments: ["gpt-oss-20b", "gpt-oss-120b", "gemma-4-26b-qat-4bit"])
     func historicalTargetDefaultCompleteSSD(modelID: String) async throws {
         let outcome = try await slotCacheOutcome(
             kvBackendConfig: "auto", modelID: modelID, environment: gateEnvironment())
-        let native = modelID == "gpt-oss-20b"
+        let native = ["gpt-oss-20b", "gpt-oss-120b"].contains(modelID)
         #expect(outcome.kind == .paged)
         #expect(!outcome.legacyConstructionAttempted)
         #expect(outcome.completeLayout == (native ? CBv2CompleteCheckpointManifest.historicalAttentionLayout

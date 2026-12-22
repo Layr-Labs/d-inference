@@ -5,7 +5,7 @@ import MLXLMCommon
 
 extension PrefixCachePolicy {
     /// Exact artifacts whose complete checkpoints default to native precision:
-    /// GPT-OSS 20B, GLM-5.3-Flash and the Bonsai 2 27B and 9B listings. Under
+    /// GPT-OSS 20B/120B, GLM-5.3-Flash and the Bonsai 2 27B and 9B listings. Under
     /// the provider-wide `balanced` default their older attention rows (GLM:
     /// its latent rows) are stored at 4 bits, so a cache hit restored
     /// approximate state and moved answers off the cold ones; native restores
@@ -17,7 +17,7 @@ extension PrefixCachePolicy {
     /// Lightning the SDK's (`PagedKVQuantizationPolicy.nativeCheckpointModelTypes`).
     static func defaultsToNativeCheckpoints(modelId: String) -> Bool {
         switch modelId {
-        case "gpt-oss-20b":
+        case "gpt-oss-20b", "gpt-oss-120b":
             return true
         default:
             return GLM5NextCoordinatorServing.isManagedModelID(modelId)

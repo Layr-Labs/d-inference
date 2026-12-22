@@ -80,11 +80,12 @@ struct StructuredForcedToolAdmissionTests {
             // Lookalike IDs of the admitted families; matching is case-sensitive.
             info("Qwen3.5-27B", "qwen3_5"), info("qwen3.6-35b-a3b", "qwen3_5_moe"),
             info("qwen3.5-9b", "qwen3_5"), info("mimo-v2.6-flash", "mimo_v2"),
-            // Only the GPT-OSS catalog build is advertised (Harmony framing).
-            info("gpt-oss-20b", nil), info("gpt-oss-20b", "llama"), info("gpt-oss-120b", "gpt_oss"),
-            info("openai-gpt-oss-20b", "gpt_oss"),
+            // Only the GPT-OSS catalog builds are advertised (Harmony framing).
+            info("gpt-oss-20b", nil), info("gpt-oss-20b", "llama"),
+            info("gpt-oss-120b", nil), info("gpt-oss-120b", "llama"),
+            info("openai-gpt-oss-20b", "gpt_oss"), info("openai-gpt-oss-120b", "gpt_oss"),
         ]
-        let harmony = [info("gpt-oss-20b", "gpt_oss")]
+        let harmony = [info("gpt-oss-20b", "gpt_oss"), info("gpt-oss-120b", "gpt_oss")]
         let expected = (admitted + harmony).map(\.id).sorted()
 
         let registration = try register(admitted + harmony + refused)

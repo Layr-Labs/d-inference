@@ -108,7 +108,7 @@ struct PrefixCacheLoadHashTests {
         #expect(calls.count == 4)
     }
 
-    @Test(arguments: ["gemma-4-26b", "gpt-oss-120b",
+    @Test(arguments: ["gemma-4-26b", "openai/gpt-oss-120b",
                       "openai/gpt-oss-20b", "mlx-community/gpt-oss-20b-MXFP4-Q8"])
     func uncachedReleaseModelsSkipSSDHashing(modelID: String) throws {
         let directory = try snapshot(#"{"model_type":"future_model"}"#)
@@ -132,8 +132,9 @@ struct PrefixCacheLoadHashTests {
             environment: [PrefixCachePolicy.environmentFlag: "0"]))
     }
 
-    @Test("GPT-OSS default brackets each standalone load and the cache disable skips hashing")
-    func gptOssDefaultHashBracket() async throws {
+    @Test("GPT-OSS default brackets each standalone load and the cache disable skips hashing",
+          arguments: ["gpt-oss-20b", "gpt-oss-120b"])
+    func gptOssDefaultHashBracket(modelID: String) async throws {
         let directory = try snapshot(#"{"model_type":"gpt_oss"}"#)
         defer { try? FileManager.default.removeItem(at: directory) }
         let server = StandaloneServer(models: [])
@@ -144,21 +145,21 @@ struct PrefixCacheLoadHashTests {
         for config in [#"{"model_type":"gpt_oss"}"#, "invalid"] {
             try Data(config.utf8).write(to: directory.appendingPathComponent("config.json"))
             let required = PrefixCachePolicy.requiresLoadHashBracket(
-                modelId: "gpt-oss-20b", modelDirectory: directory, environment: [:])
+                modelId: modelID, modelDirectory: directory, environment: [:])
             #expect(required)
             let pre = await server.computeStandaloneWeightHash(
-                modelPath: directory, modelId: "gpt-oss-20b", required: required)
+                modelPath: directory, modelId: modelID, required: required)
             let post = await server.computeStandaloneWeightHash(
-                modelPath: directory, modelId: "gpt-oss-20b", required: required)
+                modelPath: directory, modelId: modelID, required: required)
             #expect(pre != nil && pre == post)
         }
         #expect(calls.count == 4, "fresh hashes bracket every load, including an unreadable config")
         let disabled = PrefixCachePolicy.requiresLoadHashBracket(
-            modelId: "gpt-oss-20b", modelDirectory: directory,
+            modelId: modelID, modelDirectory: directory,
             environment: [PrefixCachePolicy.environmentFlag: "0"])
         #expect(!disabled)
         #expect(await server.computeStandaloneWeightHash(
-            modelPath: directory, modelId: "gpt-oss-20b", required: disabled) == nil)
+            modelPath: directory, modelId: modelID, required: disabled) == nil)
         #expect(calls.count == 4)
     }
 

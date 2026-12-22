@@ -168,11 +168,12 @@ enum LongSideImageFamily: String, CaseIterable, Sendable {
 
 @Suite("Images longer than a Metal texture", .serialized)
 struct LongSideImageTests {
-    private static let gray: UInt8 = 191
+    private static let gray: UInt8 = 100
     private static let white: UInt8 = 255
 
     /// An image of `start` in the first half of its long side and `end` in the
-    /// second. Neither is black, which is what an area nothing rendered holds.
+    /// second. Neither is what an area nothing rendered holds: black, or on
+    /// Inkling 2 squares of 153 and 204.
     private static func png(width: Int, height: Int, start: UInt8, end: UInt8) throws -> Data {
         let context = try #require(
             CGContext(
@@ -197,26 +198,29 @@ struct LongSideImageTests {
         return out as Data
     }
 
-    /// A long image is prepared whole: its first patch is gray and its last one
-    /// white, as in a square image, and no patch is darker than the gray.
+    /// A long image is prepared whole: it starts gray and ends white, as a square
+    /// image does, half of its patches are gray and half white, and only the few at
+    /// the change are neither.
     private static func expectWhole(_ family: LongSideImageFamily, width: Int, height: Int) async throws {
-        // 280 pixels are a whole number of patches in every family that pads.
+        // 280 pixels are a whole number of patches on GLM, which pads with black.
         let square = try await family.levels(png(width: 280, height: 280, start: gray, end: white)).sorted()
         let (dark, light) = (square[square.count / 4], square[square.count * 3 / 4])
         #expect(light - dark > 0.2)
-        // The resize blends the border of an image; measured, up to 0.07 of the gap.
-        let tolerance = (light - dark) / 5
+        let tolerance = (light - dark) / 10  // the resize blends an image's border
 
         let long = try await family.levels(png(width: width, height: height, start: gray, end: white))
         let first = try #require(long.first)
         let last = try #require(long.last)
-        let darkest = try #require(long.min())
         #expect(abs(first - dark) < tolerance, "\(family) starts at \(first), not \(dark)")
         #expect(abs(last - light) < tolerance, "\(family) ends at \(last), not \(light)")
-        #expect(darkest > dark - tolerance, "\(family) has a patch of \(darkest), under \(dark)")
+        let grays = long.filter { abs($0 - dark) < tolerance }.count
+        let whites = long.filter { abs($0 - light) < tolerance }.count
+        #expect(
+            min(grays, whites) * 100 >= long.count * 48,
+            "\(family): \(grays) gray (\(dark)) and \(whites) white (\(light)) of \(long.count) patches")
     }
 
-    /// Whole patches for the families that pad: 20,020 x 140 pixels.
+    /// 20,020 x 140 pixels are a whole number of patches on GLM.
     @Test("20,020 pixels on one side", arguments: LongSideImageFamily.allCases, [true, false])
     func twentyThousandPixels(family: LongSideImageFamily, wide: Bool) async throws {
         try await Self.expectWhole(family, width: wide ? 20_020 : 140, height: wide ? 140 : 20_020)

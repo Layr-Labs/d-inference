@@ -1157,6 +1157,9 @@ public enum LaunchAgentForwardingRegistry {
         // Opt-in (`1`): forced and no-tool call grammars cache their masks and
         // keep chained decode (`ToolConstraintMasks`); off by default.
         ToolConstraintMasks.environmentKey,
+        // A forced Gemma call's grammar reads the vocabulary once per state;
+        // `0` walks every token by itself (`GemmaForcedCallScan`).
+        GemmaForcedCallScan.environmentKey,
         // Flint's JSON strings admit `\uXXXX` exactly as JSONDecoder reads it;
         // `0` admits any four hex digits (`FlintJSONSurrogatePairs`, D7-S2).
         FlintJSONSurrogatePairs.environmentKey,

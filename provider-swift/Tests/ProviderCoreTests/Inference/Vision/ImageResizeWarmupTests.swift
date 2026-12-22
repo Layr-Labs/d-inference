@@ -28,6 +28,25 @@ struct ImageResizeWarmupTests {
         #expect(ImageResizeWarmup.resize([Data("no image".utf8)]) == 0)
     }
 
+    @Test("A load can wait for the photos, also when it started none", .timeLimit(.minutes(1)))
+    func loadWaitsForPhotos() throws {
+        _ = LiveInferenceFixtures.ensureMetallibColocated()
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("resize-warmup-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let config = directory.appendingPathComponent("config.json")
+        for (json, selection) in [
+            (#"{"model_type": "qwen3"}"#, ModelContainerLoading.FactorySelection.text),
+            (#"{"model_type": "gemma4", "vision_config": {}}"#, .vision),
+        ] {
+            try Data(json.utf8).write(to: config)
+            #expect(ModelContainerLoading.factorySelection(at: directory, modelID: "test") == selection)
+            ImageResizeWarmup.start(modelID: "test", directory: directory)
+            ImageResizeWarmup.waitUntilResized()
+        }
+    }
+
     @Test("DARKBLOOM_IMAGE_RESIZE_WARMUP is on unless exactly 0, and reaches the provider job")
     func switchIsForwarded() {
         let key = ImageResizeWarmup.environmentKey

@@ -520,6 +520,7 @@ extension ProviderLoop {
                     },
                     willTimeKernels: {
                         kernelWarmup.waitUntilCompiled()
+                        ImageResizeWarmup.waitUntilResized()
                         PagedKernelPreflight.waitForEarly()
                     })
                 newcomer = EngineV2NewcomerBox(

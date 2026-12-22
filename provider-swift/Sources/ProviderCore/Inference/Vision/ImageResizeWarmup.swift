@@ -21,8 +21,12 @@ enum ImageResizeWarmup {
     /// On unless exactly `0`.
     static let environmentKey = "DARKBLOOM_IMAGE_RESIZE_WARMUP"
 
+    private static let running = DispatchGroup()
+
     /// Runs once per process, on first access.
-    private static let run: Void = DispatchQueue.global(qos: .utility).async { _ = resize(photos()) }
+    private static let run: Void = DispatchQueue.global(qos: .utility).async(group: running) {
+        _ = resize(photos())
+    }
 
     static func isEnabled(
         environment: [String: String] = ProcessInfo.processInfo.environment
@@ -37,6 +41,10 @@ enum ImageResizeWarmup {
         else { return }
         _ = run
     }
+
+    /// Returns when no photo is being resized, so a load can time kernels
+    /// without that work beside it. At once if nothing was started.
+    static func waitUntilResized() { running.wait() }
 
     /// Without scaling, scaled a little, and scaled down, in sRGB and Display P3,
     /// upright and with an EXIF rotation.

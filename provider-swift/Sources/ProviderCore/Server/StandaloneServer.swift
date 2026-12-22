@@ -2240,6 +2240,7 @@ public actor StandaloneServer {
                 },
                 willTimeKernels: {
                     kernelWarmup.waitUntilCompiled()
+                    ImageResizeWarmup.waitUntilResized()
                     PagedKernelPreflight.waitForEarly()
                 })
             let newcomer = EngineV2NewcomerBox(

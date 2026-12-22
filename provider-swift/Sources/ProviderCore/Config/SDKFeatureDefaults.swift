@@ -472,7 +472,7 @@ public enum SDKFeatureDefaults {
     // a slot initializer that would mutate the environment of other resident models.
     static let shippingProfiles: [String: [String: String]] = [
         "applegpu_g17d": Dictionary(uniqueKeysWithValues: qwen4A3BUltraSettings.map { ($0.key, $0.value) }), // M5 Ultra
-        "applegpu_g17s": [:], // M5 Max: not yet measured; candidates are `m5MaxCandidateSettings`
+        "applegpu_g17s": m5MaxSettings, // M5 Max
     ]
 
     /// Each setting a shipping profile sets, by key.
@@ -650,12 +650,10 @@ public enum SDKFeatureDefaults {
         case ("Apple M5 Ultra", "applegpu_g17d"), ("Apple M5 Max", "applegpu_g17s"): break
         default: return nil
         }
-        var settings = profiles[gpu.architecture] ?? [:]
-        // Unmeasured candidates, on request: every one reaches the A3B alone, so they need no refusal.
-        let isCandidate = settings.isEmpty && gpu.name == "Apple M5 Max" && environment[m5MaxProfileKey] == "1"
-        if isCandidate { settings = m5MaxCandidateSettings }
-        guard !settings.isEmpty else { return nil }
-        guard let model = served.only, !isCandidate else {
+        let isMax = gpu.name == "Apple M5 Max"
+        guard let settings = profiles[gpu.architecture], !settings.isEmpty,
+              !isMax || environment[m5MaxProfileKey] != "0" else { return nil }
+        guard let model = served.only, !isMax else {
             // An open start may take in any model on this Mac, a saved Autopilot set's included.
             return unprovenFlashNextLoads || servesOtherQwen4(served.isOpen ? [] : served.named) ? nil
                 : sharedShippingProfile(

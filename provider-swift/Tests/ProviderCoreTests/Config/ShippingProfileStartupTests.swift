@@ -93,7 +93,7 @@ struct ShippingProfileStartupTests {
             #expect(Self.profile(arguments) == nil, "\(arguments)")
         }
         for device in [("Apple M4 Max", "applegpu_g16s"), ("Apple M5 Ultra", "applegpu_g17s"),
-                       ("Apple M5 Max", "applegpu_g17d"), Self.m5Max] {
+                       ("Apple M5 Max", "applegpu_g17d")] {
             #expect(Self.profile(direct, device: device) == nil, "\(device)")
         }
         // A kernel profile keeps every shipping setting out, as does the whole-profile switch at exactly `0`.

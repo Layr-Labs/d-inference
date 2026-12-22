@@ -115,7 +115,7 @@ extension SDKFeatureDefaults {
         environment: [String: String]
     ) -> ShippingProfile {
         ShippingProfile(
-            name: "Qwen4-35B-A3B beside other models, \(gpuName)",
+            name: "Qwen4-35B-A3B\(served.only == nil ? " beside other models" : ""), \(gpuName)",
             model: served.named.first { isA3B($0) } ?? Qwen4ModelIdentity.qwen4MoERegistryModelID,
             settings: settings.filter { shippingScope($0.key) == .process },
             slotSettings: settings.filter { [.slot, .engine].contains(shippingScope($0.key)) }
@@ -171,7 +171,8 @@ extension SDKFeatureDefaults {
                 slot[key] = value
                 marked.insert(key)
             }
-            if !applied.slotSettings.isEmpty {
+            // An M5 Max has engine settings only and reads 4,096 tokens a chunk.
+            if applied.slotSettings.keys.contains(where: { shippingScope($0) == .slot }) {
                 slot[sharedHoldSpanKey] = sharedHoldSpanValues.contains(holdSpan) ? holdSpan : sharedHoldSpanDefault
                 marked.insert(sharedHoldSpanKey)
             }

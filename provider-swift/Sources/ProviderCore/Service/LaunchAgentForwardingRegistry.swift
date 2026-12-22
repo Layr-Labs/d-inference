@@ -169,8 +169,8 @@ public enum LaunchAgentForwardingRegistry {
             // Qwen4-35B-A3B shipping profile's value), `1` allows TF32 (the MLX
             // default). A serving start keeps exactly these values.
             "MLX_ENABLE_TF32": binary,
-            // `1` tries unmeasured Qwen4-35B-A3B settings on an M5 Max
-            // (`SDKFeatureDefaults.m5MaxCandidateSettings`).
+            // `0` leaves an M5 Max without its Qwen4-35B-A3B speed settings
+            // (`SDKFeatureDefaults.m5MaxSettings`).
             SDKFeatureDefaults.m5MaxProfileKey: binary,
             // Exact rescoring of the best 4-bit draft candidates: `0` is the
             // SDK default for Qwen4-35B-A3B (off); `8` rescores eight.

@@ -94,7 +94,6 @@ struct SharedShippingProfileTests {
         #expect(Self.profile(["/bin/darkbloom", "benchmark", "--model", Self.a3b]) == nil)
         #expect(Self.profile(environment: [Defaults.shippingProfileKey: "0"]) == nil)
         #expect(Self.profile(environment: ["DARKBLOOM_QWEN4_KERNEL_PROFILE": "P1"]) == nil)
-        #expect(Self.profile(device: ("Apple M5 Max", "applegpu_g17s")) == nil)
         #expect(Self.profile(otherQwen4: true) == nil)
         // Every model on this Mac is checked where the start may take in one it does not name: a saved Autopilot set
         // can hold a cached model the ordinary selection leaves out.
@@ -131,25 +130,36 @@ struct SharedShippingProfileTests {
             == Self.installed)
     }
 
-    @Test func m5MaxCandidatesApplyOnlyOnRequest() throws {
+    @Test func anM5MaxTakesItsSettingsWithoutRefusingAModel() throws {
         let max = ("Apple M5 Max", "applegpu_g17s")
-        let on = [Defaults.m5MaxProfileKey: "1"]
-        for arguments in [Self.both, Self.start + ["--model", Self.a3b]] {
-            for environment in [[:], [Defaults.m5MaxProfileKey: "0"], [Defaults.m5MaxProfileKey: "yes"]] {
-                #expect(Self.profile(arguments, environment: environment, device: max) == nil, "\(environment)")
-            }
-            let candidate = try #require(Self.profile(arguments, environment: on, device: max))
-            #expect(candidate.isShared && candidate.slotSettings.isEmpty)
-            #expect(candidate.settings == Defaults.m5MaxCandidateSettings)
+        let settings = Defaults.m5MaxSettings
+        for arguments in [Self.both, Self.start, Self.start + ["--model", Self.a3b]] {
+            let profile = try #require(Self.profile(arguments, device: max))
+            #expect(profile.isShared, "\(arguments)")
+            #expect(profile.settings.merging(profile.slotSettings) { $1 } == settings)
+            #expect(Self.profile(arguments, environment: [Defaults.m5MaxProfileKey: "0"], device: max) == nil)
+            #expect(Self.profile(arguments, environment: [Defaults.shippingProfileKey: "0"], device: max) == nil)
+            #expect(Self.profile(arguments, environment: [Defaults.m5MaxProfileKey: "1"], device: max) == profile)
+            // Its slot takes none of the M5 Ultra's scheduling, the hold span included.
+            let applied = Defaults.AppliedShippingProfile(
+                name: "", model: Self.a3b, settings: profile.settings, slotSettings: profile.slotSettings, isShared: true)
+            let slot = Defaults.slotEnvironment(
+                [Defaults.sharedHoldSpanKey: "4096"], modelID: Self.a3b, modelType: "qwen4_moe",
+                applied: applied, onByDefault: [])
+            #expect(slot[Defaults.sharedHoldSpanKey] == nil && Set(slot.keys).isDisjoint(with: Defaults.slotShippingKeys))
+            #expect(EngineV2Factory.qwen4DecodeHoldSpan(modelType: "qwen4_moe", environment: slot) == nil)
         }
-        // Each is an M5 Ultra setting that reaches the A3B alone.
-        #expect(Defaults.m5MaxCandidateSettings.count == Defaults.m5MaxCandidateKeys.count)
-        #expect(Defaults.m5MaxCandidateKeys.allSatisfy { Defaults.shippingScope($0) == .process })
-        // The switch changes no other chip, and the whole-profile switch wins.
-        #expect(Self.profile(environment: on) == Self.profile())
-        #expect(Self.profile(environment: on.merging([Defaults.shippingProfileKey: "0"]) { $1 }, device: max) == nil)
-        #expect(Self.profile(environment: on, device: ("Apple M4 Max", "applegpu_g16s")) == nil)
-        #expect(LaunchAgent.passthroughEnvironment(from: on, injected: []) == on)
+        #expect(Self.profile(Self.start + ["--model", Self.a3b], device: max)?.name == "Qwen4-35B-A3B, Apple M5 Max")
+        // M5 Ultra values, without the ones that reach other models or change the chunks and with them answers.
+        #expect(settings.allSatisfy { Self.installed[$0.key] == $0.value })
+        #expect(settings.keys.allSatisfy { Defaults.shippingScope($0) != .aloneOnly })
+        #expect(Set(settings.keys).isDisjoint(with: Defaults.m5MaxLeftOutKeys))
+        #expect(settings[EngineV2Factory.qwen4A3BStripeKey] == nil)
+        // The switch changes no other chip.
+        let off = [Defaults.m5MaxProfileKey: "0"]
+        #expect(Self.profile(environment: off) == Self.profile())
+        #expect(Self.profile(device: ("Apple M4 Max", "applegpu_g16s")) == nil)
+        #expect(LaunchAgent.passthroughEnvironment(from: off, injected: []) == off)
     }
 
     @Test func aLocalQwen4CheckpointOfAnotherNameTakesNone() throws {

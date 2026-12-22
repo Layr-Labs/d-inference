@@ -40,7 +40,7 @@ struct SDKChipScopedDefaultsTests {
         #expect(settings.count == 89)
         #expect(Set(settings.map(\.key)).count == settings.count)
         #expect(SDKFeatureDefaults.shippingProfiles["applegpu_g17d"] == installed)
-        #expect(SDKFeatureDefaults.shippingProfiles["applegpu_g17s"]?.isEmpty == true)
+        #expect(SDKFeatureDefaults.shippingProfiles["applegpu_g17s"] == SDKFeatureDefaults.m5MaxSettings)
         // The measurement's cache-off arm does not become a serving default.
         #expect(installed["DARKBLOOM_PREFIX_CACHE"] == nil)
         #expect(installed["DARKBLOOM_PREFIX_CACHE_MEMORY"] == nil)
@@ -76,7 +76,8 @@ struct SDKChipScopedDefaultsTests {
         }
         let ultra = ("Apple M5 Ultra", "applegpu_g17d")
         #expect(profile([:], ultra) == installed)
-        #expect(profile([:], ("Apple M5 Max", "applegpu_g17s")).isEmpty)
+        #expect(profile([:], ("Apple M5 Max", "applegpu_g17s"))
+            == SDKFeatureDefaults.m5MaxSettings.filter { SDKFeatureDefaults.shippingScope($0.key) == .process })
         #expect(profile([:], ("Apple M4 Max", "applegpu_g16s")).isEmpty)
 
         // The service plist carries operator settings only, never the profile,

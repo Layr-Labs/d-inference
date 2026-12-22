@@ -29,7 +29,8 @@ at registration) also signs, in each attestation challenge that asks for them,
 the SHA-256 of the configuration, tokenizer and chat template files that each
 loaded model's tokenizer was built from. A coordinator that supports it requires
 them to be the catalog's files for the model revision the provider reports, and
-counts only a challenge passed on the current connection as fresh.
+counts only a challenge passed on the current connection as fresh. With
+`DARKBLOOM_MODEL_ARTIFACT_PROTOCOL=0` the provider neither offers nor answers it.
 
 App Attest replies and received grant updates can progress while model loading
 is suspended. A local Apple success still does not establish coordinator

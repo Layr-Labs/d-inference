@@ -1372,6 +1372,10 @@ public enum LaunchAgentForwardingRegistry {
         // Provider OOM detection/containment & admission control.
         OOMContainment.environmentKey,
         ProviderAdmissionControlPolicy.environmentKey,
+        // Signed digests of each loaded model's tokenizer files, for a
+        // coordinator that asks (`ModelArtifactProtocol`); `0` neither offers
+        // nor answers them.
+        ModelArtifactProtocol.environmentKey,
     ] + providerInferenceKeys
 
     // MARK: - Provider and watchdog environments

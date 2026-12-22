@@ -66,6 +66,19 @@ struct CoordinatorHTTPBaseTests {
         }
     }
 
+    /// Release checks use the same base's origin, without its path or user info.
+    @Test func releaseChecksUseTheSameOrigin() {
+        #expect(SelfUpdater.releaseCheckBase("wss://api.darkbloom.dev/ws/provider") == "https://api.darkbloom.dev")
+        #expect(SelfUpdater.releaseCheckBase("WSS://Host.invalid/prefix/ws/provider") == "https://Host.invalid")
+        #expect(SelfUpdater.releaseCheckBase("ws://[::1]:8080/ws/provider") == "http://[::1]:8080")
+        #expect(SelfUpdater.releaseCheckBase("https://owner@h.invalid:444/x") == "https://h.invalid:444")
+        #expect(SelfUpdater.releaseCheckBase("http://exa mple.invalid") == "http://exa mple.invalid")
+        for address in unusualAddresses {
+            guard let origin = AuthTokenStore.normalizedOrigin(of: address) else { continue }
+            #expect(AuthTokenStore.normalizedOrigin(of: SelfUpdater.releaseCheckBase(address)) == origin, "\(address)")
+        }
+    }
+
     /// The local router's upstream is the same base.
     @Test func theLocalRouterUsesTheSameBase() {
         for address in unusualAddresses {

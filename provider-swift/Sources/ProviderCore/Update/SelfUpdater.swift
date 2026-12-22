@@ -177,14 +177,7 @@ public struct SelfUpdater: Sendable {
         releaseCheck: ReleaseCheck = .standard,
         extractionBudget: UpdateArchiveLimit.ExtractionBudget = .default
     ) {
-        // Convert WebSocket URL to HTTP if needed
-        var base = WebSocketURLScheme.toHTTP(coordinatorBaseURL)
-        // Strip trailing path components (e.g. /ws/provider)
-        if let url = URL(string: base), let scheme = url.scheme, let host = url.host {
-            let port = url.port.map { ":\($0)" } ?? ""
-            base = "\(scheme)://\(host)\(port)"
-        }
-        self.coordinatorBaseURL = base
+        self.coordinatorBaseURL = Self.releaseCheckBase(coordinatorBaseURL)
         self.installRootOverride = installRoot
         self.verifyCodeSignatures = verifyCodeSignatures
         self.currentVersion = currentVersion
@@ -194,6 +187,19 @@ public struct SelfUpdater: Sendable {
         self.now = now
         self.recoveryFaultInjector = recoveryFaultInjector
         self.installedAppRegistrar = installedAppRegistrar
+    }
+
+    /// The coordinator's origin for release checks: its HTTP base (`coordinatorHTTPBaseURL`) without any path or user
+    /// info. An address that can't be read is kept as given, so the release check fails.
+    static func releaseCheckBase(_ address: String) -> String {
+        guard let url = coordinatorHTTPBaseURL(address),
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return coordinatorHTTPBase(address)
+        }
+        components.user = nil
+        components.password = nil
+        components.percentEncodedPath = ""
+        return components.url?.absoluteString ?? coordinatorHTTPBase(address)
     }
 
     // MARK: - Version Check

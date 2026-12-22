@@ -36,6 +36,7 @@ final class VerifiedWeightFiles: Sendable {
     fileprivate struct File: Sendable {
         let reader: any WeightFileSource
         let entry: Entry
+        let sha256: SHA256.Digest
     }
 
     /// A verified file's SHA-256 (lowercase hex) and size.
@@ -107,7 +108,8 @@ final class VerifiedWeightFiles: Sendable {
             file.sha256.withUnsafeBytes { combined.update(bufferPointer: $0) }
             files[name] = File(
                 reader: RecordingReader(reader: file.reader, failures: failures),
-                entry: Entry(sha256: hex(file.sha256), byteCount: file.reader.byteCount))
+                entry: Entry(sha256: hex(file.sha256), byteCount: file.reader.byteCount),
+                sha256: file.sha256)
         }
         return VerifiedWeightFiles(
             digest: hex(combined.finalize()), files: files, roots: roots, failures: failures,
@@ -122,6 +124,14 @@ final class VerifiedWeightFiles: Sendable {
 
     /// The file verified under `name`.
     fileprivate func file(named name: String) -> File? { files[name] }
+
+    /// The name `url` was verified under; nil for any other file.
+    func verifiedName(of url: URL) -> String? {
+        name(of: Self.lexicalPath(url)).flatMap { files[$0] == nil ? nil : $0 }
+    }
+
+    /// The digest of the file verified under `name`.
+    func sha256(named name: String) -> SHA256.Digest? { files[name]?.sha256 }
 
     /// Every verified file's path below the snapshot directory.
     fileprivate var names: Dictionary<String, File>.Keys { files.keys }

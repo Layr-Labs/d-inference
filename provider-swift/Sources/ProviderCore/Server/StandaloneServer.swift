@@ -191,6 +191,8 @@ public actor StandaloneServer {
         /// Verified load identity, retained independently of cache eligibility.
         let modelArtifactSHA256: String?
         let cacheEligibleWeightHash: String?
+        /// Keeps the model's verified files registered for later reads.
+        var verifiedLoad: VerifiedLocalLoad?
         var lastUsedAt: ContinuousClock.Instant
         /// When this slot's model was loaded (a load also sets `lastUsedAt`,
         /// so it defaults to that; an MTP upgrade keeps the original's). The
@@ -341,6 +343,7 @@ public actor StandaloneServer {
     var nativeMiMoStopWaiters: [CheckedContinuation<Void, Never>] = []
     private var qwen4MemoryRetirement: NativeMemoryRetirementWindow?
     var modelsLoading: Set<String> = []
+    var verifiedLoadTestHooks: VerifiedLocalLoad.TestHooks?
     private var pendingLoadLeases: [String: PendingModelLoadLease] = [:]
     /// A `setModels` update that arrived while a load was in flight: the
     /// serving set is part of the activation-reserve basis, and that load
@@ -2172,13 +2175,26 @@ public actor StandaloneServer {
             let reusableSSDRequested = PrefixCachePolicy.requiresLoadHashBracket(
                 modelId: modelId, modelDirectory: modelPath)
             let artifactIdentityRequired = glmPlan != nil || reusableSSDRequested
+                || verifiedLoadTestHooks != nil
                 || ServingPerformanceProfiles.requiresArtifactHash(modelID: modelId)
                 || DeadlinePerformanceProfiles.requiresArtifactHash(modelID: modelId)
             // The managed GLM load SHA-256-verifies every manifest file before
             // serving; its verified digest replaces both bracketing passes.
-            var preLoadArtifactHash = await computeStandaloneWeightHash(
-                modelPath: modelPath, modelId: modelId,
-                required: artifactIdentityRequired && glmPlan == nil)
+            // Any other load reads the files once and checks the weights
+            // against that read as it loads them (`VerifiedLocalLoad`).
+            let verifiedLoad =
+                artifactIdentityRequired && glmPlan == nil && v2TestHooks?.computeWeightHash == nil
+                    && VerifiedLocalLoad.isEnabled()
+                ? await VerifiedLocalLoad.read(directory: modelPath) : nil
+            var preLoadArtifactHash: String?
+            if let verifiedLoad {
+                preLoadArtifactHash = SSDPrefixCacheFactory.verifiedWeightHash(verifiedLoad.digest)
+            } else {
+                preLoadArtifactHash = await computeStandaloneWeightHash(
+                    modelPath: modelPath, modelId: modelId,
+                    required: artifactIdentityRequired && glmPlan == nil)
+            }
+            try verifiedLoadTestHooks?.afterRead(modelPath)
             if let glmPlan { try glmPlan.weights.recheck() }
             // Hard-fail without Metal: CPU inference is not acceptable, and
             // with no legacy engine left this is a load failure, not a log
@@ -2205,8 +2221,15 @@ public actor StandaloneServer {
                 glmLoad = try await GLM5NextManagedLoad.adopting(plan: glmPlan, budget: kvBudget,
                     permit: pendingLoad, artifactOwnership: glmOwnership)
             } else { glmLoad = nil }
+            let observer = WeightLoadObserver(didReadWeights: { [verifiedLoadTestHooks] files in
+                verifiedLoad?.didLoad(files)
+                verifiedLoadTestHooks?.afterWeights(modelPath)
+            })
             let newcomer = EngineV2NewcomerBox(
-                try await ModelContainerLoading.loadServingContainer(from: modelPath, modelID: modelId, nativeGLM5Load: glmLoad))
+                try await WeightLoadObserver.$current.withValue(observer) {
+                    try await ModelContainerLoading.loadServingContainer(
+                        from: modelPath, modelID: modelId, nativeGLM5Load: glmLoad)
+                })
             if glmPlan != nil { glmNewcomer = newcomer }
             try Task.checkCancellation()
             let postLoadArtifactHash: String?
@@ -2214,6 +2237,9 @@ public actor StandaloneServer {
                 postLoadArtifactHash = await glmLoad.verifiedArtifactSHA256
                 try ProviderLoop.requireGLM5NextLoadedArtifact(hash: postLoadArtifactHash, plan: glmPlan)
                 preLoadArtifactHash = postLoadArtifactHash
+            } else if let verifiedLoad {
+                postLoadArtifactHash = SSDPrefixCacheFactory.verifiedWeightHash(
+                    await verifiedLoad.hashAfterLoad(modelID: modelId))
             } else {
                 postLoadArtifactHash = await computeStandaloneWeightHash(
                     modelPath: modelPath, modelId: modelId, required: artifactIdentityRequired)
@@ -2435,6 +2461,7 @@ public actor StandaloneServer {
                     pendingLoadLeases.removeValue(forKey: modelId)
                 }
             }
+            slots[modelId]?.verifiedLoad = verifiedLoad
             standaloneLogger.info("Lazy-loaded model: \(modelId) (engine_v2)")
 
             modelsLoading.remove(modelId)

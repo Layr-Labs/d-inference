@@ -5230,6 +5230,21 @@ Inkling 2 call frame, whose nesting the frame bounds as it streams, is also
 refused when its body holds a NUL, as `invalidJSON`
 (`provider-swift/Tests/ProviderCoreTests/Inference/Tools/GeneratedJSONNestingTests.swift`).
 
+Every place the provider writes back out JSON it parsed with Foundation goes
+through `WritableJSON.data(withJSONObject:options:)`. That covers the tool-schema
+repair and `$ref` resolution, the chat repairs (`InboundChatNormalization`),
+the local API's Responses conversation and router rewrites, and the frame
+rewrites. `WritableJSON` checks the value with
+`JSONSerialization.isValidJSONObject` first. Foundation's parser reads a
+negative number literal past the range of a double, such as `-1e400`, as
+negative infinity, and `JSONSerialization.data` raises an Objective-C
+exception for it, and for NaN, non-JSON types and non-string keys, that `try?`
+does not catch. A repair that falls back keeps the body as sent, and the strict
+decoder then refuses the number; a throwing one refuses the body as
+`malformed_body`. The SDK's JSON tool-call parser checks the arguments it
+parses from generated text the same way, and a call it cannot write is no call
+(`provider-swift/Sources/ProviderCore/Protocol/WritableJSON.swift`).
+
 `ChatTemplateLoopRewrites` leaves unscoped and cold renders on the served
 template by default. Matching a loop fragment alone cannot prove that a break
 preserves later output. `DARKBLOOM_TTFT_UNSCOPED_TEMPLATE_LOOPS=1` opts in;

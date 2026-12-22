@@ -339,9 +339,15 @@ enum SSDPrefixCachePolicy {
     /// ones of the same prompt. A Gemma file is mostly its sliding windows,
     /// about 115 MB at any depth, and nearly every long prompt wrote one at
     /// its own end that no later prompt restored. Conversations
-    /// (`FollowUpCheckpointAdmission`) and local repeats still write theirs.
+    /// (`FollowUpCheckpointAdmission`) and local repeats still write theirs,
+    /// and so does a prompt deeper than `coveredWritesMaxPosition`.
     static let coveredWritesFlag = "DARKBLOOM_PREFIX_CACHE_SSD_COVERED_WRITES"
     static let coveredWritesModelIDs: Set<String> = ["gemma-4-26b-qat-4bit", "gemma-4-26b-8bit"]
+
+    /// Deeper checkpoints are written on any fleet repeat, as without the
+    /// switch: a chat's first prompt looks like a one-shot job, and the longer
+    /// it is the more its second turn has to read again.
+    static let coveredWritesMaxPosition = 4_096
 
     static func coveredWritesOnly(
         environment: [String: String] = ProcessInfo.processInfo.environment, modelId: String

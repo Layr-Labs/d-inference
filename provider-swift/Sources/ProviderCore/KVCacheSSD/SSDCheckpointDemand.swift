@@ -76,9 +76,10 @@ extension SSDCheckpointDemand {
     /// settle `already_durable` as before.
     ///
     /// `coveredPosition` is the checkpoint's own position where the store
-    /// writes covered checkpoints only (`SSDPrefixCachePolicy.coveredWritesOnly`),
-    /// else 0: the repeat must then reach the checkpoint itself, so a common
-    /// beginning no longer admits the unique rest of every prompt that has it.
+    /// writes covered checkpoints only (`SSDPrefixCachePolicy.coveredWritesOnly`,
+    /// up to `coveredWritesMaxPosition`), else 0: the repeat must then reach
+    /// the checkpoint itself, so a common beginning no longer admits the
+    /// unique rest of every prompt that has it.
     static func admitsWrite(
         demand: SSDCheckpointDonationDemand?, localRepeat: Bool, minEffectiveTokens: Int,
         coveredPosition: Int = 0

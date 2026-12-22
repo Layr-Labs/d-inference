@@ -59,7 +59,8 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
         /// on; `DARKBLOOM_PREFIX_CACHE_SSD_PINNED_RECOVERY_SCAN=0` disables).
         var pinnedRecoveryScan = true
         var utilityRetentionEnabled = false
-        /// A coordinator repeat admits only the checkpoints it covers
+        /// A coordinator repeat admits only the checkpoints it covers, up to
+        /// `SSDPrefixCachePolicy.coveredWritesMaxPosition`
         /// (`SSDPrefixCachePolicy.coveredWritesOnly`).
         var coveredWritesOnly = false
     }

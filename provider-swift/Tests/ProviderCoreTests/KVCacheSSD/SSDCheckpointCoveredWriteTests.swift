@@ -85,6 +85,26 @@ struct SSDCheckpointCoveredWriteTests {
         #expect(after.staged == 512, "reuse is unchanged")
     }
 
+    @Test("a first prompt deeper than 4,096 tokens still writes its end after a common beginning, a shorter one does not")
+    func longFirstPromptWritesItsEnd() async throws {
+        let limit = SSDPrefixCachePolicy.coveredWritesMaxPosition
+        #expect(limit == 4_096)
+        let fixture = try SSDHybridCheckpointTestFixture(tokenCount: 5_121)
+        defer { fixture.remove() }
+        let store = try fixture.makeStore(coveredWritesOnly: true)
+        defer { store.close() }
+        let common = Array(fixture.tokens.prefix(1_024))
+        func donate(_ receipt: UInt64, position: Int, repeated: Int) async throws -> [Int] {
+            fixture.tokens = common + Array(repeating: 40 + Int(receipt), count: 5_121 - common.count)
+            store.registerDonationDemand(.init(repeatedPrefixTokens: repeated), requestID: .init(receipt))
+            return try await fixture.donate(store, receipt: receipt, position: position)
+        }
+        #expect(try await donate(1, position: limit, repeated: 1_024).isEmpty)
+        #expect(try await donate(2, position: 5_120, repeated: 1_024) == [5_120])
+        #expect(try await donate(3, position: 5_120, repeated: 0).isEmpty, "without a common beginning nothing changes")
+        await store.closeAndWait()
+    }
+
     @Test("a conversation still writes its own end, and an identical prompt its second time")
     func followUpAndRepeatStillWrite() async throws {
         let fixture = try SSDHybridCheckpointTestFixture(tokenCount: 1_025)

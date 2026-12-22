@@ -66,8 +66,9 @@ struct VerifiedReadMode: Equatable, Sendable {
     }
 }
 
-/// The files a read left in the file cache. They leave it once: when the load
-/// is done with them, or with this value, when the read or the load failed.
+/// The files a read and the load after it left in the file cache. They leave
+/// it once: when the load is done with them, or with this value, when the read
+/// or the load failed.
 final class CachedWeightFiles: @unchecked Sendable {
     private let lock = NSLock()
     private var files: [URL]

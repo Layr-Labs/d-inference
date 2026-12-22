@@ -54,7 +54,7 @@ final class VerifiedWeightFiles: Sendable {
     private let roots: [String]
     fileprivate let failures: ReadFailures
     private let readers: [ChunkVerifiedWeightFile]
-    /// Set when the read left the files in the file cache for the load.
+    /// The files to drop from the file cache once the load is done with them.
     private let cached: CachedWeightFiles?
 
     /// The first read these files refused: bytes that changed since they
@@ -75,8 +75,8 @@ final class VerifiedWeightFiles: Sendable {
     }
 
     /// Frees the descriptors and verified chunk copies once a load has
-    /// installed its weights, and the file cache if the read filled it; a
-    /// later read reopens its file and checks it again.
+    /// installed its weights, and the file cache the read and the load
+    /// filled; a later read reopens its file and checks it again.
     func releaseUntilNextRead() {
         for reader in readers { reader.releaseUntilNextRead() }
         cached?.drop()
@@ -99,8 +99,11 @@ final class VerifiedWeightFiles: Sendable {
         let mode = mode ?? .current(files: urls)
         let results = MeasuredFiles(count: sorted.count)
         let count = min(max(1, mode.workers), sorted.count)
-        // Dropped also when the read or the load fails.
-        let cached = mode.cached ? CachedWeightFiles(urls) : nil
+        // A load also fills the file cache when it reads around it: macOS
+        // does so for every read into memory that is not page aligned, and
+        // most tensors are not. So the files leave the cache after each load,
+        // also when the read or the load fails.
+        let cached = mode == .plain ? nil : CachedWeightFiles(urls)
         DispatchQueue.concurrentPerform(iterations: count) { worker in
             for index in stride(from: worker, to: sorted.count, by: count) {
                 let (url, name) = sorted[index]

@@ -90,6 +90,24 @@ import Testing
         #expect(try await folder.waitUntilDropped())
     }
 
+    /// A read around the file cache fills it all the same when its memory is
+    /// not page aligned, as most tensors are not.
+    @Test func aLoadThatReadsAroundTheCacheLeavesNothingInItEither() async throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        let mode = VerifiedReadMode(workers: 8, readsAhead: true, cached: false)
+        let load = try #require(await VerifiedLocalLoad.read(directory: folder.url, mode: mode))
+        #expect(folder.cached == 0)
+        let source = try #require(try WeightFileSources.source(for: folder.weights))
+        let memory = UnsafeMutableRawBufferPointer.allocate(byteCount: folder.bytes.count + 16, alignment: 16384)
+        defer { memory.deallocate() }
+        try source.read(into: UnsafeMutableRawBufferPointer(rebasing: memory[16...]), at: 0)
+        #expect(folder.cached > 0)
+        load.didLoad([folder.weights])
+        #expect(await load.hashAfterLoad(modelID: "m") == load.digest)
+        #expect(try await folder.waitUntilDropped())
+    }
+
     /// A load that failed, or never began, keeps no files in memory.
     @Test func cachedFilesLeaveTheCacheWithAFailedLoad() async throws {
         let folder = try Folder()

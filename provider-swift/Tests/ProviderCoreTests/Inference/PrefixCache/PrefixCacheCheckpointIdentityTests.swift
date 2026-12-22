@@ -82,6 +82,27 @@ struct PrefixCacheCheckpointIdentityTests {
         #expect(identity(os: "") == nil)
     }
 
+    @Test("Attention blocks name the program, the Metal library and macOS that computed them")
+    func attentionBlocksNameTheirBuild() {
+        func epoch(_ binary: String?, _ metallib: String?, _ os: String) -> String {
+            PrefixCachePolicy.attentionCheckpointEpoch(
+                build: .init(binary: binary, metallib: metallib, osVersion: os), layout: "layout",
+                environment: [:], processEnvironment: [:])
+        }
+        let (a, b, c) = (String(repeating: "a", count: 64), String(repeating: "b", count: 64), String(repeating: "c", count: 64))
+        let base = epoch(a, b, "27.2")
+        #expect(base == epoch(a, b, "27.2") && base.hasPrefix("layout|"))
+        #expect(Set([base, epoch(c, b, "27.2"), epoch(a, c, "27.2"), epoch(b, a, "27.2"), epoch(a, b, "27.3")]).count == 5)
+        // A hash that can't be read never matches a readable one, and never another process's.
+        for missing in [nil, "", "unknown"] as [String?] {
+            #expect(epoch(missing, b, "27.2") != base && epoch(a, missing, "27.2") != base)
+            #expect(epoch(missing, b, "27.2") == epoch(missing, b, "27.2"))
+        }
+        let unreadable = PrefixCachePolicy.CheckpointBuild(binary: nil, metallib: b, osVersion: "27.2")
+        #expect(unreadable.fields["build.binary"]?.hasPrefix("unreadable-") == true)
+        #expect(PrefixCachePolicy.CheckpointBuild.current() == .current())
+    }
+
     @Test("Artifact, codec and numerical changes cannot reuse a disk identity")
     func compatibilityBindings() throws {
         let base = try #require(identity())

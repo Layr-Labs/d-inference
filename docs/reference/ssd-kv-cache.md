@@ -178,9 +178,10 @@ not a change to authentication, encryption, retention or cache identity
 (`SSDNoFollowIO.swift`, `openRegularFileForReading`, `touchRegularFile`;
 `SSDCacheEpochStore.swift`, `readRecord`).
 
-`SSDPrefixCacheFactory` binds a digest of inference settings to the attention
-block layout epoch. Changing or removing a kernel override invalidates old
-blocks on restart. Complete checkpoints bind the same settings through their
+`SSDPrefixCacheFactory` binds a digest of the build (program, Metal library and
+macOS version) and the inference settings to the attention block layout epoch
+(`PrefixCachePolicy.attentionCheckpointEpoch`). An update, or changing or
+removing a kernel override, invalidates old blocks on restart. Complete checkpoints bind the same settings through their
 numerics fingerprint (`PrefixCachePolicy+CheckpointIdentity.swift`).
 
 A disk observer sees the lookup tag, the weight hash, the layout epoch, block

@@ -181,6 +181,7 @@ enum SSDPrefixCacheFactory {
         kvBudget: GlobalKVCacheBudget?,
         environment: [String: String] = SSDPrefixCacheFactory.sanitizedProcessEnvironment(),
         persistentTestNamespace: SSDPersistentTestKeyNamespace? = nil,
+        build: PrefixCachePolicy.CheckpointBuild = .current(),
         onConstructionFailure:
             (@Sendable (SSDPrefixCacheConstructionFailure) -> Void)? = nil
     ) async -> SSDPrefixCache? {
@@ -271,7 +272,7 @@ enum SSDPrefixCacheFactory {
             #endif
             return nil
         }
-        let layoutEpoch = PrefixCachePolicy.attentionCheckpointEpoch(
+        let layoutEpoch = PrefixCachePolicy.attentionCheckpointEpoch(build: build,
             layout: SSDBlockStore.layoutEpoch(blockSize: blockSize, layerKinds: layerKinds),
             environment: environment, processEnvironment: ProcessInfo.processInfo.environment)
         let keyFingerprint = HMAC<SHA256>.authenticationCode(

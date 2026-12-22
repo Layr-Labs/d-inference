@@ -379,9 +379,9 @@ struct SharedShippingProfileTests {
         }
         let unset = slots([:])
         let chunk = EngineV2Factory.qwen4A3BStripeKey
-        for value in ["2112", "4160", "6208", "", "0", "2048", " 6208", "x"] {
-            let set = slots([key: value]), expected = ["2112", "6208"].contains(value) ? value : "4160"
-            #expect(set.a3b[chunk] == (expected == "4160" ? "4096" : "2048"), "\(value)")
+        for value in ["2112", "4096", "4160", "6208", "", "0", "2048", " 6208", "x"] {
+            let set = slots([key: value]), expected = ["2112", "4160", "6208"].contains(value) ? value : "4096"
+            #expect(set.a3b[chunk] == (["4096", "4160"].contains(expected) ? "4096" : "2048"), "\(value)")
             #expect(set.a3b[own] == expected, "\(value)")
             #expect(EngineV2Factory.stepTokenBudget(abovePlainChunk: 512, environment: set.a3b) == Int(expected), "\(value)")
             #expect(set.a3b.filter { ![own, chunk].contains($0.key) }

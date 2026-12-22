@@ -53,17 +53,18 @@ extension SDKFeatureDefaults {
     static let sharedHoldSpanDefault = "4096"
 
     /// The A3B's step budget in a shared process, in tokens, and with it its
-    /// prompt chunk (`sharedStepChunks`). `4160`, the default, reads one
-    /// 4,096-token chunk and leaves 64 tokens for the requests already writing,
-    /// as in 0.11.0: a prompt of up to 4,096 tokens is read in one step, so a
-    /// busy second model gets no step in between. `2112` does the same with
-    /// 2,048-token chunks; `6208`, the profile's own value for the model served
-    /// alone, holds three of those. Read once, at start, and hidden from every
-    /// slot (`slotEnvironment`), so setting it changes no other model.
+    /// prompt chunk (`sharedStepChunks`). `4096`, the default, reads one
+    /// 4,096-token chunk and nothing beside it, as in 0.11.0: a prompt of up to
+    /// 4,096 tokens is read in one step, so a busy second model gets no step in
+    /// between, and the short rest of a longer one never waits for another
+    /// prompt's chunk. `4160` reads the same chunk and leaves 64 tokens for the
+    /// requests already writing, `2112` does so with a 2,048-token chunk; `6208`, the profile's own value for the
+    /// model served alone, holds three of those. Read once, at start, and hidden
+    /// from every slot (`slotEnvironment`), so setting it changes no other model.
     public static let sharedStepTokensKey = "DARKBLOOM_QWEN4_SHARED_STEP_TOKENS"
-    static let sharedStepChunks = ["2112": "2048", "4160": "4096", "6208": "2048"]
+    static let sharedStepChunks = ["2112": "2048", "4096": "4096", "4160": "4096", "6208": "2048"]
     static var sharedStepTokensValues: Set<String> { Set(sharedStepChunks.keys) }
-    static let sharedStepTokensDefault = "4160"
+    static let sharedStepTokensDefault = "4096"
 
     /// The values a shared process takes instead of the profile's: its step
     /// budget and prompt chunk, and one decode-only step per hold span (`sharedHoldSpanKey`)

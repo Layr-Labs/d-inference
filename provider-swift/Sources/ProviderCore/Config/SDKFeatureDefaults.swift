@@ -420,6 +420,10 @@ public enum SDKFeatureDefaults {
         ShippingSetting(key: "DARKBLOOM_QWEN4_PLANE_HEAD_FP16", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_PLANE_HEAD_PAIR8", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_PLANE_V3_F16", value: "1", rollback: "0"),
+        // Prompts over 2,048 tokens, only measured together: the prompt pair
+        // alone is slower from 4,097 to 6,143 tokens.
+        ShippingSetting(key: "DARKBLOOM_QWEN4_PREFILL_SHORT_RANGE_AHEAD", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_PROMPT_PAIR", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_PROMPT_TAIL_1ROW_COALESCED", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_PROMPT_TAIL_1ROW_ROLL2", value: "1", rollback: "0"),
         // Key-major scores for three-row plans (`Qwen4ExpWideSelect.keyMajorRequested`): needs the

@@ -88,7 +88,8 @@ extension EngineV2SlotFactory {
             binaryHash: PrefixCachePolicy.checkpointBinaryHash, loadedMetallibHash: metallibHash(),
             osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
             mtpConfig: mtpConfig, assistantCodecID: metadata.assistantCodecID,
-            environment: environment, processEnvironment: ProcessInfo.processInfo.environment,
+            environment: environment,
+            processEnvironment: SDKFeatureDefaults.processEnvironment(modelID: modelId, modelType: "mimo_v2"),
             storage: storage, additionalNumerics: numerics, nativeModelType: "mimo_v2") else {
             return .disabled(.runtimeIdentityUnavailable)
         }
@@ -179,7 +180,8 @@ extension EngineV2SlotFactory {
             binaryHash: PrefixCachePolicy.checkpointBinaryHash, loadedMetallibHash: metallibHash(),
             osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
             mtpConfig: mtpConfig, assistantCodecID: native.assistantCodecID,
-            environment: environment, processEnvironment: ProcessInfo.processInfo.environment,
+            environment: environment,
+            processEnvironment: SDKFeatureDefaults.processEnvironment(modelID: modelId, modelType: "mimo_v2"),
             storage: storage, additionalNumerics: numerics, nativeModelType: "mimo_v2") else {
             return .disabled(.runtimeIdentityUnavailable)
         }

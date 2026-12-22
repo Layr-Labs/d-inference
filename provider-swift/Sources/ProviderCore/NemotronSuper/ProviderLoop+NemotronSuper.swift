@@ -185,7 +185,8 @@ extension ProviderLoop {
         let explicit = backend.engineV2MaxConcurrentIsExplicit
             || backend.engineV2MaxConcurrentByModel[modelID] != nil
         return NemotronSuperServingPolicy.loadPlan(
-            base: nemotronSuperEnvironment ?? SSDPrefixCacheFactory.sanitizedProcessEnvironment(),
+            base: nemotronSuperEnvironment ?? SDKFeatureDefaults.slotEnvironment(
+                SSDPrefixCacheFactory.sanitizedProcessEnvironment(), modelID: modelID, modelType: nil),
             mode: backend.mtpMode,
             configuredConcurrency: explicit ? engineV2MaxConcurrent(forModel: modelID) : nil,
             kvBytesCapacity: kvBytesCapacity, pinned: nemotronSuperSlotLoader.pinned,

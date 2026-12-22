@@ -258,7 +258,7 @@ enum GPTOSSAutoToolGrammar {
               let object = try? JSONSerialization.jsonObject(with: data) else { return tool }
         var tools: [Any] = [object]
         guard ToolSchemaRefResolution.resolve(&tools, mode: .inline).inlined > 0,
-              let resolved = try? JSONSerialization.data(withJSONObject: tools[0]),
+              let resolved = try? WritableJSON.data(withJSONObject: tools[0]),
               let decoded = try? JSONDecoder().decode(OpenAITool.self, from: resolved) else { return tool }
         return decoded
     }

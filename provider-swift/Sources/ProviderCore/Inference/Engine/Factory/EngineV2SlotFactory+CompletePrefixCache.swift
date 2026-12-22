@@ -24,6 +24,9 @@ extension EngineV2SlotFactory {
         identityOverride: CBv2CompleteCheckpointIdentity? = nil,
         allowsMemoryOnlyTier: Bool = true
     ) async -> CompletePrefixCachePreparation? {
+        // Every owner's, whether or not its environment came through the slot factory.
+        let family = EngineV2Factory.qwen4ModelType(model) ?? SDKFeatureDefaults.otherFamilyType
+        let environment = SDKFeatureDefaults.slotEnvironment(environment, modelID: modelId, modelType: family)
         let historicalCapability = model as? any CBv2HistoricalAttentionCheckpointProviding
         let historicalTarget = historicalCapability?.cbv2SupportsHistoricalAttentionCheckpoint == true
         guard let preparedBackend,
@@ -90,7 +93,8 @@ extension EngineV2SlotFactory {
             osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
             mtpConfig: effectiveMTPConfig,
             assistantCodecID: (mtpDrafter as? any CBv2MTPPrefixCheckpointCoding)?.prefixCheckpointCodecID,
-            environment: environment, processEnvironment: ProcessInfo.processInfo.environment,
+            environment: environment,
+            processEnvironment: SDKFeatureDefaults.processEnvironment(modelID: modelId, modelType: family),
             storage: storage,
             additionalNumerics: additionalNumerics.merging(gridFields) { model, _ in model })
         guard let identity,

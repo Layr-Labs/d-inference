@@ -332,6 +332,29 @@ enum SSDPrefixCachePolicy {
         return ["1", "true", "yes", "on"].contains(value ?? "1")
     }
 
+    // MARK: - Covered writes
+
+    /// Default ON for Gemma 4 26B (`0`/`false`/`no`/`off` disables): a prefix
+    /// other prompts repeat admits the checkpoints inside it, not the deeper
+    /// ones of the same prompt. A Gemma file is mostly its sliding windows,
+    /// about 115 MB at any depth, and nearly every long prompt wrote one at
+    /// its own end that no later prompt restored. Conversations
+    /// (`FollowUpCheckpointAdmission`) and local repeats still write theirs,
+    /// and so does a prompt deeper than `coveredWritesMaxPosition`.
+    static let coveredWritesFlag = "DARKBLOOM_PREFIX_CACHE_SSD_COVERED_WRITES"
+    static let coveredWritesModelIDs: Set<String> = ["gemma-4-26b-qat-4bit", "gemma-4-26b-8bit"]
+
+    /// Deeper checkpoints are written on any fleet repeat, as without the
+    /// switch: a chat's first prompt looks like a one-shot job, and the longer
+    /// it is the more its second turn has to read again.
+    static let coveredWritesMaxPosition = 4_096
+
+    static func coveredWritesOnly(
+        environment: [String: String] = ProcessInfo.processInfo.environment, modelId: String
+    ) -> Bool {
+        coveredWritesModelIDs.contains(modelId) && !isOptedOut(coveredWritesFlag, environment: environment)
+    }
+
     // MARK: - Low-disk guard
 
     /// Writes stop below a fixed 20 GiB free-space reserve. The reserve does
@@ -383,10 +406,10 @@ enum SSDPrefixCachePolicy {
         isOptedIn(duplicateIdentityCacheFlag, environment: environment)
     }
 
-    /// Deliver an unseeded non-native-tracked donor's response before its
-    /// complete checkpoint is durable (default on; `0`/`false`/`no`/`off`
-    /// disables). Rows, the service allowance and the KV reservation are still
-    /// held until the write finishes; only the client stops waiting.
+    /// Deliver a non-native-tracked donor's response before its complete
+    /// checkpoint is durable (default on; `0`/`false`/`no`/`off` disables). Rows,
+    /// the service allowance and the KV reservation are still held until the
+    /// write finishes; only the client stops waiting.
     static let terminalBeforePublicationFlag = "DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION"
 
     static func terminalBeforePublication(

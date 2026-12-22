@@ -189,6 +189,12 @@ struct QwenStrictToolBoundary: Hashable {
         }
     }
 
+    /// After `<tool_call>`, before its function name.
+    var isOpening: Bool {
+        if case .opening = step { return true }
+        return false
+    }
+
     /// Outside calls: an end of the answer may be sampled here.
     var isFree: Bool {
         switch step {
@@ -779,6 +785,12 @@ final class QwenStrictToolConstraint: CBv2FreeSpanTokenConstraint, @unchecked Se
         states.append(next)
         stateIndex[next] = states.count - 1
         return states.count - 1
+    }
+
+    /// This grammar, from its start, to read over the generated text.
+    func replay() -> QwenStrictToolReplay {
+        QwenStrictToolReplay(schema: schema, markers: markers,
+                             boundary: QwenStrictToolBoundary(reasoning: startsInReasoning))
     }
 
     var cachedStateCount: Int { lock.lock(); defer { lock.unlock() }; return states.count }

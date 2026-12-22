@@ -134,6 +134,35 @@ struct GLM5NextEncryptedCheckpointTests {
         }
     }
 
+    @Test("the local API's scope finds a GLM prompt saved before a restart, and only with the same key")
+    func localScopeSurvivesARestart() async throws {
+        try await withFixture { fixture in
+            let (key, other) = (LocalEndpoint.generateToken(), LocalEndpoint.generateToken())
+            func scope(_ token: String?) -> String { LocalCacheScope.scope(authToken: token, environment: [:]) }
+            let writer = try fixture.makeStore()
+            let producer = try fixture.makeEngine(store: writer)
+            let expected = try await fixture.run(engine: producer,
+                request: fixture.request(id: 601, scope: scope(key), maxTokens: 2), expectMTP: false)
+            await writer.waitForWritesForTesting()
+            #expect(writer.stats().filesWritten == 1)
+            try await fixture.retire(producer)
+            await writer.closeAndWait()
+
+            let reader = try fixture.makeStore()
+            let consumer = try fixture.makeEngine(store: reader)
+            for (id, token) in [(602, other), (603, nil)] as [(UInt64, String?)] {
+                let miss = await fixture.stage(store: reader, engine: consumer,
+                    request: fixture.request(id: id, scope: scope(token), maxTokens: 2))
+                #expect(miss.disposition == .missAbsent && reader.stats().filesRead == 0)
+            }
+            let resumed = fixture.request(id: 604, scope: scope(key), maxTokens: 2)
+            try #require(await fixture.stage(store: reader, engine: consumer, request: resumed).staged)
+            let actual = try await fixture.run(engine: consumer, request: resumed, expectMTP: false)
+            #expect(actual.tokens == expected.tokens)
+            #expect(actual.usage.prefixCachePrefillTokensSaved == 1024)
+        }
+    }
+
     @Test("authenticated identity changes and malformed ciphertext never expose a stage", arguments: [false, true])
     func rejectsIdentityAndCiphertextChanges(withMTP: Bool) async throws {
         try await withFixture { fixture in

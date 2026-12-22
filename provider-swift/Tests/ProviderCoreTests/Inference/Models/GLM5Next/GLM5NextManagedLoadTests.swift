@@ -555,6 +555,15 @@ private final class GLM5NextEvaluationProbe: @unchecked Sendable {
         }
     }
 
+    @Test func onlyZeroRestoresTheVerifyFirstLoad() {
+        let key = "DARKBLOOM_GLM_SINGLE_READ_LOAD"
+        typealias Mode = GLM5NextManagedLoad.ReadMode
+        #expect(Mode.resolve(environment: [key: "0"]) == .verifyFirst)
+        #expect(Mode.resolve(environment: [key: "keep-cache"]) == .singleReadKeepingCache)
+        for value in ["1", "", "off"] { #expect(Mode.resolve(environment: [key: value]) == .singleRead) }
+        #expect(Mode.resolve(environment: [:]) == .singleRead)
+    }
+
     @Test func unpinnedCatalogAndExtraIntegrityFilesAreRejected() throws {
         let fixture = try GLM5NextManagedFixture()
         let unpinned = CatalogModel(

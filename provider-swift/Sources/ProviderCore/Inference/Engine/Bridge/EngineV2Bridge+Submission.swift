@@ -454,12 +454,12 @@ extension EngineV2Bridge {
                 takesStoppedRowPlace: EngineAdmissionPriority.current > 0)
         }
         var allowed = acquireAllowance()
-        // A cancelled row still holds the slot this request needs until the
-        // engine's next step: wait for its release, then ask once more.
-        if !allowed, await waitForCancelledRowRelease() {
+        // A cancelled or finished row still holds the slot this request needs
+        // until the engine retires it: wait for its release, then ask once more.
+        if !allowed, await waitForRetiringRowRelease() {
             // The wait is an actor suspension: revalidate as after the calibration wait.
             guard canSubmitWithNativeOwner(), active[id] == nil, !pendingSubmissionIDs.contains(id) else {
-                continuation.yield(.error("token_budget_exhausted: request ownership changed while a cancelled row retired"))
+                continuation.yield(.error("token_budget_exhausted: request ownership changed while another row retired"))
                 continuation.finish()
                 return stream
             }
@@ -558,7 +558,7 @@ extension EngineV2Bridge {
         cbv2Request.hybridPrefixIdentity = hybridPrefixIdentity
         cbv2Request.reasoningBudget = reasoningBudget
         if let minP = request.min_p { cbv2Request.sampling.minP = minP }
-        // A seeded request keeps the ordinary terminal order (below), so a
+        // A seeded request may keep the ordinary terminal order (below), where a
         // speculative write would extend its response: it gets none.
         let eligibleFirstSight = cbv2Request.sampling.seed == nil && multimodal == nil
             && (ownedEngine as? EngineV2)?.nativeShutdownExecutionContractID == nil
@@ -983,10 +983,25 @@ extension EngineV2Bridge {
             readyReceiptRegistered: readyReceiptRegistered,
             usageSignal: usageSignal)
 
+        let isNativeTrackedEngine =
+            (ownedEngine as? EngineV2)?.nativeShutdownExecutionContractID != nil
+            || ownedEngine is CBv2NativeBlockEngine
+        // An engine ID stays fenced until the request's checkpoint is published.
+        // Where the terminal comes first, a seeded request names its random
+        // stream instead of reusing an engine ID, so an identical one sent
+        // right after the answer still draws the same tokens. A Mac pair's
+        // workers draw from the engine ID, so its engine keeps the stable one.
+        if terminalBeforeCheckpointPublication, !isNativeTrackedEngine,
+            !(ownedEngine is DistributedCBv2Engine),
+            let seed = cbv2Request.sampling.seed {
+            cbv2Request.sampling.randomStream = Self.stableSeededRawId(
+                seed: seed, promptTokens: promptTokens)
+        }
         // Reserve the deterministic or monotonic ID before any admission
         // suspension. EngineV2Bridge+Identity defines collision handling.
         let cbv2Id = mintEngineRequestId(
-            seed: cbv2Request.sampling.seed, promptTokens: promptTokens)
+            seed: cbv2Request.sampling.randomStream == nil ? cbv2Request.sampling.seed : nil,
+            promptTokens: promptTokens)
         cbv2Request.id = cbv2Id
         // Own staging/reclamation can invalidate guards during preparation.
         // Bind the measurement interval only after every such suspension,
@@ -1040,16 +1055,13 @@ extension EngineV2Bridge {
         defer {
             if active[id]?.prefillReceipt !== prefillReceipt { prefillReceipt.end() }
         }
-        // Seeded sampling reuses a stable engine ID, which stays fenced until
-        // publication, and native-tracked engines enforce their own retirement
-        // fencing, so only unseeded non-native-tracked requests take the early terminal.
-        let isNativeTrackedEngine =
-            (ownedEngine as? EngineV2)?.nativeShutdownExecutionContractID != nil
-            || ownedEngine is CBv2NativeBlockEngine
+        // Native-tracked engines enforce their own retirement fencing, and a
+        // seeded request without its own random stream reuses its engine ID:
+        // neither takes the early terminal.
         cbv2Request.terminalPrecedesCheckpointPublication =
             (terminalBeforeCheckpointPublication || (writeDemand?.firstSightTokens ?? 0) > 0)
             && !isNativeTrackedEngine
-            && cbv2Request.sampling.seed == nil
+            && (cbv2Request.sampling.seed == nil || cbv2Request.sampling.randomStream != nil)
         let engineRequest = cbv2Request
         pendingEngineIDs.insert(cbv2Id)
         idMap[id] = cbv2Id

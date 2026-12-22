@@ -102,6 +102,8 @@ extension EngineV2Factory {
         /// The canonical positions this engine's prefix tiers keep; nil without
         /// the grid or without a tier a continuation can feed.
         var turnContinuationCells: TurnContinuationCells? = nil
+        /// The first-token forecast does not model arrival-order prefill.
+        var readsPromptsInArrivalOrder = false
         public let engine: any CBv2Engine
         /// Concrete engine residency, including MTP expansion.
         public let fixedRequestBytes: Int
@@ -479,6 +481,7 @@ extension EngineV2Factory {
             admissionWatermarkFraction: admissionConfig.watermarkFraction,
             prefillGeometry: PrefillGeometry(scheduler: schedulerConfig))
         build.glm5NextNativeOwner = glmOwner
+        build.readsPromptsInArrivalOrder = schedulerConfig.arrivalOrderShortPromptTokens != nil
         if glmOwner != nil {
             build.glm5NextMaximumContextTokens = (model as? GLM5NextProtectedModel)?.maximumContextLength
         } else if let grid = schedulerConfig.canonicalPrefillGridTokens,

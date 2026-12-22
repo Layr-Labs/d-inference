@@ -1,6 +1,6 @@
 # Native block-generation adapter
 
-> Last updated: 2026-12-21
+> Last updated: 2026-12-22
 
 This page explains the native block engine and its provider bridge boundary.
 DiffusionGemma uses explicit native-container ownership through ordinary slot
@@ -794,7 +794,12 @@ request boundary:
   OpenRouter's validator reads it (`@cfworker/json-schema`, Draft 7: no
   `nullable`, formats and patterns asserted) before it leaves: repaired where
   that keeps its meaning, else refused before the response starts and dropped
-  after. Under it the call grammars spell what the check asserts (Gemma 4's,
+  after. Each is counted by model, cause and action on `/metrics` and in the
+  local [telemetry file](telemetry.md).
+  A refusal before the response starts tells the request's row whether `format`
+  or `pattern` alone caused it and which one function it chose, so Gemma 4's
+  opt-in resample and chosen-tool retry can start (`ToolCallSchemaGuard.settle`).
+  Under it the call grammars spell what the check asserts (Gemma 4's,
   `auto` and forced; the Qwen strict grammar): every cfworker format but
   `regex` as a byte automaton within cfworker's reading
   (`provider-swift/Sources/ProviderCore/Inference/Tools/ToolStringFormat.swift`)
@@ -928,6 +933,6 @@ routed expert paths have separate dispatch conditions. See [Qwen4 support](../re
 and the [additional controls](../reference/configuration.md#additional-qwen4-controls).
 An environment value alone does not establish execution.
 
-## Cancelled rows and admission
+## Retiring rows and admission
 
-A cancelled bridge row can still occupy capacity until its pump releases the slot. The next request can wait for a bounded interval and retry admission after checking the deadline and ownership. Set `DARKBLOOM_CANCELLED_ROW_ADMISSION_WAIT=0` to skip this wait. A retained-fault fence continues to block new submissions.
+A cancelled bridge row, or a finished one whose client already has its answer, can still occupy capacity until its pump releases the slot. The next request can wait for a bounded interval and retry admission after checking the deadline and ownership. A row that ends before its checkpoint is saved is not waited for. Set `DARKBLOOM_CANCELLED_ROW_ADMISSION_WAIT=0` to skip this wait. A retained-fault fence continues to block new submissions.

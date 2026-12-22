@@ -116,16 +116,25 @@ public struct ModelArchitecture: Sendable {
 public final class TokenizerHandle: @unchecked Sendable {
     public let inner: any MLXLMCommon.Tokenizer
     let toolConstraintContractVerified: Bool
+    /// SHA-256 (lowercase hex) of each model artifact this tokenizer was
+    /// built from, by file name (`VerifiedModelArtifacts.fileDigests`): the
+    /// tokenizer, its configuration, the chat template and the model
+    /// configuration that the load captured. Empty for a tokenizer built
+    /// without captured artifacts. The attestation challenge reports them as
+    /// the loaded model's `model_artifact_hashes` (`ModelArtifactProtocol`).
+    public let artifactHashes: [String: String]
     private let toolConstraintLock = NSLock()
     private var gemmaVocabularies: [[Int]: GemmaTokenVocabulary] = [:]
     private var qwen4FramingVocabularies: [[Int]: Qwen4ToolFramingVocabulary] = [:]
 
     public init(
         _ inner: any MLXLMCommon.Tokenizer,
-        toolConstraintContractVerified: Bool = false
+        toolConstraintContractVerified: Bool = false,
+        artifactHashes: [String: String] = [:]
     ) {
         self.inner = inner
         self.toolConstraintContractVerified = toolConstraintContractVerified
+        self.artifactHashes = artifactHashes
     }
 
     /// The handle a served model's requests use: its tokenizer, and whether
@@ -143,7 +152,8 @@ public final class TokenizerHandle: @unchecked Sendable {
         } else {
             Gemma4ToolConstraintContract.isVerified(modelType: modelType, modelDirectory: modelDirectory)
         }
-        return TokenizerHandle(inner, toolConstraintContractVerified: verified)
+        return TokenizerHandle(inner, toolConstraintContractVerified: verified,
+                               artifactHashes: verifiedArtifacts?.fileDigests ?? [:])
     }
 
     /// A cluster pair's handle: `serving`, over the tokenizer a single-Mac

@@ -1,6 +1,6 @@
 # Provider telemetry
 
-> Last updated: 2026-12-20
+> Last updated: 2026-12-22
 
 Provider diagnostics travel on typed heartbeats and terminal profiles. The Swift event-emitter facade is inert; do not add prompt or completion content to heartbeats or profiles. The [wire schema](../reference/telemetry-schema.md) and [protocol reference](../reference/protocol-messages.md) define the boundary.
 
@@ -230,7 +230,7 @@ on, `TelemetryClient` routes only the closed operational diagnostic subset
 Events are projected to a fixed label allowlist (operation, component, backend,
 kv_backend, kv_quantization, model, error_class, media_kind, mtp_enabled,
 mtp_active, mtp_inactive_reason, mtp_acceptance, pressure, detect_source,
-reason), aggregated per batch into at most 64 buckets plus an overflow count,
+reason, cause, action), aggregated per batch into at most 64 buckets plus an overflow count,
 and written as one JSON line per flush (30 s or 4096 events, plus shutdown) to
 the owner-only, size-bounded local file `~/.darkbloom/provider-telemetry.jsonl`
 (256 KiB cap; newest complete lines retained to 128 KiB; one append per flush).

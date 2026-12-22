@@ -15,10 +15,12 @@ struct ShippingProfileStartupTests {
     static let installed = SDKFeatureDefaults.shippingProfiles["applegpu_g17d"] ?? [:]
     static let binary = "/bin/darkbloom"
 
+    /// The whole profile's settings; nil for a start that takes none or the shared form.
     static func profile(_ arguments: [String], _ environment: [String: String] = [:], saved: [String] = [],
                         device: (String, String) = ShippingProfileStartupTests.ultra) -> [String: String]? {
-        SDKFeatureDefaults.shippingProfile(arguments: arguments, environment: environment,
-            saved: { .init(enabledModels: saved) }, device: { (device.0, device.1) })?.settings
+        let profile = SDKFeatureDefaults.shippingProfile(arguments: arguments, environment: environment,
+            saved: { .init(enabledModels: saved) }, unprovenFlashNextLoads: false, device: { (device.0, device.1) })
+        return profile?.isShared == true ? nil : profile?.settings
     }
 
     /// What `apply` sets: the profile over chip defaults, less every key the operator set.
@@ -91,7 +93,7 @@ struct ShippingProfileStartupTests {
             #expect(Self.profile(arguments) == nil, "\(arguments)")
         }
         for device in [("Apple M4 Max", "applegpu_g16s"), ("Apple M5 Ultra", "applegpu_g17s"),
-                       ("Apple M5 Max", "applegpu_g17d"), Self.m5Max] {
+                       ("Apple M5 Max", "applegpu_g17d")] {
             #expect(Self.profile(direct, device: device) == nil, "\(device)")
         }
         // A kernel profile keeps every shipping setting out, as does the whole-profile switch at exactly `0`.

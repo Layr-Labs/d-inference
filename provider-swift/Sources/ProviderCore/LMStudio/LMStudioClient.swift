@@ -156,7 +156,7 @@ public struct LMStudioClient: Sendable {
         var streamOptions = object["stream_options"] as? [String: Any] ?? [:]
         streamOptions["include_usage"] = true
         object["stream_options"] = streamOptions
-        return try JSONSerialization.data(withJSONObject: object)
+        return try WritableJSON.data(withJSONObject: object)
     }
 }
 

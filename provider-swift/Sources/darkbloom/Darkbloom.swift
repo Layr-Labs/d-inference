@@ -279,7 +279,7 @@ func advertisedModels(
     }
     guard let runtimeCapabilities else { return selected }
     return selected.filter {
-        if FlashNextLoadRefusal.blocks($0.id, type: $0.modelType) {
+        if FlashNextLoadRefusal.blocks($0) {
             printError("Skipping \($0.id): \(FlashNextLoadRefusal.code): \(FlashNextLoadRefusal.message)")
             return false
         }

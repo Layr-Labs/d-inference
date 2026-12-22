@@ -9,7 +9,8 @@ import ProviderCoreFoundation
 /// reaches this Mac's own local API is never limited by anything here.
 ///
 /// The tier and ceiling use the provider-authored model types `qwen4_moe`
-/// and `qwen4_moe_text`. Release network serving withholds Flash-Next.
+/// and `qwen4_moe_text`. Release network serving offers Flash-Next only where
+/// its memory-resident quote fits (`flashNextWithheldReason`).
 ///
 /// - Tier gate: the model is advertised to the coordinator only from an M5 Max
 ///   or M5 Ultra with 96 GB or more (`hw.memsize / 2^30`, an integer). An
@@ -102,13 +103,12 @@ public enum Qwen4NetworkPolicy {
     ) -> [ModelInfo] {
         models.filter {
             (qualifies || !governs(modelType: $0.modelType))
+                && !FlashNextLoadRefusal.blocks($0.id, type: $0.modelType)
                 && flashNextWithheldReason($0, pinsMemoryResidency: pinsMemoryResidency, memoryGb: memoryGb) == nil
         }
     }
 
     // MARK: - Flash-Next with its n-gram table in memory
-
-    static let offersResidentFlashNext = false
 
     /// Why network serving does not offer `model`, or nil to offer it.
     ///
@@ -117,18 +117,16 @@ public enum Qwen4NetworkPolicy {
     /// (`Qwen4NgramResidency.enforceMemoryResidencyForNetworkServing`), so the
     /// scanner quotes Flash-Next with its whole table resident: no
     /// `ssd_offloaded_weight_bytes` and the ordinary padded estimate
-    /// (`Qwen4ExpMmapFootprint`, `Qwen4ExpLoadFootprint`). If enabled after
-    /// qualification, the quote must fit this Mac's load budget, the memory cap less
+    /// (`Qwen4ExpMmapFootprint`, `Qwen4ExpLoadFootprint`). Flash-Next is offered
+    /// only where that quote fits this Mac's load budget, the memory cap less
     /// the activation floor and minimum KV headroom
     /// (`AutopilotBuildEligibility.fitsLoadBudget`, which the coordinator's
     /// servability check mirrors). A row still quoted with SSD-offloaded bytes
     /// would understate the memory it loads into, so it is not offered either.
     /// Without the pin (`pinsMemoryResidency` false: a debug build, where SSD
     /// offload is allowed) and for every other model, nil.
-    static func flashNextWithheldReason(_ model: ModelInfo, pinsMemoryResidency: Bool, memoryGb: Double,
-                                        offersResident: Bool = offersResidentFlashNext) -> String? {
+    static func flashNextWithheldReason(_ model: ModelInfo, pinsMemoryResidency: Bool, memoryGb: Double) -> String? {
         guard pinsMemoryResidency, isFlashNext(modelID: model.id, modelType: model.modelType) else { return nil }
-        guard offersResident else { return "\(model.id) is unavailable for network serving in this release" }
         if let offloaded = model.ssdOffloadedWeightBytes, offloaded > 0 {
             return "\(model.id) was quoted with \(offloaded) bytes of its n-gram table on SSD, "
                 + "but network serving keeps the table in memory"

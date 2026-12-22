@@ -46,6 +46,17 @@ private final class RegistrationAttestationSequence: @unchecked Sendable {
     #expect(object["prefix_cache_protocol"] as? Int == 1)
     #expect(object["app_attest_protocol"] as? Int == 3)
     #expect(object["app_attest_transcript"] as? Int == 4)
+    #expect(object["model_artifact_protocol"] as? Int == 1)
+    // Off, the registration is the one before the protocol, byte for byte.
+    let without = try ModelArtifactProtocol.$enabled.withValue(false) {
+        try CoordinatorClientCodec.encodeRegistration(
+            from: config, version: "0.4.0-swift-test", privacyCapabilities: clientPrivacyCapabilities())
+    }
+    #expect(json.contains(#""model_artifact_protocol":1"#))
+    #expect(!String(decoding: without, as: UTF8.self).contains("model_artifact_protocol"))
+    var stripped = object
+    stripped["model_artifact_protocol"] = nil
+    #expect(NSDictionary(dictionary: stripped) == NSDictionary(dictionary: try clientJSONObject(without)))
     #expect(json.contains(#""attestation":\#(rawAttestation)"#))
 
     // privacy_capabilities carries exactly the Swift-runtime keys: no
@@ -65,6 +76,7 @@ private final class RegistrationAttestationSequence: @unchecked Sendable {
     #expect(register.attestation?.rawBytes == Data(rawAttestation.utf8))
     #expect(register.appAttestProtocol == 3)
     #expect(register.appAttestTranscript == 4)
+    #expect(register.modelArtifactProtocol == 1)
     #expect(register.templateHashes["chatml"] == "templatehash")
     #expect(register.privacyCapabilities?.textBackendInprocess == true)
 }
@@ -563,6 +575,15 @@ private final class RegistrationAttestationSequence: @unchecked Sendable {
         nonce: "bm9uY2U=",
         timestamp: "2026-04-03T12:00:00Z",
         signingProtocol: 1
+    )))
+    let artifactChallenge = try CoordinatorClientCodec.decodeIncomingMessage(
+        from: #"{"type":"attestation_challenge","nonce":"bm9uY2U=","timestamp":"2026-04-03T12:00:00Z","signing_protocol":1,"model_artifact_protocol":1}"#
+    )
+    #expect(artifactChallenge == .attestationChallenge(CoordinatorMessage.AttestationChallenge(
+        nonce: "bm9uY2U=",
+        timestamp: "2026-04-03T12:00:00Z",
+        signingProtocol: 1,
+        modelArtifactProtocol: 1
     )))
 
     let cancel = try CoordinatorClientCodec.decodeIncomingMessage(

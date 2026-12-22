@@ -46,6 +46,12 @@ public enum SystemMemory {
             stats: vmStatistics(), pageSize: UInt64(getpagesize()), policy: .reclaimable)
     }
 
+    /// Memory the kernel can hand out without compressing or swapping any
+    /// process memory (`freeAndPageCachePages`); nil when sampling fails.
+    static func freeAndPageCacheBytes() -> UInt64? {
+        vmStatistics().map { freeAndPageCachePages($0) * UInt64(getpagesize()) }
+    }
+
     /// The live Mach `HOST_VM_INFO64` sample, or nil when sampling fails.
     static func vmStatistics() -> vm_statistics64? {
         var stats = vm_statistics64()

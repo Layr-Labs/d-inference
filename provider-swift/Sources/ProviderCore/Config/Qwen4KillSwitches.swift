@@ -135,12 +135,21 @@ public enum Qwen4KillSwitches {
         Switch("DARKBLOOM_QWEN4_MULTIROW_QMV_MULTI_TOKEN", .offWord),
         Switch("DARKBLOOM_QWEN4_HEAD_MULTIROW", .offWord),
         Switch("DARKBLOOM_QWEN4_GDN_ROW_STATES", .offWord),
+        // Two to four rows read their recurrent states in place; `0` copies each before every step.
+        Switch("DARKBLOOM_QWEN4_GDN_STATES_IN_PLACE", .offWord),
         Switch("DARKBLOOM_CBV2_PAGED_ROWS_SDPA", .offWord),
         // MTP.
         Switch("DARKBLOOM_QWEN4_MTP_COHORTS", .offWord, capacity: true),
         Switch("DARKBLOOM_QWEN4_MTP_ROW_WIDTHS", .offWord, capacity: true),
         Switch("DARKBLOOM_QWEN4_MTP_COHORT_DRAFTS", .offWord),
         Switch("DARKBLOOM_QWEN4_MTP_ORDINARY_HISTORY", .offWord),
+        // On for an M5 Ultra only: requests with images draft from their first answer token, in groups
+        // too. `0` keeps them, and any beside one, plain.
+        Switch("DARKBLOOM_QWEN4_MTP_IMAGE_REQUESTS", .offWord, onByDefault: false),
+        // On for an M5 Ultra only: rows with their own positions share the multirow path of text rows.
+        Switch("DARKBLOOM_QWEN4_MULTIROW_POSITIONS", .offWord, onByDefault: false),
+        // `1` keeps a request with images from drafting while another request runs.
+        Switch("DARKBLOOM_QWEN4_MTP_IMAGE_ALONE", .onWord, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_MTP_CB_OPS", .zero),
         Switch("DARKBLOOM_QWEN4_MTP_DRAFT_VOCAB_CAP", .offWord),
         // Read by the provider (`SDKFeatureDefaults.applyMTPDefaults`), not the
@@ -220,6 +229,12 @@ public enum Qwen4KillSwitches {
         // Prefill.
         Switch("DARKBLOOM_QWEN4_HC_PREFILL", .offWord),
         Switch("DARKBLOOM_QWEN4_HC_PREFILL_NAX", .offWord),
+        // The last layer reads the prompt rows the drafter keeps; off runs every row.
+        Switch("DARKBLOOM_QWEN4_LAST_LAYER_HISTORY_TAIL", .offWord),
+        // On for an M5 Ultra only: fused prompt launches at every width of a prompt block, not only 512 rows.
+        Switch("DARKBLOOM_QWEN4_HC_PREFILL_DOWN_WIDE", .offWord, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_SHARED_GATE_UP_WIDE", .offWord, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_GDN_WIDE_GATED_NORM", .offWord, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_QSA_NAX", .offWord),
         Switch("DARKBLOOM_QWEN4_QSA_INDEXER_NAX", .offWord),
         Switch("DARKBLOOM_QWEN4_GDN_PIPELINED", .offWord),
@@ -354,6 +369,10 @@ public enum Qwen4KillSwitches {
         // every call as generated, as in 0.10.24 (`Qwen4AutoCallCheck`, `Qwen4AutoCallRetry`).
         Switch("DARKBLOOM_QWEN4_AUTO_CALL_CHECK", .offWord),
         Switch("DARKBLOOM_QWEN4_AUTO_CALL_RETRY", .offWord),
+        // Added in 0.11.2, provider-side: an `auto` call streams while it is generated when the call
+        // grammar holds its tool to the whole declared schema; an off word holds every Qwen4 call
+        // until it is complete and checked, as in 0.11.0 (`Qwen4StreamedCallCoverage`).
+        Switch("DARKBLOOM_QWEN4_STREAM_TOOL_CALLS", .offWord),
         // SDK-read (`Qwen4ExpTextModel.prepareConcurrentMTPKernels`): load-time
         // pre-warming of bounded Qwen4-35B-A3B MTP and multirow Metal kernels;
         // `0` restores lazy first-use compilation.

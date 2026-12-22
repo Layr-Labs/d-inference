@@ -245,6 +245,9 @@ enum LengthFinishWithCallsPolicy {
 enum LifecycleStateWriteGate {
   static let environmentKey = "DUMMY"
 }
+enum LocalCacheScope {
+  static let environmentKey = "DUMMY"
+}
 enum LocalHeadHoldWake {
   static let environmentKey = "DUMMY"
 }

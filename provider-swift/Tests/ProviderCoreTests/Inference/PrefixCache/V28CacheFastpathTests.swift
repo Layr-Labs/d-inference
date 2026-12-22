@@ -357,7 +357,7 @@ struct V28CacheFastpathTests {
 
     // MARK: - 3. terminalBeforePublication default ON
 
-    @Test("terminalBeforePublication defaults on for unseeded requests and keeps seeded requests fenced")
+    @Test("terminalBeforePublication defaults on, for seeded requests too")
     func terminalBeforePublicationDefaultsOn() async throws {
         #expect(SSDPrefixCachePolicy.terminalBeforePublication(environment: [:]))
         #expect(!SSDPrefixCachePolicy.terminalBeforePublication(
@@ -383,7 +383,10 @@ struct V28CacheFastpathTests {
         let requests = engine.submitted
         try #require(requests.count == 2)
         #expect(requests[0].terminalPrecedesCheckpointPublication)
-        #expect(!requests[1].terminalPrecedesCheckpointPublication)
+        #expect(requests[1].terminalPrecedesCheckpointPublication)
+        #expect(requests[0].sampling.randomStream == nil)
+        #expect(requests[1].sampling.randomStream
+            == EngineV2Bridge.stableSeededRawId(seed: 42, promptTokens: [1, 2, 3]))
 
         for req in requests {
             engine.finish(requestID: req.id, usage: CBv2Usage(promptTokens: 3, completionTokens: 1))

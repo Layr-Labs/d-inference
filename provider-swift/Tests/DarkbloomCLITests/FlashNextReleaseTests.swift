@@ -34,7 +34,8 @@ struct FlashNextReleaseTests {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         for (name, type) in types {
-            let dir = root.appendingPathComponent("cache/models--\(name)/snapshots/revision")
+            let key = name.replacingOccurrences(of: "/", with: "--")
+            let dir = root.appendingPathComponent("cache/models--\(key)/snapshots/revision")
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             try Data("{\"model_type\":\"\(type)\"}".utf8).write(to: dir.appendingPathComponent("config.json"))
             try Data([1]).write(to: dir.appendingPathComponent("model.safetensors"))
@@ -92,14 +93,114 @@ struct FlashNextReleaseTests {
         #expect(try Data(contentsOf: url) == original)
     }
 
+    @Test func eligibleUltraRecoversResidentSelection() throws {
+        let url = try fixture(saved: "enabled_models = [\"renamed\"]", types: ["renamed": "qwen4_exp"])
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let job = try #require(LaunchAgent.ServingJob(arguments: ["cli", "start", "--local", "--foreground"]))
+        FlashNextLoadRefusal.$simulateRelease.withValue(true) {
+            FlashNextLoadRefusal.$simulatedUltra.withValue(.init(memoryGb: 192, offered: true)) {
+                #expect(Watchdog.settings(configPath: url.path, installedJob: { job }).autoRestart)
+                let model = ModelInfo(id: Self.id, modelType: "qwen4_exp", sizeBytes: 99 << 30, estimatedMemoryGb: 118.8)
+                #expect(Start.locallyServable([model], mtpMode: .off).servable.map(\.id) == [Self.id])
+            }
+        }
+    }
+
+    private enum StartProbe: Error { case entered }
+
+    private func runtime(_ family: ChipFamily, _ capabilities: Set<ProviderRuntimeCapability>) -> Start.ReplacementRuntime {
+        let hardware = HardwareInfo(machineModel: "Mac", chipName: "Apple \(family.rawValue) Ultra",
+            chipFamily: family, chipTier: .ultra, memoryGb: 192, memoryAvailableGb: 180,
+            cpuCores: CpuCores(total: 24, performance: 16, efficiency: 8), gpuCores: 60, memoryBandwidthGbs: 800)
+        return .init(hardware: hardware, capabilities: capabilities)
+    }
+
+    @Test(arguments: [false, true])
+    func replacementUsesForegroundCapabilitiesAndMode(flashFirst: Bool) async throws {
+        let qwen = ModelRuntimeRequirements.qwen38ConcreteModelID
+        let muse = MuseGlimmerModelPolicy.catalogModelID
+        let url = try fixture(saved: "", types: [qwen: "qwen3_5", muse: MuseGlimmerModelPolicy.modelType])
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let original = try Data(contentsOf: url)
+        let api = try Desktop.StartLocal.localAPI(configPath: url.path, ownLivePort: { nil },
+            installedPort: { nil }, isFree: { _ in true })
+        let cases: [(String, Start.ReplacementRuntime, Bool, Bool)] = [
+            (qwen, runtime(.m2, []), false, false),
+            (qwen, runtime(.m5, [.appleM5]), false, false),
+            (qwen, runtime(.m5, [.appleM5, .mlxNAX]), true, true),
+            (muse, runtime(.m2, []), true, false)
+        ]
+        try await FlashNextLoadRefusal.$simulateRelease.withValue(true) {
+            try await FlashNextLoadRefusal.$simulatedUltra.withValue(.init(memoryGb: 192, offered: true)) {
+                for (other, host, localOK, networkOK) in cases {
+                    let ids = flashFirst ? [Self.id, other] : [other, Self.id]
+                    try await Start.$testReplacementRuntime.withValue(host) {
+                        for flags in [["--local"], [], ["--local-endpoint"]] {
+                            let argv = ["cli", "start", "--foreground"] + flags + ids.flatMap { ["--model", $0] }
+                            let job = try #require(LaunchAgent.ServingJob(arguments: argv))
+                            let restart = Watchdog.settings(configPath: url.path, installedJob: { job }).autoRestart
+                            #expect(restart == (flags == ["--local"] ? localOK : networkOK), "\(argv) \(host)")
+                        }
+                        if localOK {
+                            await #expect(throws: StartProbe.self) {
+                                _ = try await Desktop.StartLocal.serve(api, models: ids) { throw StartProbe.entered }
+                            }
+                        } else {
+                            await #expect(throws: ValidationError.self) {
+                                _ = try await Desktop.StartLocal.serve(api, models: ids) { Issue.record("entered drain") }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        #expect(try Data(contentsOf: url) == original)
+    }
+
+    @Test(arguments: [[id], [id, "gemma"], ["gemma", id]])
+    func eligibleUltraRequiresResolvedReplacement(_ ids: [String]) async throws {
+        let url = try fixture(saved: "", types: [Self.id: "qwen4_exp", "gemma": "gemma4"])
+        let root = url.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = try Data(contentsOf: url)
+        let api = try Desktop.StartLocal.localAPI(configPath: url.path, ownLivePort: { nil },
+            installedPort: { nil }, isFree: { _ in true })
+        let argv = ["cli", "start", "--local", "--foreground"] + ids.flatMap { ["--model", $0] }
+        let job = try #require(LaunchAgent.ServingJob(arguments: argv))
+        let flash = root.appendingPathComponent("cache/models--\(Self.id)")
+        let gemma = root.appendingPathComponent("cache/models--gemma")
+        let saved = root.appendingPathComponent("saved")
+        try FileManager.default.moveItem(at: flash, to: saved)
+        try await FlashNextLoadRefusal.$simulateRelease.withValue(true) {
+            try await FlashNextLoadRefusal.$simulatedUltra.withValue(.init(memoryGb: 192, offered: true)) {
+                if ids.count > 1 {
+                    #expect(Watchdog.settings(configPath: url.path, installedJob: { job }).autoRestart)
+                    await #expect(throws: StartProbe.self) {
+                        _ = try await Desktop.StartLocal.serve(api, models: ids) { throw StartProbe.entered }
+                    }
+                    try FileManager.default.removeItem(at: gemma)
+                }
+                #expect(!Watchdog.settings(configPath: url.path, installedJob: { job }).autoRestart)
+                await #expect(throws: ValidationError.self) {
+                    _ = try await Desktop.StartLocal.serve(api, models: ids) { Issue.record("entered drain") }
+                }
+                #expect(try Data(contentsOf: url) == original)
+                try FileManager.default.moveItem(at: saved, to: flash)
+                #expect(Watchdog.settings(configPath: url.path, installedJob: { job }).autoRestart)
+                await #expect(throws: StartProbe.self) {
+                    _ = try await Desktop.StartLocal.serve(api, models: ids) { throw StartProbe.entered }
+                }
+            }
+        }
+    }
+
     @Test func watchdogDoesNotRestartAnUnsupportedSelection() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".toml")
-        defer { try? FileManager.default.removeItem(at: url) }
         try FlashNextLoadRefusal.$simulateRelease.withValue(true) {
             for mixed in [false, true] {
                 let other = mixed ? ", \"gemma-4-26b-qat-4bit\"" : ""
-                try "[provider]\nname = \"test\"\n[backend]\nenabled_models = [\"\(Self.id)\"\(other)]\n"
-                    .write(to: url, atomically: true, encoding: .utf8)
+                let url = try fixture(saved: "enabled_models = [\"\(Self.id)\"\(other)]",
+                    types: ["gemma-4-26b-qat-4bit": "gemma4", "gemma4": "gemma4"])
+                defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
                 #expect(Watchdog.settings(configPath: url.path, installedJob: { nil }).autoRestart == mixed)
                 let argv = ["darkbloom", "start", "--local", "--foreground", "--model", Self.id]
                 let job = try #require(LaunchAgent.ServingJob(arguments: argv))

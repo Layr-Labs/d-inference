@@ -14,12 +14,14 @@ extension EngineV2Bridge {
     /// (seed, prompt) pair, which `mintEngineRequestId` guards against.
     static let seededIdTagBit: UInt64 = 1 << 63
 
-    /// Deterministic engine-id for a seeded submission: a SplitMix64 chain
-    /// over (seed, promptTokens…), tagged into the seeded id family.
+    /// Deterministic random stream of a seeded submission: a SplitMix64 chain
+    /// over (seed, promptTokens…), tagged into the seeded id family. It is the
+    /// request's `randomStream`, or its engine id where the terminal follows
+    /// checkpoint publication.
     ///
     /// WHY (round-2 PR#499 P2): the v2 sampler's RNG key is
-    /// (seed, requestID.raw, stepIndex) — `SamplerV2.mix` — so `seed` only
-    /// reproduces output if the request id is itself a pure function of the
+    /// (seed, stream, stepIndex) — `SamplerV2.mix` — so `seed` only
+    /// reproduces output if the stream is itself a pure function of the
     /// request. Deriving it from (seed, prompt) makes same-seed + same-prompt
     /// submissions sample identically at B=1 regardless of prior traffic,
     /// while different prompts/seeds still get distinct RNG streams.
@@ -42,8 +44,9 @@ extension EngineV2Bridge {
         return z ^ (z >> 31)
     }
 
-    /// Mint the engine id for a submission. Seeded requests get the stable
-    /// (seed, prompt)-derived id; everything else gets the monotonic counter
+    /// Mint the engine id for a submission. With a `seed` (a seeded request
+    /// that names no random stream) it is the stable (seed, prompt)-derived id;
+    /// everything else gets the monotonic counter
     /// (`&+` wrap: 2^63 ids is unreachable, but the overflow is defined).
     ///
     /// Collision guard: an IDENTICAL seeded request that is LIVE or awaiting

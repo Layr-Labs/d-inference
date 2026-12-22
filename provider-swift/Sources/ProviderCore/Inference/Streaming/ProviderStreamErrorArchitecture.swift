@@ -326,7 +326,7 @@ public enum ProviderStreamErrorArchitecture {
             terminalCause: terminal.cause,
             attemptUsage: terminal.usage,
             toolCheck: reason == .toolNoncompliance ? classifyToolNoncomplianceCheck(error) ?? .other : nil,
-            refusal: code == .invalidRequest ? InferenceRefusalReason(promptRefusal: error) : nil)
+            refusal: ProviderLoop.promptRefusal(from: error, code: code))
         return Decision(
             failure: failure,
             classification: classify(failure, error: error, phase: phase))

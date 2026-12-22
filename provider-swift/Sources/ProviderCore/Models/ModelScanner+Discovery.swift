@@ -16,7 +16,7 @@ extension ModelScanner {
     private static let discoveryLogger = Logger(label: "darkbloom.ModelScanner.Discovery")
 
     /// Fallback load-transient padding; runtime KV/activation reserves are separate.
-    private static var memoryOverheadFactor: Double { 1.2 }
+    static var memoryOverheadFactor: Double { 1.2 }
 
     /// Scan for locally cached MLX models, filtering to those that fit in available memory.
     public static func scanModels(hardwareInfo: HardwareInfo) -> [ModelInfo] {

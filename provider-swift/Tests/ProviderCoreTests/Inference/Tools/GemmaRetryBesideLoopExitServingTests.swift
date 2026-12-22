@@ -273,13 +273,13 @@ struct GemmaRetryBesideLoopExitServingTests {
 
     // MARK: - A planted miss, each kind: one retry with the switch on, none with it off
 
-    /// The resample's switch on; the new switch on, then off. Keep the
-    /// opt-in retry contract exercised with the pre-guard validation order.
+    /// The resample's switch on; the new switch on, then off, with the schema
+    /// guard off and on: either check tells the row why it refused the call.
     @Test func aFormatMissIsResampledOnceWithTheSwitchOn() async throws {
         try await ToolCallSchemaGuard.$enabled.withValue(false) { try await checkFormatResample() }
     }
 
-    @Test(.disabled("0.11.1 Gemma retry notification: guard refusal precedes noteRefusal on opt-in resample rows"))
+    @Test
     func guardedFormatMissIsResampled() async throws {
         try await ToolCallSchemaGuard.$enabled.withValue(true) { try await checkFormatResample() }
     }
@@ -292,6 +292,23 @@ struct GemmaRetryBesideLoopExitServingTests {
         }
         #expect(engine.requests.first?.tokenConstraint is GemmaGuardedAutoConstraint)
         #expect(served.calls.isEmpty)
+        Self.expectNothingOfTheRefusedAttempt(served)
+    }
+
+    /// A second miss ends the response with its refusal: one resample, and
+    /// neither draw's thought or call leaves.
+    @Test func aSecondFormatMissIsRefused() async throws {
+        let engine = RetryScriptEngine([
+            .writes(Self.thought("first draft") + [Self.refusedMessage]),
+            .writes(Self.thought("first draft again") + [Self.refusedMessage]),
+            .writes([Self.validMessage]),
+        ])
+        let served = try await ToolCallSchemaGuard.$enabled.withValue(true) {
+            try await serve(engine, tools: Self.messageTool, beside: true, resample: true)
+        }
+        #expect(served.refusal == Self.schemaRefusal)
+        #expect(served.calls.isEmpty)
+        #expect(engine.requests.count == 2)
         Self.expectNothingOfTheRefusedAttempt(served)
     }
 
@@ -351,7 +368,7 @@ struct GemmaRetryBesideLoopExitServingTests {
         try await ToolCallSchemaGuard.$enabled.withValue(false) { try await checkChosenRetry() }
     }
 
-    @Test(.disabled("0.11.1 Gemma retry notification: guard refusal precedes noteRefusedFunction on opt-in chosen-tool rows"))
+    @Test
     func guardedChosenToolIsRetried() async throws {
         try await ToolCallSchemaGuard.$enabled.withValue(true) { try await checkChosenRetry() }
     }
@@ -417,7 +434,7 @@ struct GemmaRetryBesideLoopExitServingTests {
         try await ToolCallSchemaGuard.$enabled.withValue(false) { try await checkLoopingResample() }
     }
 
-    @Test(.disabled("0.11.1 Gemma retry notification: opt-in resample cannot start after a guard-first refusal"))
+    @Test
     func guardedResampleLoopEndsAsLength() async throws {
         try await ToolCallSchemaGuard.$enabled.withValue(true) { try await checkLoopingResample() }
     }
@@ -446,7 +463,7 @@ struct GemmaRetryBesideLoopExitServingTests {
         try await ToolCallSchemaGuard.$enabled.withValue(false) { try await checkResampleWithoutExit() }
     }
 
-    @Test(.disabled("0.11.1 Gemma retry notification: opt-in resample lacks noteRefusal even with loop exit off"))
+    @Test
     func guardedResampleWithoutExit() async throws {
         try await ToolCallSchemaGuard.$enabled.withValue(true) { try await checkResampleWithoutExit() }
     }

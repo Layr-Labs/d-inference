@@ -4,7 +4,7 @@ import Foundation
 import Logging
 import MLXLMCommon
 
-/// Opt-in standing residency for a Qwen4-35B-A3B slot: acceleration only,
+/// Standing residency for a Qwen4-35B-A3B slot: acceleration only,
 /// never a model-memory permit or an admission input.
 ///
 /// Without a wired limit MLX's residency sets stay empty on this path, so every
@@ -16,10 +16,14 @@ import MLXLMCommon
 /// recommended working set, the load cap), on the shared residency policy.
 /// The bytes it wires are already counted, so token budgets are unchanged.
 ///
-/// `DARKBLOOM_QWEN4_WIRED_RESIDENCY`: off by default while it is measured;
-/// `1`, `on`, `true` or `yes` (any case, surrounding spaces ignored) holds the
-/// ticket for a Qwen4-35B-A3B slot's lifetime. Any other value, and any other
-/// model type, is off.
+/// `DARKBLOOM_QWEN4_WIRED_RESIDENCY`: `1`, `on`, `true` or `yes` (any case,
+/// surrounding spaces ignored) holds the ticket for a Qwen4-35B-A3B slot's
+/// lifetime. Any other value, and any other model type, is off. On an M5 Ultra
+/// with 256 GB or more that may serve other models too, unset means `1`
+/// (`SDKFeatureDefaults.slotEnvironment`): on such a Mac a 500-token prompt's
+/// first token took 250 ms instead of 80 ms once the model had not worked for
+/// about 1 s, and it stays at 80 ms with the ticket. It keeps every model's
+/// weights in the process resident, not only this one's.
 enum Qwen4WiredResidency {
     static let environmentKey = "DARKBLOOM_QWEN4_WIRED_RESIDENCY"
     /// Qwen4-35B-A3B's `model_type` values: the checkpoint's and its text
@@ -79,7 +83,9 @@ enum Qwen4WiredResidency {
 /// GPU work, forcing the next request to re-wire model weights (~200–300 ms
 /// Token-1 stall). Submitting one tiny command buffer every 1,000 ms of
 /// continuous idle (`EngineV2.setIdleResidencyHeartbeat`) keeps Metal residency
-/// warm across all resident `EngineV2` models.
+/// warm across all resident `EngineV2` models. It keeps only what a residency
+/// set holds: without a wired limit or ticket the sets are empty and the
+/// weights are let go after about 1 s all the same.
 ///
 /// `DARKBLOOM_IDLE_RESIDENCY_HEARTBEAT`: on by default (`1000 ms`); set to
 /// `0`, `off`, `false`, or `no` (trimmed, case-insensitive) to disable.

@@ -58,7 +58,7 @@ public enum ProviderTelemetryBatch {
         "operation", "component", "backend", "kv_backend", "kv_quantization",
         "model", "error_class", "media_kind", "mtp_enabled", "mtp_active",
         "mtp_inactive_reason", "mtp_acceptance", "pressure", "detect_source",
-        "reason",
+        "reason", "cause", "action",
     ]
 
     public struct Bucket: Codable, Equatable, Sendable {

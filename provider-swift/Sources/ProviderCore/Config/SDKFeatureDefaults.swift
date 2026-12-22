@@ -32,7 +32,9 @@ import Darwin
 /// - Per start (`shippingProfile`): a start that serves one Qwen4-35B-A3B
 ///   model on a profiled GPU sets that GPU's measured settings at the same
 ///   point, over chip defaults for the same keys, recorded in the same marker.
-///   That process then loads no other model (`shippingProfileRefusal`).
+///   That process then loads no other model (`shippingProfileRefusal`). A
+///   start that may serve the A3B beside other models gives it the settings
+///   that can reach it alone (`sharedShippingProfile`), and loads them all.
 public enum SDKFeatureDefaults {
     /// #2090 / SDK #408: Gemma quoted numeric tool arguments typed by the
     /// schema. One process-wide parser switch (`GemmaFunctionParser`).
@@ -304,7 +306,18 @@ public enum SDKFeatureDefaults {
     /// oQ4e) with bit-identical tokens, so no chip caps it below the SDK default.
     static let qwen4CohortRowsKey = "DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS"
 
-    static let m5UltraOnly: [String] = gemmaFusedDecode
+    /// Gemma 4's row-mapped prompt kernel for experts stored in groups of 32
+    /// (`DARKBLOOM_GEMMA4_NAX_GROUP32`, read once per process by the SDK), the
+    /// layout of every expert in the 26B QAT build; without it only groups of 64
+    /// take that kernel. Measured on an M5 Ultra (signed 0.11.0, assistant
+    /// attached, prefix caches off, two starts each way): first token 7 to 9 %
+    /// sooner on lone prompts of 800 to 12,000 tokens; whole request 1 to 5 %
+    /// faster alone, 3 % with two 2,700-token prompts at once and 5 % with four.
+    /// Greedy output of 30 lone prompts identical, and the kernel's bytes match the
+    /// stock route (`Gemma4RowMappedNAXGroup32ProductionParityTests`).
+    static let gemmaGroup32Experts = "DARKBLOOM_GEMMA4_NAX_GROUP32"
+
+    static let m5UltraOnly: [String] = gemmaFusedDecode + [gemmaGroup32Experts]
 
     /// One shipping-profile setting: the value the profile sets and the value
     /// an operator sets to roll that one key back, which reaches an installed
@@ -332,6 +345,9 @@ public enum SDKFeatureDefaults {
     /// residency map still decide it. Union arms join after their own
     /// measurement.
     static let qwen4A3BUltraSettings: [ShippingSetting] = [
+        // Long prompts one at a time in arrival order, short ones first; `0`
+        // reads up to three side by side.
+        ShippingSetting(key: "DARKBLOOM_CBV2_ARRIVAL_ORDER_PREFILL", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_CBV2_MAX_PARTIAL_PREFILLS", value: "3", rollback: "1"),
         ShippingSetting(key: "DARKBLOOM_CBV2_MTP_ACCOUNTING", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_CBV2_MTP_COLD_REFRESH", value: "1", rollback: "0"),
@@ -340,6 +356,9 @@ public enum SDKFeatureDefaults {
         ShippingSetting(key: "DARKBLOOM_CBV2_STEP_TOKENS", value: "6208", rollback: "2048"),
         ShippingSetting(key: "DARKBLOOM_MTP_DEFER_RECURRENT_COMMIT", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE", value: "2048", rollback: "4096"),
+        // Two turns per 2,048 chunk where the A3B is served alone, as in 0.11.0:
+        // with one, a short request beside a 40,000-token prompt finished later.
+        // Beside other models it takes one (`sharedShippingValues`).
         ShippingSetting(key: "DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS", value: "2", rollback: "1"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_DRAFT_LIST_FUSED", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_DRAFT_RESCORE_FAST", value: "1", rollback: "0"),
@@ -453,7 +472,7 @@ public enum SDKFeatureDefaults {
     // a slot initializer that would mutate the environment of other resident models.
     static let shippingProfiles: [String: [String: String]] = [
         "applegpu_g17d": Dictionary(uniqueKeysWithValues: qwen4A3BUltraSettings.map { ($0.key, $0.value) }), // M5 Ultra
-        "applegpu_g17s": [:], // M5 Max: not yet measured
+        "applegpu_g17s": m5MaxSettings, // M5 Max
     ]
 
     /// Each setting a shipping profile sets, by key.
@@ -488,8 +507,13 @@ public enum SDKFeatureDefaults {
         public let name: String
         /// The one model the start serves, which the profile was decided for.
         public let model: String
-        /// Every setting, before operator values are taken out (`plan`).
+        /// Every process-wide setting, before operator values are taken out (`plan`).
         public let settings: [String: String]
+        /// The settings given to the A3B's own slot and engine in a shared
+        /// process, before operator values are taken out.
+        var slotSettings: [String: String] = [:]
+        /// Whether the process may serve other models too (`sharedShippingProfile`).
+        var isShared = false
     }
 
     /// The shipping profile `apply` applied: the model it was decided for and
@@ -498,10 +522,26 @@ public enum SDKFeatureDefaults {
         let name: String
         let model: String
         let settings: [String: String]
+        var slotSettings: [String: String] = [:]
+        var isShared = false
 
-        /// Whether the process loads only `model`'s build (`shippingProfileRefusal`): false when operator values
-        /// kept every setting.
-        var limitsLoads: Bool { !settings.isEmpty }
+        /// Whether the process loads only `model`'s build (`shippingProfileRefusal`): false for a shared profile, and
+        /// when operator values kept every setting.
+        var limitsLoads: Bool { !isShared && !settings.isEmpty }
+    }
+
+    /// The models a single-Mac `darkbloom start` serves (`servedModels`).
+    struct ServedModels: Equatable {
+        /// The models it names or saved; empty: every model on this Mac.
+        var named: [String]
+        /// Whether it may serve models it does not name: every model, or an Autopilot set.
+        var isOpen = false
+        /// False for a start that installs a service, which serves nothing itself.
+        var isServing = true
+
+        /// The one model it was asked to serve; nil unless that is provably one. A selection that also names a
+        /// model this release refuses is several: its owner may switch to others, so it takes the shared form.
+        var only: String? { !isOpen && named.count == 1 ? named[0] : nil }
     }
 
     /// What a `start`'s config file says about the models it serves.
@@ -518,9 +558,8 @@ public enum SDKFeatureDefaults {
         return (gpu.name, gpu.architecture.name)
     }
 
-    /// The one model a single-Mac `darkbloom start` argv serves, resolved as
-    /// the start resolves it, for its shipping profile; nil unless that is
-    /// provably exactly one model:
+    /// The models a single-Mac `darkbloom start` argv serves, resolved as the
+    /// start resolves them, for its shipping profile:
     /// - launchd's network child (`--foreground` without `--local`) serves its
     ///   config's `[backend] enabled_models` over the `--model`s baked into its
     ///   job once the file names that key (`pinnedSelection`,
@@ -531,12 +570,12 @@ public enum SDKFeatureDefaults {
     ///   selection, else every model (`advertisedModels`);
     /// - a network start with saved Autopilot consent also serves its Autopilot
     ///   set, every verified catalog build in its cache: never one model;
-    /// - a start that installs a service serves nothing itself: its only
-    ///   `--model`, for its startup line; the service decides again.
+    /// - a start that installs a service serves nothing itself: its
+    ///   `--model`s, for its startup line; the service decides again.
     /// nil for any other command, a cluster member or session, `--model=`, a
     /// `--model` without a value, and a config `saved` cannot read.
-    static func servedModel(arguments: [String], saved: () -> SavedServing?,
-                            pinnedSelection: () -> Bool = { false }) -> String? {
+    static func servedModels(arguments: [String], saved: () -> SavedServing?,
+                             pinnedSelection: () -> Bool = { false }) -> ServedModels? {
         guard LaunchAgent.isSingleMacStartJob(arguments),
               !arguments.contains(where: {
                   $0.hasPrefix("--model=") || $0.hasPrefix("--distributed=") || $0.hasPrefix("--cluster-member=")
@@ -546,14 +585,13 @@ public enum SDKFeatureDefaults {
         let named = flags.map { arguments[$0 + 1] }
         let local = arguments.contains("--local")
         guard arguments.contains("--foreground") || (local && arguments.contains("--here")) else {
-            return named.count == 1 ? named[0] : nil
+            return named.isEmpty ? nil : ServedModels(named: named, isServing: false)
         }
         guard let saved = saved() else { return nil }
         // Empty: every model on this Mac.
         let served = LaunchAgent.effectiveModels(named: named, saved: saved.enabledModels,
             all: arguments.contains("--all"), pinned: !local && pinnedSelection())
-        guard local || !saved.autopilotConsent, served.count == 1 else { return nil }
-        return served[0]
+        return ServedModels(named: served, isOpen: served.isEmpty || (!local && saved.autopilotConsent))
     }
 
     /// The config a `start` argv names (`--config` or `-c`, else the default
@@ -579,8 +617,13 @@ public enum SDKFeatureDefaults {
 
     /// The shipping profile a process started with `arguments` applies: the
     /// measured Qwen4-35B-A3B settings for this GPU when the start serves that
-    /// model alone (`servedModel`) on a profiled M5 Ultra or Max, unless
-    /// `DARKBLOOM_QWEN4_KERNEL_PROFILE` is set or `shippingProfileKey` is `0`.
+    /// model on a profiled M5 Ultra or Max, all of them when it serves it alone
+    /// (`servedModels`) and those that reach it alone when it may serve others
+    /// (`sharedShippingProfile`), unless `DARKBLOOM_QWEN4_KERNEL_PROFILE` is
+    /// set or `shippingProfileKey` is `0`. A shared profile also needs that no
+    /// Qwen4 model it is not proven for could load: `unprovenFlashNextLoads`,
+    /// and `servesOtherQwen4` for the named models, or for every model (an
+    /// empty list) where the start may serve others.
     /// Pure given its inputs; `device` is read only when everything else matches.
     static func shippingProfile(
         arguments: [String], environment: [String: String],
@@ -588,24 +631,34 @@ public enum SDKFeatureDefaults {
         pinnedSelection: () -> Bool = { false },
         profiles: [String: [String: String]] = shippingProfiles,
         inklingBoundedPrefill: Bool = inklingBoundedPrefillDefault,
+        unprovenFlashNextLoads: Bool = unprovenFlashNextLoads,
+        servesOtherQwen4: ([String]) -> Bool = { _ in false },
         device: () -> (name: String, architecture: String)? = systemDevice
     ) -> ShippingProfile? {
-        guard let model = servedModel(arguments: arguments, saved: saved, pinnedSelection: pinnedSelection)
+        guard let served = servedModels(arguments: arguments, saved: saved, pinnedSelection: pinnedSelection)
         else { return nil }
-        if Inkling2ModelIdentity.isServedModelID(model) {
+        if let model = served.only, Inkling2ModelIdentity.isServedModelID(model) {
             return inklingBoundedPrefill
                 ? ShippingProfile(name: model, model: model, settings: [inklingBoundedPrefillKey: "1"]) : nil
         }
         guard environment[shippingProfileKey] != "0",
               profiles.values.contains(where: { !$0.isEmpty }),
-              Qwen4ModelIdentity.build(for: model) == .qwen4MoE35BA3B,
+              served.mayServeA3B, served.only != nil || served.isServing,
               environment["DARKBLOOM_QWEN4_KERNEL_PROFILE"] == nil,
               let gpu = device() else { return nil }
         switch (gpu.name, gpu.architecture) {
         case ("Apple M5 Ultra", "applegpu_g17d"), ("Apple M5 Max", "applegpu_g17s"): break
         default: return nil
         }
-        guard let settings = profiles[gpu.architecture], !settings.isEmpty else { return nil }
+        let isMax = gpu.name == "Apple M5 Max"
+        guard let settings = profiles[gpu.architecture], !settings.isEmpty,
+              !isMax || environment[m5MaxProfileKey] != "0" else { return nil }
+        guard let model = served.only, !isMax else {
+            // An open start may take in any model on this Mac, a saved Autopilot set's included.
+            return unprovenFlashNextLoads || servesOtherQwen4(served.isOpen ? [] : served.named) ? nil
+                : sharedShippingProfile(
+                    serving: served, gpuName: gpu.name, settings: settings, environment: environment)
+        }
         return ShippingProfile(name: "Qwen4-35B-A3B, \(gpu.name)", model: model, settings: settings)
     }
 
@@ -622,6 +675,14 @@ public enum SDKFeatureDefaults {
                 configPath.map {
                     LaunchAgent.usesPinnedModelSelection(configPath: $0, launchManaged: LaunchAgent.isCurrentProcessJobOnce)
                 } ?? false
+            },
+            servesOtherQwen4: { named in
+                let directory = configPath.flatMap { path in
+                    (try? ConfigManager.load(from: path)).flatMap {
+                        try? ConfigManager.modelCacheDirectory(in: $0, relativeTo: path)
+                    }
+                }
+                return servesOtherQwen4(named: named, cacheDirectory: directory)
             })
     }
 
@@ -648,7 +709,8 @@ public enum SDKFeatureDefaults {
     /// model would run under them. The start decides again for a new
     /// selection. nil when this process applied none (none matched,
     /// `shippingProfileKey` is `0`, or operator values kept every setting) or
-    /// each ID takes the same profile (`takesSameShippingProfile`). The reason,
+    /// each ID takes the same profile (`takesSameShippingProfile`), or it
+    /// applied a shared one, which refuses no model. The reason,
     /// also the serve log's line, names keys and never their values.
     static func shippingProfileRefusal(
         loading modelIDs: [String], applied: AppliedShippingProfile? = appliedProfile
@@ -671,7 +733,7 @@ public enum SDKFeatureDefaults {
             + (operatorKeys.isEmpty ? "" : " (\(operatorKeys.joined(separator: ", ")))")
     }
 
-    private static func defaultValue(for key: String) -> String {
+    static func defaultValue(for key: String) -> String {
         key == qwen4CohortRowsKey ? "2" : "1"
     }
 
@@ -738,12 +800,14 @@ public enum SDKFeatureDefaults {
 
     /// The keys a parent `darkbloom` injected: named in `environment`'s marker
     /// and still set, injectable at the release value, or a shipping-profile
-    /// key at any value (`shippingProfileKeys`).
+    /// key at any value (`shippingProfileKeys`), as are the hold span and the
+    /// wired residency a shared process gives the A3B's slot (`slotEnvironment`).
     static func inherited(_ environment: [String: String],
                           profileKeys: Set<String> = shippingProfileKeys) -> Set<String> {
         Set((environment[injectedMarkerKey] ?? "").split(separator: ",").map(String.init)).filter { key in
             guard let value = environment[key] else { return false }
             return (injectableKeys.contains(key) && value == defaultValue(for: key)) || profileKeys.contains(key)
+                || key == sharedHoldSpanKey || key == Qwen4WiredResidency.environmentKey
         }
     }
 
@@ -952,13 +1016,27 @@ public enum SDKFeatureDefaults {
         for key in changes.unset { unsetenv(key) }
         injected.add(changes.injected)
         if let shippingProfile {
-            let applied = shippingProfile.settings.filter { changes.set[$0.key] == $0.value }
-            appliedShippingProfile.record(
-                AppliedShippingProfile(name: shippingProfile.name, model: shippingProfile.model, settings: applied),
-                line: shippingProfileLine(
-                    name: shippingProfile.name, applied: applied.count, operatorKeys: changes.operatorShippingKeys))
+            let (applied, operatorKeys) = applied(shippingProfile, changes: changes, environment: environment)
+            appliedShippingProfile.record(applied, line: shippingProfileLine(
+                name: applied.name, applied: applied.settings.count + applied.slotSettings.count,
+                operatorKeys: operatorKeys))
         }
         return changes.injected
+    }
+
+    /// `profile` less the operator's values, and the keys those kept, for a
+    /// process that held `environment` and takes `changes`. The A3B's own
+    /// settings are never set in the process: an operator's value there is
+    /// every model's, and wins for the A3B too.
+    static func applied(
+        _ profile: ShippingProfile, changes: Plan, environment: [String: String]
+    ) -> (profile: AppliedShippingProfile, operatorKeys: [String]) {
+        let slot = plan(onByDefault: [], shippingProfile: profile.slotSettings, environment: environment)
+        return (AppliedShippingProfile(
+            name: profile.name, model: profile.model,
+            settings: profile.settings.filter { changes.set[$0.key] == $0.value },
+            slotSettings: profile.slotSettings.filter { slot.set[$0.key] == $0.value }, isShared: profile.isShared),
+            (changes.operatorShippingKeys + slot.operatorShippingKeys).sorted())
     }
 
     /// The startup line naming the shipping profile this process applied; nil when none.

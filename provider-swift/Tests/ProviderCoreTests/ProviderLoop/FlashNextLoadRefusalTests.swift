@@ -1,5 +1,6 @@
 import Foundation
 import Hummingbird
+import MLXLLM
 import ProviderBenchmark
 import Testing
 @testable import ProviderCore
@@ -11,6 +12,59 @@ struct FlashNextLoadRefusalTests {
     static let flash = ModelLoadingFixtures.model(id, modelType: "qwen4_exp")
     static let gemma = ModelLoadingFixtures.model("gemma-4-26b-qat-4bit", modelType: "gemma4")
     static let a3b = ModelLoadingFixtures.model("qwen4-35b-a3b", modelType: "qwen4_moe")
+
+    @Test func residentOfferRequiresUltraAndFittingQuote() async throws {
+        #expect(!FlashNextLoadRefusal.supportsHost(tier: .max, memoryGb: 256))
+        #expect(!FlashNextLoadRefusal.supportsHost(tier: nil, memoryGb: 512))
+        #expect(!FlashNextLoadRefusal.supportsHost(tier: .ultra, memoryGb: 128))
+        let resident = ModelLoadingFixtures.model(Self.id, memoryGb: 118.8, modelType: "qwen4_exp")
+        let tooLarge = ModelLoadingFixtures.model("oversize", memoryGb: 170, modelType: "qwen4_exp_text")
+        let ssd = ModelInfo(id: "ssd", modelType: "qwen4_exp", sizeBytes: 99 << 30,
+            estimatedMemoryGb: 75.026, ssdOffloadedWeightBytes: 32_000_153_600)
+        let sandbox = try ModelLoadingSandbox()
+        defer { sandbox.remove() }
+        let path = try sandbox.makeSnapshot("flash", config: #"{"model_type":"qwen4_exp_text"}"#)
+        try await FlashNextLoadRefusal.$simulateRelease.withValue(true) {
+            try await FlashNextLoadRefusal.$simulatedUltra.withValue(.init(memoryGb: 192, offered: true)) {
+                let models = [resident, tooLarge, ssd, Self.gemma, Self.a3b]
+                let expected = Set([Self.id, Self.gemma.id, Self.a3b.id])
+                #expect(!FlashNextLoadRefusal.blocks(resident))
+                #expect(FlashNextLoadRefusal.blocks(tooLarge))
+                #expect(FlashNextLoadRefusal.blocks(ssd))
+                let server = StandaloneServer(models: models)
+                #expect(Set(await server.advertisedModelIds()) == expected)
+                let loop = try await ModelLoadingFixtures.makeLoop(sandbox: sandbox, models: models)
+                #expect(Set(await loop.advertisedModels.keys) == expected)
+                try Qwen4ExpPLEResidency.$requestedMode.withValue(.memory) {
+                    try FlashNextLoadRefusal.checkBenchmark(Self.alias.id, directory: path)
+                }
+                Qwen4ExpPLEResidency.$requestedMode.withValue(.ssd) {
+                    #expect(throws: FlashNextLoadRefusal.self) {
+                        try FlashNextLoadRefusal.checkBenchmark(Self.alias.id, directory: path)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test func theSwitchDecidesOnlyOnAnEligibleUltra() {
+        #expect(FlashNextLoadRefusal.offers(nil) == FlashNextLoadRefusal.offeredByDefault)
+        #expect(FlashNextLoadRefusal.offers("on") == FlashNextLoadRefusal.offeredByDefault)
+        #expect(FlashNextLoadRefusal.offers("1") && !FlashNextLoadRefusal.offers("0"))
+        let resident = ModelLoadingFixtures.model(Self.id, memoryGb: 118.8, modelType: "qwen4_exp")
+        FlashNextLoadRefusal.$simulateRelease.withValue(true) {
+            for (memoryGb, offered) in [(UInt64(512), false), (128, true), (128, false)] {
+                FlashNextLoadRefusal.$simulatedUltra.withValue(.init(memoryGb: memoryGb, offered: offered)) {
+                    #expect(FlashNextLoadRefusal.blocks(resident), "\(memoryGb) GB, offered \(offered)")
+                    #expect(throws: FlashNextLoadRefusal.self) { try FlashNextLoadRefusal.check(Self.id) }
+                    #expect(FlashNextLoadRefusal.message.contains("unavailable") == !offered)
+                }
+            }
+            FlashNextLoadRefusal.$simulatedUltra.withValue(.init(memoryGb: 192, offered: true)) {
+                #expect(!FlashNextLoadRefusal.blocks(resident))
+            }
+        }
+    }
 
     @Test func debugAndUnrelatedModels() throws {
         #expect(!FlashNextLoadRefusal.blocks(Self.id, type: "qwen4_exp"))

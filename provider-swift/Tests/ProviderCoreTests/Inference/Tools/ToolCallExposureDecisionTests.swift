@@ -29,10 +29,10 @@ struct ToolCallExposureDecisionTests {
         .nemotronHOmni: "framed, forced calls withheld",
         .glm5Next: "GLM",
         .inkling2: "withheld",
-        .qwen4MoE: "withheld",
-        .qwen4MoEText: "withheld",
-        .qwen4Exp: "withheld",
-        .qwen4ExpText: "withheld",
+        .qwen4MoE: "the call grammar's tools stream",
+        .qwen4MoEText: "the call grammar's tools stream",
+        .qwen4Exp: "the call grammar's tools stream",
+        .qwen4ExpText: "the call grammar's tools stream",
         .diffusionGemma: "withheld",
         .flint: "withheld",
     ]
@@ -56,6 +56,7 @@ struct ToolCallExposureDecisionTests {
         case .nativeChannel(let parser): "native channel, \(parser.rawValue) parser"
         case .glm: "GLM"
         case .superOwner: "Super's owner"
+        case .callGrammar: "the call grammar's tools stream"
         case .withheld: "withheld"
         }
     }
@@ -69,7 +70,7 @@ struct ToolCallExposureDecisionTests {
             switch family {
             case .withheld(let reason), .framed(.withheld(let reason)):
                 #expect(!reason.isEmpty, "\(type)")
-            case .framed(.streams), .nativeChannel, .glm, .superOwner:
+            case .framed(.streams), .nativeChannel, .callGrammar, .glm, .superOwner:
                 break
             }
         }
@@ -101,10 +102,10 @@ struct ToolCallExposureDecisionTests {
         .nemotronHOmni: "framed, forced calls withheld",
         .glm5Next: "framed, forced calls withheld",
         .inkling2: "withheld",
-        .qwen4MoE: "withheld",
-        .qwen4MoEText: "withheld",
-        .qwen4Exp: "withheld",
-        .qwen4ExpText: "withheld",
+        .qwen4MoE: "the call grammar's tools stream",
+        .qwen4MoEText: "the call grammar's tools stream",
+        .qwen4Exp: "the call grammar's tools stream",
+        .qwen4ExpText: "the call grammar's tools stream",
         .diffusionGemma: "withheld",
         .flint: "framed, forced calls withheld",
     ]
@@ -234,6 +235,7 @@ struct ToolCallExposureDecisionTests {
         case .withheld(.checkedWhole): "withheld, checked whole"
         case .withheld(.autoCallsCheckedBeforeStart): "withheld, auto calls checked before start"
         case .withheld(.forcedCallsCheckedBeforeStart): "withheld, forced calls checked before start"
+        case .withheld(.callGrammarCoversNoTool): "withheld, no tool the grammar covers"
         case .withheld(.family): "withheld, family"
         }
     }
@@ -245,10 +247,10 @@ struct ToolCallExposureDecisionTests {
     private static let withheldFromAStreamingClient: [ServedModelType: [Choice: String]] = [
         .qwen3VLMoE: [.required: "withheld, family", .named: "withheld, family"],
         .inkling2: [.auto: "withheld, family", .required: "withheld, family", .named: "withheld, family"],
-        .qwen4MoE: [.auto: "withheld, family", .required: "withheld, family", .named: "withheld, family"],
-        .qwen4MoEText: [.auto: "withheld, family", .required: "withheld, family", .named: "withheld, family"],
-        .qwen4Exp: [.auto: "withheld, family", .required: "withheld, family", .named: "withheld, family"],
-        .qwen4ExpText: [.auto: "withheld, family", .required: "withheld, family", .named: "withheld, family"],
+        .qwen4MoE: [.auto: "withheld, no tool the grammar covers", .required: "withheld, no tool the grammar covers", .named: "withheld, no tool the grammar covers"],
+        .qwen4MoEText: [.auto: "withheld, no tool the grammar covers", .required: "withheld, no tool the grammar covers", .named: "withheld, no tool the grammar covers"],
+        .qwen4Exp: [.auto: "withheld, no tool the grammar covers", .required: "withheld, no tool the grammar covers", .named: "withheld, no tool the grammar covers"],
+        .qwen4ExpText: [.auto: "withheld, no tool the grammar covers", .required: "withheld, no tool the grammar covers", .named: "withheld, no tool the grammar covers"],
         .diffusionGemma: [.auto: "withheld, family", .required: "withheld, family", .named: "withheld, family"],
         .flint: [.auto: "withheld, family", .required: "withheld, family", .named: "withheld, family"],
     ]
@@ -324,6 +326,28 @@ struct ToolCallExposureDecisionTests {
                 withholdsJSONAnswer: false, forcedStrategy: .none,
                 validatesAutoCallsBeforeStart: false, gemmaGrammarCoversAuto: false, checksForcedCallsBeforeStart: false),
             switches: Self.everySwitchOn) == .withheld(.toolChoiceNone))
+    }
+
+    /// Qwen4's calls stream only where the request states that its call
+    /// grammar covers a tool, and never forced or to a client that waits.
+    @Test("a Qwen4 call streams only for a tool its call grammar covers")
+    func callGrammarCoverage() {
+        func exposure(_ choice: Choice, covers: Bool, clientStreams: Bool = true, parser: ToolCallFormat = .qwen35)
+            -> ToolCallExposure
+        {
+            ToolCallExposure.resolve(
+                family: .served(.qwen4MoE, modelID: nil), parser: parser,
+                request: .init(mode: choice.mode, clientStreams: clientStreams, rendersFragments: true,
+                    offersTools: true, withholdsJSONAnswer: false, forcedStrategy: .none,
+                    validatesAutoCallsBeforeStart: true, gemmaGrammarCoversAuto: false,
+                    checksForcedCallsBeforeStart: false, callGrammarCoversTool: covers),
+                switches: Self.switches { $0.schemaGuard = true })
+        }
+        #expect(exposure(.auto, covers: true) == .streamed(.parserFrames))
+        #expect(exposure(.auto, covers: false) == .withheld(.callGrammarCoversNoTool))
+        #expect(exposure(.required, covers: true) == .withheld(.callGrammarCoversNoTool))
+        #expect(exposure(.auto, covers: true, clientStreams: false) == .withheld(.clientDoesNotStream))
+        #expect(exposure(.auto, covers: true, parser: .json) == .withheld(.parserOfAnotherFamily))
     }
 
     /// A framed family's forced calls stream only when the strategy the
@@ -406,7 +430,7 @@ struct ToolCallExposureDecisionTests {
                         held = choice != .auto
                             && [.gemmaGrammar, .harmonyFraming].contains(Self.forcedStrategy(type, choice))
                     case .nativeChannel, .superOwner: held = choice != .auto
-                    case .glm, .withheld: held = false
+                    case .callGrammar, .glm, .withheld: held = false
                     }
                     #expect(on == (held ? off : .withheld(.checkedWhole)), "\(type) \(choice) \(clientStreams)")
                 }

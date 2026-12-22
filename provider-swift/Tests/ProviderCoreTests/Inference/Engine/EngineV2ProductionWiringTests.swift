@@ -328,7 +328,7 @@ private func recordServerStream(
 struct EngineV2SlotBuildTests {
 
     /// The configuration the slot factory builds (`productionMTPConfig`): request-probe mode at cap 4 only for exact
-    /// Gemma QAT on native live KV with a stateless assistant; every other case keeps today's values.
+    /// Gemma QAT on native live KV with a stateless assistant, off M5 Ultra; every other case keeps today's values.
     @Test("the slot factory builds request-probe mode only for exact Gemma QAT on native live KV")
     func slotFactoryBuildsRequestProbeModeOnlyForGemmaQAT() {
         func build(
@@ -338,7 +338,7 @@ struct EngineV2SlotBuildTests {
             EngineV2SlotFactory.productionMTPConfig(
                 hasAssistant: true, usesRequestStatefulDrafter: stateful, modelID: modelID,
                 hasBenchmarkVerificationOverride: benchmark, liveKVPrecision: kv,
-                verification: (.automatic, 8), acceptance: .exact)
+                verification: (.automatic, 8), acceptance: .exact, chipName: "Apple M5 Max")
         }
         let qat = build("gemma-4-26b-qat-4bit")
         #expect(qat.requestProbeDepth == 2)
@@ -349,7 +349,7 @@ struct EngineV2SlotBuildTests {
             let quantized = build("gemma-4-26b-qat-4bit", kv: kv)
             #expect(quantized.requestProbeDepth == nil, "\(kv)")
             let prior = MTPAutomaticVerificationPolicy.draftDepthPolicy(
-                usesRequestStatefulDrafter: false, modelID: "gemma-4-26b-qat-4bit")
+                usesRequestStatefulDrafter: false, modelID: "gemma-4-26b-qat-4bit", chipName: "Apple M5 Max")
             #expect(quantized.maxDraftTokens == prior.maximum && quantized.fixedDraftTokens == prior.fixed)
         }
         // Other stateless Gemma and explicit offline verification controls: fixed depth one.
@@ -365,6 +365,45 @@ struct EngineV2SlotBuildTests {
             hasAssistant: false, usesRequestStatefulDrafter: false, modelID: "gemma-4-26b-qat-4bit",
             hasBenchmarkVerificationOverride: false, liveKVPrecision: .native,
             verification: (.automatic, 8), acceptance: .exact).enabled)
+    }
+
+    /// Every chip probes unless the setting is `0`. M5 Ultra then drafts two tokens every round for a lone request
+    /// and none for two or more; the others have their own earlier policy.
+    @Test func gemmaProbesOnEveryChipAndZeroGivesTheFixedRule() {
+        func build(_ chip: String, _ setting: String? = nil) -> CBv2MTPConfig {
+            EngineV2SlotFactory.productionMTPConfig(
+                hasAssistant: true, usesRequestStatefulDrafter: false, modelID: "gemma-4-26b-qat-4bit",
+                hasBenchmarkVerificationOverride: false, liveKVPrecision: .native,
+                verification: (.automatic, 3), acceptance: .exact,
+                environment: setting.map { [MTPAutomaticVerificationPolicy.gemmaRequestProbeEnvironmentKey: $0] } ?? [:],
+                chipName: chip)
+        }
+        let fixed = build("Apple M5 Ultra", "0")
+        #expect(fixed.requestProbeDepth == nil)
+        #expect(fixed.maxDraftTokens == 2 && fixed.fixedDraftTokens == 2)
+        #expect(fixed.fixedDraftTokensByDecodeRows == [MTPAutomaticVerificationPolicy.gemmaM5UltraLoneDrafts, 0])
+        #expect(fixed.maxDraftPromptTokens == MTPAutomaticVerificationPolicy.gemmaM5UltraMaxDraftPromptTokens)
+        for setting in [nil, "", "off", "1", " On ", "true", "yes"] as [String?] {
+            let probed = build("Apple M5 Ultra", setting)
+            #expect(probed.requestProbeDepth == 2 && probed.maxDraftTokens == 4)
+            #expect(probed.fixedDraftTokens == nil && probed.fixedDraftTokensByDecodeRows == nil)
+        }
+        for chip in ["Apple M5 Max", "Apple M3 Ultra", "Apple M4 Max", "Apple M2 Ultra"] {
+            #expect(build(chip).requestProbeDepth == 2, "\(chip)")
+            #expect(build(chip, "1").requestProbeDepth == 2, "\(chip)")
+            #expect(build(chip, "0").requestProbeDepth == nil, "\(chip)")
+        }
+        #expect(build("Apple M5 Max", "0").fixedDraftTokensByDecodeRows == [2, 0])
+        #expect(build("Apple M4 Max", "0").fixedDraftTokens == nil)
+        // Either value of the M5 Ultra constant reaches that chip alone.
+        for drafts in [0, 2] {
+            let ultra = MTPAutomaticVerificationPolicy.gemmaTwoDrafts(
+                chipName: "Apple M5 Ultra", m5UltraLoneRow: true, m5UltraLoneDrafts: drafts)
+            #expect(ultra?.byDecodeRows == [drafts, 0] && ultra?.tokens == 3)
+            let max = MTPAutomaticVerificationPolicy.gemmaTwoDrafts(
+                chipName: "Apple M5 Max", m5UltraLoneRow: true, m5UltraLoneDrafts: drafts)
+            #expect(max?.byDecodeRows == [2, 0])
+        }
     }
 
     @Test("production bounds adaptive Gemma QAT depth without widening other stateless models")

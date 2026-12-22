@@ -336,10 +336,11 @@ struct Watchdog: AsyncParsableCommand {
     }
 
     static func recoveryBlocked(config: ProviderConfig, path: URL, job: LaunchAgent.ServingJob?) -> Bool {
-        let pinned = job?.mode != .local && LaunchAgent.usesPinnedModelSelection(configPath: path, launchManaged: true)
+        let local = (job?.mode ?? config.local?.mode) == .local
+        let pinned = !local && LaunchAgent.usesPinnedModelSelection(configPath: path, launchManaged: true)
         let selected = LaunchAgent.effectiveModels(named: job?.models ?? [], saved: config.backend.enabledModels,
             all: job?.allModels == true, pinned: pinned)
-        return FlashNextLoadRefusal.onlyRefused(selected, config: config, path: path)
+        return Start.replacementBlocked(selected, config: config, path: path, local: local)
     }
 
     static func settings(

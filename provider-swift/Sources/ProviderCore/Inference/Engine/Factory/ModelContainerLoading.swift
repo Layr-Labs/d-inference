@@ -112,12 +112,13 @@ enum ModelContainerLoading {
         let data = try configurationBytes(
             at: directory, verifiedArtifacts: verifiedArtifacts, required: requireVerifiedArtifacts)
         let base = try JSONDecoder().decode(BaseConfiguration.self, from: data)
-        try FlashNextLoadRefusal.check(modelID, type: base.modelType)
+        try FlashNextLoadRefusal.checkLoad(modelID, type: base.modelType, directory: directory)
         guard !GLM5NextPromptPolicy.applies(modelType: base.modelType) else {
             throw GLM5NextManagedLoadError.managedLoadRequired
         }
-        let tokenizerLoader = LocalTokenizerLoader(
+        var tokenizerLoader = LocalTokenizerLoader(
             verifiedArtifacts: verifiedArtifacts, requireVerifiedArtifacts: requireVerifiedArtifacts)
+        tokenizerLoader.preparesByteVocabulary = EarlyEnginePreparation.isEnabled()
         // No SDK factory builds this model; its pinned installer does. Its
         // tokenizer reads the same verified artifacts as every other load.
         if MuseGlimmerModelPolicy.isModelType(base.modelType) {

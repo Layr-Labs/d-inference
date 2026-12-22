@@ -110,6 +110,9 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
     /// reuse (KV, SSD checkpoints, prompt tokens) never shares the empty scope.
     /// Only the local API sets it; remote requests never fall back to it.
     private let nativeLocalCacheScope: String?
+    /// The same for diffusion slots, whose saved checkpoints last one start;
+    /// nil uses `nativeLocalCacheScope`.
+    private let nativeDiffusionCacheScope: String?
     /// False only for remote requests from a legacy/malformed coordinator
     /// that did not provide an authenticated outer cache scope.
     private let cacheEnabled: Bool
@@ -238,6 +241,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         self.cacheScope = cacheScope
         self.visionCacheScope = visionCacheScope
         self.nativeLocalCacheScope = nil
+        self.nativeDiffusionCacheScope = nil
         self.cacheEnabled = cacheEnabled
         self.donationDemand = donationDemand
         self.cachePolicy = cachePolicy
@@ -276,6 +280,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         defaultMaxTokens: Int = 4096,
         templateControls: ChatTemplateControls = .init(),
         nativeLocalCacheScope: String? = nil,
+        nativeDiffusionCacheScope: String? = nil,
         modelTypeProvider: (@Sendable (String) async -> String?)? = nil,
         seedsContentForUnknownPromptTail: Bool = false,
         engineV2Logprobs: EngineV2LogprobsPlumbing? = nil,
@@ -297,6 +302,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         self.cacheScope = ""
         self.visionCacheScope = nil
         self.nativeLocalCacheScope = nativeLocalCacheScope
+        self.nativeDiffusionCacheScope = nativeDiffusionCacheScope
         self.cacheEnabled = true
         self.donationDemand = nil
         self.cachePolicy = cachePolicy
@@ -643,7 +649,9 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             profile?.set(.maxTokensCap, cap)
         }
 
-        let requestCacheScope = cacheScope.isEmpty ? (nativeLocalCacheScope ?? cacheScope) : cacheScope
+        let localCacheScope = diffusionContainer != nil
+            ? nativeDiffusionCacheScope ?? nativeLocalCacheScope : nativeLocalCacheScope
+        let requestCacheScope = cacheScope.isEmpty ? (localCacheScope ?? cacheScope) : cacheScope
         let prepared: ToolChoicePromptPolicy.Prepared
         let nativeMiMoThinkingEnabled: Bool
         let nativeReasoningBudget: NativeReasoningBudget?
@@ -914,6 +922,17 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 projectedBytes = reservation.bytes
                 kvTokens = reservation.kvTokens
             }
+            // Before the reservation: a request that waits for its turn holds none.
+            var imageTurn: ImagePromptTurns.Turn?
+            if engineV2Bridge != nil, container != nil, Qwen4SupportPolicy.isQwen4ModelType(modelType),
+                ImagePromptsInTurn.isEnabled() {
+                do {
+                    imageTurn = try await ImagePromptTurns.process.next()
+                } catch {
+                    await releaseBox.fire()
+                    throw error
+                }
+            }
             let mediaReserved = await mediaGate.reserve(
                 requestId: mediaReqId, mediaDecodeBytes: projectedBytes,
                 kvTokens: kvTokens)
@@ -976,7 +995,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                     try checkFirstContentDeadline()
                     profile?.mark(.promptPrepStart)
                     let visionPrepStart = SuspendingClock.now
-                    let visionPrepared: EngineV2VisionPrefill.PreparedSubmission
+                    var visionPrepared: EngineV2VisionPrefill.PreparedSubmission
                     if let diffusionContainer {
                         visionPrepared = try await EngineV2VisionPrefill.prepareDiffusion(container: diffusionContainer,
                             request: visionRequest, templateControls: templateControls)
@@ -1010,6 +1029,11 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                     // not safely cancellable. Reject immediately after it returns.
                     try checkFirstContentDeadline()
                     let visionRequestId = "req-\(UUID().uuidString.prefix(12))"
+                    if visionPrepared.promptTokens.count <= ImagePromptsInTurn.longestPrompt {
+                        imageTurn?.belongs(to: visionRequestId)
+                        visionPrepared.turn = imageTurn
+                    }
+                    imageTurn = nil
                     // Hash the evaluated media while its reservation still
                     // owns the preparation peak. Bind cache lookup to actual
                     // native features/positions, never a filename or URL.
@@ -1586,6 +1610,19 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                     gemmaAutoToolGrammar: true)
             }
         }
+        // Qwen4 `auto` calls stream only for the tools the attached grammar
+        // holds to their whole declaration; the handler is made again to do so.
+        let qwen4Delivery = toolHandler == nil ? nil : Qwen4StreamedCallCoverage.delivery(
+            prepared: prepared, request: request, constraint: tokenConstraint, modelType: modelType)
+        if let qwen4Calls = qwen4Delivery?.calls {
+            do {
+                toolHandler = try ToolStreamPreparation.makeHandler(
+                    request: request, prepared: prepared, modelType: modelType, qwen4Calls: qwen4Calls)
+            } catch {
+                await releaseBox.fire()
+                throw error
+            }
+        }
         let answerStopFilter = (tokenConstraint as? FlintAnswerStopConstraint)?.makeStreamFilter()
         // A constrained JSON answer is validated when generation ends, so its
         // reasoning must already be a separate channel: validation sees only
@@ -1974,6 +2011,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             // routes and families keep today's entries.
             thinkSpanReasoning: Self.returnedThoughtSpanReasoning(
                 modelType: modelType, parser: request.reasoningParser),
+            qwen4Delivery: qwen4Delivery,
             turnContinuation: turnContinuation
         )
     }
@@ -2424,6 +2462,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         harmonyCallRecovery: GPTOSSToolCallRecovery? = nil,
         nativeGlimmerChannels: Bool = false,
         thinkSpanReasoning: Bool = false,
+        qwen4Delivery: Qwen4StreamedCallCoverage.Delivery? = nil,
         turnContinuation: TurnContinuationSource? = nil
     ) async throws -> AsyncThrowingStream<MLXServerGenerationEvent, Error> {
         do {
@@ -2464,6 +2503,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 harmonyCallRecovery: harmonyCallRecovery,
                 nativeGlimmerChannels: nativeGlimmerChannels,
                 thinkSpanReasoning: thinkSpanReasoning,
+                qwen4Delivery: qwen4Delivery,
                 turnContinuation: turnContinuation)
             try checkFirstContentDeadline()
             return stream
@@ -2515,6 +2555,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         harmonyCallRecovery: GPTOSSToolCallRecovery? = nil,
         nativeGlimmerChannels: Bool = false,
         thinkSpanReasoning: Bool = false,
+        qwen4Delivery: Qwen4StreamedCallCoverage.Delivery? = nil,
         turnContinuation: TurnContinuationSource? = nil
     ) throws -> AsyncThrowingStream<MLXServerGenerationEvent, Error> {
         // A declined thought on the raw-text route, where the downstream
@@ -2575,6 +2616,13 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 // carrying the cause + reconciled usage so they survive the
                 // throw instead of being flattened into a string by `failed`.
                 var failedTerminal: MultiModelBatchSchedulerEngineError?
+                // A streamed Qwen4 call this response leaves open is counted by what ended it.
+                // A cancel is counted where it is seen: finishing the stream cancels this task too.
+                let qwen4Calls = qwen4Delivery?.calls
+                defer {
+                    qwen4Calls?.end(stopReason == "length" && failed == nil && failedTerminal == nil
+                        ? .cut : .interrupted)
+                }
                 var router = NativeToolStreamRouter(handler: toolHandler,
                     requiresToolCall: prepared.requiresToolCall, nativePrefix: nativeReasoningPrefix,
                     // The set `ToolArgumentNulls` value only: Qwen 3.6's unset default is the
@@ -2595,7 +2643,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                     withheldReasoningHeartbeat: withheldReasoningHeartbeat,
                     nativeGlimmerChannels: nativeGlimmerChannels,
                     glimmerReferenceCalls: glimmerReferenceCalls,
-                    glimmerDeclaredTools: nativeGlimmerChannels ? prepared.declaredTools?.map { $0.toolSpec() } : nil)
+                    glimmerDeclaredTools: nativeGlimmerChannels ? prepared.declaredTools?.map { $0.toolSpec() } : nil,
+                    qwen4Calls: qwen4Calls)
                 // Withheld reasoning must not return as logprob entry tokens. A
                 // prompt that opens the thought (GLM with thinking on, which
                 // seeds the native channel with an open block) starts inside it.
@@ -2743,6 +2792,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                         } else {
                             await cancelUpstream()
                             await releaseBox.fire()
+                            qwen4Calls?.end(.cancelled)
                             continuation.finish()
                             return
                         }
@@ -2776,6 +2826,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                                     Self.recordWithheldReasoning(router.takeWithheldReasoning(), on: usageSignal,
                                         nativeInklingChannels: nativeInklingChannels)
                                     for routed in events { emit(routed) }
+                                    qwen4Calls?.delivered()
                                 }
                                 if nativeInklingChannels && prepared.checksEveryInklingCall && router.streamsToolCalls {
                                     try NativeToolStreamRouter.forEachInklingMessageSlice(text, forward)
@@ -2994,6 +3045,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                         let settled = try router.finishToolCalls(truncated: stopReason == "length",
                             cutAtLimit: cutAtLimit)
                         for routed in flushed + settled { emit(routed) }
+                        qwen4Calls?.delivered()
                         if let recovered = callRecovery?.finish(stopReason: stopReason, cutAtLimit: cutAtLimit,
                             hasCalls: !router.completedToolCalls.isEmpty) {
                             for routed in recovered.release { send(routed) }
@@ -3068,7 +3120,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                     let guarded = try ToolCallSchemaGuard.settle(toolCalls, prepared: prepared,
                         modelID: prepared.guardModelID, modelType: prepared.guardModelType,
                         responseStarted: router.responseStarted,
-                        cutAtLimit: cutAtLimit && !router.settledGemmaCallsAtLimit)
+                        cutAtLimit: cutAtLimit && !router.settledGemmaCallsAtLimit,
+                        truncated: stopReason == "length" && !router.settledGemmaCallsAtLimit)
                     let guardDropped = toolCalls.count - guarded.count
                     toolCalls = guarded
                     droppedCalls = try ToolConstraintValidation.validateWithheld(&toolCalls, prepared: prepared,
@@ -3130,6 +3183,9 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 // Checked calls (or a thought-only answer) leave after the thought.
                 releaseHeldReasoning()
                 for toolCall in toolCalls {
+                    if case .holds(let reason) = qwen4Delivery {
+                        Qwen4StreamedCallCounters.shared.record(model: prepared.guardModelID, outcome: .held, reason: reason)
+                    }
                     continuation.yield(.toolCall(toolCall))
                 }
                 Self.yieldTerminalInfo(continuation, promptTokenCount: promptTokenCount,
@@ -3245,6 +3301,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         harmonyCallRecovery: GPTOSSToolCallRecovery? = nil,
         nativeGlimmerChannels: Bool = false,
         thinkSpanReasoning: Bool = false,
+        qwen4Delivery: Qwen4StreamedCallCoverage.Delivery? = nil,
         turnContinuation: TurnContinuationSource? = nil
     ) throws -> AsyncThrowingStream<MLXServerGenerationEvent, Error> {
         try makeEventStream(upstream: upstream, cancelUpstream: cancelUpstream,
@@ -3263,6 +3320,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             harmonyCallRecovery: harmonyCallRecovery,
             nativeGlimmerChannels: nativeGlimmerChannels,
             thinkSpanReasoning: thinkSpanReasoning,
+            qwen4Delivery: qwen4Delivery,
             turnContinuation: turnContinuation)
     }
 

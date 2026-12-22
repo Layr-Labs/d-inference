@@ -23,6 +23,8 @@ struct SDKGemma4ConcurrentDecodeSwitchTests {
         "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_MULTI_ROW",
         "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_TEMPERATURE",
         "DARKBLOOM_GEMMA4_NAX_GROUP32",
+        "DARKBLOOM_GEMMA4_PREFILL_BLOCK_GROUP",
+        "DARKBLOOM_GEMMA4_FUSED_EXPERT_REDUCTION",
     ]
     static let allForwardedKeys = keys + forwardedCrossBranchKeys
 
@@ -47,13 +49,25 @@ struct SDKGemma4ConcurrentDecodeSwitchTests {
     @Test func theProviderSetsNoDefault() {
         let m5Ultra = SDKFeatureDefaults.plan(
             onByDefault: SDKFeatureDefaults.m5UltraOnly, environment: [:])
-        for key in Self.allForwardedKeys where !key.hasPrefix("DARKBLOOM_GEMMA4_CERTIFIED_HEAD") {
+        for key in Self.allForwardedKeys
+        where !key.hasPrefix("DARKBLOOM_GEMMA4_CERTIFIED_HEAD") && key != SDKFeatureDefaults.gemmaGroup32Experts {
             #expect(!SDKFeatureDefaults.onByDefault.contains(key), "\(key)")
             #expect(!SDKFeatureDefaults.injectableKeys.contains(key), "\(key)")
             #expect(!SDKFeatureDefaults.m5UltraOnly.contains(key), "\(key)")
             #expect(SDKFeatureDefaults.plan(environment: [:]).set[key] == nil, "\(key)")
             #expect(m5Ultra.set[key] == nil, "\(key)")
         }
+    }
+
+    @Test func group32ExpertsAreOnOnM5UltraAndZeroRollsThemBack() {
+        let key = SDKFeatureDefaults.gemmaGroup32Experts
+        let ultra = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Ultra")
+        let plan = SDKFeatureDefaults.plan(onByDefault: ultra, environment: [:])
+        #expect(plan.set[key] == "1" && plan.injected.contains(key))
+        #expect(LaunchAgent.passthroughEnvironment(from: plan.set)[key] == nil)
+        let rollback = SDKFeatureDefaults.plan(onByDefault: ultra, environment: [key: "0"])
+        #expect(rollback.set[key] == nil && !rollback.unset.contains(key))
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: "0"], injected: [])[key] == "0")
     }
 
     @Test func sdkInjectedDefaultsAreNotOperatorOverrides() {
@@ -83,7 +97,9 @@ struct SDKGemma4ConcurrentDecodeSwitchTests {
         for key in ["DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD", "DARKBLOOM_GEMMA_MTP_LONE_ROW",
                     "DARKBLOOM_GEMMA4_NAX_ROW_MAP", "DARKBLOOM_GEMMA_MTP_TWO_DRAFTS",
                     "DARKBLOOM_GEMMA4_MTP_COMMAND_BUFFERS",
-                    "DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD_SORTED"] {
+                    "DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD_SORTED",
+                    "DARKBLOOM_GEMMA4_PREFILL_BLOCK_GROUP",
+                    "DARKBLOOM_GEMMA4_FUSED_EXPERT_REDUCTION"] {
             #expect(ServingPerformanceProfiles.runtimeOverridesAreAbsent([key: "0"]), "\(key)=0")
             #expect(ServingPerformanceProfiles.runtimeOverridesAreAbsent([key: "1"]), "\(key)=1")
         }

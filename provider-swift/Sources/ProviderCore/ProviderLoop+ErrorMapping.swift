@@ -41,10 +41,16 @@ extension ProviderLoop {
             terminalCause: terminal.cause,
             attemptUsage: terminal.usage,
             toolCheck: reason == .toolNoncompliance ? classifyToolNoncomplianceCheck(error) ?? .other : nil,
-            // A client refusal inside the inference task: an `invalid_request`
-            // failure whose typed error names one. It is logged and sent on
-            // the frame; every other failure keeps its bare category.
-            refusal: code == .invalidRequest ? InferenceRefusalReason(promptRefusal: error) : nil)
+            refusal: promptRefusal(from: error, code: code))
+    }
+
+    /// A client refusal inside the inference task: an `invalid_request`
+    /// failure, or a template failure on a tool's schema, whose typed error
+    /// names one. It is logged and sent on the frame; every other failure
+    /// keeps its bare category.
+    static func promptRefusal(from error: Error, code: InferenceFailureCode) -> InferenceRefusalReason? {
+        guard code == .invalidRequest || error is Gemma4UnsupportedToolSchema else { return nil }
+        return InferenceRefusalReason(promptRefusal: error)
     }
 
     /// Map rich in-process errors onto the bounded diagnostic vocabulary. The
@@ -277,6 +283,9 @@ extension ProviderLoop {
         // (a negative output limit, a content part type no engine serves).
         if error is OpenAIRequestValidationError {
             return 400
+        }
+        if error is Gemma4UnsupportedToolSchema {
+            return 422
         }
         if let svcErr = error as? MLXOpenAIServiceError {
             switch svcErr {

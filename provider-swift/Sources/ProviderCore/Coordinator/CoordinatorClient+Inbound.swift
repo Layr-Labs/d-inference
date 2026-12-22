@@ -334,7 +334,8 @@ extension CoordinatorClient {
             eventContinuation?.yield(.attestationChallenge(
                 nonce: challenge.nonce,
                 timestamp: challenge.timestamp,
-                signingProtocol: challenge.signingProtocol
+                signingProtocol: challenge.signingProtocol,
+                modelArtifactProtocol: challenge.modelArtifactProtocol
             ))
 
         case .appAttestShadow(let payload):

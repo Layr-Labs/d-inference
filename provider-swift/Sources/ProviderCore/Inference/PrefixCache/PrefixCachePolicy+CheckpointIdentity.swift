@@ -63,7 +63,16 @@ extension PrefixCachePolicy {
         .filter { !$0.hasPrefix("DARKBLOOM_MIMO_") }
         .subtracting([EngineV2VisionPrefill.mediaPrepStreamEnvironmentKey,
                       EngineV2VisionPrefill.gemmaMediaPrepStreamEnvironmentKey,
+                      FastBase64Media.environmentKey, FastImagePreparation.environmentKey, GemmaImageByImage.environmentKey,
+                      ImagePromptsInTurn.environmentKey,
+                      ImageResizeWarmup.environmentKey,
+                      LaunchAgentForwardingRegistry.gemmaVisionFastPathKey,
                       SSDPrefixCachePolicy.terminalGeneratedCheckpointFlag])
+
+    /// Whether memory stays resident for the GPU changes no number.
+    private static let residencyKeys: Set<String> = [
+        Qwen4WiredResidency.environmentKey, Qwen4WiredResidency.heartbeatEnvironmentKey,
+    ]
 
     private static func bindCheckpointSettings(
         to numerics: inout [String: String], environment: [String: String],
@@ -78,6 +87,7 @@ extension PrefixCachePolicy {
                     || key.hasPrefix("DARKBLOOM_NEMOTRON35_")
                     || key.hasPrefix("DARKBLOOM_GPTOSS_") || key.hasPrefix("DARKBLOOM_GEMMA4_")
                     || key.hasPrefix("DARKBLOOM_DIFFUSION_") {
+                if residencyKeys.contains(key) { continue }
                 numerics[scope + "." + key] = value
             }
             if nativeModelType == "mimo_v2" {
@@ -88,14 +98,38 @@ extension PrefixCachePolicy {
         }
     }
 
+    /// What computed a saved block: this program, its Metal library and macOS.
+    /// A block another one computed can differ in its low bits, so it is never
+    /// continued. A hash that can't be read takes a value of this process's
+    /// own, so its blocks are reused in this process only.
+    struct CheckpointBuild: Sendable, Equatable {
+        let binary: String?
+        let metallib: String?
+        let osVersion: String
+
+        static func current() -> Self {
+            Self(binary: checkpointBinaryHash, metallib: metallibHash(),
+                 osVersion: ProcessInfo.processInfo.operatingSystemVersionString)
+        }
+
+        private static let unreadable = "unreadable-" + UUID().uuidString
+
+        var fields: [String: String] {
+            ["build.binary": checkpointIdentityHash(binary) ?? Self.unreadable,
+             "build.metallib": checkpointIdentityHash(metallib) ?? Self.unreadable,
+             "build.os": osVersion.isEmpty ? Self.unreadable : osVersion]
+        }
+    }
+
     // Attention-only blocks validate their layout epoch instead of a complete manifest.
     static func attentionCheckpointEpoch(
-        layout: String, environment: [String: String], processEnvironment: [String: String]
+        build: CheckpointBuild = .current(), layout: String,
+        environment: [String: String], processEnvironment: [String: String]
     ) -> String {
-        var settings: [String: String] = [:]
-        bindCheckpointSettings(to: &settings, environment: environment,
+        var fields = build.fields
+        bindCheckpointSettings(to: &fields, environment: environment,
             processEnvironment: processEnvironment, nativeModelType: nil)
-        return settings.isEmpty ? layout : layout + "|" + checkpointFingerprint(settings)
+        return layout + "|" + checkpointFingerprint(fields)
     }
 
     /// Attested identities use canonical SHA-256 hex, never a model name or

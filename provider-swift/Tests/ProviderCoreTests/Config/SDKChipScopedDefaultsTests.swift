@@ -14,7 +14,7 @@ struct SDKChipScopedDefaultsTests {
         func defaults(_ arguments: [String], _ env: [String: String] = [:],
                       _ name: String = "Apple M5 Ultra", _ arch: String = "applegpu_g17d") -> [String: String] {
             let profile = SDKFeatureDefaults.shippingProfile(arguments: arguments, environment: env,
-                profiles: profiles, device: { (name, arch) })
+                profiles: profiles, unprovenFlashNextLoads: false, device: { (name, arch) })
             return SDKFeatureDefaults.plan(onByDefault: [], shippingProfile: profile?.settings ?? [:], environment: env)
                 .set.filter { $0.key != SDKFeatureDefaults.injectedMarkerKey }
         }
@@ -22,7 +22,7 @@ struct SDKChipScopedDefaultsTests {
         #expect(defaults(args, [:], "Apple M5 Max", "applegpu_g17s") == profiles["applegpu_g17s"])
         #expect(defaults(args, [:], "Apple M5 Max").isEmpty)
         #expect(defaults(args, [:], "Apple M5 Ultra", "applegpu_g17s").isEmpty)
-        #expect(defaults(args + ["--model", "other"]).isEmpty)
+        #expect(defaults(args + ["--model", "other"]) == profiles["applegpu_g17d"], "the shared form: Qwen4 settings only")
         #expect(defaults(args + ["--distributed"]).isEmpty)
         #expect(defaults(args + ["--cluster-member=true"]).isEmpty)
         #expect(defaults(Array(args.dropLast()) + ["qwen3.8-flash-next"]).isEmpty)
@@ -37,13 +37,15 @@ struct SDKChipScopedDefaultsTests {
         let settings = SDKFeatureDefaults.qwen4A3BUltraSettings
         let installed = Dictionary(uniqueKeysWithValues: settings.map { ($0.key, $0.value) })
         let rollbacks = Dictionary(uniqueKeysWithValues: settings.map { ($0.key, $0.rollback) })
-        #expect(settings.count == 88)
+        #expect(settings.count == 89)
         #expect(Set(settings.map(\.key)).count == settings.count)
         #expect(SDKFeatureDefaults.shippingProfiles["applegpu_g17d"] == installed)
-        #expect(SDKFeatureDefaults.shippingProfiles["applegpu_g17s"]?.isEmpty == true)
+        #expect(SDKFeatureDefaults.shippingProfiles["applegpu_g17s"] == SDKFeatureDefaults.m5MaxSettings)
         // The measurement's cache-off arm does not become a serving default.
         #expect(installed["DARKBLOOM_PREFIX_CACHE"] == nil)
         #expect(installed["DARKBLOOM_PREFIX_CACHE_MEMORY"] == nil)
+        #expect(installed["DARKBLOOM_CBV2_ARRIVAL_ORDER_PREFILL"] == "1")
+        #expect(rollbacks["DARKBLOOM_CBV2_ARRIVAL_ORDER_PREFILL"] == "0")
         #expect(installed["DARKBLOOM_CBV2_MAX_PARTIAL_PREFILLS"] == "3")
         #expect(installed["DARKBLOOM_CBV2_STEP_TOKENS"] == "6208")
         #expect(installed[EngineV2Factory.qwen4A3BStripeKey] == "2048")
@@ -74,7 +76,8 @@ struct SDKChipScopedDefaultsTests {
         }
         let ultra = ("Apple M5 Ultra", "applegpu_g17d")
         #expect(profile([:], ultra) == installed)
-        #expect(profile([:], ("Apple M5 Max", "applegpu_g17s")).isEmpty)
+        #expect(profile([:], ("Apple M5 Max", "applegpu_g17s"))
+            == SDKFeatureDefaults.m5MaxSettings.filter { SDKFeatureDefaults.shippingScope($0.key) == .process })
         #expect(profile([:], ("Apple M4 Max", "applegpu_g16s")).isEmpty)
 
         // The service plist carries operator settings only, never the profile,
@@ -167,7 +170,7 @@ struct SDKChipScopedDefaultsTests {
     }
 
     @Test func ultraKeepsBothGemmaDefaultsAndOlderChipsKeepGlobalDefaults() {
-        let scoped = ["DARKBLOOM_GEMMA4_FUSED_NORMS", "DARKBLOOM_GEMMA_LAYER_SUBMIT"]
+        let scoped = ["DARKBLOOM_GEMMA4_FUSED_NORMS", "DARKBLOOM_GEMMA_LAYER_SUBMIT", "DARKBLOOM_GEMMA4_NAX_GROUP32"]
         #expect(SDKFeatureDefaults.m5UltraOnly == scoped)
         for key in scoped {
             #expect(!SDKFeatureDefaults.onByDefault.contains(key), "\(key)")
@@ -244,7 +247,7 @@ struct SDKChipScopedDefaultsTests {
         let maxDefaults = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Max")
         let child = SDKFeatureDefaults.plan(onByDefault: maxDefaults, environment: parent.set)
         #expect(child.set[SDKFeatureDefaults.qwen4CohortRowsKey] == nil)
-        #expect(child.unset == [GemmaLayerSubmission.environmentKey])
+        #expect(Set(child.unset) == [GemmaLayerSubmission.environmentKey, SDKFeatureDefaults.gemmaGroup32Experts])
     }
 
     @Test func theDefaultGemmaSwitchSetsTheMeasuredStrideAndZeroStillKillsIt() {

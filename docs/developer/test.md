@@ -2007,6 +2007,19 @@ after decoding one image of every `InProcessImageTypes` type, and expects
 `com.apple.coremedia.videodecoder` after HEIC or AVIF where the Mac encodes
 them (`docs/threat-model.yaml`, T-063). It reads only its own pid domain.
 
+The `request-json-rewrite-fixture` executable target
+(`provider-swift/Tests/RequestJSONRewriteFixture/`) runs one of the provider's
+request-body rewrites, or the SDK's JSON tool-call parser, on bytes from
+standard input in its own process, and prints what it did.
+`RequestJSONRewriteFixtureTests` gives each a body holding `-1e400`, which
+Foundation's parser reads as negative infinity and its writer raises on, and
+the same body with a large finite number. A rewrite that writes the infinity
+ends the child, not the test run, and the test fails; `WritableJSONTests`
+checks the writer's guard directly. The same fixture reads a generated call in
+every SDK tool-call format (GPT-OSS's as Harmony frames), whole and streamed,
+with numbers past the double range, `NaN` and infinities, and must exit
+normally on each.
+
 The `metal-capture-guard-fixture` executable target
 (`provider-swift/Tests/MetalCaptureGuardFixture/`) runs the live Metal capture
 guard (`MetalCaptureGuard.verifyNativeMetalDevice`) in its own process with the

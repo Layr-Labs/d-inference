@@ -1,6 +1,6 @@
 # Provider Model Registry Boundary
 
-> Last updated: 2026-12-18
+> Last updated: 2026-12-22
 
 Providers discover model identity through external registry manifests, then
 download and verify model bytes locally. The database and catalog API are owned
@@ -161,6 +161,14 @@ and [revisions](../operations/model-revisions.md).
 Backend validation, database ownership and alias routing are documented in
 [platform model registry](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/docs/architecture/model-registry.md).
 No local backend build or deployment is part of this procedure.
+
+## Flash-Next discovery
+
+Release builds check both the serving ID and the snapshot's `model_type`
+(`qwen4_exp` or `qwen4_exp_text`). Renaming the directory leaves the
+[resident memory requirement](../provider/hardware-requirements.md#qwen4-learned-table-offload)
+and [the switch](../reference/configuration.md#flash-next) in force. Recovery can check the padded weight size from file metadata before
+starting the provider. This check preserves the separate integrity hash step.
 
 ## Flint shard-only local discovery
 

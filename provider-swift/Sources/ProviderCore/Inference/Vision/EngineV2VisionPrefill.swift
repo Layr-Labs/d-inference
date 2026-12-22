@@ -85,8 +85,9 @@
 // STREAM NOTE: the engine's steps run on the process default GPU stream. With
 // `DARKBLOOM_TTFT_MEDIA_PREP_STREAM` on (the default), a Qwen 3.5-family
 // wrapper runs the processor and the tower on a GPU stream of their own
-// (`onMediaPrepStream`), and so does a Gemma 4 wrapper when
-// `DARKBLOOM_GEMMA_MEDIA_PREP_STREAM` opts it in (off by default), so
+// (`onMediaPrepStream`), and so does a Qwen4 wrapper where
+// `DARKBLOOM_FAST_IMAGE_PREPARATION` is on (by default on an M5 Ultra only) and
+// a Gemma 4 wrapper when `DARKBLOOM_GEMMA_MEDIA_PREP_STREAM` opts it in, so
 // its tower's command buffers are no longer ordered behind the running rows'
 // steps, nor theirs behind the tower's. The kernels and inputs are the same,
 // so the embeddings are expected to be too.
@@ -287,6 +288,9 @@ public enum EngineV2VisionPrefill {
         public let positionState: CBv2PositionState?
         /// Coarse request shape (image / video / mixed) for telemetry.
         public let mediaKind: EngineV2MediaKind
+        /// Held by the media input too, so that it lasts as long as the
+        /// request (`ImagePromptsInTurn`).
+        var turn: ImagePromptTurns.Turn?
 
         public init(
             promptTokens: [Int], spans: [CBv2ImageSpan], embeddings: [MLXArray],
@@ -336,7 +340,7 @@ public enum EngineV2VisionPrefill {
                 spans: spans, attention: attention,
                 positionState: positionState,
                 deepstackEmbeddings: deepstackProvider
-            ) { arrays }
+            ) { [turn] in withExtendedLifetime(turn) { arrays } }
         }
 
         /// Every MLX array the submission hands to the engine.
@@ -379,7 +383,8 @@ public enum EngineV2VisionPrefill {
 
     /// The wrappers whose media preparation runs on its own GPU stream:
     /// `Qwen35` and its subclasses (Qwen 3.5, 3.6 and 3.8, dense and MoE),
-    /// and `Gemma4` when `gemma4OptedIn` (`gemmaMediaPrepStreamEnabled`).
+    /// `Qwen4Exp` unless `qwen4` is false (`FastImagePreparation`), and
+    /// `Gemma4` when `gemma4OptedIn` (`gemmaMediaPrepStreamEnabled`).
     /// Their processors and towers select kernels by device, shape, dtype and
     /// settings, not by stream, so the embeddings are expected to be
     /// identical (the tests measure it). Gemma 4's processor resizes in Core
@@ -387,10 +392,15 @@ public enum EngineV2VisionPrefill {
     /// shapeless compiled GELU (`safeGeluApproximate`), whose trace mlx-swift
     /// keys by the task's stream. Fused kernels elsewhere in the SDK run only
     /// on the process default stream (`MLXProcessStreams`), so other families
-    /// keep it, including `PrismHadamardQwen35`, `Qwen4Exp` and `Qwen3VL`,
-    /// which share the tower code but are not proven here.
-    static func preparesOnOwnStream(_ model: Any, gemma4OptedIn: Bool = false) -> Bool {
-        model is MLXVLM.Qwen35 || (gemma4OptedIn && model is MLXVLM.Gemma4)
+    /// keep it, including `PrismHadamardQwen35` and `Qwen3VL`, which share the
+    /// tower code but are not proven here. `Qwen4Exp` runs only the shared
+    /// tower code here; its text model's fused kernels stay on the engine's
+    /// stream.
+    static func preparesOnOwnStream(
+        _ model: Any, gemma4OptedIn: Bool = false, qwen4: Bool = true
+    ) -> Bool {
+        model is MLXVLM.Qwen35 || (qwen4 && model is MLXVLM.Qwen4Exp)
+            || (gemma4OptedIn && model is MLXVLM.Gemma4)
     }
 
     /// Run `body` on a new GPU stream when `own` is true.
@@ -572,7 +582,8 @@ public enum EngineV2VisionPrefill {
                     try await Self.onMediaPrepStream(
                         mediaPrepStream
                             && Self.preparesOnOwnStream(
-                                ctx.model, gemma4OptedIn: gemmaMediaPrepStream)
+                                ctx.model, gemma4OptedIn: gemmaMediaPrepStream,
+                                qwen4: FastImagePreparation.isEnabled(environment: environment))
                     ) {
                         do {
                             let submission = try await Self.buildSubmission(
@@ -1024,6 +1035,19 @@ public enum EngineV2VisionPrefill {
                 ? .image : (lmInput.image == nil ? .video : .mixed))
     }
 
+    /// Evaluates the features of every image and video frame, one at a time
+    /// unless `imageByImage` is false (`GemmaImageByImage`).
+    static func evaluateGemmaFeatures(
+        _ features: [MLXArray], mlxErrors: MLX.ErrorBox,
+        imageByImage: Bool = GemmaImageByImage.enabledInProcess
+    ) throws {
+        for group in imageByImage ? features.map({ [$0] }) : [features] {
+            try Task.checkCancellation()
+            eval(group)
+            try throwIfMLXFaulted(mlxErrors)
+        }
+    }
+
     /// Gemma 4: bidirectional span masks, no position state, and a SigLIP
     /// tower whose own seam already forwards one image (or one sampled video
     /// frame) at a time with a fixed per-image patch count.
@@ -1101,8 +1125,7 @@ public enum EngineV2VisionPrefill {
         // under container isolation — not lazily on the engine's step
         // thread (where the fused tower graph would stall every
         // co-batched request's decode step for the duration).
-        eval(embeddings)
-        try throwIfMLXFaulted(mlxErrors)
+        try evaluateGemmaFeatures(embeddings, mlxErrors: mlxErrors)
         return PreparedSubmission(
             promptTokens: promptTokens,
             spans: carved.map(\.span),

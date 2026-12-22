@@ -153,6 +153,51 @@ import Testing
     #expect(String(data: data, encoding: .utf8) == expected)
 }
 
+/// The coordinator's golden for the model artifact digests
+/// (swiftModelArtifactStatusGolden in darkbloom-platform
+/// coordinator/tests/attestation/status_canonical_test.go): a nested object
+/// with sorted keys at both levels, omitted when empty.
+@Test func statusCanonicalWithModelArtifactsMatchesCoordinatorGoldenBytes() throws {
+    let input = StatusCanonicalInput(
+        nonce: "n",
+        timestamp: "t",
+        modelHashes: ["gemma": "g", "Qwen3.5-9B": "q"],
+        modelArtifactHashes: [
+            "gemma": ["config.json": "g0"],
+            "Qwen3.5-9B": [
+                "tokenizer_config.json": "c3", "tokenizer.json": "c2", "config.json": "c0",
+                "chat_template.json": "c4", "chat_template.jinja": "c1",
+            ],
+        ]
+    )
+    let data = try StatusCanonical.build(input)
+    let expected = #"{"model_artifact_hashes":{"Qwen3.5-9B":{"chat_template.jinja":"c1","chat_template.json":"c4","config.json":"c0","tokenizer.json":"c2","tokenizer_config.json":"c3"},"gemma":{"config.json":"g0"}},"model_hashes":{"Qwen3.5-9B":"q","gemma":"g"},"nonce":"n","timestamp":"t"}"#
+    #expect(String(data: data, encoding: .utf8) == expected)
+
+    var without = input
+    without.modelArtifactHashes = [:]
+    #expect(String(data: try StatusCanonical.build(without), encoding: .utf8)
+        == #"{"model_hashes":{"Qwen3.5-9B":"q","gemma":"g"},"nonce":"n","timestamp":"t"}"#)
+}
+
+/// A loaded model with captured artifacts, answered for a coordinator that does
+/// not ask: the signed bytes are the golden both sides pinned before the
+/// digests existed (swiftStatusCanonicalGolden in darkbloom-platform
+/// coordinator/tests/attestation/status_canonical_test.go).
+@Test func statusCanonicalWithoutTheDigestsIsTheEarlierGoldenBytes() throws {
+    func input(_ artifacts: [String: [String: String]]) -> StatusCanonicalInput {
+        StatusCanonicalInput(
+            nonce: "test-nonce", timestamp: "2026-04-16T12:00:00Z", rdmaDisabled: true, sipEnabled: true,
+            secureBootEnabled: true, binaryHash: "binhash", activeModelHash: "activemodel",
+            templateHashes: ["chatml": "tmplhash1", "gemma": "tmplhash2"],
+            modelHashes: ["qwen": "modelhash1", "trinity": "modelhash2"], modelArtifactHashes: artifacts)
+    }
+    let golden = #"{"active_model_hash":"activemodel","binary_hash":"binhash","model_hashes":{"qwen":"modelhash1","trinity":"modelhash2"},"nonce":"test-nonce","rdma_disabled":true,"secure_boot_enabled":true,"sip_enabled":true,"template_hashes":{"chatml":"tmplhash1","gemma":"tmplhash2"},"timestamp":"2026-04-16T12:00:00Z"}"#
+    #expect(String(decoding: try StatusCanonical.build(input([:])), as: UTF8.self) == golden)
+    #expect(String(decoding: try StatusCanonical.build(input(["qwen": ["config.json": "c"]])), as: UTF8.self)
+        == golden.replacingOccurrences(of: #""model_hashes""#, with: #""model_artifact_hashes":{"qwen":{"config.json":"c"}},"model_hashes""#))
+}
+
 @Test func registrationAttestationBlobJSONOmitsHypervisorKeys() throws {
     // The registration attestation blob is signed over its exact serialized
     // bytes (sorted keys, ISO-8601 dates -- the same encoder settings

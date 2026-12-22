@@ -64,6 +64,9 @@ public enum LaunchAgentForwardingRegistry {
         }
     }
 
+    /// An SDK switch that changes no result, so it is not part of a checkpoint identity.
+    static let gemmaVisionFastPathKey = "DARKBLOOM_GEMMA_VISION_FAST_PATH"
+
     // Preserve even an explicit empty value: SDK parsing and serving profile
     // selection must see the same environment as a foreground launch.
     static let exactInferenceOverrides: [String] = [
@@ -218,6 +221,9 @@ public enum LaunchAgentForwardingRegistry {
             // On unless exactly `0`, which leaves Core Image's GPU code to be
             // compiled on the first request with an image.
             ImageResizeWarmup.environmentKey: binary,
+            // `1` prepares a Gemma 4 image with tables made once per image, `0`
+            // in every block; unset, the GPU decides (on for an M5 Ultra only).
+            gemmaVisionFastPathKey: binary,
             "DARKBLOOM_CBV2_FAIR_SHARE_DECODE": .exactValues(["0", "1", "true", "false", "yes", "no", "on", "off"]),
             "DARKBLOOM_CBV2_FAIR_SHARE_MIN_TOKENS": .boundedInteger(1...8),
             "DARKBLOOM_CBV2_FAIR_SHARE_TARGET_ROUND_US": .boundedInteger(1000...1_000_000),

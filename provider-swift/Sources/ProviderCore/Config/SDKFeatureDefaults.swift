@@ -790,12 +790,14 @@ public enum SDKFeatureDefaults {
 
     /// The keys a parent `darkbloom` injected: named in `environment`'s marker
     /// and still set, injectable at the release value, or a shipping-profile
-    /// key at any value (`shippingProfileKeys`).
+    /// key at any value (`shippingProfileKeys`), as is the hold span a shared
+    /// process gives the A3B's slot (`slotEnvironment`).
     static func inherited(_ environment: [String: String],
                           profileKeys: Set<String> = shippingProfileKeys) -> Set<String> {
         Set((environment[injectedMarkerKey] ?? "").split(separator: ",").map(String.init)).filter { key in
             guard let value = environment[key] else { return false }
             return (injectableKeys.contains(key) && value == defaultValue(for: key)) || profileKeys.contains(key)
+                || key == sharedHoldSpanKey
         }
     }
 

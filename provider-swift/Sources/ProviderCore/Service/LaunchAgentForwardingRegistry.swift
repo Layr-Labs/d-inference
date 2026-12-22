@@ -148,6 +148,10 @@ public enum LaunchAgentForwardingRegistry {
             // On unless an off word: `1` keeps the SDK's aligned prompt tails
             // and each off word rolls them back.
             "DARKBLOOM_QWEN4_PREFILL_TAIL_ALIGN": .exactValues(["0", "1", "false", "no", "off"]),
+            // On unless an off word: `1` asks the memory ledger whether a short
+            // prompt fits before it goes ahead of a long one, and each off word
+            // asks for the largest growth step per token again.
+            "DARKBLOOM_CBV2_ARRIVAL_ORDER_LEDGER_ROOM": .exactValues(["0", "1", "false", "no", "off"]),
             // Milliseconds an idle engine holds a lone first step for prompts
             // still being prepared; `0` turns the hold off.
             "DARKBLOOM_CBV2_PREP_HOLD_MAX_MS": .boundedInteger(0...10_000),

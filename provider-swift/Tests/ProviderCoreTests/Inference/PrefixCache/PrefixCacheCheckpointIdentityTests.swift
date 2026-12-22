@@ -249,6 +249,7 @@ struct PrefixCacheCheckpointIdentityTests {
         EngineV2VisionPrefill.gemmaMediaPrepStreamEnvironmentKey,
         EngineV2VisionPrefill.mediaPrepStreamEnvironmentKey,
         FastImagePreparation.environmentKey,
+        GemmaImageByImage.environmentKey,
     ])
     func mediaPrepStreamSwitchesAreNotNumerics(key: String) throws {
         // Which GPU stream prepares media changes no numerics, so neither

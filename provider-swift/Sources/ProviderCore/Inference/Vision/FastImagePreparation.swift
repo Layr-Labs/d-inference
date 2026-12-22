@@ -39,3 +39,21 @@ enum FastImagePreparation {
 
     static let enabledInProcess = isEnabled()
 }
+
+/// Gemma 4 evaluates a request's images one after another instead of in one
+/// run, so a running request's next step can go in between two images instead
+/// of waiting for all of them. The features are the same.
+enum GemmaImageByImage {
+    /// `1` turns it on, `0` evaluates every image in one run; unset,
+    /// `ImagePreparationDefault` decides.
+    static let environmentKey = "DARKBLOOM_GEMMA_IMAGE_BY_IMAGE"
+
+    static func isEnabled(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        gpu: String? = ImagePreparationDefault.gpu
+    ) -> Bool {
+        ImagePreparationDefault.isOn(environment[environmentKey], gpu: gpu)
+    }
+
+    static let enabledInProcess = isEnabled()
+}

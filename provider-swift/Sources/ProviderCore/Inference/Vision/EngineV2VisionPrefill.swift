@@ -1032,6 +1032,19 @@ public enum EngineV2VisionPrefill {
                 ? .image : (lmInput.image == nil ? .video : .mixed))
     }
 
+    /// Evaluates the features of every image and video frame, one at a time
+    /// unless `imageByImage` is false (`GemmaImageByImage`).
+    static func evaluateGemmaFeatures(
+        _ features: [MLXArray], mlxErrors: MLX.ErrorBox,
+        imageByImage: Bool = GemmaImageByImage.enabledInProcess
+    ) throws {
+        for group in imageByImage ? features.map({ [$0] }) : [features] {
+            try Task.checkCancellation()
+            eval(group)
+            try throwIfMLXFaulted(mlxErrors)
+        }
+    }
+
     /// Gemma 4: bidirectional span masks, no position state, and a SigLIP
     /// tower whose own seam already forwards one image (or one sampled video
     /// frame) at a time with a fixed per-image patch count.
@@ -1109,8 +1122,7 @@ public enum EngineV2VisionPrefill {
         // under container isolation — not lazily on the engine's step
         // thread (where the fused tower graph would stall every
         // co-batched request's decode step for the duration).
-        eval(embeddings)
-        try throwIfMLXFaulted(mlxErrors)
+        try evaluateGemmaFeatures(embeddings, mlxErrors: mlxErrors)
         return PreparedSubmission(
             promptTokens: promptTokens,
             spans: carved.map(\.span),

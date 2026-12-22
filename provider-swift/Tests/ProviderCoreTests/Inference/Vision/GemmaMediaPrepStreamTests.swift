@@ -266,6 +266,40 @@ struct GemmaMediaPrepStreamTests {
 
     /// Qwen 3.5-family selection under the opt-in is checked in
     /// `QwenMediaPrepStreamTests.onlyQwen35Wrappers`, beside its fixture.
+    @Test("three images evaluated one at a time have the bytes of one run")
+    func imageByImageIsByteIdentical() throws {
+        let side = StreamRecordingGemmaProcessor.side
+        let pixels = MLXArray(
+            (0 ..< 3 * 3 * side * side).map { Float(($0 * 37) % 101) / 101 }, [3, 3, side, side])
+        let wrapper = try gemmaMediaPrepStreamWrapper()
+        eval(wrapper, pixels)
+        func features(imageByImage: Bool) throws -> [Data] {
+            try MLX.withError { mlxErrors in
+                let features = wrapper.perImageVisionFeatures(
+                    pixels: pixels, frames: Array(repeating: THW(1, side, side), count: 3))
+                try EngineV2VisionPrefill.evaluateGemmaFeatures(
+                    features, mlxErrors: mlxErrors, imageByImage: imageByImage)
+                return features.map(bytes)
+            }
+        }
+        let (separate, together) = (try features(imageByImage: true), try features(imageByImage: false))
+        #expect(separate.count == 3 && Set(separate).count == 3)
+        #expect(separate == together)
+    }
+
+    @Test("DARKBLOOM_GEMMA_IMAGE_BY_IMAGE is on by default on an M5 Ultra only, and reaches the provider job")
+    func imageByImageSwitch() {
+        let key = GemmaImageByImage.environmentKey
+        #expect(key == "DARKBLOOM_GEMMA_IMAGE_BY_IMAGE")
+        #expect(GemmaImageByImage.isEnabled(environment: [:], gpu: "applegpu_g17d"))
+        for gpu in ["applegpu_g17s", "applegpu_g15d", nil] as [String?] {
+            #expect(!GemmaImageByImage.isEnabled(environment: [:], gpu: gpu))
+            #expect(GemmaImageByImage.isEnabled(environment: [key: "1"], gpu: gpu))
+        }
+        #expect(!GemmaImageByImage.isEnabled(environment: [key: "0"], gpu: "applegpu_g17d"))
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: "0"]) == [key: "0"])
+    }
+
     @Test("Gemma 4 prepares on its own stream only when opted in")
     func gemmaOnlyWhenOptedIn() throws {
         let gemma = try gemmaMediaPrepStreamWrapper()

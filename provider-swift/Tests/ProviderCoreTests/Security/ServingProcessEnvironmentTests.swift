@@ -349,6 +349,9 @@ struct ServingProcessEnvironmentTests {
             ("DARKBLOOM_QWEN4_MTP_IMAGE_REQUESTS", "0", "1"),
             ("DARKBLOOM_QWEN4_MULTIROW_POSITIONS", "0", "1"),
             ("DARKBLOOM_QWEN4_MTP_IMAGE_ALONE", "1", "0"),
+            ("DARKBLOOM_QWEN4_HC_PREFILL_DOWN_WIDE", "0", "1"),
+            ("DARKBLOOM_QWEN4_SHARED_GATE_UP_WIDE", "0", "1"),
+            ("DARKBLOOM_QWEN4_GDN_WIDE_GATED_NORM", "0", "1"),
         ] {
             #expect(Qwen4KillSwitches.byKey[key]?.restoringValues == [restoring], "\(key)")
             #expect(Self.disallowed([key: other]) == [key], "\(key)=\(other)")

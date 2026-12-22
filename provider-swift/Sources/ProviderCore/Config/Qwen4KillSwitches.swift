@@ -231,6 +231,10 @@ public enum Qwen4KillSwitches {
         Switch("DARKBLOOM_QWEN4_HC_PREFILL_NAX", .offWord),
         // The last layer reads the prompt rows the drafter keeps; off runs every row.
         Switch("DARKBLOOM_QWEN4_LAST_LAYER_HISTORY_TAIL", .offWord),
+        // On for an M5 Ultra only: fused prompt launches at every width of a prompt block, not only 512 rows.
+        Switch("DARKBLOOM_QWEN4_HC_PREFILL_DOWN_WIDE", .offWord, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_SHARED_GATE_UP_WIDE", .offWord, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_GDN_WIDE_GATED_NORM", .offWord, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_QSA_NAX", .offWord),
         Switch("DARKBLOOM_QWEN4_QSA_INDEXER_NAX", .offWord),
         Switch("DARKBLOOM_QWEN4_GDN_PIPELINED", .offWord),

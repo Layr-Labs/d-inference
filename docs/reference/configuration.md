@@ -1513,6 +1513,9 @@ them.
 | `DARKBLOOM_QWEN4_HC_PREFILL` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_HC_PREFILL_NAX` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_LAST_LAYER_HISTORY_TAIL` | `0`, `false`, `no` or `off` | A3B prefill on M5 with drafting on; off runs the last layer for every prompt row, not only those the drafter keeps (same tokens and drafts) |
+| `DARKBLOOM_QWEN4_HC_PREFILL_DOWN_WIDE` | `0`, `false`, `no` or `off` | A3B prefill on an M5 Ultra; off runs the mixer's down projection and injection as two launches at 449 to 480 and 513 to 2,048 rows (same tokens) |
+| `DARKBLOOM_QWEN4_SHARED_GATE_UP_WIDE` | `0`, `false`, `no` or `off` | A3B prefill on an M5 Ultra; off runs the shared expert's gate, up and SwiGLU separately at 513 to 1,024 rows (same tokens) |
+| `DARKBLOOM_QWEN4_GDN_WIDE_GATED_NORM` | `0`, `false`, `no` or `off` | A3B prefill on an M5 Ultra; off runs the GDN's output norm and its gate as two launches at 481 to 2,048 rows (same tokens) |
 | `DARKBLOOM_QWEN4_QSA_NAX` | `0`, `false`, `no` or `off` | A3B prefill on M5; off restores Steel QSA (decode/verify unchanged) |
 | `DARKBLOOM_QWEN4_QSA_INDEXER_NAX` | `0`, `false`, `no` or `off` | A3B prefill on M5; off restores the 8x8 MMA indexer (decode/verify unchanged) |
 | `DARKBLOOM_QWEN4_GDN_PIPELINED` | `0`, `false`, `no` or `off` | A3B prefill on M5; off restores the Kahan recurrence (decode/verify unchanged) |

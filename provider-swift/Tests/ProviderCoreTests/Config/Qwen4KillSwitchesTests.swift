@@ -65,10 +65,11 @@ struct Qwen4KillSwitchesTests {
         "DARKBLOOM_QWEN4_PREFILL_MIRROR_CHARGED", "DARKBLOOM_QWEN4_PREFILL_MIRROR_NEEDS_ADMISSION",
         "DARKBLOOM_QWEN4_MTP_BACKLOG_TIGHT",
     ]
-    /// On for an M5 Ultra only, where drafts for requests with images were
-    /// measured. A serving provider drops every value but the restoring one.
+    /// On for an M5 Ultra only, where drafts for requests with images and the
+    /// wide prompt launches were measured. A serving provider drops every value but the restoring one.
     static let onForM5UltraOnly: Set<String> = [
         "DARKBLOOM_QWEN4_MTP_IMAGE_REQUESTS", "DARKBLOOM_QWEN4_MULTIROW_POSITIONS",
+        "DARKBLOOM_QWEN4_HC_PREFILL_DOWN_WIDE", "DARKBLOOM_QWEN4_SHARED_GATE_UP_WIDE", "DARKBLOOM_QWEN4_GDN_WIDE_GATED_NORM",
     ]
     static let perModelMTPDefaults: Set<String> = [
         "DARKBLOOM_QWEN4_MTP_CONTEXT_COPY", "DARKBLOOM_QWEN4_MTP_COST_REFRESH", "DARKBLOOM_QWEN4_MTP_PRIME_TOKENS",

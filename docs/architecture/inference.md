@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-21
+> Last updated: 2026-12-22
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -85,6 +85,15 @@ counts. Sources:
 `provider-swift/Sources/ProviderCore/Inference/Distributed/Engine/DistributedInstalledModel+TokenizerFit.swift`,
 `libs/darkbloom-cluster/Sources/DarkbloomClusterRuntime/Models/LayerStageTokenTables.swift`
 and `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2TokenTables.swift`.
+
+A verified load reads `tokenizer.json` from the bytes whose digest was checked,
+and keeps every entry of the file. Foundation's `JSONSerialization` drops U+FEFF
+from strings and keys, and Gemma 4 spells vocabulary entries and merge rules with
+it: without care, `"\u{FEFF}#"` takes the key of `"#"`, and a generated `#` has no
+text. So while a file that contains U+FEFF is parsed, a private-use character the
+file does not contain stands in for it. A file without U+FEFF is parsed as it is,
+and a file that JSON refuses is still refused. Source:
+`provider-swift/Sources/ProviderCore/Inference/Prompting/CapturedTokenizerJSON.swift`.
 
 Captured metadata travels with `GenerationEvent.logprobs` and
 `MLXServerGenerationEvent.logprobs` through the same ordered stream as text.

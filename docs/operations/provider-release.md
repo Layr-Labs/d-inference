@@ -1,6 +1,6 @@
 # Release A Provider Version
 
-> Last updated: 2026-12-21
+> Last updated: 2026-12-22
 
 Build, sign, notarize and publish an explicitly authorized provider artifact.
 The pipeline registers its exact official identity through the external platform
@@ -27,6 +27,12 @@ runs the SDK qualification with no secrets first; then the reusable
 `.github/workflows/release-provider.yml` runs the resolve, build, signing, R2
 staging and publication chain for one environment. To find the newest dev release, read
 `https://api.dev.darkbloom.dev/v1/releases/latest`.
+
+For `0.11.1` over `v0.11.0`, review the [release notes](../releases/provider-v0.11.1.md).
+It is one tokenizer fix with the SDK and MLX of `v0.11.0`. Before publishing, serve
+the exact signed artifact through its network path, not only through the local API,
+and confirm that Gemma 4 writes `#` in plain text, in a tool call and in a JSON
+answer. Signed `v0.11.0` must fail the same check.
 
 For `0.11.0` over `v0.10.28`, review the [changelog](../../CHANGELOG.md) and
 [provider v0.11.0 release notes](../releases/provider-v0.11.0.md). Before tagging

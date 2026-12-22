@@ -136,7 +136,7 @@ extension EngineV2Bridge {
 /// Glimmer, 8 rows) saw a capacity 503 twice right after a client closed a
 /// stream, each served on retry: the next request asked for the slot the
 /// cancelled row was still giving back.
-@Suite("A cancelled row's slot goes to the next admission")
+@Suite("A cancelled or finished row's slot goes to the next admission")
 struct CancelledRowAdmissionTests {
     private static let model = "cancelled-row-model"
     private let request = ChatCompletionRequest(model: Self.model, messages: [], max_tokens: 1)
@@ -185,6 +185,101 @@ struct CancelledRowAdmissionTests {
         #expect(await errors(in: left) == ["request cancelled"])
         engine.finishAll()
         #expect(await errors(in: next).isEmpty)
+        await bridge.shutdown()
+    }
+
+    /// A bridge whose engine retires its rows only once `gate` opens, after the client has the answer.
+    private func retiringBridge(
+        _ engine: PrefillScriptEngine, _ gate: PrefillRetirementGate, _ budget: GlobalKVCacheBudget,
+        terminalBeforeCheckpointPublication: Bool
+    ) async -> EngineV2Bridge {
+        engine.setRetirement(gate.retirement)
+        let bridge = EngineV2Bridge(engine: engine, modelId: Self.model,
+            tokenizer: TokenizerHandle(PrefillStubTokenizer()), eosTokenIds: [], prefillDeadlineMode: .enforce,
+            kvBytesPerToken: 4_000, kvBudget: budget,
+            terminalBeforeCheckpointPublication: terminalBeforeCheckpointPublication)
+        // Takes the atomic deadline admission, which returns a retirement.
+        await bridge.updatePrefillTpsEwma(2_000, isolated: true)
+        return bridge
+    }
+
+    private func answered(_ bridge: EngineV2Bridge, _ engine: PrefillScriptEngine) async throws {
+        let stream = try await bridge.submitTokenized(promptTokens: [1, 2], request: request, requestId: "first",
+            firstContentDeadline: .init(relativeBudgetMilliseconds: 60_000))
+        let row = try #require(engine.continuations.last)
+        row.yield(.finished(reason: .stop, usage: .init(promptTokens: 2, completionTokens: 0)))
+        row.finish()
+        #expect(await errors(in: stream).isEmpty)
+    }
+
+    @Test("on a full Mac, work sent right after an answer is admitted when that row retires, not refused",
+          .timeLimit(.minutes(1)))
+    func admittedAfterAFinishedRowRetires() async throws {
+        let (budget, width) = nearlyFullMac()
+        let engine = PrefillScriptEngine(), gate = PrefillRetirementGate()
+        defer { gate.release() }
+        let bridge = await retiringBridge(engine, gate, budget, terminalBeforeCheckpointPublication: false)
+        try await answered(bridge, engine)
+        // The client has its answer; the engine has not retired the row.
+        #expect(budget.serviceBudget.count == width)
+        let retires = Task {
+            try? await Task.sleep(for: .milliseconds(100))
+            gate.release()
+        }
+        let next = try await bridge.submitTokenized(promptTokens: [1, 2], request: request, requestId: "next",
+            firstContentDeadline: .init(relativeBudgetMilliseconds: 60_000))
+        await retires.value
+        #expect(engine.deadlineAdmissions.count == 2)
+        #expect(budget.serviceBudget.count == width)
+        let row = try #require(engine.continuations.last)
+        row.yield(.finished(reason: .stop, usage: .init(promptTokens: 2, completionTokens: 0)))
+        row.finish()
+        #expect(await errors(in: next).isEmpty)
+        await bridge.shutdown()
+        #expect(await bridge.rowsAwaitingRelease.isEmpty)
+    }
+
+    @Test("a finished row that never retires: the wait ends at its bound and the request is refused as before",
+          .timeLimit(.minutes(1)))
+    func finishedRowThatNeverRetiresRefusedAtTheBound() async throws {
+        let (budget, width) = nearlyFullMac()
+        let engine = PrefillScriptEngine(), gate = PrefillRetirementGate()
+        defer { gate.release() }
+        let bridge = await retiringBridge(engine, gate, budget, terminalBeforeCheckpointPublication: false)
+        try await answered(bridge, engine)
+        let started = ContinuousClock.now
+        do {
+            _ = try await bridge.submitTokenized(promptTokens: [1, 2], request: request, requestId: "next",
+                firstContentDeadline: .init(relativeBudgetMilliseconds: 60_000))
+            Issue.record("admitted while the finished row still held the slot")
+        } catch MultiModelBatchSchedulerEngineError.tokenBudgetExhausted(let message) {
+            #expect(message == EngineV2Bridge.serviceAllowanceExhausted)
+        }
+        let waited = started.duration(to: .now)
+        #expect(waited >= CancelledRowAdmissionWait.bound)
+        #expect(waited < CancelledRowAdmissionWait.bound + .seconds(1))
+        #expect(engine.deadlineAdmissions.count == 1)
+        #expect(budget.serviceBudget.count == width)
+        gate.release()
+        await bridge.shutdown()
+    }
+
+    @Test("a row answered ahead of its checkpoint save holds its slot for the whole save: refused at once",
+          .timeLimit(.minutes(1)))
+    func aRowStillSavingIsNotWaitedFor() async throws {
+        let (budget, _) = nearlyFullMac()
+        let engine = PrefillScriptEngine(), gate = PrefillRetirementGate()
+        defer { gate.release() }
+        let bridge = await retiringBridge(engine, gate, budget, terminalBeforeCheckpointPublication: true)
+        try await answered(bridge, engine)
+        let started = ContinuousClock.now
+        await #expect(throws: MultiModelBatchSchedulerEngineError.self) {
+            _ = try await bridge.submitTokenized(promptTokens: [1, 2], request: request, requestId: "next",
+                firstContentDeadline: .init(relativeBudgetMilliseconds: 60_000))
+        }
+        #expect(started.duration(to: .now) < .milliseconds(500))
+        #expect(engine.deadlineAdmissions.count == 1)
+        gate.release()
         await bridge.shutdown()
     }
 

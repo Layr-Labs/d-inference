@@ -933,6 +933,6 @@ routed expert paths have separate dispatch conditions. See [Qwen4 support](../re
 and the [additional controls](../reference/configuration.md#additional-qwen4-controls).
 An environment value alone does not establish execution.
 
-## Cancelled rows and admission
+## Retiring rows and admission
 
-A cancelled bridge row can still occupy capacity until its pump releases the slot. The next request can wait for a bounded interval and retry admission after checking the deadline and ownership. Set `DARKBLOOM_CANCELLED_ROW_ADMISSION_WAIT=0` to skip this wait. A retained-fault fence continues to block new submissions.
+A cancelled bridge row, or a finished one whose client already has its answer, can still occupy capacity until its pump releases the slot. The next request can wait for a bounded interval and retry admission after checking the deadline and ownership. A row that ends before its checkpoint is saved is not waited for. Set `DARKBLOOM_CANCELLED_ROW_ADMISSION_WAIT=0` to skip this wait. A retained-fault fence continues to block new submissions.

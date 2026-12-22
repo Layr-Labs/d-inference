@@ -359,12 +359,13 @@ public actor EngineV2Bridge {
     /// suspended this actor. The marker survives an early engine-cancel miss
     /// and is consumed only after pre-submit cleanup or queue acknowledgement.
     var pendingCancellationIDs: Set<String> = []
-    /// Rows a cancel reached that still hold their serving slot: the engine
-    /// drops a cancelled row at its next step, and its pump releases the slot
-    /// and its KV after that (`EngineV2Bridge+Events`). A capacity refusal
-    /// meanwhile waits for one (`waitForCancelledRowRelease`). Each leaves at
+    /// Rows about to give back their serving slot: a cancelled row, which the
+    /// engine drops at its next step, and a finished row whose client has its
+    /// terminal before the engine retires it. Their pumps release the slot and
+    /// its KV after that (`EngineV2Bridge+Events`). A capacity refusal
+    /// meanwhile waits for one (`waitForRetiringRowRelease`). Each leaves at
     /// its release (`releaseServiceAllowance`).
-    var cancelledRowsAwaitingRelease: Set<String> = []
+    var rowsAwaitingRelease: Set<String> = []
     /// `CancelledRowAdmissionWait.current`, per bridge so a test can turn it off.
     var waitsForCancelledRows = CancelledRowAdmissionWait.current
     /// Profiler identity for submissions that are pending engine admission

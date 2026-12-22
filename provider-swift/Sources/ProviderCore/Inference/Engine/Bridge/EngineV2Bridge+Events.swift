@@ -228,7 +228,14 @@ extension EngineV2Bridge {
                 // Only hold the pre-submit identity after active work ends:
                 // marking it pending during decode would divert ordinary cancel
                 // into the pre-admission cancellation path instead of the engine.
-                if nativeRetirement != nil { pendingSubmissionIDs.insert(id) }
+                if nativeRetirement != nil {
+                    pendingSubmissionIDs.insert(id)
+                    // The client may send its next request on this terminal,
+                    // before the retirement below frees the slot. A terminal
+                    // ahead of its checkpoint holds the slot for the whole
+                    // save, too long to wait for.
+                    if !terminalPrecedesPublication { rowsAwaitingRelease.insert(id) }
+                }
                 #if DEBUG
                 if let gate = _testBeforeNativeTerminal {
                     _testBeforeNativeTerminal = nil

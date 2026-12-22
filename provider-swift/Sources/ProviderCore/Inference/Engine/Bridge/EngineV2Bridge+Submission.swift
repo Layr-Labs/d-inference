@@ -454,12 +454,12 @@ extension EngineV2Bridge {
                 takesStoppedRowPlace: EngineAdmissionPriority.current > 0)
         }
         var allowed = acquireAllowance()
-        // A cancelled row still holds the slot this request needs until the
-        // engine's next step: wait for its release, then ask once more.
-        if !allowed, await waitForCancelledRowRelease() {
+        // A cancelled or finished row still holds the slot this request needs
+        // until the engine retires it: wait for its release, then ask once more.
+        if !allowed, await waitForRetiringRowRelease() {
             // The wait is an actor suspension: revalidate as after the calibration wait.
             guard canSubmitWithNativeOwner(), active[id] == nil, !pendingSubmissionIDs.contains(id) else {
-                continuation.yield(.error("token_budget_exhausted: request ownership changed while a cancelled row retired"))
+                continuation.yield(.error("token_budget_exhausted: request ownership changed while another row retired"))
                 continuation.finish()
                 return stream
             }

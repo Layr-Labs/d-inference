@@ -80,10 +80,10 @@ extension EngineV2Bridge {
 
     /// A cancelled row keeps its slot until its pump releases it, after the
     /// engine's next step: until then a capacity refusal may wait for it
-    /// (`waitForCancelledRowRelease`).
+    /// (`waitForRetiringRowRelease`).
     private func noteCancelledRowHoldsSlot(_ requestId: String) {
         if active[requestId] != nil || pendingSubmissionIDs.contains(requestId) {
-            cancelledRowsAwaitingRelease.insert(requestId)
+            rowsAwaitingRelease.insert(requestId)
         }
     }
 

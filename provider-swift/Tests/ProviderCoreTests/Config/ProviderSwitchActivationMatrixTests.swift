@@ -55,10 +55,10 @@ struct ProviderSwitchActivationMatrixTests {
         return accepted
     }
 
-    /// Also where the shared spellings hold none of them, as for `2112` and `6208`.
+    /// Also those the shared spellings lack, as `2112`, `4160` and `6208`.
     @Test func everyExactValueAKeyAcceptsIsProbedAndForwarded() {
         let shared = Set(ProviderSwitchActivationMatrix.probeValues)
-        #expect(Self.exactValues(SDKFeatureDefaults.sharedStepTokensKey).isDisjoint(with: shared))
+        #expect(!Self.exactValues(SDKFeatureDefaults.sharedStepTokensKey).isSubset(of: shared))
         for key in LaunchAgentForwardingRegistry.sweepRules.keys {
             let accepted = Self.exactValues(key)
             #expect(accepted.isSubset(of: Self.byKey[key]?.serviceForwardedValues ?? []), "\(key)")

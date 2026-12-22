@@ -165,8 +165,8 @@ public struct LocalTokenizerLoader: TokenizerLoader, Sendable {
                 modelType: modelType, configFiles: configFiles)
         }
         func fields(_ name: String) throws -> [NSString: Any] {
-            guard let parsed = try JSONSerialization.jsonObject(with: verified.requiredBytes(for: name))
-                    as? [NSString: Any] else { throw VerifiedModelArtifacts.Failure.unreadableArtifact(name) }
+            guard let parsed = try CapturedTokenizerJSON.object(verified.requiredBytes(for: name))
+            else { throw VerifiedModelArtifacts.Failure.unreadableArtifact(name) }
             return parsed
         }
         var tokenizerConfigFields = try fields("tokenizer_config.json")

@@ -96,10 +96,10 @@ final class AppAttestShadowTests: XCTestCase {
         return p
     }
 
-    // The provider registers app_attest_protocol 3 only; any other version is
-    // refused before Apple or Keychain work.
-    func testOnlyProtocolThreeIsServed() async {
-        for version in [nil, 1, 2] as [Int?] {
+    // The provider signs transcript versions 3 and 4 only; any other version
+    // is refused before Apple or Keychain work.
+    func testOnlySignedTranscriptVersionsAreServed() async {
+        for version in [nil, 1, 2, 5] as [Int?] {
             let service = FakeService()
             let client = AppAttestShadowClient(scope: "test", service: service, storage: MemoryKeys())
             var prepare = request("prepare"); prepare.protocolVersion = version
@@ -338,7 +338,9 @@ final class AppAttestShadowTests: XCTestCase {
 }
 
 extension AppAttestShadowTests {
-    var shadowStatus: AppAttestStatus { AppAttestStatus(osVersion:"27.0.0",osBuild:"26A428",appVersion:"0.9.2",chip:"Apple M5 Max",binaryHash:String(repeating:"b",count:64)) }
+    /// A serving process whose connection authenticated its coordinator: the
+    /// only status that signs version 3.
+    var shadowStatus: AppAttestStatus { AppAttestStatus(osVersion:"27.0.0",osBuild:"26A428",appVersion:"0.9.2",chip:"Apple M5 Max",binaryHash:String(repeating:"b",count:64),servingMode:AppAttestServingMode.serve,coordinatorPeer:"coordinator.example") }
     /// The status behind the Go `TestAppAttestV3TranscriptBindsHardware` vector.
     var hardwareStatus: AppAttestStatus { AppAttestStatus(osVersion:"27.0.0",osBuild:"26A428",appVersion:"0.9.2",chip:"Apple M5 Max",binaryHash:String(repeating:"b",count:64),machineModel:"Mac17,6",memoryGB:"128",cpuTotal:"18",cpuPerformance:"12",cpuEfficiency:"6",gpuCores:"40",attestationPublicKey:"verification-key") }
 
@@ -379,6 +381,27 @@ extension AppAttestShadowTests {
         let counts=await service.counts(); XCTAssertEqual(counts,[2,0,0])
     }
 
+    func testNonCanonicalSessionAccountAndEndpointKeyAreRejected() async {
+        var bits = Array(session)
+        bits[bits.count - 2] = "B"
+        let nonCanonicalSession = String(bits)
+        XCTAssertEqual(Data(base64Encoded: nonCanonicalSession)?.count, 32)
+        XCTAssertNotEqual(nonCanonicalSession, Data(base64Encoded: nonCanonicalSession)?.base64EncodedString())
+        let service = FakeService()
+        let client = AppAttestShadowClient(scope: "test", service: service, storage: MemoryKeys())
+        var badSession = request("prepare")
+        badSession.session = nonCanonicalSession
+        let sessionReply = await client.respond(to: badSession, publicKey: publicKey)
+        XCTAssertEqual(sessionReply.result, "invalid_request")
+        let nonCanonicalKey = String(bits)
+        let keyReply = await client.respond(to: request("prepare"), publicKey: nonCanonicalKey)
+        XCTAssertEqual(keyReply.result, "invalid_request")
+        let upperReply = await client.respond(to: request("prepare", account: String(repeating: "A", count: 64)), publicKey: publicKey)
+        XCTAssertEqual(upperReply.result, "invalid_request")
+        let counts = await service.counts()
+        XCTAssertEqual(counts, [0, 0, 0])
+    }
+
     func testCallbackDeadlineHandlesMissingAndDuplicateCallbacks() async throws {
         do {
             let _: String = try await CallbackDeadline.call(seconds:0.01) { _ in }
@@ -402,5 +425,117 @@ extension AppAttestShadowTests {
         XCTAssertNotEqual(hash,p.clientHash(publicKey:publicKey))
         p.status?.memoryGB="128"; p.status?.attestationPublicKey="substituted-key"
         XCTAssertNotEqual(hash,p.clientHash(publicKey:publicKey))
+    }
+}
+
+extension AppAttestShadowTests {
+    /// Version 4 signs the serving mode and the coordinator peer after the
+    /// version 3 values; version 3 signs neither. Shared with the Go
+    /// `TestAppAttestV4TranscriptBindsServingModeAndPeer` vector.
+    func testVersion4TranscriptMatchesGoVectorAndBindsServingMembers() {
+        var p = request("assert", key: Data(repeating: 1, count: 32).base64EncodedString())
+        p.status = hardwareStatus
+        p.status?.servingMode = AppAttestServingMode.serve
+        p.status?.coordinatorPeer = "coordinator.example"
+        let v3 = p.clientHash(publicKey: publicKey)
+        XCTAssertEqual(v3.map { String(format: "%02x", $0) }.joined(), "e654e820b8dcd646201bb43de1cba0e0e56dff697f2ee62534bf28fe143bbf17")
+        p.protocolVersion = AppAttestTranscript.v4
+        let v4 = p.clientHash(publicKey: publicKey)
+        XCTAssertEqual(v4.map { String(format: "%02x", $0) }.joined(), "1d456815a76efe1ca96dae6c3d0040af4d48ad6a6ada1fe3479870c0e66e7cbe")
+        p.status?.servingMode = AppAttestServingMode.diagnostic
+        XCTAssertNotEqual(v4, p.clientHash(publicKey: publicKey))
+        p.status?.servingMode = AppAttestServingMode.serve; p.status?.coordinatorPeer = nil
+        XCTAssertNotEqual(v4, p.clientHash(publicKey: publicKey))
+        // The members are length-prefixed: moving bytes between them changes the hash.
+        p.status?.servingMode = "servecoordinator.example"
+        XCTAssertNotEqual(v4, p.clientHash(publicKey: publicKey))
+    }
+
+    /// Version 3 names no serving mode or coordinator peer, so only a serving
+    /// process whose connection authenticated its coordinator signs it. A
+    /// diagnostic process, or one without TLS, is refused before Apple
+    /// attests or asserts, and signs version 4, which names what it is.
+    func testOnlyAServingProcessWithAnAuthenticatedPeerSignsVersion3() async {
+        for (mode, peer) in [(AppAttestServingMode.diagnostic, "coordinator.example"), (AppAttestServingMode.serve, nil),
+                             (AppAttestServingMode.diagnostic, nil), (nil, "coordinator.example")] as [(String?, String?)] {
+            let service = FakeService()
+            let client = AppAttestShadowClient(scope: "test", service: service, storage: MemoryKeys())
+            var status = shadowStatus
+            status.servingMode = mode; status.coordinatorPeer = peer
+            let ready = await client.respond(to: request("prepare"), publicKey: publicKey)
+            XCTAssertEqual(ready.result, "ok")
+            let v3 = await client.respond(to: request("attest", key: ready.keyID), publicKey: publicKey, status: status)
+            XCTAssertEqual(v3.result, "invalid_request", "mode \(String(describing: mode)) peer \(String(describing: peer))")
+            var counts = await service.counts(); XCTAssertEqual(counts, [1, 0, 0])
+            var attest = request("attest", key: ready.keyID); attest.protocolVersion = AppAttestTranscript.v4
+            let v4 = await client.respond(to: attest, publicKey: publicKey, status: status)
+            XCTAssertEqual(v4.result, "ok")
+            XCTAssertEqual(v4.protocolVersion, AppAttestTranscript.v4)
+            XCTAssertEqual(v4.status?.servingMode, mode)
+            XCTAssertEqual(v4.status?.coordinatorPeer, peer)
+            counts = await service.counts(); XCTAssertEqual(counts, [1, 1, 0])
+        }
+    }
+
+    /// The serving members ride the status as snake case and are omitted
+    /// when unset, so a version 3 reply of an older status is unchanged.
+    func testServingMembersAreOptionalSnakeCaseStatusFields() throws {
+        let unset = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(hardwareStatus)) as? [String: Any])
+        XCTAssertNil(unset["serving_mode"]); XCTAssertNil(unset["coordinator_peer"])
+        var status = hardwareStatus
+        status.servingMode = AppAttestServingMode.serve; status.coordinatorPeer = "coordinator.example"
+        let data = try JSONEncoder().encode(status)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(object["serving_mode"] as? String, "serve")
+        XCTAssertEqual(object["coordinator_peer"] as? String, "coordinator.example")
+        XCTAssertEqual(try JSONDecoder().decode(AppAttestStatus.self, from: data), status)
+    }
+}
+
+extension AppAttestShadowTests {
+    /// An enrollment proof whose reply was lost signs the status it was made
+    /// with. Another process sharing the key, started differently or with
+    /// another peer, cannot hand that proof on as its own; the process it
+    /// describes still recovers it.
+    func testRecordedEnrollmentIsReplayedOnlyToTheProcessItDescribes() async {
+        let service = FakeService(); let storage = MemoryKeys()
+        let serving = AppAttestShadowClient(scope: "server", service: service, storage: storage)
+        let ready = await serving.respond(to: request("prepare"), publicKey: publicKey)
+        let original = await serving.respond(to: request("attest", key: ready.keyID), publicKey: publicKey, status: shadowStatus)
+        XCTAssertEqual(original.result, "ok")
+        var diagnostic = shadowStatus; diagnostic.servingMode = AppAttestServingMode.diagnostic
+        var otherPeer = shadowStatus; otherPeer.coordinatorPeer = "other.example"
+        for (index, status) in [diagnostic, otherPeer].enumerated() {
+            let restarted = AppAttestShadowClient(scope: "server", service: service, storage: storage)
+            var prepare = request("prepare"); prepare.session = Data(repeating: UInt8(20 + index), count: 32).base64EncodedString()
+            let next = await restarted.respond(to: prepare, publicKey: publicKey)
+            var retry = request("attest", key: next.keyID); retry.session = prepare.session
+            retry.protocolVersion = AppAttestTranscript.v4
+            let refused = await restarted.respond(to: retry, publicKey: publicKey, status: status)
+            XCTAssertEqual(refused.result, "invalid_request")
+            XCTAssertNil(refused.proof)
+        }
+        let restarted = AppAttestShadowClient(scope: "server", service: service, storage: storage)
+        var prepare = request("prepare"); prepare.session = Data(repeating: 30, count: 32).base64EncodedString()
+        let next = await restarted.respond(to: prepare, publicKey: publicKey)
+        var retry = request("attest", key: next.keyID); retry.session = prepare.session
+        let recovered = await restarted.respond(to: retry, publicKey: publicKey, status: shadowStatus)
+        XCTAssertEqual(recovered.proof, original.proof)
+        let counts = await service.counts(); XCTAssertEqual(counts, [1, 1, 0])
+    }
+
+    /// A record kept before serving members existed names neither; only an
+    /// authenticated serving process, the one process that signs version 3,
+    /// replays it.
+    func testLegacyEnrollmentRecordIsReplayedOnlyByAnAuthenticatedServingProcess() {
+        let legacy = AppAttestStatus(osVersion: "27.0", osBuild: "test", appVersion: "0.9.8", chip: "test", binaryHash: String(repeating: "b", count: 64))
+        XCTAssertTrue(shadowStatus.mayReplayEnrollment(signedWith: legacy))
+        XCTAssertTrue(shadowStatus.mayReplayEnrollment(signedWith: nil))
+        var diagnostic = shadowStatus; diagnostic.servingMode = AppAttestServingMode.diagnostic
+        XCTAssertFalse(diagnostic.mayReplayEnrollment(signedWith: legacy))
+        XCTAssertFalse(diagnostic.mayReplayEnrollment(signedWith: shadowStatus))
+        XCTAssertTrue(diagnostic.mayReplayEnrollment(signedWith: diagnostic))
+        var peerless = shadowStatus; peerless.coordinatorPeer = nil
+        XCTAssertFalse(peerless.mayReplayEnrollment(signedWith: legacy))
     }
 }

@@ -9,9 +9,9 @@
 #   mlx.metallib               the SAME source-matched Metal library as
 #                              Contents/MacOS/mlx.metallib (MLX loads the copy
 #                              beside the executable; the bytes must match)
-#   pagedattention.metal       the paged-attention source the worker compiles
-#                              at run time (beside the executable, as the
-#                              native worker build places it)
+#   pagedattention.metal       the copy of the paged-attention source built into
+#                              the worker, which members hash and register and
+#                              the worker compares with its built-in source
 #
 # The products are built by the worker package's own native build
 # (libs/darkbloom-cluster-worker/build-native-worker.sh: macOS 26.2 Mach-O,

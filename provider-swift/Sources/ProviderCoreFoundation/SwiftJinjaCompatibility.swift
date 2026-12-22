@@ -25,6 +25,7 @@ public func normalizeSwiftJinjaTemplate(_ template: String) -> String {
         of: #"\{\s+\{%-"#,
         with: "{{ '{' -}}{%-",
         options: .regularExpression)
+    result = renderingToolArgumentNulls(result)
     guard result.contains("strftime_now") else { return result }
 
     // Interpreter.interpret recreates its root environment and overwrites

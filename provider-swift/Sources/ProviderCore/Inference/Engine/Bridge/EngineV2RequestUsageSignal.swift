@@ -12,6 +12,7 @@ import MLXLMCommon
 public final class EngineV2RequestUsageSignal: @unchecked Sendable {
     private let lock = NSLock()
     private var _matchedStopSequence: String?
+    private var _stoppedAtRepeat = false
     private var _answerFinished = false
     private var _prefixCacheHitTokens: Int?
     private var _resolvedPrefixCacheHitTokens: Int?
@@ -34,8 +35,27 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
     private var terminalObservationPending = false
     private var terminalWaiters: [CheckedContinuation<Void, Never>] = []
     private var residentProof: ResidentPrefixCachePromptProof?
+    private var skippedSSDPrompt: PrefixCacheAnchor?
     private let onLookupResolved: (@Sendable (PrefixCacheLookupResult) -> Void)?
     let onCacheReady: (@Sendable (PrefixCacheReadyResult) -> Void)?
+    /// Opt-in (`DARKBLOOM_PREFIX_CACHE_SSD_HIT_STAGE_FLOOR`): stamp an
+    /// unmeasured SSD hit with `0.0` ms so the sequencer emits it at its
+    /// conservative `>= 1.0` ms floor; off keeps the parent behavior and drops
+    /// unmeasured SSD checkpoint hits.
+    private let ssdHitStageFloor: Bool
+
+    /// The scheduler ended this response at an identical repeated call
+    /// (`InklingRepeatCallGuard`): the row's cancelled terminal is then a
+    /// normal `stop` (`EngineV2Bridge.reportedFinish`), never a cancel.
+    var stoppedAtRepeat: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return _stoppedAtRepeat
+    }
+
+    func markStoppedAtRepeat() {
+        lock.lock(); defer { lock.unlock() }
+        _stoppedAtRepeat = true
+    }
 
     /// A local API request's own signal (`LocalChatUploadResponder`): the
     /// scheduler serving it records into this one when no slot-level signal
@@ -44,10 +64,12 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
 
     public init(
         onLookupResolved: (@Sendable (PrefixCacheLookupResult) -> Void)? = nil,
-        onCacheReady: (@Sendable (PrefixCacheReadyResult) -> Void)? = nil
+        onCacheReady: (@Sendable (PrefixCacheReadyResult) -> Void)? = nil,
+        ssdHitStageFloor: Bool? = nil
     ) {
         self.onLookupResolved = onLookupResolved
         self.onCacheReady = onCacheReady
+        self.ssdHitStageFloor = ssdHitStageFloor ?? SSDPrefixCachePolicy.ssdHitStageFloor()
     }
 
     func beginTerminalObservation() {
@@ -73,6 +95,7 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
             _lookupResult = nil
             _residentCandidateSeen = false
             residentProof = nil
+            skippedSSDPrompt = nil
             _prefixCacheHitTokens = nil
             _resolvedPrefixCacheHitTokens = nil
             _prefixCachePrefillTokensSaved = nil
@@ -123,20 +146,38 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
         }
     }
 
+    /// Record the engine's authoritative prefix-cache lookup outcome as soon
+    /// as prefill completes (Token 1) so `PrefixCacheEvidenceSequencer` unlocks
+    /// buffered and subsequent `prefix_cache_ready_v2` receipts immediately
+    /// instead of waiting for end-of-decode.
+    ///
+    /// Ignores bare `.disabled` prefill observations with zero hit tokens so
+    /// disabled caches and scripted test engines settle cleanly at `.finished`.
+    /// The `didEmitLookup` guard under `lock` makes the subsequent terminal
+    /// `record(usage:fallbackTier:)` call a safe idempotent no-op for lookup emission.
+    func recordPrefillCompletion(
+        usage: CBv2Usage,
+        fallbackTier: PrefixCacheTier = .memory
+    ) {
+        guard usage.prefixCacheOutcome != .disabled || usage.prefixCacheHitTokens > 0 else {
+            return
+        }
+        record(usage: usage, fallbackTier: fallbackTier)
+    }
+
     /// Record the engine-reported prefix-cache hit tokens for this request.
     func record(
         usage: CBv2Usage,
         fallbackTier: PrefixCacheTier = .memory
     ) {
         let resolved: PrefixCacheLookupResult? = lock.withLock {
-            // `prefixCacheHitTokens` is the pre-v1 compatibility alias. Old
-            // scripted engines may set only that field, so let it raise (never
-            // lower) the richer counts.
-            let matched = max(0, usage.prefixCacheMatchedTokens, usage.prefixCacheHitTokens)
-            let saved = max(0, usage.prefixCachePrefillTokensSaved, usage.prefixCacheHitTokens)
-            let engineOutcome: CBv2PrefixCacheOutcome =
-                usage.prefixCacheOutcome == .disabled && usage.prefixCacheHitTokens > 0
-                ? .hit : usage.prefixCacheOutcome
+            // The compatibility alias represents saved work, not an independent
+            // match. Only an adopted, internally consistent span can earn credit.
+            let legacy = usage.prefixCacheOutcome == .disabled && usage.prefixCacheHitTokens > 0
+                && usage.prefixCacheMatchedTokens == 0 && usage.prefixCachePrefillTokensSaved == 0
+            let matched = legacy ? usage.prefixCacheHitTokens : usage.prefixCacheMatchedTokens
+            let saved = legacy ? matched : usage.prefixCachePrefillTokensSaved
+            var engineOutcome: CBv2PrefixCacheOutcome = legacy ? .hit : usage.prefixCacheOutcome
             // EngineV2 reports the tier that ACTUALLY won adoption. This is
             // essential when resident L1 and staged SSD L2 both match: SSD
             // may have completed its pre-submit read, but a zero-copy L1 win
@@ -147,14 +188,22 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
             case .snapshot: .ssd
             case nil: nil
             }
+            // A complete snapshot may have been staged by the memory-only
+            // store. Its recorded tier, not the snapshot transport, is authoritative.
+            let invalidStage = engineTier != .memory && _stageResult.map {
+                $0.stagedTokens < matched || !$0.stageMs.isFinite || $0.stageMs < 0
+            } == true
+            if engineOutcome == .hit && (saved <= 0 || saved > matched || matched > usage.promptTokens || invalidStage) {
+                engineOutcome = .adoptionFailed
+            }
             // Client-facing `cached_tokens` (standalone server usage and the
             // provider SSE splice) means prompt tokens actually reused. A
             // matched checkpoint whose adoption failed or was skipped reused
             // nothing; the resolved lookup below reports it the same way.
             let measuredHitTokens = engineOutcome == .hit ? matched : 0
-            _prefixCacheHitTokens = measuredHitTokens
+            _prefixCacheHitTokens = _cacheDisabled ? 0 : measuredHitTokens
             _resolvedPrefixCacheHitTokens = measuredHitTokens
-            _prefixCachePrefillTokensSaved = saved
+            _prefixCachePrefillTokensSaved = !_cacheDisabled && engineOutcome == .hit ? saved : 0
             if _cacheDisabled { return nil }
             let unresolvedTier: PrefixCacheTier =
                 _residentCandidateSeen ? .memory : fallbackTier
@@ -172,11 +221,17 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
                         actualCachedTokens: matched,
                         actualPrefillTokensSaved: saved)
                 } else {
+                    let tier = engineTier ?? unresolvedTier
                     _lookupResult = PrefixCacheLookupResult(
                         outcome: .hit,
-                        tier: engineTier ?? unresolvedTier,
+                        tier: tier,
                         cachedTokens: matched,
-                        prefillTokensSaved: saved)
+                        prefillTokensSaved: saved,
+                        // Opt-in only: an unmeasured SSD hit carries a
+                        // nonnegative stage floor so its receipt reaches the
+                        // coordinator; the sequencer enforces >= 1 ms. Off
+                        // keeps the parent nil (receipt dropped).
+                        stageMs: tier == .ssd && ssdHitStageFloor ? 0.0 : nil)
                 }
             case .miss:
                 if let stage = _stageResult {
@@ -199,7 +254,19 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
                 _lookupResult = resolved
                 _resolvedPrefixCacheHitTokens = resolved.cachedTokens
             }
-            guard !didEmitLookup, let result = _lookupResult else { return nil }
+            guard !didEmitLookup, var result = _lookupResult else { return nil }
+            if result.tier == .ssd, let residentProof {
+                // A shorter resident candidate losing to SSD is not a miss.
+                let missed = engineOutcome == .miss || (engineTier == .ssd && !_residentCandidateSeen)
+                result.otherTier = .init(residentProof.resolve(.init(
+                    outcome: missed ? .missAbsent : .skippedPolicy, tier: .memory)))
+            } else if result.tier == .memory {
+                if let stage = _stageResult, stage.tier == .ssd {
+                    result.otherTier = .init(stage.resolved(failure: .policy))
+                } else if let skippedSSDPrompt {
+                    result.otherTier = .init(.init(outcome: .skippedPolicy, tier: .ssd, promptAnchor: skippedSSDPrompt))
+                }
+            }
             didEmitLookup = true
             return result
         }
@@ -212,7 +279,7 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
         let tokens = max(0, prefixCacheHitTokens)
         record(
             usage: CBv2Usage(
-                promptTokens: 0,
+                promptTokens: tokens,
                 completionTokens: 0,
                 prefixCacheHitTokens: tokens,
                 prefixCacheOutcome: tokens > 0 ? .hit : .miss,
@@ -224,8 +291,11 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
         lock.withLock { _stageResult = stageResult }
     }
 
-    func recordResidentPrompt(_ proof: ResidentPrefixCachePromptProof) {
-        lock.withLock { residentProof = proof }
+    func recordResidentPrompt(_ proof: ResidentPrefixCachePromptProof, skippedSSDPrompt: PrefixCacheAnchor? = nil) {
+        lock.withLock {
+            residentProof = proof
+            self.skippedSSDPrompt = skippedSSDPrompt
+        }
     }
 
     func recordResidentPublication(checkpointTokens: [Int]) {
@@ -361,14 +431,15 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
     }
 
     /// Engine-reported prompt tokens whose KV was adopted from the prefix
-    /// cache (0 on a miss). nil until the request reached its terminal.
+    /// cache (0 on a miss). nil until prefill completes or the request reaches its terminal.
     public var prefixCacheHitTokens: Int? {
         lock.withLock { _prefixCacheHitTokens }
     }
 
     /// Engine-reported cached prompt tokens after resident anchor resolution
-    /// (nil until the request reached its terminal). Matches `lookupResult?.cachedTokens`
-    /// on resident hits where anchor rounding clamps to a 256-token boundary.
+    /// (nil until prefill completes or the request reaches its terminal).
+    /// Matches `lookupResult?.cachedTokens` on resident hits where anchor
+    /// rounding clamps to a 256-token boundary.
     public var resolvedPrefixCacheHitTokens: Int? {
         lock.withLock { _resolvedPrefixCacheHitTokens }
     }

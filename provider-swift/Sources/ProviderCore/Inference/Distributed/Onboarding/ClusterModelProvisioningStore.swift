@@ -88,7 +88,8 @@ enum ClusterProductModelStore {
         return otherContent ? .otherContent : .unavailable
     }
 
-    private static func fetchManifest(_ url: URL, artifact: ClusterCatalogArtifact, seconds: Double, deadline: Date?) -> CatalogAnswer {
+    static func fetchManifest(_ url: URL, artifact: ClusterCatalogArtifact, seconds: Double, deadline: Date?,
+                              session: URLSession = CoordinatorURLSession.shared) -> CatalogAnswer {
         var limit = seconds + 1
         if let deadline {
             limit = min(limit, deadline.timeIntervalSinceNow)
@@ -96,13 +97,8 @@ enum ClusterProductModelStore {
         }
         var request = URLRequest(url: url)
         request.timeoutInterval = min(seconds, limit)
-        let box = ClusterOnboardingMailbox<Data>()
-        let done = DispatchSemaphore(value: 0)
-        CoordinatorURLSession.shared.dataTask(with: request) { data, response, _ in
-            if let data, (response as? HTTPURLResponse)?.statusCode == 200, data.count <= ClusterCatalogArtifact.maximumManifestBytes { box.post(data) }
-            done.signal()
-        }.resume()
-        guard done.wait(timeout: .now() + limit) == .success, let data = box.take().first else { return .unavailable }
+        guard let data = ClusterBoundedFetch.body(of: request, session: session, maximumBytes: ClusterCatalogArtifact.maximumManifestBytes,
+                                                  seconds: limit) else { return .unavailable }
         guard let parsed = try? ClusterCatalogArtifact.parse(manifest: data), parsed.sameArtifact(artifact) else { return .otherContent }
         return .manifest(data)
     }
@@ -236,6 +232,57 @@ enum ClusterProductModelStore {
             repairManifest(folder, artifact: held, providerConfiguration: providerConfiguration, environment: environment,
                            now: now, deadline: deadline, accepts: { accepts($0, folder) })
         }
+    }
+}
+
+/// One small GET whose body is bounded as it arrives and which ends at its time limit: a body that grows past
+/// `maximumBytes`, or a declared length above it, cancels the request at once, and a request still running at the
+/// limit is cancelled, so neither memory nor a connection outlives the caller's wait.
+final class ClusterBoundedFetch: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let maximumBytes: Int
+    private let done = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var body = Data()
+    private var usable = false
+
+    private init(maximumBytes: Int) { self.maximumBytes = maximumBytes }
+
+    /// The body of a 200 answer of at most `maximumBytes`; nil for any other answer, a failure, or no answer within
+    /// `seconds` (the request is then cancelled).
+    static func body(of request: URLRequest, session: URLSession, maximumBytes: Int, seconds: Double) -> Data? {
+        let fetch = ClusterBoundedFetch(maximumBytes: maximumBytes)
+        let task = session.dataTask(with: request)
+        task.delegate = fetch
+        task.resume()
+        guard fetch.done.wait(timeout: .now() + max(0, seconds)) == .success else {
+            task.cancel()
+            return nil
+        }
+        return fetch.lock.withLock { fetch.usable ? fetch.body : nil }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard (response as? HTTPURLResponse)?.statusCode == 200, response.expectedContentLength <= Int64(maximumBytes) else {
+            completionHandler(.cancel)
+            return
+        }
+        lock.withLock { usable = true }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        let fits = lock.withLock { () -> Bool in
+            guard usable, data.count <= maximumBytes - body.count else { usable = false; body = Data(); return false }
+            body.append(data)
+            return true
+        }
+        if !fits { dataTask.cancel() }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if error != nil { lock.withLock { usable = false; body = Data() } }
+        done.signal()
     }
 }
 

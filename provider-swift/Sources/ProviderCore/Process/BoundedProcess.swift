@@ -106,24 +106,12 @@ public enum BoundedProcess {
         // Drained CONCURRENTLY: a pipe nobody reads blocks the child once it
         // fills, which would turn a chatty failure into a timeout. The tail
         // is bounded so a child that streams cannot grow this unboundedly.
-        var stderrPipe: Pipe?
+        var stderrReader: StderrPipeReader?
         let tailBox = StderrTailBox(limit: captureStderrTail)
-        let drained = DispatchSemaphore(value: 0)
         if captureStderrTail > 0 {
             let pipe = Pipe()
-            stderrPipe = pipe
             process.standardError = pipe
-            pipe.fileHandleForReading.readabilityHandler = { handle in
-                // `availableData` returns autoreleased storage, and the
-                // handler's queue may run many callbacks before it drains.
-                let chunk = autoreleasepool { handle.availableData }
-                if chunk.isEmpty {
-                    handle.readabilityHandler = nil
-                    drained.signal()
-                    return
-                }
-                tailBox.append(chunk)
-            }
+            stderrReader = StderrPipeReader(pipe.fileHandleForReading, onChunk: tailBox.append)
         } else {
             process.standardError = FileHandle.nullDevice
         }
@@ -132,13 +120,10 @@ public enum BoundedProcess {
         // the pipe -- a child that writes a short diagnostic and exits fast
         // can be reaped before its bytes are delivered, and then the tail
         // reads empty and the diagnosis is lost exactly when it is shortest
-        // and most useful. The handler signals on the zero-length read that
+        // and most useful. The reader signals on the zero-length read that
         // means EOF; the wait is bounded so a stuck reader cannot outlive
         // the process it was observing.
-        defer {
-            stderrPipe?.fileHandleForReading.readabilityHandler = nil
-            try? stderrPipe?.fileHandleForReading.close()
-        }
+        defer { stderrReader?.close() }
         let childExit = ProcessExitObserver()
         try childExit.run(process)
 
@@ -158,7 +143,7 @@ public enum BoundedProcess {
             throw Failure.signalled(signal: process.terminationStatus)
         }
         guard process.terminationStatus == 0 else {
-            if captureStderrTail > 0 { _ = drained.wait(timeout: .now() + 2) }
+            _ = stderrReader?.waitForEnd(timeout: 2)
             throw Failure.exited(
                 status: process.terminationStatus, stderrTail: tailBox.tail())
         }
@@ -182,6 +167,59 @@ public enum BoundedProcess {
         #else
         process.terminate()
         #endif
+    }
+}
+
+/// Reads a child's stderr pipe as it becomes readable, handing each chunk to
+/// `onChunk`. The read callback runs on a Foundation queue, so closing the
+/// handle could land in the middle of one: `close()` waits for a callback that
+/// is running, and one that starts after it finds the reader closed and leaves
+/// the handle alone.
+final class StderrPipeReader: @unchecked Sendable {
+    private let handle: FileHandle
+    private let onChunk: (Data) -> Void
+    /// Held for each callback's whole use of `handle`, and by `close()`.
+    private let lock = NSLock()
+    private var closed = false
+    private let ended = DispatchSemaphore(value: 0)
+
+    init(_ handle: FileHandle, onChunk: @escaping (Data) -> Void) {
+        self.handle = handle
+        self.onChunk = onChunk
+        // The reader keeps itself alive until `close()` or EOF clears this.
+        handle.readabilityHandler = { _ in self.readAvailable() }
+    }
+
+    /// One readability callback.
+    func readAvailable() {
+        let reachedEnd: Bool = lock.withLock {
+            guard !closed else { return false }
+            // `availableData` returns autoreleased storage, and the handler's
+            // queue may run many callbacks before it drains.
+            let chunk = autoreleasepool { handle.availableData }
+            guard !chunk.isEmpty else {
+                handle.readabilityHandler = nil
+                return true
+            }
+            onChunk(chunk)
+            return false
+        }
+        if reachedEnd { ended.signal() }
+    }
+
+    /// Waits up to `timeout` seconds for the pipe's EOF; true once it was read.
+    func waitForEnd(timeout: TimeInterval) -> Bool {
+        ended.wait(timeout: .now() + timeout) == .success
+    }
+
+    /// Stops reading and closes the handle, after any callback already running.
+    func close() {
+        handle.readabilityHandler = nil
+        lock.withLock {
+            guard !closed else { return }
+            closed = true
+            try? handle.close()
+        }
     }
 }
 

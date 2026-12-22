@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import MLX
 import MLXLLM
@@ -37,17 +38,34 @@ struct TinyModelCheckpoint {
     let root: URL
     /// The model cache folder. Give it to `withModelCache`.
     let cacheDirectory: URL
+    /// The snapshot's revision folder name below `snapshots`.
+    let revision: String
     /// The sum of the bytes of all saved weight arrays.
     let weightBytes: Int
 
-    init(seed: UInt64 = 7) throws {
+    /// How the snapshot holds its files.
+    enum Layout {
+        /// Regular files in the snapshot folder.
+        case files
+        /// Files in the model's `blobs` folder, named by their SHA-256, and
+        /// relative symbolic links to them in the snapshot folder, as the
+        /// Hugging Face cache stores a download.
+        case sharedBlobs
+    }
+
+    /// `weightFileName` names the weight file; `indexed` also writes a
+    /// `model.safetensors.index.json` that maps every tensor to it.
+    init(
+        seed: UInt64 = 7, weightFileName: String = "model.safetensors", indexed: Bool = false,
+        layout: Layout = .files
+    ) throws {
         modelID = "darkbloom-test/tiny-gpt-oss-\(UUID().uuidString.lowercased())"
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent("tiny-model-\(UUID().uuidString)", isDirectory: true)
         cacheDirectory = root.appendingPathComponent("hub", isDirectory: true)
         let modelFolder = cacheDirectory.appendingPathComponent(
             "models--" + modelID.replacingOccurrences(of: "/", with: "--"), isDirectory: true)
-        let revision = "tiny-\(seed)"
+        revision = "tiny-\(seed)"
         let snapshot = modelFolder.appendingPathComponent("snapshots", isDirectory: true)
             .appendingPathComponent(revision, isDirectory: true)
         let refs = modelFolder.appendingPathComponent("refs", isDirectory: true)
@@ -59,8 +77,28 @@ struct TinyModelCheckpoint {
         try Self.writeJSON(config, to: snapshot.appendingPathComponent("config.json"))
         try Self.writeJSON(Self.tokenizerData, to: snapshot.appendingPathComponent("tokenizer.json"))
         try Self.writeJSON(Self.tokenizerConfig, to: snapshot.appendingPathComponent("tokenizer_config.json"))
-        weightBytes = try Self.writeWeights(
-            config: config, seed: seed, to: snapshot.appendingPathComponent("model.safetensors"))
+        let weights = snapshot.appendingPathComponent(weightFileName)
+        weightBytes = try Self.writeWeights(config: config, seed: seed, to: weights)
+        if indexed {
+            let names = try MLX.loadArrays(url: weights).keys.sorted()
+            try Self.writeJSON(
+                [
+                    "metadata": ["total_size": weightBytes],
+                    "weight_map": Dictionary(uniqueKeysWithValues: names.map { ($0, weightFileName) }),
+                ],
+                to: snapshot.appendingPathComponent("model.safetensors.index.json"))
+        }
+        if layout == .sharedBlobs {
+            try Self.moveIntoBlobs(snapshot: snapshot, blobs: modelFolder.appendingPathComponent("blobs"))
+        }
+    }
+
+    /// The model folder's `snapshots` folder, which holds the revision folder.
+    var snapshotsDirectory: URL {
+        cacheDirectory
+            .appendingPathComponent(
+                "models--" + modelID.replacingOccurrences(of: "/", with: "--"), isDirectory: true)
+            .appendingPathComponent("snapshots", isDirectory: true)
     }
 
     func remove() {
@@ -159,6 +197,20 @@ struct TinyModelCheckpoint {
 
     private static func writeJSON(_ value: [String: Any], to url: URL) throws {
         try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]).write(to: url)
+    }
+
+    /// Moves each file of `snapshot` to `blobs/<sha256>` and leaves a relative
+    /// link to it under its name, as the Hugging Face cache does.
+    private static func moveIntoBlobs(snapshot: URL, blobs: URL) throws {
+        let fileManager = FileManager.default
+        try fileManager.createDirectory(at: blobs, withIntermediateDirectories: true)
+        for name in try fileManager.contentsOfDirectory(atPath: snapshot.path) {
+            let file = snapshot.appendingPathComponent(name)
+            let digest = SHA256.hash(data: try Data(contentsOf: file))
+                .map { String(format: "%02x", $0) }.joined()
+            try fileManager.moveItem(at: file, to: blobs.appendingPathComponent(digest))
+            try fileManager.createSymbolicLink(atPath: file.path, withDestinationPath: "../../blobs/\(digest)")
+        }
     }
 
     /// Build the model from `config`, give every parameter a seeded random

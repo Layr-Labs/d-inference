@@ -47,11 +47,21 @@ func sanitizeJinjaObject(
 /// Behavior-preserving for messages that carry neither null leaves nor
 /// Harmony channel framing.
 func sanitizeJinjaMessages(
-    _ messages: [[String: any Sendable]]
+    _ messages: [[String: any Sendable]], dropToolNulls: Bool = false
 ) -> [[String: any Sendable]] {
     messages.map {
-        sanitizeMessageForJinja(stripHarmonyFramingFromMessage($0)) as? [String: any Sendable] ?? [:]
+        let message = stripHarmonyFramingFromMessage($0)
+        if dropToolNulls { return sanitizeJinjaObject(message) }
+        return sanitizeMessageForJinja(message) as? [String: any Sendable] ?? [:]
     }
+}
+
+/// Sanitize a chat-template tool spec, keeping nulls inside its parameter
+/// schema as Jinja `null` (`sanitizeToolForJinja`).
+func sanitizeJinjaTool(
+    _ tool: [String: any Sendable]
+) -> [String: any Sendable] {
+    sanitizeToolForJinja(tool) as? [String: any Sendable] ?? [:]
 }
 
 /// Strip raw Harmony channel framing from assistant string fields before the

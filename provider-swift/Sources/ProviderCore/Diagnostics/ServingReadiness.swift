@@ -129,7 +129,7 @@ public enum ServingReadiness {
         if authorization.path == "app_attest", let expiresAt = authorization.expiresAt {
             return .blocked(DiagnosticAdvice(
                 message: "App Attest authorization expired at \(clock(expiresAt)) and has not been renewed",
-                fix: localCause(appAttest, macOSMajorVersion: macOSMajorVersion)?.fix
+                fix: localCause(appAttest, macOSMajorVersion: macOSMajorVersion, now: now)?.fix
                     ?? "the coordinator retries within 10 minutes; if it persists, run `\(cli) restart`"))
         }
         // A refusal: it can go out of date, and routed work outweighs it.
@@ -143,7 +143,7 @@ public enum ServingReadiness {
         }
         return .blocked(blockedCause(
             reason: authorization.reason, appAttest: appAttest, macOSMajorVersion: macOSMajorVersion,
-            servingVolumeRefusal: servingVolumeRefusal))
+            servingVolumeRefusal: servingVolumeRefusal, now: now))
     }
 
     /// When the coordinator last routed this connection a request, if that
@@ -168,9 +168,10 @@ public enum ServingReadiness {
     /// (`DaemonState.servingVolumeRefusal`), not this process's.
     static func blockedCause(
         reason: String, appAttest: AppAttestLocalStatus?, macOSMajorVersion: Int,
-        servingVolumeRefusal: String? = nil
+        servingVolumeRefusal: String? = nil, now: Double = Date().timeIntervalSince1970
     ) -> DiagnosticAdvice {
-        if let local = localCause(appAttest, macOSMajorVersion: macOSMajorVersion) { return local }
+        if let local = localCause(appAttest, macOSMajorVersion: macOSMajorVersion, now: now,
+                                  explainCooldown: reason == "app_attest_busy") { return local }
         let cli = BuildEnvironment.current.cliName
         let restart = "if it persists for 30 minutes, run `\(cli) restart`"
         switch reason {
@@ -228,8 +229,10 @@ public enum ServingReadiness {
     }
 
     /// Local App Attest conditions that keep every exchange failing until
-    /// the operator or a new process changes them.
-    static func localCause(_ status: AppAttestLocalStatus?, macOSMajorVersion: Int) -> DiagnosticAdvice? {
+    /// the operator or a new process changes them, plus the persisted
+    /// key-generation cooldown/budget that clears on its own.
+    static func localCause(_ status: AppAttestLocalStatus?, macOSMajorVersion: Int,
+                           now: Double = Date().timeIntervalSince1970, explainCooldown: Bool = false) -> DiagnosticAdvice? {
         guard let status else { return nil }
         let cli = BuildEnvironment.current.cliName
         if let stalled = status.operationStalledSeconds {
@@ -249,6 +252,13 @@ public enum ServingReadiness {
                 message: "the coordinator is not routing work here: this provider installation cannot use App Attest (\(reason.rawValue))",
                 fix: "reinstall the signed release: `curl -fsSL \(BuildEnvironment.current.coordinatorHTTPURL)/install.sh | bash`, then `\(cli) restart`")
         case nil:
+            // Key generation is rate-limited in the Keychain, so a restart
+            // keeps answering busy until the saved retry time.
+            if explainCooldown, let key = status.key, !key.recordPresent, let until = key.generationBlockedUntil, until > now {
+                return DiagnosticAdvice(
+                    message: "the coordinator is not routing work here: no usable App Attest key; the local key-generation safeguard blocks a new key for \(formatDuration(until - now))",
+                    fix: "wait for the safeguard to clear (no restart or Keychain change is needed); the coordinator retries automatically")
+            }
             return nil
         }
     }

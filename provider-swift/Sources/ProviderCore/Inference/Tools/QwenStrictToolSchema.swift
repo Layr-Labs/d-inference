@@ -28,6 +28,11 @@ struct QwenStrictToolSchema: Sendable {
         /// One of these texts, each followed by the value's closing framing
         /// (`QwenStrictToolSchema.valueClose`).
         case choice([[UInt8]])
+        /// A string of a spelled `format` (`ToolStringFormat`), or an
+        /// integer's digits within its bounds, then the value's closing
+        /// framing; past `ToolStringFormatAutomaton.closingLength` bytes only
+        /// a shortest way to its end.
+        case format(ToolStringFormatAutomaton)
         /// One JSON value of the parameter's schema; the parser converts the
         /// text to that JSON type.
         case json(FlintJSONGrammar)
@@ -43,6 +48,9 @@ struct QwenStrictToolSchema: Sendable {
         /// Declared parameters, by name. A call never names another.
         let parameters: [Parameter]
         let required: FlintJSONPropertySet
+        /// The declaration compiled as sent, not parameter by parameter
+        /// (`lenient`), and the parser keeps every text parameter as text.
+        let heldAsDeclared: Bool
     }
 
     /// Closes a choice or JSON value: the template's line break before the
@@ -50,6 +58,11 @@ struct QwenStrictToolSchema: Sendable {
     static let valueClose = Array("\n</parameter>\n".utf8)
 
     let tools: [Tool]
+
+    /// The tools held to their whole declaration (`Tool.heldAsDeclared`).
+    var toolsHeldAsDeclared: Set<String> {
+        Set(tools.lazy.filter(\.heldAsDeclared).map { String(decoding: $0.name, as: UTF8.self) })
+    }
 
     /// `declared`: the caller's declarations as sent, which `strict` calls are
     /// validated against. `rendered`: the same tools as the call parser reads
@@ -91,6 +104,7 @@ struct QwenStrictToolSchema: Sendable {
             }
             var parameters: [Parameter] = []
             var required = FlintJSONPropertySet()
+            var heldAsDeclared = true
             do {
                 let root = try Self.compileRoot(tool.function.parameters, budget: &budget)
                 guard case .object(let properties, _, _) = root else {
@@ -110,12 +124,15 @@ struct QwenStrictToolSchema: Sendable {
                     })
                     parameters.append(Parameter(name: Array(property.name.utf8), value: value))
                     if property.required { required.insert(index) }
+                    if conversion.literalSchema != nil { heldAsDeclared = false }
                 }
             } catch where lenient {
                 (parameters, required) = try Self.lenientParameters(tool.function.parameters, parsed: parsedProperties,
                     forbidding: markers, family: family, budget: &budget)
+                heldAsDeclared = false
             }
-            tools.append(Tool(name: Array(name.utf8), parameters: parameters, required: required))
+            tools.append(Tool(name: Array(name.utf8), parameters: parameters, required: required,
+                              heldAsDeclared: heldAsDeclared))
         }
         self.tools = tools
     }
@@ -280,7 +297,15 @@ struct QwenStrictToolSchema: Sendable {
             root.removeValue(forKey: "additionalProperties")
         }
         if root["type"] == nil { root["type"] = .string("object") }
-        return try ToolConstraintSchemaCompiler.compileResponseSchema(.object(root))
+        return try ToolConstraintSchemaCompiler.compileResponseSchema(.object(root), propertyNames: .identifiers)
+    }
+
+    static func containsFramingMarker(_ bytes: [UInt8], forbidding markers: [[UInt8]]) -> Bool {
+        (markers + [QwenStrictToolBoundary.parameterClose]).contains { marker in
+            bytes.count >= marker.count && (0...(bytes.count - marker.count)).contains { start in
+                bytes[start..<(start + marker.count)].elementsEqual(marker)
+            }
+        }
     }
 
     /// What the grammar admits for one parameter. The caller's schema and the
@@ -298,11 +323,7 @@ struct QwenStrictToolSchema: Sendable {
                 let bytes = Array(value.utf8)
                 // The parser drops one framing line break on each side; a value
                 // ending in CR would lose it as part of CRLF.
-                guard bytes.last != 13, !(markers + [Array("</parameter>".utf8)]).contains(where: { marker in
-                    bytes.count >= marker.count && (0...(bytes.count - marker.count)).contains { start in
-                        bytes[start..<(start + marker.count)].elementsEqual(marker)
-                    }
-                }) else { return nil }
+                guard bytes.last != 13, !containsFramingMarker(bytes, forbidding: markers) else { return nil }
                 return bytes + valueClose
             })
             // The compiler carries JSON null separately from the finite strings.
@@ -314,6 +335,16 @@ struct QwenStrictToolSchema: Sendable {
                 throw ToolConstraintSchemaError.unsupported("no enum value survives the call framing")
             }
             return .choice(spellings.sorted { $0.lexicographicallyPrecedes($1) })
+        case (.formatted(let format, _), .text):
+            // No spelling holds `<` or a line break (`ToolStringFormatTests`), so
+            // none spells a marker or ends early. As for `.text`, the parser keeps
+            // the text unless it spells a literal the rendered schema admits.
+            return .format(format.automaton)
+        case (.boundedInteger(let minimum, let maximum, let nullable), .integer),
+             (.boundedInteger(let minimum, let maximum, let nullable), .number):
+            // Its digits as written; JSON's `null` beside them where admitted.
+            return .format(ToolStringFormatAutomaton.integers(minimum: minimum, maximum: maximum,
+                                                              orNull: nullable && null))
         case (.integer(let values, let nullable), .integer), (.integer(let values, let nullable), .number):
             json = .integer(values: values, nullable: nullable && null)
         case (.number(nil, let nullable), .number):
@@ -452,6 +483,48 @@ struct QwenStrictToolSchema: Sendable {
     /// Schema nodes per request, after inlining: references expand copies, so
     /// a deep diamond of them is refused instead of grown.
     static let maximumInlinedNodes = 20_000
+    /// Deepest schema level of the inlined result, the root at 0. Each nested
+    /// schema and each reference followed is one level, so references that
+    /// compose deep targets are refused while they expand, before any
+    /// later walk recurses over the result. A schema without references
+    /// cannot reach it through ingress (`JSONNestingLimit`).
+    static let maximumInlinedDepth = JSONNestingLimit.maximumDepth
+
+    /// A slash remains a separator even when a combining mark follows it.
+    /// Split before unescaping, including an empty final property name.
+    static func inklingPointerParts(_ pointer: String) -> [Substring]? {
+        guard pointer.utf8.count <= 1024, pointer.utf8.starts(with: "#/".utf8),
+              !pointer.utf8.contains(0x25) else { return nil }
+        return pointer.utf8.dropFirst(2).split(separator: 0x2F, omittingEmptySubsequences: false)
+            .map { Substring(String(decoding: $0, as: UTF8.self)) }
+    }
+
+    static func isInklingSchema(_ value: MLXLMCommon.JSONValue) -> Bool {
+        switch value {
+        case .object, .bool: return true
+        default: return false
+        }
+    }
+
+    /// Decode an original RFC 6901 token for both Inkling checks. A decoded
+    /// tilde is data, so `~01` names `~1` and `~~01` is never valid.
+    static func decodeInklingToken(_ token: Substring) -> String? {
+        var scalars = token.unicodeScalars.makeIterator()
+        var result = ""
+        while let scalar = scalars.next() {
+            if scalar != "~" {
+                result.unicodeScalars.append(scalar)
+                continue
+            }
+            guard let code = scalars.next() else { return nil }
+            switch code {
+            case "0": result.append("~")
+            case "1": result.append("/")
+            default: return nil
+            }
+        }
+        return result
+    }
 
     /// Replaces every local `$ref` (`#/...`, a JSON pointer into the tool's
     /// parameters) with a copy of its target, as the coordinator's resolver
@@ -459,24 +532,58 @@ struct QwenStrictToolSchema: Sendable {
     /// Recursive references, references to other documents and references
     /// with asserting siblings are refused. The validator ignores the render
     /// type the normalizer writes beside a reference, so it is dropped too.
-    static func inlineReferences(_ root: MLXLMCommon.JSONValue, budget: inout Int) throws -> MLXLMCommon.JSONValue {
+    static func inlineReferences(
+        _ root: MLXLMCommon.JSONValue, budget: inout Int, simpleResourceOnly: Bool = false
+    ) throws -> MLXLMCommon.JSONValue {
         var remaining = budget
         defer { budget = remaining }
+        // The opt-in Inkling grammar handles one unambiguous resource only.
+        // Fall back instead of interpreting a nested relative reference at the root.
+        func checkResource(_ node: StrictJSON) throws {
+            if simpleResourceOnly, case .object(let object) = node,
+               object["$id"] != nil || object["id"] != nil || object["$dynamicRef"] != nil
+                    || object["$recursiveRef"] != nil {
+                throw ToolConstraintSchemaError.unsupported("scoped reference")
+            }
+        }
         func target(_ pointer: String) throws -> StrictJSON {
-            guard pointer.hasPrefix("#/"), !pointer.contains("%") else {
-                throw ToolConstraintSchemaError.unsupported("only local $ref pointers are resolved")
+            guard pointer.utf8.count <= ToolSchemaNormalization.maxReferenceBytes else {
+                throw ToolConstraintSchemaError.unsupported("local reference too long")
+            }
+            let parts: [Substring]
+            if simpleResourceOnly {
+                guard let tokens = inklingPointerParts(pointer), tokens.count <= 32 else {
+                    throw ToolConstraintSchemaError.unsupported("invalid local reference")
+                }
+                parts = tokens
+            } else {
+                guard pointer.hasPrefix("#/"), !pointer.contains("%") else {
+                    throw ToolConstraintSchemaError.unsupported("only local $ref pointers are resolved")
+                }
+                parts = pointer.dropFirst(2).split(separator: "/", omittingEmptySubsequences: false)
             }
             var node = root
-            for raw in pointer.dropFirst(2).split(separator: "/", omittingEmptySubsequences: false) {
-                let token = raw.replacingOccurrences(of: "~1", with: "/").replacingOccurrences(of: "~0", with: "~")
+            for raw in parts {
+                try checkResource(node)
+                let token: String
+                if simpleResourceOnly {
+                    guard let decoded = decodeInklingToken(raw) else {
+                        throw ToolConstraintSchemaError.unsupported("reference escape")
+                    }
+                    token = decoded
+                } else {
+                    token = raw.replacingOccurrences(of: "~1", with: "/").replacingOccurrences(of: "~0", with: "~")
+                }
                 switch node {
                 case .object(let object):
-                    guard let next = object[token] else {
+                    guard let index = object.index(forKey: token),
+                          !simpleResourceOnly || object[index].key.utf8.elementsEqual(token.utf8) else {
                         throw ToolConstraintSchemaError.unsupported("$ref target is missing")
                     }
-                    node = next
+                    node = object[index].value
                 case .array(let items):
-                    guard let index = Int(token), items.indices.contains(index) else {
+                    guard let index = Int(token), items.indices.contains(index),
+                          !simpleResourceOnly || String(index) == token else {
                         throw ToolConstraintSchemaError.unsupported("$ref target is missing")
                     }
                     node = items[index]
@@ -484,11 +591,17 @@ struct QwenStrictToolSchema: Sendable {
                     throw ToolConstraintSchemaError.unsupported("$ref target is missing")
                 }
             }
+            if simpleResourceOnly, !isInklingSchema(node) {
+                throw ToolConstraintSchemaError.unsupported("reference target is not a schema")
+            }
             return node
         }
-        func schema(_ node: StrictJSON, _ open: [String]) throws -> StrictJSON {
+        // `depth` counts every nested schema and every reference followed,
+        // checked before the node expands.
+        func schema(_ node: StrictJSON, _ open: [String], depth: Int) throws -> StrictJSON {
             remaining -= 1
-            guard remaining > 0, open.count <= 32 else {
+            try checkResource(node)
+            guard remaining > 0, open.count <= 32, depth <= maximumInlinedDepth else {
                 throw ToolConstraintSchemaError.unsupported("$ref expansion exceeds its bounds")
             }
             guard case .object(let object) = node else { return node }
@@ -498,28 +611,29 @@ struct QwenStrictToolSchema: Sendable {
                           || annotationKeywords.contains($0) }) else {
                     throw ToolConstraintSchemaError.unsupported("recursive, non-local or constrained $ref")
                 }
-                return try schema(target(pointer), open + [pointer])
+                return try schema(target(pointer), open + [pointer], depth: depth + 1)
             }
+            func child(_ value: StrictJSON) throws -> StrictJSON { try schema(value, open, depth: depth + 1) }
             var result: [String: StrictJSON] = [:]
             for (key, value) in object {
                 if key == "$defs" || key == "definitions" { continue }
                 if schemaKeywords.contains(key) {
                     if case .array(let items) = value, key == "items" {
-                        result[key] = .array(try items.map { try schema($0, open) })
+                        result[key] = .array(try items.map(child))
                     } else {
-                        result[key] = try schema(value, open)
+                        result[key] = try child(value)
                     }
                 } else if schemaMapKeywords.contains(key), case .object(let map) = value {
-                    result[key] = .object(try map.mapValues { try schema($0, open) })
+                    result[key] = .object(try map.mapValues(child))
                 } else if schemaListKeywords.contains(key), case .array(let items) = value {
-                    result[key] = .array(try items.map { try schema($0, open) })
+                    result[key] = .array(try items.map(child))
                 } else {
                     result[key] = value
                 }
             }
             return .object(result)
         }
-        return try schema(root, [])
+        return try schema(root, [], depth: 0)
     }
 
     // MARK: - Rewriting into the subset
@@ -539,8 +653,11 @@ struct QwenStrictToolSchema: Sendable {
         guard object[ToolSchemaNormalization.originalBooleanSchemaKey] == nil else {
             throw ToolConstraintSchemaError.unsupported("an allow-all schema")
         }
+        // A format the grammar spells is held (`ToolConstraintSchemaCompiler.spellsFormats`).
+        let spelled = ToolConstraintSchemaCompiler.spellsFormats
+            && object["format"].map { if case .string(let name) = $0 { ToolStringFormat(rawValue: name) != nil } else { false } } == true
         for key in annotationKeywords where !["description", "title", "default", "examples", "deprecated",
-                                              "readOnly", "writeOnly"].contains(key) {
+                                              "readOnly", "writeOnly"].contains(key) && !(spelled && key == "format") {
             object.removeValue(forKey: key)
         }
         let unions = ["anyOf", "oneOf", "allOf"].filter { object[$0] != nil }

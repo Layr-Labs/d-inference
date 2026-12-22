@@ -232,7 +232,7 @@ public enum TemplateRenderCheck {
                 do {
                     let context = try renderContext(for: fixture, specialTokens: specialTokens)
                     let environment = Environment()
-                    NemotronTemplateFilters.install(in: environment, modelType: modelType)
+                    ReferenceTemplateFilters.install(in: environment, modelType: modelType)
                     HFTemplateFilters.install(in: environment, modelType: modelType)
                     _ = try template.render(context, environment: environment)
                 } catch {
@@ -336,7 +336,7 @@ public enum TemplateRenderCheck {
         context["add_generation_prompt"] = .boolean(true)
         if let tools = fixture.tools {
             context["tools"] = .array(
-                try tools.map { try Value(any: sanitizeForJinja($0)) })
+                try tools.map { try Value(any: sanitizeToolForJinja($0)) })
         }
         return context
     }

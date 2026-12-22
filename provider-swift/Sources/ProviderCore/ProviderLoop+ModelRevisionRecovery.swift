@@ -26,7 +26,6 @@ extension ProviderLoop {
             advertisedModels[id] = oldInfo
             liveModelHashes[id] = oldHash
             modelHashes[id] = oldHash
-            modelHashFingerprints.removeValue(forKey: id)
             syncWarmModelState()
             await coordinatorClient?.updateModelWeightHashes(liveModelHashes)
             if let oldInfo {

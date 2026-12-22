@@ -13,6 +13,9 @@ enum LocalResponseConversation {
         /// unchanged. `inputItems` is the conversation so far in input-item form, as a JSON array.
         case prepared(body: Data?, inputItems: Data)
         case previousResponseNotFound
+        /// The stored history and this request's body together exceed `limit` bytes. Refused before the history
+        /// is parsed or joined to the body.
+        case continuationTooLarge(limit: Int)
     }
 
     /// The terminal response a stream carries, reduced to what a later request continues from. Decoding only
@@ -22,7 +25,10 @@ enum LocalResponseConversation {
         let output: [OpenAIResponseOutputItem]
     }
 
-    static func prepare(body: Data, conversation: (String) -> Data?) -> Preparation {
+    /// `maxBytes` bounds a continuation's stored history plus `body`: the history is parsed, joined to the body and
+    /// the whole serialized again before admission, so the pair is checked first, by its serialized size.
+    static func prepare(body: Data, maxBytes: Int = localInferenceMaxUploadBytes,
+                        conversation: (String) -> Data?) -> Preparation {
         guard var object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
               var items = inputItems(object["input"])
         else { return .opaque }
@@ -33,13 +39,14 @@ enum LocalResponseConversation {
         // The typed SDK request ignores this field. Reuse the responder's early
         // 400 refusal for non-null values that cannot name a stored response.
         guard let previousID = previousValue as? String else { return .previousResponseNotFound }
-        guard let stored = conversation(previousID),
-              let earlier = (try? JSONSerialization.jsonObject(with: stored)) as? [Any]
+        guard let stored = conversation(previousID) else { return .previousResponseNotFound }
+        guard stored.count <= maxBytes - body.count else { return .continuationTooLarge(limit: maxBytes) }
+        guard let earlier = (try? JSONSerialization.jsonObject(with: stored)) as? [Any]
         else { return .previousResponseNotFound }
         items = earlier + items
         object["input"] = items
         object.removeValue(forKey: "previous_response_id")
-        guard let rewritten = try? JSONSerialization.data(withJSONObject: object),
+        guard let rewritten = try? WritableJSON.data(withJSONObject: object),
               let inputItems = encoded(items)
         else { return .opaque }
         return .prepared(body: rewritten, inputItems: inputItems)
@@ -98,6 +105,6 @@ enum LocalResponseConversation {
     }
 
     private static func encoded(_ items: [Any]) -> Data? {
-        try? JSONSerialization.data(withJSONObject: items)
+        try? WritableJSON.data(withJSONObject: items)
     }
 }

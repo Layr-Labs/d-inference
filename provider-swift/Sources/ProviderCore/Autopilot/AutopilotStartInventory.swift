@@ -13,14 +13,21 @@ public struct AutopilotStartInventory: Sendable {
     public let recordedDownloads: [String: String]
     public let memoryGb: Double
     public let runtimeCapabilities: Set<ProviderRuntimeCapability>
+    public let localOnlyModelIDs: Set<String>
 
     public init(settings: ModelAutopilotSettings, catalog: [CatalogModel]?, recordedDownloads: [String: String],
-                memoryGb: Double, runtimeCapabilities: Set<ProviderRuntimeCapability>) {
+                memoryGb: Double, runtimeCapabilities: Set<ProviderRuntimeCapability>,
+                localOnlyModelIDs: Set<String> = []) {
         self.settings = settings
         self.catalog = catalog.map { Dictionary($0.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }) }
         self.recordedDownloads = recordedDownloads
         self.memoryGb = memoryGb
         self.runtimeCapabilities = runtimeCapabilities
+        if let catalog {
+            self.localOnlyModelIDs = localOnlyModelIDs.union(LocalOnlyCatalogStore.localOnlyModelIDs(from: catalog))
+        } else {
+            self.localOnlyModelIDs = localOnlyModelIDs
+        }
     }
 
     /// Fetches the text catalog the opt-in picker reads (bounded by the
@@ -29,15 +36,26 @@ public struct AutopilotStartInventory: Sendable {
     public static func load(settings: ModelAutopilotSettings, coordinatorURL: String, configDirectory: URL,
                             memoryGb: Double, runtimeCapabilities: Set<ProviderRuntimeCapability>) async -> Self {
         let catalog = try? await ModelCatalogClient(coordinatorURL: coordinatorURL).fetchCatalog(typeFilter: "text")
+        let localOnlyIDs: Set<String>
+        if let catalog {
+            localOnlyIDs = LocalOnlyCatalogStore.localOnlyModelIDs(from: catalog)
+            LocalOnlyCatalogStore.write(localOnlyIDs, to: configDirectory)
+        } else {
+            localOnlyIDs = LocalOnlyCatalogStore.read(from: configDirectory)
+        }
         let ledger = AutopilotDownloadLedger.read(from: AutopilotDownloadLedger.url(configDirectory: configDirectory))
         return Self(settings: settings, catalog: catalog, recordedDownloads: ledger.weightHashes,
-                    memoryGb: memoryGb, runtimeCapabilities: runtimeCapabilities)
+                    memoryGb: memoryGb, runtimeCapabilities: runtimeCapabilities,
+                    localOnlyModelIDs: localOnlyIDs)
     }
 
     /// Whether a local build is worth hashing for the set.
     public func isCandidate(_ model: ModelInfo) -> Bool {
         guard settings.hasConsent,
-              ModelRuntimeRequirements.isEligible(modelID: model.id, available: runtimeCapabilities) else { return false }
+              ModelRuntimeRequirements.isNetworkEligible(
+                  modelID: model.id, modelType: model.modelType,
+                  catalogEntry: catalog?[model.id], localOnlyModelIDs: localOnlyModelIDs,
+                  available: runtimeCapabilities) else { return false }
         if settings.allows(model.id) { return true }
         guard AutopilotModelSet.isReportableID(model.id) else { return false }
         if let catalog {
@@ -67,6 +85,33 @@ public struct AutopilotStartInventory: Sendable {
     public func pending(local: [ModelInfo], hashed: Set<String>) -> Pending {
         var seen = hashed
         return Pending(rule: self, models: local.filter { isCandidate($0) && seen.insert($0.id).inserted })
+    }
+
+    /// Builds the operator's own download completed while the provider runs.
+    /// Each is a candidate of this start rule (`isCandidate`) through its
+    /// catalog test only: not in the set yet, not an ordinary build, not in the
+    /// persisted selection and not a recorded Autopilot download. It was not
+    /// published or activated by this process (`publishedHere`), so it is never
+    /// a coordinator-initiated download. Its snapshot carries the downloader's
+    /// revision receipt, so it is complete (`completedSnapshot` returns that
+    /// snapshot's key, nil without one). Each snapshot is tried once (`tried`).
+    /// The caller verifies them exactly as the start path's background
+    /// verification does (`inventory(from:)`). Without the catalog there are
+    /// none.
+    public func operatorDownloadCandidates(
+        local: [ModelInfo], inSet: Set<String>, ordinary: Set<String>, tried: [String: String],
+        publishedHere: (String) -> Bool, completedSnapshot: (String) -> String?
+    ) -> (pending: Pending, keys: [String: String]) {
+        var keys: [String: String] = [:]
+        let models = local.filter { model in
+            guard catalog != nil, keys[model.id] == nil, !inSet.contains(model.id), !ordinary.contains(model.id),
+                  !settings.allows(model.id), recordedDownloads[model.id] == nil,
+                  !publishedHere(model.id), isCandidate(model),
+                  let key = completedSnapshot(model.id), tried[model.id] != key else { return false }
+            keys[model.id] = key
+            return true
+        }
+        return (Pending(rule: self, models: models), keys)
     }
 
     /// The hashed candidates that belong to the set, capped like the report.

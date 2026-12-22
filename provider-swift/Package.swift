@@ -166,6 +166,22 @@ let package = Package(
         ),
 
         // ----------------------------------------------------------------
+        // ProviderHardwareTelemetry: read-only load, power, thermal and fan
+        // telemetry rendered for the provider-local /metrics endpoint. MLX-free
+        // so its tests build in seconds.
+        // ----------------------------------------------------------------
+        .target(
+            name: "ProviderHardwareTelemetry",
+            dependencies: ["DarkbloomHardwareLoad", "DarkbloomFanCore"],
+            path: "Sources/ProviderHardwareTelemetry"
+        ),
+        .testTarget(
+            name: "ProviderHardwareTelemetryTests",
+            dependencies: ["ProviderHardwareTelemetry", "DarkbloomHardwareLoad", "DarkbloomFanCore"],
+            path: "Tests/ProviderHardwareTelemetryTests"
+        ),
+
+        // ----------------------------------------------------------------
         // ProviderCoreFoundation: Linux-buildable subset containing the
         // model hashing primitives (ModelScanner file discovery,
         // WeightHasher) and the registry manifest types. Has NO Apple-
@@ -183,17 +199,20 @@ let package = Package(
             path: "Sources/ProviderCoreFoundation"
         ),
 
-        .target(
-            name: "ProviderMetallibControl",
-            path: "Sources/ProviderMetallibControl",
-            publicHeadersPath: "include"
-        ),
-
         // `sandbox_check` on this process, called through its variadic C
         // prototype (`ProcessSandbox`).
         .target(
             name: "ProviderSandboxCheck",
             path: "Sources/ProviderSandboxCheck",
+            publicHeadersPath: "include"
+        ),
+
+        // Kernels to compile at the start of a model load (`KernelWarmup`),
+        // embedded in the executable by `#embed`.
+        .target(
+            name: "CKernelLists",
+            path: "Sources/CKernelLists",
+            exclude: ["qwen4-m5-ultra.jsonl.xz", "qwen4-m5-max.jsonl.xz"],
             publicHeadersPath: "include"
         ),
 
@@ -213,13 +232,14 @@ let package = Package(
         .target(
             name: "ProviderCore",
             dependencies: [
+                "CKernelLists",
                 "CSovereignHardware",
                 .product(name: "DarkbloomProcessHardening", package: "darkbloom-process-hardening"),
                 "DarkbloomSigningIdentity",
                 "ProviderAppAttest",
                 "ProviderBuildEnvironment",
                 "ProviderCoreFoundation",
-                "ProviderMetallibControl",
+                "ProviderHardwareTelemetry",
                 "ProviderSandboxCheck",
                 .product(name: "DarkbloomProcessHardening", package: "darkbloom-process-hardening"),
                 .product(name: "DarkbloomClusterProtocol", package: "darkbloom-cluster"),
@@ -265,6 +285,10 @@ let package = Package(
             ],
             path: "Sources/ProviderBenchmark"
         ),
+        .target(
+            name: "ProviderBenchmarkHarness",
+            path: "Sources/ProviderBenchmarkHarness"
+        ),
 
         // ----------------------------------------------------------------
         // darkbloom: command-line entry point. Subcommands: serve / start /
@@ -286,6 +310,7 @@ let package = Package(
                 "ProviderAppAttest",
                 "ProviderCore",
                 "ProviderBenchmark",
+                "ProviderBenchmarkHarness",
                 .product(name: "Hummingbird", package: "hummingbird"),
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
@@ -376,6 +401,29 @@ let package = Package(
             path: "Tests/BootSettingsCollectorFixture"
         ),
 
+        // Test-only: runs the live Metal capture guard in its own process with a named build
+        // environment's rule and the Metal environment the test gives it
+        // (`MetalCaptureGuardLiveTests`). Not a product, so no release build ships it.
+        .executableTarget(
+            name: "metal-capture-guard-fixture",
+            dependencies: ["ProviderCore"],
+            path: "Tests/MetalCaptureGuardFixture"
+        ),
+
+        // Test-only: runs one request-body rewrite, or the SDK's JSON tool-call
+        // parser, on bytes from standard input in its own process
+        // (`RequestJSONRewriteFixtureTests`), so a value that makes Foundation's
+        // JSON writer raise ends the child, not the test run.
+        // Not a product, so no release build ships it.
+        .executableTarget(
+            name: "request-json-rewrite-fixture",
+            dependencies: [
+                "ProviderCore",
+                .product(name: "MLXLMCommon", package: "mlx-swift-lm"),
+            ],
+            path: "Tests/RequestJSONRewriteFixture"
+        ),
+
         // Test-only stand-in for an installed owner and its native child, run
         // by the native-pair member control tests over the real owner pipe and
         // key prelude. CPU only: no model, mesh or GPU. Not a product, so no
@@ -396,11 +444,16 @@ let package = Package(
             name: "ProviderCoreTests",
             dependencies: [
                 "ProviderAppAttest",
+                "ProviderHardwareTelemetry",
                 "ProviderCore",
+                .product(name: "MLXLLM", package: "mlx-swift-lm"),
+                .product(name: "MLXLMCommon", package: "mlx-swift-lm"),
                 "ProviderBenchmark",
                 "boot-settings-collector-fixture",
+                "metal-capture-guard-fixture",
                 "cluster-member-fixture-child",
                 "process-sandbox-check-fixture",
+                "request-json-rewrite-fixture",
                 "image-decode-service-fixture",
                 // Exercise the actual pure capability producer in image-policy tests.
                 // The normal provider target continues to exclude this runtime.
@@ -429,6 +482,12 @@ let package = Package(
             name: "ProviderCoreFoundationTests",
             dependencies: ["ProviderBuildEnvironment", "ProviderCoreFoundation"],
             path: "Tests/ProviderCoreFoundationTests"
+        ),
+
+        .testTarget(
+            name: "ProviderBenchmarkHarnessTests",
+            dependencies: ["ProviderBenchmarkHarness"],
+            path: "Tests/ProviderBenchmarkHarnessTests"
         ),
 
         .testTarget(
@@ -468,6 +527,7 @@ let package = Package(
             name: "DarkbloomCLITests",
             dependencies: [
                 "darkbloom", "DarkbloomHardwareLoad",
+                .product(name: "ArgumentParser", package: "swift-argument-parser"),
                 .product(name: "DarkbloomProcessHardening", package: "darkbloom-process-hardening"),
                 .product(name: "HummingbirdTesting", package: "hummingbird"),
             ],

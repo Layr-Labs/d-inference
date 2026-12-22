@@ -54,6 +54,7 @@ struct Clock {
     /* a block comment: Date() >= deadline */
     func seconds(now: Double, writtenAt: Double) -> Bool { now - writtenAt <= 2 }
     func waited(started: Date, bound: Double) -> Bool { let waited = Date().timeIntervalSince(started); return waited >= bound }
+    func spaced(started: Date, bound: Double) -> Bool { let elapsed = Date() .timeIntervalSince(started); return elapsed >= bound }
     func age(bound: Double) -> Bool { let age = Date.now.timeIntervalSince1970; return age <= bound }
 }
 """

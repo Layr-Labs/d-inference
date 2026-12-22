@@ -17,8 +17,7 @@ struct ModelAutopilotHistoryTests {
         let oldHash = String(repeating: "a", count: 64)
         let liveHash = String(repeating: "b", count: 64)
         await loop.seedAutopilotStartupHash(hadStartupHash ? oldHash : nil)
-        await loop.publishWeightHash(modelId: "target", snapshot: .init(
-            fingerprint: "refreshed", hash: liveHash, recomputed: true))
+        await loop.publishWeightHash(modelId: "target", hash: liveHash)
         await loop.recordAutopilotLoadTime(model: "target", milliseconds: 1_200)
         let history = await loop.autopilotTimingHistory
         #expect(history.loads.count == 1)

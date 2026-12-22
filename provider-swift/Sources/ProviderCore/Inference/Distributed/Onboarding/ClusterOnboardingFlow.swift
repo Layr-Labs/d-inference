@@ -1244,6 +1244,9 @@ public struct ClusterOnboardingReady: Codable, Sendable, Equatable {
     public static func offeredLine(model: String) -> String {
         "Offered to Darkbloom as a pair for \(model); waiting for Darkbloom to accept this pair\u{2026}"
     }
+    /// How the line of the leader's request that the coordinator register the pair's approval starts
+    /// (`ClusterApprovalRequest`). The request stops nothing, so its line alone is no reason to wait for the parts.
+    public static let approvalRequestNotice = "Cluster approval request"
 
     /// Said instead of the test request when the pair is offered for pairing (and the answer of `t` then).
     public static let offeredTestLine = "This pair has no local API while it is offered for pairing: requests from your own account reach it through Darkbloom."
@@ -1779,6 +1782,9 @@ public protocol ClusterOnboardingConsole: AnyObject {
     /// One key, or nil when `milliseconds` passed with none. "\r" is enter; a lone escape is "\u{1B}"; a key that
     /// sends a sequence (an arrow) reads as none, so it never stops a wait.
     func key(milliseconds: Int) -> Character?
+    /// `key(milliseconds:)` in a wait that acts only on `keys` (none: it only waits), each named as the screen says it.
+    /// A console that offers its keys (the desktop app's) offers these; a terminal reads any key, as `key(milliseconds:)`.
+    func key(milliseconds: Int, taking keys: [ClusterOnboardingWaitKey]) -> Character?
     /// One of `options` (their order), as `darkbloom start` picks models: ↑↓ and enter where the console can redraw,
     /// else a number, enter for `selected`, or an option's first letter. Nil when the person cancelled (q or escape),
     /// the input closed, or `abandon` turned true while it waited (asked between keys).
@@ -1801,7 +1807,19 @@ public protocol ClusterOnboardingConsole: AnyObject {
     var liveWidth: Int? { get }
 }
 
+/// A key a wait acts on (`ClusterOnboardingConsole.key(milliseconds:taking:)`), with what it does in the screen's words.
+public struct ClusterOnboardingWaitKey: Equatable, Sendable {
+    public let key: Character
+    public let label: String
+    public init(_ key: Character, _ label: String) { self.key = key; self.label = label }
+    /// q where the screen says "q cancels": the pairing's wait, and the wait for Allow.
+    public static let cancel = ClusterOnboardingWaitKey("q", "Cancel")
+    /// q where it leaves a wait whose work goes on by itself: the start, and the other Mac's start followed here.
+    public static let leave = ClusterOnboardingWaitKey("q", "Leave")
+}
+
 public extension ClusterOnboardingConsole {
+    func key(milliseconds: Int, taking keys: [ClusterOnboardingWaitKey]) -> Character? { key(milliseconds: milliseconds) }
     func sayStressed(_ lead: String, _ stressed: String, _ tail: String) { say(lead + stressed + tail) }
     var width: Int? { nil }
 
@@ -2257,7 +2275,7 @@ public enum ClusterOnboardingDriver {
                         "Waiting for Allow \u{00B7} " + waitedWords(waited, of: bound), "Allow \u{00B7} " + waitedWords(waited, of: bound)], width: width)
             }, logged: false)
             let pause = operations.localNetworkPollMilliseconds
-            if let key = console.key(milliseconds: pause), key == "q" || key == "Q" || key == "\u{1B}" { break }
+            if let key = console.key(milliseconds: pause, taking: [.cancel]), key == "q" || key == "Q" || key == "\u{1B}" { break }
             state = operations.localNetwork(subject)
             if state == .allowed {
                 console.settle()
@@ -2377,7 +2395,7 @@ public enum ClusterOnboardingDriver {
                 for line in ClusterOnboardingPairing.otherMacNotFoundLines { console.say("  " + line) }
             }
             if let working = pairing.working { console.working(working) }
-            guard let key = console.key(milliseconds: 100) else {
+            guard let key = console.key(milliseconds: 100, taking: pairing.phase == .confirmed ? [] : [.cancel]) else {
                 if console.closed { console.say("Input closed: nothing paired."); return 1 }
                 continue
             }
@@ -3397,9 +3415,12 @@ public enum ClusterOnboardingDriver {
         case .success(let said): lines = said
         case .failure(let failure): lines = failure.lines
         }
-        guard let first = lines.first else { return false }
+        let notices = lines.prefix { $0.hasPrefix(ClusterOnboardingReady.approvalRequestNotice) }
+        for line in notices { console.say("  " + line) }
+        let remaining = lines.dropFirst(notices.count)
+        guard let first = remaining.first else { return false }
         let registered = first.hasPrefix(ClusterOnboardingReady.registeredNotice)
-        for line in (registered ? [ClusterOnboardingReady.offeredLine(model: title)] : [first]) + lines.dropFirst() { console.say("  " + line) }
+        for line in (registered ? [ClusterOnboardingReady.offeredLine(model: title)] : [first]) + remaining.dropFirst() { console.say("  " + line) }
         console.say(registered ? "Starting both Macs' parts again as cluster members…" : "Starting both Macs' parts again…")
         return true
     }
@@ -3448,7 +3469,7 @@ public enum ClusterOnboardingDriver {
             if let value = finished.take().first { console.settle(); return value }
             if let end = ends?.poll().compactMap({ $0 }).first { console.settle(); return end }
             console.workingRows(clock.rows(title, report: latest, now: Date(), width: console.liveWidth))
-            if let key = console.key(milliseconds: 120), leaving(key) { console.settle(); return nil }
+            if let key = console.key(milliseconds: 120, taking: leaving("q") ? [.leave] : []), leaving(key) { console.settle(); return nil }
         }
     }
 
@@ -3512,7 +3533,7 @@ public enum ClusterOnboardingDriver {
             if stops?.poll().contains(true) == true { console.settle(); return .stopAsked }
             // The petal keeps turning while a step reports nothing new (the check of every file after a download).
             if let live { console.progress(live, logged: false) }
-            _ = console.key(milliseconds: 200)
+            _ = console.key(milliseconds: 200, taking: [])
         }
         show()
         console.settle()

@@ -1,11 +1,11 @@
 name: Provider Release Qualification (reusable)
 
 # SDK 27 qualification of one provider release: the provider suite, in five
-# shards, on the release toolchain, and the one gate that audits them. The
-# callers (release-dev-branch.yml, release-swift.yml) call this from one job,
-# `qualify`, with read-only permissions and no secrets, and call the
-# credentialed release-provider.yml only after it passes. A resume skips
-# `qualify`.
+# shards of three concurrent selections each, on the release toolchain, and the
+# one gate that audits them. The callers (release-dev-branch.yml,
+# release-swift.yml) call this from one job, `qualify`, with read-only
+# permissions and no secrets, and call the credentialed release-provider.yml
+# only after it passes. A resume skips `qualify`.
 #
 # Runners: the shards ask the Darkbloom plane for lane release-qualify and keep
 # blacksmith-12vcpu-macos-27 when it is not granted. The plane admits a
@@ -15,6 +15,14 @@ name: Provider Release Qualification (reusable)
 # retained unsigned artifact by name (scripts/provider_release_resume/identity.py).
 # The gate runs on ubuntu-24.04. Nothing here is signed: release-provider.yml
 # builds the signed bytes on Blacksmith and signs them by artifact ID and digest.
+#
+# One job builds the SDK 27 test products on Blacksmith, once per run, and
+# hands them to the shards as one archive (scripts/ci-test-products.py). Each
+# shard takes that upload by its artifact ID and checks its SHA-256 against
+# the build job's output before it unpacks, so another job of the run cannot
+# replace it; the unpack also refuses products of another commit or toolchain.
+# The shards run them with --skip-build and build nothing. Both work at the
+# fixed build path, as the products hold absolute paths.
 
 on:
   workflow_call:
@@ -48,16 +56,71 @@ jobs:
       lanes: |
         release-qualify macos_arm64 blacksmith-12vcpu-macos-27 ${{ github.ref_type != 'tag' && 5 || 0 }} balanced 12x32
 
+  # The SDK 27 test products, built once for the five shards: the same
+  # debug test build and source-matched Metal library each shard built before.
+  qualify-sdk-build:
+    name: Build SDK 27 qualification test products
+    runs-on: blacksmith-12vcpu-macos-27
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      # As in the shards: the suite pins production names and defaults.
+      DARKBLOOM_RELEASE_ENVIRONMENT: prod
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      sha256: ${{ steps.digest.outputs.sha256 }}
+    steps:
+      # The products hold absolute paths, so the build and the shards work at
+      # one path: the workspace becomes a link to it (scripts/ci-test-products.py).
+      - name: Work at the fixed build path
+        run: |
+          cd /
+          rm -rf /private/tmp/dinf "$GITHUB_WORKSPACE"
+          mkdir -p /private/tmp/dinf
+          ln -s /private/tmp/dinf "$GITHUB_WORKSPACE"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          submodules: recursive
+          persist-credentials: false
+      - name: Report disk use at the start
+        run: bash scripts/ci-disk-use.sh start
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12.10'
+      - uses: ./.github/actions/provider-release-build
+        with:
+          lane: qualification
+          environment: ${{ inputs.environment }}
+          test-products: pack
+      - name: Record the archive's SHA-256
+        id: digest
+        run: echo "sha256=$(shasum -a 256 "$RUNNER_TEMP/test-products/provider.tar.zst" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      # The archive is zstd already; kept one day, for reruns of failed shards.
+      - name: Upload the SDK 27 test products
+        id: upload
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: provider-sdk-test-products-${{ inputs.environment }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/test-products/provider.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+      - name: Report disk use at the end
+        if: ${{ always() }}
+        run: bash scripts/ci-disk-use.sh end
+
   # SDK 27 qualification runs the provider suite in shards on separate Macs,
   # with the shard plan ci.yml uses (scripts/provider-test-shards.py): each
-  # shard builds the tests and runs its suites serially; shard 1 also runs the
-  # MLX-free targets in one parallel process, shard 2 Prompt Parity, and the
-  # last shard every unassigned suite, the isolated processes and the audio
+  # shard runs three selections in parallel from the verified archive; shard 1 also
+  # runs the MLX-free targets in one parallel process and Prompt Parity, and
+  # the last shard every unassigned suite, the isolated processes and the audio
   # gate. Job qualify-sdk is the one qualification result that the callers'
   # release lanes and recovery (scripts/provider_release_resume/identity.py) read.
   qualify-sdk-shard:
     name: Qualify provider with SDK 27 (shard ${{ matrix.shard }})
-    needs: route
+    needs: [route, qualify-sdk-build]
     runs-on: ${{ fromJSON(needs.route.outputs.routes)['release-qualify'] }}
     timeout-minutes: 60
     permissions:
@@ -71,20 +134,48 @@ jobs:
       # The test suite pins production names and defaults. Package.swift
       # defaults to dev on the dev branch, so name prod here, as ci.yml does.
       DARKBLOOM_RELEASE_ENVIRONMENT: prod
+      # Each shard runs three of the 15 selections at the same time, as the CI
+      # provider shards do; the 12x32 lane has the room for all five shards.
+      PROVIDER_TEST_PROCESSES: '3'
     steps:
+      - name: Work at the fixed build path
+        run: |
+          cd /
+          rm -rf /private/tmp/dinf "$GITHUB_WORKSPACE"
+          mkdir -p /private/tmp/dinf
+          ln -s /private/tmp/dinf "$GITHUB_WORKSPACE"
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ github.sha }}
           submodules: recursive
           persist-credentials: false
+      - name: Report disk use at the start
+        run: bash scripts/ci-disk-use.sh start
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: '3.12.10'
+      # The build job's upload, by its ID, never by name.
+      - name: Download the SDK 27 test products
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          artifact-ids: ${{ needs.qualify-sdk-build.outputs.artifact-id }}
+          path: ${{ runner.temp }}/test-products
+          merge-multiple: true
+      - name: Check the archive's SHA-256
+        env:
+          SHA256: ${{ needs.qualify-sdk-build.outputs.sha256 }}
+        run: |
+          test -n "$SHA256"
+          echo "$SHA256  $RUNNER_TEMP/test-products/provider.tar.zst" | shasum -a 256 -c
       - uses: ./.github/actions/provider-release-build
         with:
           lane: qualification
           environment: ${{ inputs.environment }}
           shard: ${{ matrix.shard }}/${{ strategy.job-total }}
+          test-products: unpack
+      - name: Report disk use at the end
+        if: ${{ always() }}
+        run: bash scripts/ci-disk-use.sh end
 
   qualify-sdk:
     name: Qualify provider with SDK 27
@@ -113,8 +204,8 @@ jobs:
             echo "::error::No shard suite list in $RUNNER_TEMP/provider-sdk-shards"
             exit 1
           fi
-          # Every shard built the same suite from the same source. Compare the
-          # test identifiers (lines without spaces) in sorted order.
+          # Every shard ran the same build of the suite. Compare the test
+          # identifiers (lines without spaces) in sorted order.
           for list in "${lists[@]}"; do
             diff <(grep -v '[[:space:]]' "${lists[0]}" | sort -u) <(grep -v '[[:space:]]' "$list" | sort -u)
           done

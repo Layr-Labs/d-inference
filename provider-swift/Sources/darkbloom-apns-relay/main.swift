@@ -3,7 +3,8 @@ import AppKit
 import Darwin
 import Foundation
 
-// Keep this wire format in step with ProviderCore's APNsRelayMessage. The relay
+// Keep this wire format in step with ProviderCore's APNsRelayMessage, and the
+// socket variable with `APNsRelayHelperLauncher.socketEnvironmentKey`. The relay
 // executable deliberately has no dependency on the serving package.
 private enum Message: Codable {
     case deviceToken(String)

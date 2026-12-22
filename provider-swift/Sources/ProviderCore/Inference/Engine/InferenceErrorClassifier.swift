@@ -38,6 +38,8 @@ func classifyTypedInferenceErrorReason(_ error: Error) -> InferenceErrorReason? 
         // never a provider fault.
         return .toolNoncompliance
     }
+    // Thrown only while a prompt is prepared, for a template failure.
+    if error is Gemma4UnsupportedToolSchema { return .jinjaTemplate }
     if let serviceError = error as? MLXOpenAIServiceError {
         switch serviceError {
         case .invalidResponseFormatOutput, .multipleToolCallsNotAllowed:

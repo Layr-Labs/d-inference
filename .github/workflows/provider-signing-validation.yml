@@ -105,7 +105,7 @@ jobs:
           bash tooling/scripts/check-fixed-stack.sh \
             "$bin_dir/$PRODUCT_CLI_NAME" "$bin_dir/$PRODUCT_ENCLAVE_NAME" "$bin_dir/darkbloom-fan-helper"
           python3 tooling/scripts/provider-signing-validation.py binary-policy \
-            --binary "$bin_dir/$PRODUCT_CLI_NAME" \
+            --cli "$bin_dir/$PRODUCT_CLI_NAME" \
             --binary "$bin_dir/$PRODUCT_ENCLAVE_NAME" \
             --binary "$bin_dir/darkbloom-fan-helper"
           METALLIB_CACHE_DIR="$RUNNER_TEMP/metallib-cache" candidate/scripts/fetch-metallib.sh "$RUNNER_TEMP/metallib"

@@ -11,7 +11,9 @@ import Testing
 /// in vLLM, the parameter's schema decides how such a bare value reads: a
 /// string parameter keeps the text (`01000`, not 1000), streamed or not, and a
 /// `strict` tool accepts the call.
-@Suite("Gemma bare argument typing")
+// Pins the pre-guard rules (`DARKBLOOM_TOOL_CALL_SCHEMA_GUARD=0`, the rollback);
+// `ToolCallSchemaGuardTests` covers the default (TC).
+@Suite("Gemma bare argument typing", .toolCallSchemaGuardOff)
 struct GemmaArgumentTypingTests {
     private static let tools = """
         [{"type":"function","function":{"name":"set_address","parameters":{"type":"object",

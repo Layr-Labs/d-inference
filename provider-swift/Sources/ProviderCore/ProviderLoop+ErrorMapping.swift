@@ -21,6 +21,10 @@ extension ProviderLoop {
         errorReason: InferenceErrorReason? = nil,
         qwen4MoE: Bool = false
     ) -> InferenceFailure {
+        if ProviderStreamErrorArchitecture.enabled {
+            return ProviderStreamErrorArchitecture.sanitizedFailure(
+                from: error, phase: phase, errorReason: errorReason, qwen4MoE: qwen4MoE)
+        }
         let statusCode = mapInferenceErrorToStatus(error)
         let terminal = inferenceTerminalMetadata(from: error)
         let reason = errorReason ?? boundedInferenceErrorReason(
@@ -37,16 +41,22 @@ extension ProviderLoop {
             terminalCause: terminal.cause,
             attemptUsage: terminal.usage,
             toolCheck: reason == .toolNoncompliance ? classifyToolNoncomplianceCheck(error) ?? .other : nil,
-            // A client refusal inside the inference task: an `invalid_request`
-            // failure whose typed error names one. It is logged and sent on
-            // the frame; every other failure keeps its bare category.
-            refusal: code == .invalidRequest ? InferenceRefusalReason(promptRefusal: error) : nil)
+            refusal: promptRefusal(from: error, code: code))
+    }
+
+    /// A client refusal inside the inference task: an `invalid_request`
+    /// failure, or a template failure on a tool's schema, whose typed error
+    /// names one. It is logged and sent on the frame; every other failure
+    /// keeps its bare category.
+    static func promptRefusal(from error: Error, code: InferenceFailureCode) -> InferenceRefusalReason? {
+        guard code == .invalidRequest || error is Gemma4UnsupportedToolSchema else { return nil }
+        return InferenceRefusalReason(promptRefusal: error)
     }
 
     /// Map rich in-process errors onto the bounded diagnostic vocabulary. The
     /// associated strings are inspected only to recognize engine-authored
     /// markers; no source string is returned, logged, or serialized.
-    private static func boundedInferenceErrorReason(
+    static func boundedInferenceErrorReason(
         from error: Error,
         terminalCause: InferenceTerminalCause?,
         qwen4MoE: Bool
@@ -88,6 +98,8 @@ extension ProviderLoop {
             return boundedCapacityReason(from: message, fallback: .tokenBudgetExhausted, qwen4MoE: qwen4MoE)
         case .mediaMemoryUnavailable:
             return .mediaMemoryUnavailable
+        case .mediaPreparationRefused:
+            return .mediaPreparationRefused
         case .requestRejected(let message):
             let lower = message.lowercased()
             if lower.contains("duplicate request id") {
@@ -132,7 +144,7 @@ extension ProviderLoop {
         return fallback
     }
 
-    private static func inferenceFailureCode(
+    static func inferenceFailureCode(
         from error: Error,
         statusCode: UInt16,
         phase: InferenceFailurePhase,
@@ -148,6 +160,7 @@ extension ProviderLoop {
             || errorReason == .queueFull
             || errorReason == .tokenBudgetExhausted
             || errorReason == .mediaMemoryUnavailable
+            || errorReason == .mediaPreparationRefused
             || errorReason == .requestExceedsContext
             || errorReason == .requestExceedsNode
             || errorReason == .requestExceedsNodeBudget
@@ -189,7 +202,8 @@ extension ProviderLoop {
                 return .invalidRequest
             case .toolChoiceViolation, .generationFailed:
                 return .generationFailure
-            case .queueFull, .tokenBudgetExhausted, .mediaMemoryUnavailable, .requestRejected:
+            case .queueFull, .tokenBudgetExhausted, .mediaMemoryUnavailable, .mediaPreparationRefused,
+                .requestRejected:
                 return .capacity
             case .mediaUnsupportedByModel:
                 return .unsupportedMedia
@@ -270,6 +284,9 @@ extension ProviderLoop {
         if error is OpenAIRequestValidationError {
             return 400
         }
+        if error is Gemma4UnsupportedToolSchema {
+            return 422
+        }
         if let svcErr = error as? MLXOpenAIServiceError {
             switch svcErr {
             case .invalidResponseFormatOutput, .multipleToolCallsNotAllowed, .responseFormatCutOffByMaxTokens:
@@ -305,7 +322,7 @@ extension ProviderLoop {
                 return 429
             case .tokenBudgetExhausted:
                 return 503
-            case .mediaMemoryUnavailable:
+            case .mediaMemoryUnavailable, .mediaPreparationRefused:
                 return 503
             case .requestRejected:
                 return 503
@@ -323,8 +340,8 @@ extension ProviderLoop {
                 // `EngineV2VisionPrefill.clientFault(for:)`). Deterministic
                 // for this request/engine pairing — 400, never a retry signal.
                 // (Other provider-side construction failures refuse loudly
-                // as `.requestRejected` → 503 so the coordinator reroutes;
-                // the pre-release legacy fallback is gone.)
+                // as `.mediaPreparationRefused` → 503 so the coordinator
+                // reroutes; the pre-release legacy fallback is gone.)
                 return 400
             case .generationFailed:
                 return 500

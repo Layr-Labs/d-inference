@@ -4,7 +4,8 @@
 # Swift 6 and warnings as errors, then runs real-file checks: manifest
 # agreement/refusal, descriptor pinning, tamper detection, aligned reads,
 # EINTR retry, short-read refusal, the weight files' cached pages dropped
-# before uncached payload reads, and runs that share pages read together.
+# before uncached payload reads, runs that share pages read together, and
+# reads checked against the verifying read's chunk digests.
 # No model, no GPU, no MLX, no network.
 set -euo pipefail
 task_root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -46,6 +47,7 @@ compile_checks() {
     "$R/Models/Gemma/Gemma4StageConstructionDescriptor.swift" \
     "$R/Models/Gemma/Gemma4LayerStagePlan.swift" \
     "$R/Checkpoints/CheckpointManifest.swift" \
+    "$R/Checkpoints/CheckpointChunkDigests.swift" \
     "$R/Checkpoints/VerifiedCheckpoint.swift" \
     "$R/Checkpoints/CheckpointAlignedReader.swift" \
     "$R/Checkpoints/CheckpointAlignedReadAccounting.swift" \

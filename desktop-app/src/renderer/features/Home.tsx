@@ -48,6 +48,12 @@ export function Home({
           </Button>
         }
       />
+      {state.state === 'draining' && (
+        <Notice>
+          Finishing accepted requests. This Mac isn’t taking new requests or earning on new ones
+          until it resumes serving.
+        </Notice>
+      )}
       {outdated && macosPrompt && (
         <Notice onClose={dismissMacOSPrompt}>
           {updateMacOSDetail}
@@ -73,7 +79,12 @@ export function Home({
       {(!state.linked || state.link) && (
         <footer className={styles.footer}>
           {/* Once a link code exists the next step is the code itself, not another request. */}
-          {!state.linked && !state.link && (
+          {!state.linked && !state.link && state.linked_elsewhere && (
+            <span>
+              Linked to another coordinator: unlink this Mac in Settings, then link it again.
+            </span>
+          )}
+          {!state.linked && !state.link && !state.linked_elsewhere && (
             <button
               disabled={
                 backend.busy ||

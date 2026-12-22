@@ -100,20 +100,20 @@ private struct ProviderUpgradeFixture {
     let originalEngine: UpgradeScriptedEngine
     let factory: UpgradeScriptedFactory
     let telemetry: UpgradePostureSink
-    let artifact: SpecDecArtifact
+    let assistant: CatalogAssistantFixture?
     let targetDirectory: URL
 
     static func make(shutdownBarrier: UpgradeBarrier? = nil,
-                     useLocalAssistant: Bool = true, assistantBarrier: UpgradeBarrier? = nil,
+                     useCatalogAssistant: Bool = true, assistantBarrier: UpgradeBarrier? = nil,
                      availableMemoryGb: Double? = 60) async throws -> Self {
-        let artifact = try mtpFloorArtifact()
+        let assistant = useCatalogAssistant ? try CatalogAssistantFixture.publish(modelID: upgradeModelID) : nil
         let targetDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent("mtp-upgrade-target-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: targetDirectory, withIntermediateDirectories: true)
         try Data("{}".utf8).write(to: targetDirectory.appendingPathComponent("config.json"))
         let loop = try mtpFloorLoop(models: [ModelInfo(id: upgradeModelID,
-            modelType: "gemma4", sizeBytes: 1, estimatedMemoryGb: 1)],
-            mtpDrafterPath: useLocalAssistant ? artifact.directory.path : nil, mtpMode: .auto)
+            modelType: "gemma4", sizeBytes: 1, estimatedMemoryGb: 1)], mtpMode: .auto)
+        if let assistant { await loop.setSpecDecFunnelForTesting(assistant.funnel) }
         let runtime = EngineV2Runtime()
         let telemetry = UpgradePostureSink()
         let factory = UpgradeScriptedFactory()
@@ -132,7 +132,7 @@ private struct ProviderUpgradeFixture {
             container: mtpFloorContainer(), tokenizer: TokenizerHandle(MTPFloorTokenizer()),
             engineV2: bridge, sizing: mtpFloorSizing(weightsGiB: 1), modelType: "gemma4")
         return Self(loop: loop, runtime: runtime, original: bridge, originalEngine: engine,
-            factory: factory, telemetry: telemetry, artifact: artifact, targetDirectory: targetDirectory)
+            factory: factory, telemetry: telemetry, assistant: assistant, targetDirectory: targetDirectory)
     }
 
     func prepare() async throws -> StagedProviderMTPUpgrade? {
@@ -151,7 +151,7 @@ private struct ProviderUpgradeFixture {
         cleanFiles()
     }
     func cleanFiles() {
-        try? FileManager.default.removeItem(at: artifact.directory)
+        assistant?.remove()
         try? FileManager.default.removeItem(at: targetDirectory)
     }
 }
@@ -349,7 +349,7 @@ struct ProviderLoopMTPUpgradeTests {
 
     @Test("target is not eviction credit during the first preparation await, before any staging lease")
     func preparingTargetExcludedFromAdmissionAndEviction() async throws {
-        let fixture = try await ProviderUpgradeFixture.make(useLocalAssistant: false, availableMemoryGb: 0)
+        let fixture = try await ProviderUpgradeFixture.make(useCatalogAssistant: false, availableMemoryGb: 0)
         defer { fixture.cleanFiles() }
         let gate = UpgradeBarrier()
         let funnel = SpecDecArtifactFunnel(resolver: SpecDecResolver(), catalog: UpgradeBlockedCachedCatalog(gate))

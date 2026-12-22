@@ -21,6 +21,9 @@ public enum ModelAutopilotPolicy {
               (0...86_400).contains(command.holdSeconds ?? 0),
               // A hold protects only a loaded target.
               (command.holdSeconds ?? 0) == 0 || command.loadModelId != nil,
+              (0...86_400).contains(command.excludeSeconds ?? 0),
+              // An exclusion keeps only unloaded models off.
+              (command.excludeSeconds ?? 0) == 0 || !command.unloadModelIds.isEmpty,
               !command.unloadModelIds.contains(where: { $0.isEmpty }),
               !(command.loadModelId.map { command.unloadModelIds.contains($0) } ?? false)
         else { return "invalid_command" }

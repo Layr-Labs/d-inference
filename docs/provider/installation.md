@@ -1,6 +1,6 @@
 # Install, update, and uninstall the provider
 
-> Last updated: 2026-12-09
+> Last updated: 2026-12-21
 
 How to put the `darkbloom` CLI on an Apple Silicon Mac with `scripts/install.sh`,
 what the script verifies before it touches an existing install, how the binary
@@ -53,7 +53,11 @@ The script performs these actions in order (`scripts/install.sh`; failures exit
 3. **Step 2/5 — download and verify.** Creates `~/.darkbloom` and
    `~/.darkbloom/bin`, downloads the tarball to `/tmp/darkbloom-bundle.tar.gz`
    and requires `shasum -a 256` to equal `bundle_hash` (mismatch deletes the
-   file and aborts). `install_bundle_atomically` then:
+   file and aborts). When `DARKBLOOM_BUNDLE_FILE` names a file, the installer
+   copies that file instead of the download, and the same checks apply. Use it
+   when the release URL is not public, for example the pen-test's private
+   bucket: `curl -fsSL <coordinator>/install.sh | DARKBLOOM_BUNDLE_FILE=<path> bash`.
+   `install_bundle_atomically` then:
    - extracts into `~/.darkbloom/.install-staging-<pid>-<random>`;
    - requires `bin/darkbloom`, `bin/darkbloom-enclave`, `bin/mlx.metallib`;
    - hashes `bin/darkbloom` against `binary_hash` and `bin/mlx.metallib`

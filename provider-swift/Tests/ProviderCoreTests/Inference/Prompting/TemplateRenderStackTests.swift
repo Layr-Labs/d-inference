@@ -139,6 +139,21 @@ final class TemplateRenderStackTests: XCTestCase {
         }
         XCTAssertEqual(rendered.count, renders.count)
         for (levels, _) in renders { XCTAssertEqual(rendered[levels], expected(nesting: levels)) }
+        #if DEBUG
+        XCTAssertGreaterThan(TemplateRenderStack.spawnedWorkerCountForTesting, 0)
+        XCTAssertLessThanOrEqual(TemplateRenderStack.spawnedWorkerCountForTesting, TemplateRenderStack.maxWorkers)
+        #endif
+    }
+
+    func testReentrantRunExecutesInlineWithoutDeadlock() {
+        let inner = TemplateRenderStack.run {
+            let outerThread = Thread.current
+            return TemplateRenderStack.run {
+                (Thread.current === outerThread, Thread.current.stackSize)
+            }
+        }
+        XCTAssertTrue(inner.0)
+        XCTAssertEqual(inner.1, TemplateRenderStack.bytes)
     }
 
     /// GPT-OSS's served chat template, whose `render_typescript_type` macro needs the most stack per schema level of

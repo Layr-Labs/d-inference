@@ -30,6 +30,7 @@
 //   `max_tokens` about three times as often in production (5.5 % against
 //   1.7 %); 0.10.13 gives it back (`DARKBLOOM_QWEN35_9B_PRESENCE_PENALTY=0`
 //   is the rollback).
+//   Muse Glimmer 30B takes its model card's values (`museGlimmerCardDefaults`).
 //   Every other model keeps the legacy defaults byte-for-byte.
 // * `do_sample: false` in the file means greedy (legacy), matching HF
 //   semantics; an absent or unreadable file is legacy.
@@ -82,9 +83,10 @@ public struct EngineV2SamplingDefaults: Sendable, Equatable {
     /// these exact catalog builds and their `model_type`, with the cards'
     /// presence penalty. Without it qwen3.5-35b-a3b looped under typical and
     /// exact MTP acceptance alike, and Qwen3.5-9B's answers ran on to
-    /// `max_tokens` (`qwen35NineBNoPenaltyDefaults`). A penalty row does not
-    /// speculate; it still stages the prefix checkpoints a speculating row
-    /// stages.
+    /// `max_tokens` (`qwen35NineBNoPenaltyDefaults`). Unconstrained penalty rows
+    /// speculate with exact acceptance on `SDKFeatureDefaults.penaltyRowBuilds`
+    /// (`DARKBLOOM_MTP_PENALTY_ROWS=0` keeps them target-only); non-speculating
+    /// rows still stage the prefix checkpoints a speculating row stages.
     static let qwen35CardDefaults = EngineV2SamplingDefaults(
         temperature: 1.0, topP: 0.95, topK: 20, presencePenalty: 1.5)
     /// Qwen3.5-9B under `DARKBLOOM_QWEN35_9B_PRESENCE_PENALTY=0`: the card's
@@ -100,6 +102,14 @@ public struct EngineV2SamplingDefaults: Sendable, Equatable {
     static let qwen35NineBNoPenaltyDefaults = EngineV2SamplingDefaults(
         temperature: 1.0, topP: 0.95, topK: 20)
     static let qwen35NineBModelID = "Qwen3.5-9B"
+
+    /// Muse Glimmer 30B's model-card values. The NVIDIA NVFP4 repository's
+    /// `generation_config.json` declares `do_sample: false`; the card, and the
+    /// base repository's own file, give these. A reasoning model decoded
+    /// greedily is outside what the card evaluates, so the exact identity
+    /// takes them whatever that file says.
+    static let museGlimmerCardDefaults = EngineV2SamplingDefaults(
+        temperature: 1.0, topP: 0.95, topK: 64)
 
     /// `DARKBLOOM_QWEN35_9B_PRESENCE_PENALTY`: `0`, `off`, `false` or `no`
     /// (trimmed, case-insensitive) restores 0.10.12's no-penalty default for
@@ -160,11 +170,14 @@ public struct EngineV2SamplingDefaults: Sendable, Equatable {
             }
             return qwen35CardDefaults
         }
+        if MuseGlimmerModelPolicy.matches(modelId: modelId, modelType: modelType) {
+            return museGlimmerCardDefaults
+        }
         guard honorsArtifactDefaults(modelId: modelId, modelType: modelType),
             let modelDirectory
         else { return .legacy }
         let url = modelDirectory.appendingPathComponent("generation_config.json")
-        guard let data = try? Data(contentsOf: url) else { return .legacy }
+        guard let data = try? weightFileContents(of: url) else { return .legacy }
         let defaults = parse(data)
         #if canImport(os)
         if !defaults.isLegacy {

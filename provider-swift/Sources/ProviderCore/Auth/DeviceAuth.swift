@@ -13,7 +13,7 @@ import Foundation
 
 public enum AuthTokenStore: Sendable {
 
-    public struct Origin: Equatable, Sendable {
+    public struct Origin: Codable, Equatable, Sendable {
         public let scheme: String
         public let host: String
         public let port: Int
@@ -57,6 +57,31 @@ public enum AuthTokenStore: Sendable {
 
     public static func issuerReadOnly(for token: String, home: URL, overridePath: String? = nil) -> String? {
         readIssuer(for: token, from: readOnlyTokenPath(home: home, overridePath: overridePath))
+    }
+
+    /// The saved provider token, only for a request to `destination`: the coordinator that issued it must have the same
+    /// origin (scheme, host and effective port), so a newly configured coordinator never receives the token another one
+    /// issued.
+    public static func load(forOrigin destination: String) -> String? {
+        guard let token = load() else { return nil }
+        return issued(token, to: destination) ? token : nil
+    }
+
+    /// Whether the coordinator that issued `token` has `destination`'s origin. That is the coordinator its issuer record
+    /// names. A token with no record at all (saved before records were kept) counts as the build's own coordinator's,
+    /// the one such a login used unless the configuration named another. A record that is there but can't be read, or
+    /// names another token, gives no issuer, so the token goes nowhere.
+    public static func issued(_ token: String, to destination: String) -> Bool {
+        let issuerURL: String
+        if let recorded = issuer(for: token) {
+            issuerURL = recorded
+        } else {
+            var metadata = stat()
+            guard lstat(issuerPath().path, &metadata) == -1, errno == ENOENT else { return false }
+            issuerURL = BuildEnvironment.current.coordinatorHTTPURL
+        }
+        guard let issued = normalizedOrigin(of: issuerURL) else { return false }
+        return normalizedOrigin(of: destination) == issued
     }
 
     private static func readIssuer(for token: String, from path: URL) -> String? {
@@ -109,28 +134,20 @@ public enum AuthTokenStore: Sendable {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    /// Save an auth token to disk with restricted permissions (owner read/write only).
+    /// Save an auth token to disk with restricted permissions (owner read/write only). The token is saved, and its
+    /// issuer record bound, exactly as `load` will return it (without surrounding whitespace).
     public static func save(_ token: String, coordinatorURL: String? = nil) throws {
+        let token = token.trimmingCharacters(in: .whitespacesAndNewlines)
         let path = tokenPath()
-        let dir = path.deletingLastPathComponent()
-        try FileManager.default.createDirectory(
-            at: dir,
-            withIntermediateDirectories: true
-        )
-        let attributes: [FileAttributeKey: Any] = [
-            .posixPermissions: 0o600
-        ]
         let issuerFile = issuerPath()
         var written: [URL] = []
         do {
-            try token.write(to: path, atomically: true, encoding: .utf8)
+            try AtomicFile.write(Data(token.utf8), to: path, mode: 0o600)
             written.append(path)
-            try FileManager.default.setAttributes(attributes, ofItemAtPath: path.path)
             if let coordinatorURL {
                 let issuer = Issuer(tokenHash: tokenHash(token), coordinatorURL: coordinatorURL)
-                try JSONEncoder().encode(issuer).write(to: issuerFile, options: .atomic)
+                try AtomicFile.write(try JSONEncoder().encode(issuer), to: issuerFile, mode: 0o600)
                 written.append(issuerFile)
-                try FileManager.default.setAttributes(attributes, ofItemAtPath: issuerFile.path)
             } else if FileManager.default.fileExists(atPath: issuerFile.path) {
                 try FileManager.default.removeItem(at: issuerFile)
             }

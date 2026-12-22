@@ -15,29 +15,6 @@ struct WorkerAuditIdentity: Equatable, Sendable {
         uid = audit_token_to_euid(token)
     }
 
-    static func current() throws -> Self {
-        var token = audit_token_t()
-        var count = mach_msg_type_number_t(MemoryLayout<audit_token_t>.size / MemoryLayout<integer_t>.size)
-        let result = withUnsafeMutablePointer(to: &token) { pointer in
-            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-                task_info(mach_task_self_, task_flavor_t(TASK_AUDIT_TOKEN), $0, &count)
-            }
-        }
-        guard result == KERN_SUCCESS,
-              Int(count) * MemoryLayout<integer_t>.size == MemoryLayout<audit_token_t>.size else {
-            throw AppAttestWorkerError.unauthenticatedPeer
-        }
-        return Self(token)
-    }
-
-    static func peer(_ socket: WorkerDescriptor) throws -> Self {
-        var token = audit_token_t()
-        var count = socklen_t(MemoryLayout<audit_token_t>.size)
-        guard getsockopt(socket.fd, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &count) == 0,
-              count == MemoryLayout<audit_token_t>.size else { throw AppAttestWorkerError.unauthenticatedPeer }
-        return Self(token)
-    }
-
     func code() throws -> SecCode {
         var code: SecCode?
         guard SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributeAudit: bytes] as CFDictionary, [], &code) == errSecSuccess,
@@ -46,7 +23,8 @@ struct WorkerAuditIdentity: Equatable, Sendable {
     }
 }
 
-/// The native audit token (including pidversion), not a peer-supplied PID/path,
+/// The audit token (including pidversion) of the task that sent a frame, as
+/// the kernel reports it in the message trailer, not a peer-supplied PID/path,
 /// selects the running code. Full file equality additionally pins signed bytes;
 /// Code Signing Services validates their relationship to the running image.
 struct WorkerCodeIdentity: Sendable, Equatable {
@@ -92,10 +70,8 @@ struct WorkerCodeIdentity: Sendable, Equatable {
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    func authenticate(_ peer: WorkerAuditIdentity, expectedPID: pid_t,
-                      expectedAudit: Data? = nil, fullMeasurement: Bool = true) throws {
-        guard peer.pid == expectedPID, peer.uid == geteuid(),
-              expectedAudit == nil || expectedAudit == peer.bytes else { throw AppAttestWorkerError.unauthenticatedPeer }
+    func authenticate(_ peer: WorkerAuditIdentity, expectedPID: pid_t, fullMeasurement: Bool = true) throws {
+        guard peer.pid == expectedPID, peer.uid == geteuid() else { throw AppAttestWorkerError.unauthenticatedPeer }
         let code = try peer.code()
         if fullMeasurement {
             try requireSameCode(code)
@@ -108,8 +84,8 @@ struct WorkerCodeIdentity: Sendable, Equatable {
     }
 
     /// The full measurement `authenticate` applies, for a child spawned
-    /// suspended (`WorkerProcess.resume(afterVerifying:)`): it has no socket
-    /// yet, and until it is reaped its PID names no other process. The
+    /// suspended (`WorkerProcess.resume(afterVerifying:)`): it has sent no
+    /// frame yet, and until it is reaped its PID names no other process. The
     /// validity check also compares the running image with the signed file
     /// on disk (`errSecCSStaticCodeChanged`).
     func authenticateLaunched(pid: pid_t) throws {
@@ -144,11 +120,27 @@ struct WorkerCodeIdentity: Sendable, Equatable {
             throw AppAttestWorkerError.unauthenticatedPeer
         }
         let entitlements = values[kSecCodeInfoEntitlementsDict as String] as? [String: Any] ?? [:]
-        for key in ["get-task-allow", "com.apple.security.get-task-allow", "com.apple.security.cs.disable-library-validation",
-                    "com.apple.security.cs.allow-dyld-environment-variables", "com.apple.security.cs.allow-unsigned-executable-memory",
-                    "com.apple.security.cs.allow-jit"] where (entitlements[key] as? NSNumber)?.boolValue == true {
+        guard allowsHardenedServingEntitlements(entitlements) else {
             throw AppAttestWorkerError.unauthenticatedPeer
         }
         return values
+    }
+
+    /// Entitlements that would let another process inspect or alter this
+    /// hardened worker, load unsigned code, or make memory executable. The
+    /// signed worker must carry none of them for code measurement to mean
+    /// anything; a boolean value of false is treated as absent.
+    static func allowsHardenedServingEntitlements(_ entitlements: [String: Any]) -> Bool {
+        let disallowed = ["get-task-allow", "com.apple.security.get-task-allow",
+                          "com.apple.security.cs.disable-library-validation",
+                          "com.apple.security.cs.allow-dyld-environment-variables",
+                          "com.apple.security.cs.allow-unsigned-executable-memory",
+                          "com.apple.security.cs.allow-jit",
+                          "com.apple.security.cs.disable-executable-page-protection",
+                          "com.apple.security.cs.debugger"]
+        for key in disallowed where (entitlements[key] as? NSNumber)?.boolValue == true {
+            return false
+        }
+        return true
     }
 }

@@ -1,9 +1,13 @@
 # MiMo prompt fixture reproduction
 
-> Last updated: 2026-11-08
+> Last updated: 2026-12-20
 
 Public MiMo golden-vector checks require pinned metadata and an independent
-20-case corpus. Missing inputs are failures, not silently skipped checks. No
+20-case corpus. In CI and release qualification (`CI` or `GITHUB_ACTIONS`
+set) missing inputs are failures. A local run that sets neither
+`MIMO_PROMPT_ARTIFACT_DIRECTORY` nor `MIMO_PROMPT_REFERENCE_VECTORS` skips the
+dependent XCTest suites with the preparation command; setting only one fails
+(`MiMoPromptFixtureInputs`). No
 model weights, API credential or running inference service is needed. Private
 cross-implementation qualification remains a separate platform-owned operation.
 

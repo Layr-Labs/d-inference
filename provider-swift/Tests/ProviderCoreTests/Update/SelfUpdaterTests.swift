@@ -776,6 +776,32 @@ struct SelfUpdaterTests {
         #expect(try pagedMarkerFailure(pagedCode: true, marker: "1\n") == nil)
     }
 
+    @Test("an install leaves the install root's own state files byte-for-byte (the saved prefill reference)")
+    func installKeepsSiblingStateFiles() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("self-updater-sibling-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (tarball, release, install) = try makeAppBundleFixture(root: root)
+        let reference = install.appendingPathComponent(PrefillReferenceStore.fileName)
+        let referenceBytes = Data(#"{"entries":[]}"#.utf8)
+        try referenceBytes.write(to: reference)
+        let marker = install.appendingPathComponent("oom_marker.json")
+        let markerBytes = Data("{}".utf8)
+        try markerBytes.write(to: marker)
+        let updater = SelfUpdater(coordinatorBaseURL: "https://api.example.test")
+
+        let result = updater.installBundleForTesting(from: tarball, release: release, installDir: install)
+        guard case .success = result else {
+            Issue.record("installBundleForTesting failed: \(result)")
+            return
+        }
+
+        #expect((try String(contentsOf: install.appendingPathComponent(
+            "Darkbloom.app/Contents/MacOS/darkbloom"), encoding: .utf8)) == "new app darkbloom")
+        #expect(try Data(contentsOf: reference) == referenceBytes)
+        #expect(try Data(contentsOf: marker) == markerBytes)
+    }
+
     @Test("staging extracts and verifies WITHOUT touching the live layout")
     func stagingDoesNotTouchLiveLayout() throws {
         let root = FileManager.default.temporaryDirectory

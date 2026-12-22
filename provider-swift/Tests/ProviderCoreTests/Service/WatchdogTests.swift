@@ -637,6 +637,10 @@ struct WatchdogConfirmedExitTests {
         }
         let first = WatchdogState(downSince: now - oneTick)
         #expect(decide(.confirmedUncleanExit, state: first) == .restart)
+        let longRun = WatchdogState(downSince: now - oneTick, lastRestartAt: now - 6 * 3600,
+                                    consecutiveCrashLoopRestarts: 2)
+        #expect(decide(.confirmedUncleanExit, state: longRun) == .restart)
+        #expect(WatchdogPolicy.confirmedExitGraceSeconds <= Double(WatchdogAgent.checkIntervalSeconds))
         // A hung process: same timing as before this change.
         #expect(decide(.unconfirmed, state: first)
             == .waiting(remaining: WatchdogPolicy.defaultGraceSeconds - oneTick))

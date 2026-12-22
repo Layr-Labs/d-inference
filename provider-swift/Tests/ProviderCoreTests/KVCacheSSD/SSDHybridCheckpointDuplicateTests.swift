@@ -1,4 +1,5 @@
 import Foundation
+import MLX
 @testable import MLXLMCommon
 import Testing
 @testable import ProviderCore
@@ -45,6 +46,67 @@ struct SSDHybridCheckpointDuplicateTests {
         await store.closeAndWait()
         #expect(store.stats().stagedBytesInUse == 0)
         #expect(await fixture.budget.outstandingReservedBytes() == 0)
+    }
+
+    @Test("opted-in duplicate identity cache reuses a validated durable identity until the file changes")
+    func validatedDuplicateIdentityCache() async throws {
+        try await Device.withDefaultDevice(.cpu) {
+            let fixture = try SSDHybridCheckpointTestFixture(tokenCount: 4097)
+            defer { fixture.remove() }
+            let store = try fixture.makeStore(duplicateIdentityCache: true)
+            defer { store.close() }
+            let position = 2048
+            #expect(try await fixture.donate(store, position: position, chunkSize: 512) == [position])
+            let file = fixture.file(store, position: position)
+
+            // The first un-staged duplicate authenticates the stored execution.
+            #expect(try await fixture.donate(store, receipt: 31, position: position, chunkSize: 2048) == [position])
+            #expect(store.stats().filesRead == 1)
+            let validatedReadBytes = store.stats().donationReadBytes
+            #expect(validatedReadBytes > 0)
+
+            // The next duplicate reuses the recorded metadata-only identity proof.
+            #expect(try await fixture.donate(store, receipt: 32, position: position, chunkSize: 512) == [position])
+            #expect(store.stats().filesRead == 1)
+            #expect(store.stats().donationReadBytes == validatedReadBytes)
+            #expect(store.stats().filesWritten == 1)
+            #expect(store.stats().entries == 1)
+
+            // Replacing the file changes its identity; validation runs again and
+            // rejects the corrupt copy instead of trusting the cached proof.
+            var corrupt = try Data(contentsOf: file)
+            corrupt[corrupt.count - 1] ^= 1
+            try corrupt.write(to: file, options: .atomic)
+            #expect(try await fixture.donate(store, receipt: 33, position: position, chunkSize: 512).isEmpty)
+            #expect(store.stats().filesRead == 2)
+            #expect(store.stats().corruptDropped == 1)
+            #expect(!FileManager.default.fileExists(atPath: file.path))
+            await store.closeAndWait()
+            #expect(store.stats().stagedBytesInUse == 0)
+            #expect(await fixture.budget.outstandingReservedBytes() == 0)
+        }
+    }
+
+    @Test("default duplicate identity cache stays off and reauthenticates every un-staged duplicate")
+    func duplicateIdentityCacheDefaultsOff() async throws {
+        try await Device.withDefaultDevice(.cpu) {
+            let fixture = try SSDHybridCheckpointTestFixture(tokenCount: 4097)
+            defer { fixture.remove() }
+            let store = try fixture.makeStore()
+            defer { store.close() }
+            let position = 2048
+            #expect(try await fixture.donate(store, position: position, chunkSize: 512) == [position])
+            #expect(try await fixture.donate(store, receipt: 41, position: position, chunkSize: 2048) == [position])
+            #expect(store.stats().filesRead == 1)
+            let firstReadBytes = store.stats().donationReadBytes
+            #expect(firstReadBytes > 0)
+            #expect(try await fixture.donate(store, receipt: 42, position: position, chunkSize: 512) == [position])
+            #expect(store.stats().filesRead == 2)
+            #expect(store.stats().donationReadBytes > firstReadBytes)
+            #expect(store.stats().entries == 1)
+            await store.closeAndWait()
+            #expect(await fixture.budget.outstandingReservedBytes() == 0)
+        }
     }
 
     enum InvalidStoredCheckpoint: String, CaseIterable, Sendable {

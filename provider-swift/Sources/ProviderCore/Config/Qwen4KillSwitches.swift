@@ -8,10 +8,12 @@ import Foundation
 /// fast path runs; the listed value restores the earlier path (`0` for most;
 /// `1` for the few whose new behaviour is a removal, `Restore.onWord`). An installed
 /// service sees only what its plist forwards, so `LaunchAgent.passthroughEnvironment`
-/// forwards these switches, and only with a restoring value (`restores`):
+/// forwards these switches at restoring values (`restores`) and the explicit
+/// bounded storage overrides below. Outside those overrides,
 /// a value that turns something on, a diagnostic (token-logging round logs,
-/// profilers), a non-exact opt-in (tensor-unit QSA) and a test-only key are
-/// never written into the plist.
+/// profilers), an experimental opt-in and a test-only key are
+/// never written into the plist. Nor is a shipping profile's value
+/// (`SDKFeatureDefaults.shippingSettings`): it is not operator input.
 ///
 /// A reviewed serving profile is a measured runtime. A switch that changes
 /// how many rows batch or speculate, or how wide a prompt step is
@@ -22,7 +24,7 @@ import Foundation
 public enum Qwen4KillSwitches {
     /// How a switch's restoring value is spelled.
     public enum Restore: Sendable, Equatable {
-        /// Exactly `0`: the SDK compares the raw value.
+        /// Exactly `0`: no aliases or tuning values in the service plist.
         case zero
         /// `0`, `false`, `no` or `off`, trimmed and in any case.
         case offWord
@@ -32,6 +34,10 @@ public enum Qwen4KillSwitches {
         /// Exactly this string, as the SDK compares it (`1` for an
         /// inverted-polarity switch, `16` for a width).
         case exactly(String)
+        /// Exactly one of these strings, when multiple earlier restoring values
+        /// apply across releases or targets (e.g. `4`, `5`, `2` for
+        /// `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS`).
+        case oneOf([String])
     }
 
     public struct Switch: Sendable, Equatable {
@@ -53,11 +59,23 @@ public enum Qwen4KillSwitches {
         }
 
         /// The value that restores the earlier path, as tests and docs spell it.
+        /// When multiple restoring values exist (`.oneOf`), this is the first listed value.
         public var restoringValue: String {
             switch restore {
             case .zero, .offWord: "0"
             case .onWord: "1"
             case .exactly(let value): value
+            case .oneOf(let values): values.first ?? ""
+            }
+        }
+
+        /// Every canonical restoring spelling for this switch.
+        public var restoringValues: [String] {
+            switch restore {
+            case .zero, .offWord: ["0"]
+            case .onWord: ["1"]
+            case .exactly(let value): [value]
+            case .oneOf(let values): values
             }
         }
 
@@ -66,6 +84,7 @@ public enum Qwen4KillSwitches {
             switch restore {
             case .zero: value == "0"
             case .exactly(let restoring): value == restoring
+            case .oneOf(let restoring): restoring.contains(value)
             case .offWord:
                 ["0", "false", "no", "off"].contains(value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
             case .onWord:
@@ -78,10 +97,26 @@ public enum Qwen4KillSwitches {
     /// than the provider's pin (the configuration reference marks them);
     /// forwarding them to an older SDK is inert.
     public static let all: [Switch] = [
+        Switch("DARKBLOOM_QWEN4_CHECKPOINT_GRID", .offWord, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_CHECKPOINT_DUAL_TIER", .offWord, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_MTP_RESTORE_HOST", .offWord, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_MTP_SHORT_PRIME", .offWord, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_MTP_TAIL_V2", .offWord, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_MTP_TRIM_BACKLOG", .offWord, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_RETAIN_SEGMENT_MIB", .zero, onByDefault: false),
+        Switch("DARKBLOOM_CBV2_AUX_VM_PAGES", .zero, onByDefault: false),
+        Switch("DARKBLOOM_CBV2_LEAF_FIRST", .zero, onByDefault: false),
+        Switch("DARKBLOOM_CBV2_MANIFEST_BOUNDS", .zero, onByDefault: false),
+        Switch("DARKBLOOM_CBV2_RETAIN_CACHED_PREFIX", .zero, onByDefault: false),
         // Exact multirow and batching.
         Switch("DARKBLOOM_QWEN4_BATCHED_QSA", .zero, capacity: true, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_MULTIROW", .offWord, capacity: true),
         Switch("DARKBLOOM_QWEN4_COMPANY_INVARIANT_PREFILL", .offWord, capacity: true),
+        // A3B defaults to two layers per mixed turn. Whole-chunk execution
+        // changes when decode resumes, not the token grid or row reservation.
+        Switch("DARKBLOOM_QWEN4_MIXED_PREFILL_LAYERS", .oneOf(["0", "2"]), onByDefault: false),
+        // Segment granularity changes the physical backing charged at admission.
+        Switch("DARKBLOOM_QWEN4_PAGED_SEGMENT_MIB", .exactly("64"), capacity: true, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_MULTIROW_BANK", .offWord),
         Switch("DARKBLOOM_QWEN4_MULTIROW_DENSE", .offWord),
         Switch("DARKBLOOM_QWEN4_MULTIROW_LAYER_ASYNC", .zero),
@@ -100,12 +135,21 @@ public enum Qwen4KillSwitches {
         Switch("DARKBLOOM_QWEN4_MULTIROW_QMV_MULTI_TOKEN", .offWord),
         Switch("DARKBLOOM_QWEN4_HEAD_MULTIROW", .offWord),
         Switch("DARKBLOOM_QWEN4_GDN_ROW_STATES", .offWord),
+        // Two to four rows read their recurrent states in place; `0` copies each before every step.
+        Switch("DARKBLOOM_QWEN4_GDN_STATES_IN_PLACE", .offWord),
         Switch("DARKBLOOM_CBV2_PAGED_ROWS_SDPA", .offWord),
         // MTP.
         Switch("DARKBLOOM_QWEN4_MTP_COHORTS", .offWord, capacity: true),
         Switch("DARKBLOOM_QWEN4_MTP_ROW_WIDTHS", .offWord, capacity: true),
         Switch("DARKBLOOM_QWEN4_MTP_COHORT_DRAFTS", .offWord),
         Switch("DARKBLOOM_QWEN4_MTP_ORDINARY_HISTORY", .offWord),
+        // On for an M5 Ultra only: requests with images draft from their first answer token, in groups
+        // too. `0` keeps them, and any beside one, plain.
+        Switch("DARKBLOOM_QWEN4_MTP_IMAGE_REQUESTS", .offWord, onByDefault: false),
+        // On for an M5 Ultra only: rows with their own positions share the multirow path of text rows.
+        Switch("DARKBLOOM_QWEN4_MULTIROW_POSITIONS", .offWord, onByDefault: false),
+        // `1` keeps a request with images from drafting while another request runs.
+        Switch("DARKBLOOM_QWEN4_MTP_IMAGE_ALONE", .onWord, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_MTP_CB_OPS", .zero),
         Switch("DARKBLOOM_QWEN4_MTP_DRAFT_VOCAB_CAP", .offWord),
         // Read by the provider (`SDKFeatureDefaults.applyMTPDefaults`), not the
@@ -116,6 +160,10 @@ public enum Qwen4KillSwitches {
         // SDK: Qwen4-35B-A3B's stop-string MTP rows. Unset and `1` are both on
         // for A3B and reach no other model; `0` keeps its stop-string rows target-only.
         Switch(SDKFeatureDefaults.qwen4StopStringMTPKey, .offWord),
+        // Read by the provider (`Qwen4ToolArgumentChecks`), not the SDK: a Qwen4-35B-A3B
+        // request's tool-call checks assert `format` and a non-literal `pattern`;
+        // `0` keeps Qwen4 on the two global switches, as in 0.10.24.
+        Switch("DARKBLOOM_QWEN4_TOOL_ARGUMENT_CHECKS", .offWord),
         // SDK-read (MTP's cohort rule, ca7ba4f3): under grammar-aware MTP a grammar-verified row drafts
         // only while it is the one decode row; `0` lets it draft in a cohort too.
         Switch("DARKBLOOM_QWEN4_MTP_GRAMMAR_ALONE", .offWord),
@@ -181,6 +229,15 @@ public enum Qwen4KillSwitches {
         // Prefill.
         Switch("DARKBLOOM_QWEN4_HC_PREFILL", .offWord),
         Switch("DARKBLOOM_QWEN4_HC_PREFILL_NAX", .offWord),
+        // The last layer reads the prompt rows the drafter keeps; off runs every row.
+        Switch("DARKBLOOM_QWEN4_LAST_LAYER_HISTORY_TAIL", .offWord),
+        // On for an M5 Ultra only: fused prompt launches at every width of a prompt block, not only 512 rows.
+        Switch("DARKBLOOM_QWEN4_HC_PREFILL_DOWN_WIDE", .offWord, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_SHARED_GATE_UP_WIDE", .offWord, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_GDN_WIDE_GATED_NORM", .offWord, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_QSA_NAX", .offWord),
+        Switch("DARKBLOOM_QWEN4_QSA_INDEXER_NAX", .offWord),
+        Switch("DARKBLOOM_QWEN4_GDN_PIPELINED", .offWord),
         Switch("DARKBLOOM_QWEN4_QSA_PREFILL_STRIDED_KV", .offWord),
         Switch("DARKBLOOM_QWEN4_PREFILL_MIRROR", .zero, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_GDN_PACKED", .offWord),
@@ -207,7 +264,9 @@ public enum Qwen4KillSwitches {
         Switch("DARKBLOOM_QWEN4_PAGED_SELECTED_GATHER_BOUND", .zero),
         Switch("DARKBLOOM_QWEN4_QSA_PARALLEL_SCORES", .zero),
         Switch("DARKBLOOM_QWEN4_QSA_PARALLEL_FULL_KV", .zero),
-        Switch("DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS", .exactly("5"), capacity: true, onByDefault: false),
+        // SDK default is `5` for both Qwen4-35B-A3B (`qwen4_moe`) and Flash-Next.
+        // Forward `4` (0.10.25 c4-off cap), `5` (explicit SDK default), and `2` (0.10.26 solo-only rollback).
+        Switch("DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS", .oneOf(["4", "5", "2"]), capacity: true, onByDefault: false),
         // The Flash-Next stack's earlier kernels, which also run the A3B path.
         Switch("DARKBLOOM_QWEN4_AFFINE_QMM", .offWord),
         Switch("DARKBLOOM_QWEN4_AFFINE_INJECT_PAD", .offWord),
@@ -241,6 +300,11 @@ public enum Qwen4KillSwitches {
         Switch("DARKBLOOM_QWEN4_CPU_PRERAMP", .zero, onByDefault: false),
         // Added with the SDK lane merges since 2026-12-04, on for Qwen4-35B-A3B.
         Switch("DARKBLOOM_QWEN4_QSA_DECODE_SELECTOR", .offWord),
+        Switch("DARKBLOOM_QWEN4_QSA_SELECTOR_V2", .offWord, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_QSA_SCORE_BALANCE", .offWord, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_QSA_GATHER_V2", .offWord, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_MIRROR_BOUNDED", .offWord, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_INDEX_CAPACITY_V2", .offWord, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_QSA_FUSED_GATHER", .offWord),
         Switch("DARKBLOOM_QWEN4_QSA_DECODE_CORE", .offWord),
         Switch("DARKBLOOM_QWEN4_QSA_DECODE_QK", .offWord),
@@ -276,6 +340,7 @@ public enum Qwen4KillSwitches {
         Switch("DARKBLOOM_QWEN4_QMV_NARROW_TILE", .offWord, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_SPARSE_ROWS_BATCH", .offWord, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_SPARSE_ROWS_SELECT_BATCH", .offWord, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_SPARSE_VERIFY_BATCH", .offWord, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_DENSE_DECODE_READ", .offWord, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_DENSE_ROWS_READ", .offWord, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_ASYNC_INDEXER_RELEASE", .offWord, onByDefault: false),
@@ -295,17 +360,43 @@ public enum Qwen4KillSwitches {
         Switch("DARKBLOOM_QWEN4_PREFILL_MIRROR_CHARGED", .offWord, capacity: true, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_PREFILL_MIRROR_NEEDS_ADMISSION", .offWord, capacity: true, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_MTP_BACKLOG_TIGHT", .offWord, capacity: true, onByDefault: false),
+        // Added in 0.10.25, provider-side: a Qwen4-35B-A3B request with a small output
+        // limit and no thinking control renders the no-thinking prompt; an off word keeps
+        // the model's default thinking (`Qwen4SmallLimitThinkingDefault`).
+        Switch("DARKBLOOM_QWEN4_SMALL_LIMIT_THINKING_OFF", .offWord),
+        // Added in 0.10.25, provider-side: a Qwen4-35B-A3B `auto` tool call is checked before the
+        // response starts, and a refused one is served once more on this Mac; an off word returns
+        // every call as generated, as in 0.10.24 (`Qwen4AutoCallCheck`, `Qwen4AutoCallRetry`).
+        Switch("DARKBLOOM_QWEN4_AUTO_CALL_CHECK", .offWord),
+        Switch("DARKBLOOM_QWEN4_AUTO_CALL_RETRY", .offWord),
+        // Added in 0.11.2, provider-side: an `auto` call streams while it is generated when the call
+        // grammar holds its tool to the whole declared schema; an off word holds every Qwen4 call
+        // until it is complete and checked, as in 0.11.0 (`Qwen4StreamedCallCoverage`).
+        Switch("DARKBLOOM_QWEN4_STREAM_TOOL_CALLS", .offWord),
+        // SDK-read (`Qwen4ExpTextModel.prepareConcurrentMTPKernels`): load-time
+        // pre-warming of bounded Qwen4-35B-A3B MTP and multirow Metal kernels;
+        // `0` restores lazy first-use compilation.
+        Switch("DARKBLOOM_QWEN4_PREPARE_MTP_KERNELS", .offWord),
     ]
 
     static let byKey: [String: Switch] = Dictionary(uniqueKeysWithValues: all.map { ($0.key, $0) })
 
     /// The switches `environment` throws, with the values it throws them to,
-    /// for the service plist. Unlisted keys and values that do not restore
-    /// are left out.
+    /// for the service plist. Only restores and bounded storage overrides pass.
     public static func passthrough(from environment: [String: String]) -> [String: String] {
         var out: [String: String] = [:]
         for entry in all {
-            if let value = environment[entry.key], entry.restores(value) { out[entry.key] = value }
+            guard let value = environment[entry.key] else { continue }
+            // Overrides are not restores: they still drop a reviewed serving profile.
+            switch entry.key {
+            case "DARKBLOOM_QWEN4_RETAIN_SEGMENT_MIB":
+                if let mib = Int(value), (0...512).contains(mib), String(mib) == value { out[entry.key] = value }
+            case "DARKBLOOM_CBV2_AUX_VM_PAGES", "DARKBLOOM_CBV2_LEAF_FIRST",
+                 "DARKBLOOM_CBV2_MANIFEST_BOUNDS", "DARKBLOOM_CBV2_RETAIN_CACHED_PREFIX":
+                if value == "0" || value == "1" { out[entry.key] = value }
+            default:
+                if entry.restores(value) { out[entry.key] = value }
+            }
         }
         return out
     }

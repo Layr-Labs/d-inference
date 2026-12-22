@@ -24,6 +24,7 @@ import DarkbloomProcessHardening
 import Foundation
 import ImageIO
 import Jinja
+import Logging
 import MLXLMCommon
 import MLXLMServer
 import MLXVLM
@@ -342,14 +343,20 @@ public enum MediaIngest {
         preserveTemplateFields: Bool = false,
         keepNonUserMedia: Bool = false,
         modelType: String? = nil,
+        imageIdentity: VisionImageIdentityCapture? = nil,
         maxImagePixels: Int = Self.maxImagePixels,
         maxRequestImagePixels: Int = Self.maxRequestImagePixels,
         maxImagesPerRequest: Int? = nil,
         maxVideosPerRequest: Int = Self.maxVideosPerRequest,
-        maxRequestVideoFramePixels: Int = Self.maxRequestVideoFramePixels
+        maxRequestVideoFramePixels: Int = Self.maxRequestVideoFramePixels,
+        qwen4ImageMaxTokens: Int? = Self.qwen4ImageMaxTokensInProcess
     ) async throws -> UserInput {
         let maxImagesPerRequest = maxImagesPerRequest ?? imageCap(forModel: request.model)
-        let imagePixelTarget = imagePixelTarget(for: request)
+        // A Qwen4-35B-A3B request's still images also stay under the opt-in
+        // per-image token cap (`qwen4ImageCap`, off unless set).
+        let imagePixelTarget = qwen4PixelTarget(
+            imagePixelTarget(for: request),
+            maxTokens: qwen4ImageCap(for: request, modelType: modelType, maxTokens: qwen4ImageMaxTokens))
         try rejectUnsupportedAudio(request)
         let tools = ChatTemplateFixes.normalizeToolMetadata(
             tools, context: .init(modelId: request.model, modelType: modelType))
@@ -370,7 +377,8 @@ public enum MediaIngest {
         var videoCount = 0
         for message in request.messages {
             let (text, images, videos) = try await parts(
-                from: message.content, totalPixels: &totalPixels,
+                from: message.content,
+                imageIdentity: message.role == .user ? imageIdentity : nil, totalPixels: &totalPixels,
                 totalVideoPixels: &totalVideoPixels,
                 imageCount: &imageCount, videoCount: &videoCount,
                 maxImagePixels: maxImagePixels,
@@ -465,6 +473,7 @@ public enum MediaIngest {
     /// rather than being silently ignored.
     private static func parts(
         from content: OpenAIMessageContent,
+        imageIdentity: VisionImageIdentityCapture? = nil,
         totalPixels: inout Int,
         totalVideoPixels: inout Int,
         imageCount: inout Int,
@@ -535,6 +544,7 @@ public enum MediaIngest {
                                     + "\(maxRequestImagePixels) px")
                         }
                     }
+                    imageIdentity?.record(data)
                     images.append(image)
                 case .videoURL(let uri):
                     // Per-request video caps: count + summed per-frame pixels.
@@ -703,6 +713,83 @@ public enum MediaIngest {
             }
         }
         return imageCount > budget.images ? max(budget.pixels / imageCount, minImageShare) : nil
+    }
+
+    /// Qwen4-35B-A3B's opt-in per-image visual-token cap. Its checkpoint sizes
+    /// a still image up to 16,777,216 px, i.e. up to 16,384 visual tokens (a
+    /// 3840x2160 screenshot renders about 8,100), so one large image can cost
+    /// seconds of prefill. With the cap set, every still image of a Qwen4 request
+    /// (`Qwen4NetworkPolicy.governs(modelType:)`) is sized by the processor to at
+    /// most `cap` visual tokens (`UserInput.Processing.maxPixels`, one token per
+    /// 32x32 px: patch 16 x merge 2), and the media gate's KV charge
+    /// (`Qwen4ImageReservation`) prices the same size. It changes what the model
+    /// sees (less detail on large images), so it is OFF unless set:
+    /// `DARKBLOOM_QWEN4_IMAGE_TOKENS` = an integer in `qwen4ImageTokenRange`;
+    /// unset, blank, `0`, `off`, `false` or `no` keeps today's sizes; anything
+    /// else keeps the default, with one warning (`qwen4ImageMaxTokensRejection`).
+    /// Read once per process. Only a request WITHOUT a video takes it (`qwen4ImageCap`):
+    /// the SDK sizes a Qwen4 clip's frames from the same `processing.maxPixels`
+    /// (`Qwen4ExpProcessor.videoCaps`: `processing.maxPixels ?? checkpoint`
+    /// bounds a clip's frames x height x width), so a request with a video keeps
+    /// today's sizes for its images and its clips.
+    static let qwen4ImageMaxTokensKey = "DARKBLOOM_QWEN4_IMAGE_TOKENS"
+    /// The cap when the variable is unset: none in this release.
+    static let defaultQwen4ImageMaxTokens: Int? = nil
+    /// The accepted caps: from 256 tokens (262,144 px, above the checkpoint's
+    /// 65,536-px minimum) to the checkpoint's own 16,384.
+    static let qwen4ImageTokenRange = 256...16_384
+    /// Pixels per Qwen4 visual token (a 32x32-px cell).
+    static let qwen4PixelsPerVisualToken = 1_024
+    static let qwen4ImageMaxTokensInProcess: Int? = {
+        let environment = ProcessInfo.processInfo.environment
+        if let warning = qwen4ImageMaxTokensRejection(environment: environment) {
+            Logging.Logger(label: "darkbloom.MediaIngest").warning("\(warning)")
+        }
+        return qwen4ImageMaxTokens(environment: environment)
+    }()
+
+    /// The one warning for a value the cap does not accept (nil when it is
+    /// unset, off or accepted), logged once per process. It echoes the value
+    /// only when it is digits with an optional sign and at most 12 characters.
+    static func qwen4ImageMaxTokensRejection(environment: [String: String]) -> String? {
+        let raw = (environment[qwen4ImageMaxTokensKey] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.isEmpty || ["0", "off", "false", "no"].contains(raw.lowercased()) { return nil }
+        if let tokens = Int(raw), qwen4ImageTokenRange.contains(tokens) { return nil }
+        let digits = raw.drop(while: { $0 == "+" || $0 == "-" })
+        let numeric = raw.count <= 12 && raw.count - digits.count <= 1 && !digits.isEmpty && digits.allSatisfy(\.isASCII)
+            && digits.allSatisfy(\.isNumber)
+        let shown = numeric ? raw : "non-numeric"
+        return "\(qwen4ImageMaxTokensKey)=\(shown) is not accepted "
+            + "(\(qwen4ImageTokenRange.lowerBound)...\(qwen4ImageTokenRange.upperBound), or 0 / off); the default applies"
+    }
+
+    /// The cap `environment` sets (nil: none).
+    static func qwen4ImageMaxTokens(environment: [String: String]) -> Int? {
+        let raw = environment[qwen4ImageMaxTokensKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if raw.isEmpty { return defaultQwen4ImageMaxTokens }
+        if ["0", "off", "false", "no"].contains(raw) { return nil }
+        guard let tokens = Int(raw), qwen4ImageTokenRange.contains(tokens) else { return defaultQwen4ImageMaxTokens }
+        return tokens
+    }
+
+    /// The cap that applies to `request` on a model of `modelType`: `maxTokens`
+    /// for a Qwen4-35B-A3B build (`Qwen4NetworkPolicy.governs(modelType:)`:
+    /// `qwen4_moe` / `qwen4_moe_text`, not Flash-Next's `qwen4_exp`) whose
+    /// request has no video part; nil otherwise. The input build and the media
+    /// gate's KV charge (`Qwen4ImageReservation.pixelTarget`) both use it, so
+    /// an image is charged the size it is built at.
+    static func qwen4ImageCap(for request: OpenAIChatCompletionRequest, modelType: String?, maxTokens: Int?) -> Int? {
+        guard let maxTokens, Qwen4NetworkPolicy.governs(modelType: modelType), !hasVideo(request) else { return nil }
+        return maxTokens
+    }
+
+    /// `target` (a budget's share, or nil for the processor's own ceiling)
+    /// narrowed to `maxTokens` Qwen4 visual tokens; `target` unchanged when
+    /// there is no cap.
+    static func qwen4PixelTarget(_ target: Int?, maxTokens: Int?) -> Int? {
+        guard let maxTokens else { return target }
+        let cap = maxTokens * qwen4PixelsPerVisualToken
+        return min(target ?? cap, cap)
     }
 
     /// The fewest pixels a budgeted image keeps: one video frame's bound
@@ -1027,7 +1114,8 @@ public enum MediaIngest {
     /// The payload must be base64 (`;base64`); anything else is
     /// `malformedDataURI`. Bytes that are no ISO BMFF file at all (WebM,
     /// Matroska, MPEG streams) are `unsupportedMedia`; a damaged ISO BMFF
-    /// file is `malformedDataURI`.
+    /// file is `malformedDataURI`; a reference movie, whose sample data is not
+    /// in its own bytes, is `unsupportedMedia`.
     /// Anything but a `data:` URI is REJECTED for the same reason as
     /// `decodeImage`: accepting an arbitrary `http(s)://`/`file://` URL would
     /// hand a crafted request an SSRF / local-file-read primitive via
@@ -1078,6 +1166,13 @@ public enum MediaIngest {
             throw CancellationError()
         } catch {
             throw MediaError.mediaTooLarge("video metadata is unreadable")
+        }
+        // A reference movie's tracks keep their samples in other files or at
+        // URLs, which the in-memory asset never reads: every provider would
+        // fail it the same way, so it is the request's fault, not a retry.
+        guard metadata.isSelfContained else {
+            throw MediaError.unsupportedMedia(
+                "inline video must contain its own sample data; reference movies are not supported")
         }
         let framePixels = try enforceVideoLimits(
             metadata, data: data, maxFramePixels: maxFramePixels,
@@ -1145,16 +1240,44 @@ public enum MediaIngest {
         return framePixels
     }
 
+    /// The bytes of a base64 payload of printable ASCII without whitespace, as
+    /// clients normally send it, with the cap and the errors of
+    /// `dataFromDataURI`; nil for any other payload, which that function reads
+    /// character by character.
+    private static func dataFromPlainBase64(
+        _ payload: Substring, maxMediaDecodedBytes: Int
+    ) throws -> Data? {
+        let encoded = Data(payload.utf8)
+        guard encoded.allSatisfy({ $0 > 0x20 && $0 < 0x7f }) else { return nil }
+        let padding = encoded.suffix(2).filter { $0 == UInt8(ascii: "=") }.count
+        let approxDecoded = encoded.count / 4 * 3 - padding
+        guard approxDecoded <= maxMediaDecodedBytes else {
+            throw MediaError.mediaTooLarge(
+                "payload ~\(approxDecoded) bytes; cap is \(maxMediaDecodedBytes) bytes")
+        }
+        guard let data = Data(base64Encoded: encoded) else {
+            throw MediaError.base64DecodeFailed
+        }
+        return data
+    }
+
     /// Extract the raw bytes from a `data:` URI. The header before the
     /// first comma decides the encoding: `;base64` ⇒ base64, otherwise
     /// the payload is percent-encoded UTF-8 text.
     static func dataFromDataURI(
-        _ uri: String, maxMediaDecodedBytes: Int = Self.maxMediaDecodedBytes
+        _ uri: String, maxMediaDecodedBytes: Int = Self.maxMediaDecodedBytes,
+        fast: Bool = FastBase64Media.enabledInProcess
     ) throws -> Data {
         guard let commaIndex = uri.firstIndex(of: ",") else {
             throw MediaError.malformedDataURI("missing ','")
         }
         let header = uri[uri.startIndex..<commaIndex]
+        if fast, header.contains(";base64"),
+            let data = try dataFromPlainBase64(
+                uri[uri.index(after: commaIndex)...], maxMediaDecodedBytes: maxMediaDecodedBytes)
+        {
+            return data
+        }
         let payload = String(uri[uri.index(after: commaIndex)...])
 
         if header.contains(";base64") {

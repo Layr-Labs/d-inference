@@ -31,10 +31,10 @@ extension EngineV2VisionPrefill {
                     for (index, frame) in prepared.frames.enumerated() {
                         let grid = THW(1, frame.pixels.dim(2) / geometry.patchSize,
                             frame.pixels.dim(3) / geometry.patchSize)
-                        if case .reject(let detail) = VisionTowerBudget.admit(grids: [grid],
+                        if case .reject(let owner, let detail) = VisionTowerBudget.admit(grids: [grid],
                             subject: "native visual frame \(index)", limits: limits.withHeadFactor(geometry.attentionHeadFactor))
                         {
-                            throw EngineV2VisionPrefillError.towerBudgetExceeded(detail)
+                            throw EngineV2VisionPrefillError.towerBudgetExceeded(owner, detail)
                         }
                     }
                     guard let media = try context.model.prepareVision(prepared,
@@ -66,7 +66,8 @@ extension EngineV2VisionPrefill {
                     "native image/video inputs require user or tool-result messages")
             }
         }
-        let context = ChatTemplateFixContext(modelId: request.model, modelType: "diffusion_gemma")
+        let context = ChatTemplateFixContext(modelId: request.model, modelType: "diffusion_gemma",
+            dropToolNulls: templateControls.dropToolNulls)
         let tools = ChatTemplateFixes.normalizeTools(
             request.tools?.map { $0.toolSpec() }, context: context, declared: templateControls.declaredTools)
         try ChatTemplateFixes.validateGenericToolHistory(request.messages.map { $0.templateMessageDict() })

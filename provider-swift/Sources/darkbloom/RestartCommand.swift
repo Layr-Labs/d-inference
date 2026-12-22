@@ -118,8 +118,10 @@ struct Restart: AsyncParsableCommand {
         let restarted: SavedChoiceService.Alignment
         do {
             restarted = try await look.working("Restarting the provider") {
-                try await ServiceDrain.stopDrainedProvider(unloadService: false, daemonState: ServiceDrain.soloProviderState())
-                return try SavedChoiceService.restartAsSaved(configPath: configOptions.config)
+                try await ServiceDrain.relaunchDrainedProvider(explicitConfig: configOptions.config) {
+                    try await ServiceDrain.stopDrainedProvider(unloadService: false, daemonState: ServiceDrain.soloProviderState())
+                    return try SavedChoiceService.restartAsSaved(configPath: configOptions.config)
+                }
             }
         } catch LaunchAgentError.notInstalled {
             printError("Provider is not running. Start it with `\(BuildEnvironment.current.cliName) start`.")
@@ -132,8 +134,6 @@ struct Restart: AsyncParsableCommand {
         } else {
             print("Provider started.")
         }
-
-        ServiceDrain.rearmWatchdog(explicitConfig: configOptions.config)
 
         // Let startup/update confirmation acquire its own process lease.
         session.release()

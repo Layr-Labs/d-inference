@@ -142,6 +142,12 @@ extension ProviderLoop {
         /// tests can assert the multi-slot grant + carve derivation without
         /// building a real engine.
         let makeEngine: @Sendable (String, Int) throws -> any CBv2Engine
+        /// Overrides the live GPU limit a GLM residency set's KV budget is
+        /// held to (`GLM5NextGPULimitKVBudget`); with `physicalMemoryBytes`
+        /// pinned and this nil, no limit applies.
+        let gpuLimit: GLM5NextGPULimitKVBudget.GPULimit?
+        /// Observes each newcomer's GLM rows reference (`NewcomerReslice.rowsReferenceBytes`; nil for other families).
+        let onGLMRowsReference: (@Sendable (String, Int?) -> Void)?
 
         init(
             environment: [String: String] = [:],
@@ -154,6 +160,8 @@ extension ProviderLoop {
             measuredKVHeadroomBytes: UInt64? = nil,
             kvBackendKindByModel: [String: EngineV2KVBackendKind] = [:],
             assistantLoader: (any ProviderMTPAssistantLoading)? = nil,
+            gpuLimit: GLM5NextGPULimitKVBudget.GPULimit? = nil,
+            onGLMRowsReference: (@Sendable (String, Int?) -> Void)? = nil,
             makeEngine: @escaping @Sendable (String, Int) throws -> any CBv2Engine
         ) {
             self.environment = environment
@@ -166,6 +174,8 @@ extension ProviderLoop {
             self.measuredKVHeadroomBytes = measuredKVHeadroomBytes
             self.kvBackendKindByModel = kvBackendKindByModel
             self.assistantLoader = assistantLoader
+            self.gpuLimit = gpuLimit
+            self.onGLMRowsReference = onGLMRowsReference
             self.makeEngine = makeEngine
         }
     }
@@ -193,12 +203,16 @@ extension ProviderLoop {
     /// `excludingTransientReservations` drops the charges that end on their
     /// own (MTP staging, a native MiMo retirement): the DURABLE budget a
     /// regrow judges an idle unload against.
+    /// A set with GLM-5.3-Flash (`extraModelType` names the newcomer's
+    /// family) is also held to the GPU limit (`GLM5NextGPULimitKVBudget`).
     func fleetKVBudgetBytes(
         extraWeightBytes: Int,
+        extraModelType: String? = nil,
         activationReserveBytes: UInt64? = nil,
         excludingModelIDs: Set<String> = [],
         quotingAfterRetirementOf: Set<String> = [],
-        excludingTransientReservations: Bool = false
+        excludingTransientReservations: Bool = false,
+        heldToGPULimit: Bool = true
     ) -> UInt64 {
         var totalWeights = MTPStagingReservations.adding(
             UInt64(max(0, extraWeightBytes)), excludingTransientReservations ? 0 : mtpStagingBytes)
@@ -221,16 +235,23 @@ extension ProviderLoop {
         totalWeights = reservationOverflow ? .max : withSuperReservations
         let physical = engineV2SlotHooks?.physicalMemoryBytes
             ?? ProcessInfo.processInfo.physicalMemory
-        return UnifiedMemoryCap.kvBudgetBytes(
+        let retainedGLM = engineV2SlotHooks?.retainedResidentBytes ?? GLM5NextLoadFaultState.retainedResidentBytes
+        let resident = GLM5NextLoadFaultState.saturatingSum([totalWeights, retainedGLM])
+        // The serving set's resolved reserve, so engine grants carve the
+        // same activation floor the load gate and runtime KV gate hold.
+        let reserve = activationReserveBytes ?? resolvedActivationReserveBytes
+        let budget = UnifiedMemoryCap.kvBudgetBytes(
             physicalBytes: physical,
-            residentWeightBytes: engineV2SlotHooks?.retainedResidentBytes
-                .map { GLM5NextLoadFaultState.saturatingSum([totalWeights, $0]) }
-                ?? GLM5NextLoadFaultState.addingRetainedResidentBytes(to: totalWeights),
-            // The serving set's resolved reserve, so engine grants carve the
-            // same activation floor the load gate and runtime KV gate hold.
-            activationReserveBytes: activationReserveBytes ?? resolvedActivationReserveBytes,
+            residentWeightBytes: resident,
+            activationReserveBytes: reserve,
             configReserveBytes: Self.memoryReserveBytes(
                 forGiB: loopConfig.config.provider.memoryReserveGB))
+        let modelTypes = modelSlots.filter { !excludingModelIDs.contains($0.key) }.map(\.value.modelType)
+        return GLM5NextGPULimitKVBudget.budgetBytes(
+            budget, modelTypes: modelTypes + [extraModelType], retainedGLMBytes: retainedGLM,
+            residentWeightBytes: resident, activationReserveBytes: reserve,
+            limit: engineV2SlotHooks?.gpuLimit ?? (engineV2SlotHooks?.physicalMemoryBytes == nil ? .live() : .unread),
+            enabled: heldToGPULimit && GLM5NextGPULimitKVBudget.enabled())
     }
 
     /// The prefill lanes, paged decode rows and MTP round work that resident
@@ -437,7 +458,7 @@ extension ProviderLoop {
             fp16KVBytesPerToken: sizing.fp16KVBytesPerToken,
             maxContextLength: sizing.maxContextLength)
         let minimumGrants = Self.minimumGrantBytes(existing)
-        var fleetBudget = fleetKVBudgetBytes(extraWeightBytes: sizing.weightsBytes)
+        var fleetBudget = fleetKVBudgetBytes(extraWeightBytes: sizing.weightsBytes, extraModelType: modelType)
         var targets = EngineV2KVSizing.resliceGrants(
             existing: existing.map(\.slot),
             newcomer: newcomer,
@@ -463,7 +484,7 @@ extension ProviderLoop {
                 await kvBudget.reducePendingLoad(pendingLoad, remainingWeightBytes: 0)
             }
             clearCacheAfterConfirmedNativeOwnership()
-            fleetBudget = fleetKVBudgetBytes(extraWeightBytes: sizing.weightsBytes)
+            fleetBudget = fleetKVBudgetBytes(extraWeightBytes: sizing.weightsBytes, extraModelType: modelType)
             targets = EngineV2KVSizing.resliceGrants(
                 existing: existing.map(\.slot),
                 newcomer: newcomer,
@@ -498,7 +519,15 @@ extension ProviderLoop {
         // Phase 1 — SHRINKS first, so Σ(ceilings) never exceeds the fleet
         // budget at any instant. Engine-side shrink semantics: in-flight
         // reservations untouched; new reserves fail until the pool drains.
-        let reslice = NewcomerReslice(grantBytes: targets[modelId] ?? 0, existing: existing, targets: targets)
+        var reslice = NewcomerReslice(grantBytes: targets[modelId] ?? 0, existing: existing, targets: targets)
+        if GLM5NextPromptPolicy.applies(modelType: modelType) {
+            reslice.rowsReferenceBytes = EngineV2KVSizing.resliceGrants(
+                existing: existing.map(\.slot), newcomer: newcomer,
+                fleetKVBudgetBytes: fleetKVBudgetBytes(
+                    extraWeightBytes: sizing.weightsBytes, extraModelType: modelType, heldToGPULimit: false),
+                minimumGrantBytes: minimumGrants)[modelId]
+        }
+        engineV2SlotHooks?.onGLMRowsReference?(modelId, reslice.rowsReferenceBytes)
         await shrinkSurvivors(reslice)
 
         // Phase 2 — build the newcomer with its grant. Restore-on-throw,
@@ -521,6 +550,7 @@ extension ProviderLoop {
                 tokenizer: tokenizer,
                 sizing: sizing,
                 kvBytesCapacity: reslice.grantBytes,
+                glm5NextRowsReferenceBytes: reslice.rowsReferenceBytes,
                 specDecPreparation: specDecPreparation,
                 preparedModel: prepared,
                 modelArtifactSHA256: modelArtifactSHA256,
@@ -571,6 +601,9 @@ extension ProviderLoop {
         let grantBytes: Int
         fileprivate let existing: [ExistingSlotGrant]
         fileprivate let targets: [String: Int]
+        /// The newcomer's grant for the same set without the GPU-limit hold: the reference for its GLM rows
+        /// (`EngineV2Factory.prepareProductionBackend`). Nil where no hold applies.
+        var rowsReferenceBytes: Int? = nil
     }
 
     /// Phase 1 of `resliceAndBuildEngineV2Bundle` for an owner-built engine
@@ -737,6 +770,7 @@ extension ProviderLoop {
         tokenizer: TokenizerHandle,
         sizing: SlotSizingSnapshot,
         kvBytesCapacity: Int,
+        glm5NextRowsReferenceBytes: Int? = nil,
         specDecPreparation: SpecDecPreparation,
         preparedModel: EngineV2PreparedModel?,
         modelArtifactSHA256: String? = nil,
@@ -747,7 +781,8 @@ extension ProviderLoop {
         try await makeEngineV2BundleForSlot(
             modelId: modelId, modelType: modelType, isVLM: isVLM, modelDirectory: modelDirectory,
             container: .autoregressive(container), tokenizer: tokenizer, sizing: sizing,
-            kvBytesCapacity: kvBytesCapacity, specDecPreparation: specDecPreparation,
+            kvBytesCapacity: kvBytesCapacity, glm5NextRowsReferenceBytes: glm5NextRowsReferenceBytes,
+            specDecPreparation: specDecPreparation,
             preparedModel: preparedModel.map(EngineV2ServingPreparation.autoregressive),
             modelArtifactSHA256: modelArtifactSHA256,
             cacheEligibleWeightHash: cacheEligibleWeightHash, registerInRuntime: registerInRuntime,
@@ -763,6 +798,7 @@ extension ProviderLoop {
         tokenizer: TokenizerHandle,
         sizing: SlotSizingSnapshot,
         kvBytesCapacity: Int,
+        glm5NextRowsReferenceBytes: Int? = nil,
         specDecPreparation: SpecDecPreparation,
         preparedModel: EngineV2ServingPreparation?,
         modelArtifactSHA256: String? = nil,
@@ -830,6 +866,7 @@ extension ProviderLoop {
                 tokenizer: tokenizer,
                 sizing: sizing,
                 kvBytesCapacity: kvBytesCapacity,
+                glm5NextRowsReferenceBytes: glm5NextRowsReferenceBytes,
                 maxConcurrentRequests: maxConcurrent,
                 automaticallySelectConcurrency: !loopConfig.config.backend.engineV2MaxConcurrentIsExplicit
                     && loopConfig.config.backend.engineV2MaxConcurrentByModel[modelId] == nil,
@@ -844,8 +881,8 @@ extension ProviderLoop {
                 kvQuantizationConfigByModel: loopConfig.config.backend.engineV2KVQuantizationByModel,
                 checkpointQuantizationConfig: loopConfig.config.backend.engineV2KVCheckpointQuantization,
                 checkpointQuantizationConfigByModel: loopConfig.config.backend.engineV2KVCheckpointQuantizationByModel,
-                mtpAcceptanceConfig: loopConfig.config.backend.mtpAcceptance,
-                mtpAcceptanceConfigByModel: loopConfig.config.backend.mtpAcceptanceByModel,
+                mtpAcceptanceConfig: mtpServingBackend.mtpAcceptance,
+                mtpAcceptanceConfigByModel: mtpServingBackend.mtpAcceptanceByModel,
                 prefillDeadlineMode:
                     loopConfig.config.backend.prefillDeadlineMode,
                 // The loaded artifact's profile identity is independent of

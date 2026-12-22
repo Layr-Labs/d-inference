@@ -109,7 +109,7 @@ public struct ClusterDeviceProfile: Codable, Equatable, Sendable {
         if largestTensorBytes > gpuMaximumBufferBytes {
             return .never(shortBytes: largestTensorBytes - gpuMaximumBufferBytes)
         }
-        let allocator = weightsBytes + largestTensorBytes + memory.allocatorHeadroomBytes
+        let allocator = allocatorBytes(weightsBytes: weightsBytes, largestTensorBytes: largestTensorBytes)
         if allocator > allocatorLimitBytes { return .never(shortBytes: allocator - allocatorLimitBytes) }
         return memory.fit(needBytes)
     }
@@ -155,8 +155,14 @@ public struct ClusterDeviceProfile: Codable, Equatable, Sendable {
     public func hardwareFits(needBytes: Int, weightsBytes: Int, largestTensorBytes: Int, gpuResidentBytes: Int? = nil) -> Bool {
         let need = max(memory.minimumAdmissibleBytes, needBytes)
         return largestTensorBytes <= gpuMaximumBufferBytes
-            && weightsBytes + largestTensorBytes + memory.allocatorHeadroomBytes <= allocatorLimitBytes
+            && allocatorBytes(weightsBytes: weightsBytes, largestTensorBytes: largestTensorBytes) <= allocatorLimitBytes
             && need <= atRestAdmissibleBytes && (gpuResidentBytes ?? need) <= residentCapacityBytes
+    }
+
+    /// What the allocator would need to hold for a range: its weights, its
+    /// largest tensor and this Mac's allocator headroom.
+    private func allocatorBytes(weightsBytes: Int, largestTensorBytes: Int) -> Int {
+        weightsBytes.clusterSaturatingAdd(largestTensorBytes).clusterSaturatingAdd(memory.allocatorHeadroomBytes)
     }
 }
 
@@ -229,16 +235,18 @@ public struct ClusterDeviceMemory: Codable, Equatable, Sendable {
             compressorBytes, pageableBytes, swapUsedBytes,
             minimumAdmissibleBytes, minimumTrulyFreeBytes, loadingHeadroomBytes, allocatorHeadroomBytes,
             loadScratchBytes, pressureLevel]
+        // A peer's figures are summed only with the overflow reported.
+        let admissibleSum = actualFreeBytes.addingReportingOverflow(countedFileCacheBytes)
         guard (1...1_048_576).contains(pageSizeBytes), !gatePolicy.isEmpty, gatePolicy.utf8.count <= 96, sampledUTC.utf8.count <= 64,
               (unjudgedReason?.utf8.count ?? 0) <= 512, counters.allSatisfy({ $0 >= 0 }),
               physicalMemoryBytes > 0, actualFreeBytes <= physicalMemoryBytes,
               pageableBytes <= physicalMemoryBytes, fileBackedBytes <= physicalMemoryBytes,
               anonymousBytes <= physicalMemoryBytes, wiredBytes <= physicalMemoryBytes,
               compressorBytes <= physicalMemoryBytes,
-              admissibleNowBytes == actualFreeBytes + countedFileCacheBytes,
               // The load gate counts all file cache (58d7371a), so the counted part is
               // bounded by the file-backed total, not by the part above the kernel's reserve.
               fileCacheAboveReserveBytes <= fileBackedBytes, countedFileCacheBytes <= fileBackedBytes,
+              !admissibleSum.overflow, admissibleNowBytes == admissibleSum.partialValue,
               judged == (unjudgedReason == nil) else {
             throw ClusterPlacementError("Device memory record contradicts itself")
         }
@@ -265,7 +273,7 @@ public struct ClusterDeviceMemory: Codable, Equatable, Sendable {
     /// Free pages plus the file cache above the kernel's minimum: what this
     /// Mac can give a model without an application losing memory. The gate
     /// admits on part of it; the rest is the gate's margin, not memory in use.
-    public var kernelWouldGiveBytes: Int { actualFreeBytes + fileCacheAboveReserveBytes }
+    public var kernelWouldGiveBytes: Int { actualFreeBytes.clusterSaturatingAdd(fileCacheAboveReserveBytes) }
 
     /// What this Mac could give with every application closed: everything
     /// pageable except the file cache the kernel keeps for itself. Closing an
@@ -276,7 +284,7 @@ public struct ClusterDeviceMemory: Codable, Equatable, Sendable {
     /// What a restart could give: everything that is not wired. Closing
     /// applications does not reach this; the kernel's cache minimum stands
     /// between (it shrinks only as memory is wired).
-    public var afterRestartBytes: Int { min(physicalMemoryBytes, pageableBytes + compressorBytes) }
+    public var afterRestartBytes: Int { min(physicalMemoryBytes, pageableBytes.clusterSaturatingAdd(compressorBytes)) }
 
     /// More memory is wired than macOS keeps wired on a Mac at rest (a
     /// quarter of physical memory, several times what the system itself
@@ -368,6 +376,16 @@ public enum ClusterPlacementFit: Codable, Equatable, Sendable {
         }
     }
     public var possible: Bool { tier < 4 }
+}
+
+extension Int {
+    /// The sum, held at `Int.max` (or `Int.min`) instead of trapping: a peer's
+    /// memory figures are untrusted, so a plan sums them only through here
+    /// (`validate` refuses a record whose own sum overflows).
+    fileprivate func clusterSaturatingAdd(_ other: Int) -> Int {
+        let (sum, overflow) = addingReportingOverflow(other)
+        return overflow ? (other > 0 ? .max : .min) : sum
+    }
 }
 
 public struct ClusterPlacementError: Error, CustomStringConvertible, Equatable, Sendable {

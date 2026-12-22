@@ -9,7 +9,9 @@ import Testing
 /// every path: streamed as fragments, published whole (a buffered `strict`
 /// call, a forced call) and complete. Qwen4 keeps its withheld framing, so its
 /// calls take the complete path only.
-@Suite("Tool-call arguments in generation order")
+// Pins the pre-guard rules (`DARKBLOOM_TOOL_CALL_SCHEMA_GUARD=0`, the rollback);
+// `ToolCallSchemaGuardTests` covers the default (TC).
+@Suite("Tool-call arguments in generation order", .toolCallSchemaGuardOff)
 struct ToolArgumentOrderStreamTests {
     private typealias F = StrictToolFixture
 

@@ -49,12 +49,15 @@ public enum LocalRouterUpstreamError: Error, Equatable, CustomStringConvertible 
     /// More of an answer than the transport holds waited for its reader (a client that stopped reading); the request
     /// was stopped at the coordinator.
     case readerFellBehind
+    /// The request bodies this Mac is already passing on fill `LocalRouterUploadBudget`; nothing was sent.
+    case uploadBudgetExhausted
 
     public var description: String {
         switch self {
         case .connectTimedOut: return "Darkbloom did not answer the connection in time"
         case .unreachable(let reason): return reason
         case .readerFellBehind: return "the answer's reader fell too far behind Darkbloom"
+        case .uploadBudgetExhausted: return "this Mac is already passing on as much request data as it holds at once"
         }
     }
 }
@@ -76,8 +79,12 @@ public final class URLSessionLocalRouterTransport: LocalRouterTransport, @unchec
     static let backlogCeiling = 32 * 1024 * 1024
 
     private let session: URLSession
+    private let uploadBudget: LocalRouterUploadBudget
 
-    public init() {
+    public convenience init() { self.init(uploadBudget: LocalRouterUploadBudget()) }
+
+    init(uploadBudget: LocalRouterUploadBudget) {
+        self.uploadBudget = uploadBudget
         session = CoordinatorURLSession.make(Self.sessionConfiguration())
     }
 
@@ -103,13 +110,21 @@ public final class URLSessionLocalRouterTransport: LocalRouterTransport, @unchec
     deinit { session.invalidateAndCancel() }
 
     public func send(_ request: LocalRouterUpstreamRequest) async throws -> LocalRouterUpstreamResponse {
+        // The body's copy for URLSession lives as long as its task: its bytes are reserved before it is made, and
+        // returned when the task ends (`UpstreamTaskHandler`).
+        let upload = try request.body.map { body in
+            guard let reservation = uploadBudget.reserve(body.readableBytes) else {
+                throw LocalRouterUpstreamError.uploadBudgetExhausted
+            }
+            return reservation
+        }
         var urlRequest = URLRequest(url: request.url)
         urlRequest.httpMethod = request.method
         urlRequest.timeoutInterval = Self.seconds(request.idleTimeout)
         for (name, value) in request.headers { urlRequest.setValue(value, forHTTPHeaderField: name) }
         if let body = request.body { urlRequest.httpBody = Data(buffer: body) }
 
-        let handler = UpstreamTaskHandler()
+        let handler = UpstreamTaskHandler(upload: upload)
         let task = session.dataTask(with: urlRequest)
         task.delegate = handler
         handler.task = task
@@ -117,7 +132,7 @@ public final class URLSessionLocalRouterTransport: LocalRouterTransport, @unchec
         let connectTimeout = request.connectTimeout
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                handler.headContinuation = continuation
+                handler.awaitHead(continuation)
                 task.resume()
                 // URLSession has no connect timeout of its own, and its idle timer must allow `self`'s queueing.
                 // A request whose body has not left this Mac by then never reached the coordinator.
@@ -143,16 +158,19 @@ public final class URLSessionLocalRouterTransport: LocalRouterTransport, @unchec
 /// One upstream request's delegate: resumes the head once, then yields each body chunk as URLSession delivers it. It
 /// never waits for the body's reader: it counts what the reader hasn't taken, and past
 /// `URLSessionLocalRouterTransport.backlogCeiling` stops the request and ends the body with `readerFellBehind`.
-private final class UpstreamTaskHandler: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+final class UpstreamTaskHandler: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    typealias Head = Result<LocalRouterUpstreamResponse, Error>
+
     private let lock = NSLock()
-    var headContinuation: CheckedContinuation<LocalRouterUpstreamResponse, Error>? {
-        get { lock.withLock { _head } }
-        set { lock.withLock { _head = newValue } }
-    }
     weak var task: URLSessionDataTask?
     private var _head: CheckedContinuation<LocalRouterUpstreamResponse, Error>?
+    /// The head's outcome when it came before `awaitHead` (a request cancelled before it started ends at once),
+    /// kept for that registration.
+    private var settledHead: Head?
     private var _receivedHead = false
     private var failure: Error?
+    /// The request body's share of `LocalRouterUploadBudget`, returned when the task ends.
+    private let upload: LocalRouterUploadBudget.Reservation?
     /// Handed out once, with the head: the handler keeps only the continuation, so the relay letting go of the stream
     /// ends it (`onTermination`) and with it the request.
     private var body: AsyncThrowingStream<ByteBuffer, Error>?
@@ -163,10 +181,11 @@ private final class UpstreamTaskHandler: NSObject, URLSessionDataDelegate, @unch
 
     var receivedHead: Bool { lock.withLock { _receivedHead } }
 
-    override init() {
+    init(upload: LocalRouterUploadBudget.Reservation?) {
         let (body, continuation) = AsyncThrowingStream<ByteBuffer, Error>.makeStream()
         self.body = body
         self.continuation = continuation
+        self.upload = upload
         super.init()
         continuation.onTermination = { [weak self] termination in
             // The relay stopped reading (the client left): stop the upstream request too.
@@ -174,16 +193,41 @@ private final class UpstreamTaskHandler: NSObject, URLSessionDataDelegate, @unch
         }
     }
 
+    /// Registers the caller waiting for the head. A head that already came, or a request that already ended, resumes
+    /// it at once.
+    func awaitHead(_ continuation: CheckedContinuation<LocalRouterUpstreamResponse, Error>) {
+        let settled: Head? = lock.withLock {
+            guard let settled = settledHead else {
+                _head = continuation
+                return nil
+            }
+            settledHead = nil
+            return settled
+        }
+        if let settled { continuation.resume(with: settled) }
+    }
+
+    /// Caller holds `lock`. Settles the head, once: returns the waiting caller's resumption with `head`, to run once
+    /// `lock` is released, or keeps `head` for `awaitHead` when none waits yet.
+    private func settle(_ head: Head) -> (() -> Void)? {
+        guard !_receivedHead else { return nil }
+        _receivedHead = true
+        guard let waiting = _head else {
+            settledHead = head
+            return nil
+        }
+        _head = nil
+        return { waiting.resume(with: head) }
+    }
+
     /// Fails the head (a connect timeout), keeping that reason over the cancellation that follows.
     func fail(_ error: Error) {
-        let pending: CheckedContinuation<LocalRouterUpstreamResponse, Error>? = lock.withLock {
+        let resumeHead: (() -> Void)? = lock.withLock {
             guard !_receivedHead else { return nil }
             failure = error
-            _receivedHead = true
-            defer { _head = nil }
-            return _head
+            return settle(.failure(error))
         }
-        pending?.resume(throwing: error)
+        resumeHead?()
         continuation.finish(throwing: error)
     }
 
@@ -197,18 +241,15 @@ private final class UpstreamTaskHandler: NSObject, URLSessionDataDelegate, @unch
         for (name, value) in http.allHeaderFields {
             if let name = name as? String, let value = value as? String { headers[name.lowercased()] = value }
         }
-        let (pending, body): (CheckedContinuation<LocalRouterUpstreamResponse, Error>?,
-                              AsyncThrowingStream<ByteBuffer, Error>?) = lock.withLock {
-            guard !_receivedHead else { return (nil, nil) }
-            _receivedHead = true
-            defer { _head = nil; self.body = nil }
-            return (_head, self.body)
+        let resumeHead: (() -> Void)? = lock.withLock {
+            guard !_receivedHead, let body = self.body else { return nil }
+            self.body = nil
+            return settle(.success(LocalRouterUpstreamResponse(
+                status: http.statusCode, headers: headers, body: pulled(body),
+                cancel: { [weak dataTask] in dataTask?.cancel() })))
         }
         completionHandler(.allow)
-        guard let pending, let body else { return }
-        pending.resume(returning: LocalRouterUpstreamResponse(
-            status: http.statusCode, headers: headers, body: pulled(body),
-            cancel: { [weak dataTask] in dataTask?.cancel() }))
+        resumeHead?()
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
@@ -250,14 +291,14 @@ private final class UpstreamTaskHandler: NSObject, URLSessionDataDelegate, @unch
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        let (pending, earlier): (CheckedContinuation<LocalRouterUpstreamResponse, Error>?, Error?) = lock.withLock {
-            let pending = _receivedHead ? nil : _head
-            _receivedHead = true
-            _head = nil
-            return (pending, failure)
+        // The task and its copy of the body are done with.
+        upload?.release()
+        let completion = error.map(Self.plain)
+        let (resumeHead, reason) = lock.withLock {
+            let reason = failure ?? completion
+            return (settle(.failure(reason ?? LocalRouterUpstreamError.unreachable("no answer"))), reason)
         }
-        let reason = earlier ?? error.map(Self.plain)
-        if let pending { pending.resume(throwing: reason ?? LocalRouterUpstreamError.unreachable("no answer")) }
+        resumeHead?()
         if let reason { continuation.finish(throwing: reason) } else { continuation.finish() }
     }
 

@@ -61,9 +61,14 @@ final class SSDBlockChunkCursor {
     /// nil when skipped. Not thread-safe: one reader at a time.
     func readSealed(skip: Bool) throws -> Sealed? {
         guard nextIndex < chunkCount else { throw SSDBlockStoreError.malformedHeader("read past the last chunk") }
-        let index = nextIndex, sealedBytes = metadata.chunkPlaintextSizes[index] + SSDBlockStore.gcmTagLength
+        let index = nextIndex
         let length = try SSDBlockStore.readExactly(4, from: handle, what: "chunk length", beforeRead: beforeRead)
-        guard Int(SSDBlockStore.readUInt32LE(length, at: 0)) == sealedBytes else {
+        let sealedBytes = Int(SSDBlockStore.readUInt32LE(length, at: 0))
+        let raw = metadata.chunkPlaintextSizes[index] + SSDBlockStore.gcmTagLength
+        let frame = SSDLosslessChunkCodec.frameBytes
+        let valid = metadata.chunkCodec == nil ? sealedBytes == raw
+            : (sealedBytes >= frame + SSDBlockStore.gcmTagLength && sealedBytes <= raw + frame)
+        guard valid else {
             throw SSDBlockStoreError.malformedHeader("streamed ciphertext size mismatch")
         }
         nextIndex += 1
@@ -81,9 +86,11 @@ final class SSDBlockChunkCursor {
     func open(_ sealed: Sealed) throws -> Data {
         do {
             let nonce = try SSDBlockStore.deriveChunkNonce(dek: dek, fileIV: fileIV, chunkIndex: UInt32(sealed.index))
-            return try AES.GCM.open(AES.GCM.SealedBox(
+            let payload = try AES.GCM.open(AES.GCM.SealedBox(
                 nonce: AES.GCM.Nonce(data: nonce), ciphertext: sealed.bytes.dropLast(SSDBlockStore.gcmTagLength),
                 tag: sealed.bytes.suffix(SSDBlockStore.gcmTagLength)), using: dek, authenticating: aad)
+            guard metadata.chunkCodec != nil else { return payload }
+            return try SSDLosslessChunkCodec.decode(payload, nativeBytes: metadata.chunkPlaintextSizes[sealed.index])
         } catch {
             throw SSDBlockStoreError.authenticationFailed("streamed chunk \(sealed.index): \(error)")
         }

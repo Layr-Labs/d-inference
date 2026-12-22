@@ -42,12 +42,19 @@ BUILD_JOBS = {"build-provider": "provider", "build-cluster": "cluster"}
 # The jobs that run each lane's products, and the build job each needs.
 PRODUCT_JOBS = {"test-provider": "build-provider", "test-provider-gates": "build-provider",
                 "test-cluster": "build-cluster", "test-cluster-gpu": "build-cluster"}
+# The lanes each build job uploads, in order: the cluster build job also builds
+# the worker package's test bundle, which runtime shard 6 runs.
+UPLOADED_LANES = {"build-provider": ["provider"], "build-cluster": ["cluster", "worker"]}
 FIXED_PATH_STEP = "Work at the fixed build path"
 FIXED_PATH = "\n".join(('cd /', 'rm -rf /private/tmp/dinf /private/tmp/dinf-ci "$GITHUB_WORKSPACE"',
                         'mkdir -p /private/tmp/dinf /private/tmp/dinf-ci', 'ln -s /private/tmp/dinf "$GITHUB_WORKSPACE"'))
 # Where those jobs keep every cache outside the workspace (FIXED_PATH's comment).
 CI_CACHE_ROOT = "/private/tmp/dinf-ci"
 SAMPLER_STEPS = ("Start the resource sampler", "Report the resource samples", "Upload the resource samples")
+# The provider shards' report-only system diagnostics, after failed tests only.
+FAILURE_DIAGNOSTIC_STEPS = ("Collect system diagnostics after failed tests", "Upload system diagnostics after failed tests")
+# Report-only, like the sampler (scripts/ci-disk-use.sh).
+DISK_USE_STEPS = ("Report disk use at the start", "Report disk use at the end")
 # Every macOS job: the build jobs, the test jobs and the release build checks.
 MAC_JOBS = (*BUILD_JOBS, *PRODUCT_JOBS, "cluster-release-checks", "test-cluster-focused")
 BLACKSMITH_MAC = "blacksmith-12vcpu-macos-27"
@@ -71,6 +78,20 @@ MIMO_HTTP_PREPARE = ('python3 scripts/test-prepare-mimo-image-http-fixtures.py\n
                      + MIMO_PREPARE + '\n'
                      + 'python3 scripts/prepare-mimo-image-http-fixtures.py '
                      '--output "$RUNNER_TEMP/mimo-image-http-fixtures" --github-env "$GITHUB_ENV" ' + MIMO_METADATA_CACHE)
+# Every provider test job runs MIMO_HTTP_PREPARE's commands, in their order, as
+# one background command started before the products. The scripts write their
+# variables to a file in the command's directory, which `start` creates afresh;
+# the wait step, where the preparation stood, adds that file to the job's
+# environment once the command has succeeded.
+MIMO_METADATA_START_STEP = "Start the pinned MiMo metadata downloads"
+MIMO_METADATA_WAIT_STEP = "Wait for the pinned MiMo metadata downloads"
+MIMO_METADATA_DOWNLOADS = '"$RUNNER_TEMP/mimo-metadata-downloads"'
+MIMO_METADATA_ENV = '"$RUNNER_TEMP/mimo-metadata-downloads/github-env"'
+MIMO_METADATA_START = ("python3 scripts/ci-background-step.py start " + MIMO_METADATA_DOWNLOADS + " bash -e -c '\n"
+                       + textwrap.indent(MIMO_HTTP_PREPARE.replace('--github-env "$GITHUB_ENV"', '--github-env "$1"'), "  ")
+                       + "\n' mimo-metadata " + MIMO_METADATA_ENV)
+MIMO_METADATA_WAIT = ("python3 scripts/ci-background-step.py wait " + MIMO_METADATA_DOWNLOADS + "\n"
+                      "cat " + MIMO_METADATA_ENV + ' >> "$GITHUB_ENV"')
 MIMO_PROVIDER_PREPARE = ('python3 scripts/prepare-mimo-provider-fixtures.py '
                          '--output "$RUNNER_TEMP/mimo-provider-fixtures" --github-env "$GITHUB_ENV"\n'
                          'python3 scripts/prepare-mimo-provider-fixtures.py '
@@ -93,8 +114,27 @@ COVERAGE_STEPS = ("Collect provider coverage profiles", "Merge shard coverage pr
 GATES_COVERAGE_STEPS = ("Collect provider coverage profiles", "Merge coverage profiles")
 # Every provider test job reports the coverage of its own processes with one script.
 COVERAGE_REPORT = ROOT / "scripts/report-provider-coverage.sh"
-# Each shard's own audit and coverage report (test_only_the_provider_lane_collects_and_reports_coverage).
-SHARD_CHECK_STEPS = ("Check this shard's selections against the suite list", "Report provider coverage")
+# Each shard's own audit, the suite list it reads, and its coverage report
+# (test_only_the_provider_lane_collects_and_reports_coverage).
+SUITE_LIST_STEP = "List the provider suites beside the tests"
+SHARD_CHECK_STEPS = (SUITE_LIST_STEP, "Check this shard's selections against the suite list", "Report provider coverage")
+# The suite list, read beside the tests (the test processes' flags) at a lower
+# priority, with its coverage profile outside the shard's profiles.
+SUITE_LIST_COMMAND = ('python3 ../scripts/ci-background-step.py start "$RUNNER_TEMP/provider-suite-list" \\\n'
+                      "  nice -n 10 bash -c 'env LLVM_PROFILE_FILE=\"$0/%p-%m.profraw\" swift test list --skip-build "
+                      "--ignore-lock --disable-build-manifest-caching > \"$1\"' \\\n"
+                      '  "$RUNNER_TEMP/provider-suite-list" "$RUNNER_TEMP/provider-tests.txt"')
+# The audit: a list that never started fails at once, then it waits for the list.
+SUITE_LIST_WAIT = 'python3 ../scripts/ci-background-step.py wait "$RUNNER_TEMP/provider-suite-list"'
+AUDIT_COMMAND = ("set -euo pipefail\n"
+                 'if [ "$SUITE_LIST_OUTCOME" != success ]; then\n'
+                 '  echo "::error::The suite list did not start (List the provider suites beside the tests: '
+                 '$SUITE_LIST_OUTCOME)"\n'
+                 "  exit 1\n"
+                 "fi\n"
+                 + SUITE_LIST_WAIT + "\n"
+                 'python3 ../scripts/provider-test-shards.py audit-job "$RUNNER_TEMP/provider-tests.txt" \\\n'
+                 '  "$RUNNER_TEMP/provider-unit-shard" "$SHARD"')
 SHARD_UPLOAD = "Upload shard counts, timings and coverage"
 LANES = {
     "test-provider": "provider",
@@ -146,6 +186,16 @@ PARITY_STEPS = {
     "Verify public prompt golden vectors": ("./scripts/verify-prompt-parity.sh", "ProductionPromptParityTests", "prompt"),
     "Verify pinned Nemotron prompts and numeric cache plans":
         ("./scripts/verify-nemotron-prompt-parity.sh", "NemotronTemplateParityLiveTests", "nemotron"),
+}
+# Shard 1 downloads Prompt Parity's pinned artifacts in the background while the
+# build runs, one download per parity step (its manifests), and each parity step
+# waits for its own: parity step -> (wait step, its id, its manifest directory).
+PARITY_DOWNLOAD_START = "Start the pinned prompt fixture downloads"
+PARITY_DOWNLOADS = {
+    "Verify public prompt golden vectors":
+        ("Wait for the pinned v1 prompt fixture downloads", "prompt-fixture-downloads-v1", "v1"),
+    "Verify pinned Nemotron prompts and numeric cache plans":
+        ("Wait for the pinned Nemotron prompt fixture downloads", "prompt-fixture-downloads-nemotron", "nemotron"),
 }
 
 
@@ -253,10 +303,10 @@ def checkout_options(step):
 
 
 def work_steps(job):
-    """The steps besides the fixed path, the shared .git cache and checkout steps and the sampler."""
+    """The steps besides the fixed path, the shared .git cache and checkout steps, the sampler and the disk use."""
     return [step for step in step_blocks(job)
             if field(step, "name", indent=6) not in (CACHE_GATE_STEP, FIXED_PATH_STEP, *GIT_CACHE_STEPS, SUBMODULES_STEP,
-                                                    *SAMPLER_STEPS)]
+                                                    *SAMPLER_STEPS, *DISK_USE_STEPS)]
 
 
 def continues_on_error(job):
@@ -277,6 +327,10 @@ class ProviderCIWorkflowTests(unittest.TestCase):
         # (console, Swift Testing xUnit cases or None for no report, swift exit, gate exit)
         cases = (
             ("Executed 1 test, with 0 failures", "", 0, 0),
+            ("Test Suite 'Selected tests' passed at x\n Executed 2 tests, with 0 failures\n"
+             "Test Suite 'Selected tests' passed at y\n Executed 0 tests, with 0 failures", "", 0, 0),
+            ("Test Suite 'Selected tests' passed at x\n Executed 2 tests, with 1 test skipped and 0 failures\n"
+             "Test Suite 'Selected tests' passed at y\n Executed 1 test, with 0 failures", "", 0, 1),
             ("Test run with 1 test passed", passed, 0, 0),
             ("Test run with 0 tests passed", "", 0, 1),
             ("Executed 1 test, with 1 test skipped and 0 failures", "", 0, 1),
@@ -349,7 +403,8 @@ class ProviderCIWorkflowTests(unittest.TestCase):
                 # (test_each_lane_builds_once_and_its_test_jobs_run_its_products).
                 self.assertNotRegex(job, r"(?m)^    needs:")
                 self.assertIn("    if: ${{ inputs.provider == 'true' }}\n", job)
-                self.assertEqual(continues_on_error(job), [SAMPLER_STEPS[-1]])
+                failure_only = list(FAILURE_DIAGNOSTIC_STEPS) if job_id == "test-provider" else []
+                self.assertEqual(continues_on_error(job), [*failure_only, SAMPLER_STEPS[-1]])
                 self.assertNotIn("DARKBLOOM_EXCLUSIVE_NATIVE_GPU_TEST:", job)
         self.assertIn("    name: Provider Unit Tests (shard ${{ matrix.shard }})\n", self.jobs["test-provider"])
         self.assertIn("    name: Provider Gates\n", self.jobs[GATES])
@@ -366,11 +421,15 @@ class ProviderCIWorkflowTests(unittest.TestCase):
         # Each selection starts loaded with its job's fixed work (Prompt
         # Parity, the isolated processes), so with the
         # checked-in weights the planned shards end together: the last shard's
-        # fixed work does not outgrow a selection's share, and only one suite
-        # does. A suite is never split, so on 5 shards BootSecurityServeLoopTests
-        # (`.serialized`, 170 s) is its selection's whole load: its job ends
-        # with it, within 10 s, and the other jobs end within 10 s of each
-        # other. Any other suite 10 s longer than the shortest job fails here.
+        # fixed work does not outgrow a selection's share. A suite is never
+        # split, so a suite longer than a share would end its job last: the
+        # only one, BootSecurityServeLoopTests (`.serialized`, 170 s on 4x24),
+        # is the own-process class (OWN_PROCESS_SUITES). No selection plans
+        # it; job 1 runs it in a process of its own beside its selections, on
+        # test-provider-1's 12x32 lane. Any other suite 10 s longer than the
+        # shortest job fails here, and the jobs' planned loads end within 10 s
+        # of each other; job 1 also waits for that process before Prompt
+        # Parity.
         # The gates run in Provider Gates, beside the shards.
         # Selections 1..N-1 need suites (`selection` refuses an empty one); the
         # last runs the unweighted suites even when the plan gives it none.
@@ -380,13 +439,13 @@ class ProviderCIWorkflowTests(unittest.TestCase):
         weights = shards.load_weights()
         assigned, loads = shards.assignment(selections, weights, PROVIDER_PROCESSES)
         jobs = [max(loads[first:first + PROVIDER_PROCESSES]) for first in range(0, selections, PROVIDER_PROCESSES)]
-        others = sorted(jobs)[:-1]
-        self.assertLess(max(others) - min(others), 10, jobs)
-        oversized = {key: seconds for key, seconds in weights.items()
+        self.assertLess(max(jobs) - min(jobs), 10, jobs)
+        oversized = {key for key, seconds in weights.items()
                      if key.split(".", 1)[0] not in shards.PARALLEL_MODULES and seconds >= min(jobs) + 10}
-        self.assertLessEqual(set(oversized), {"ProviderCoreTests.BootSecurityServeLoopTests"}, jobs)
-        self.assertLess(max(jobs) - max([min(jobs), *oversized.values()]), 10, jobs)
+        self.assertLessEqual(oversized, set(shards.own_process_suites(PROVIDER_PROCESSES)), jobs)
+        self.assertEqual([key for keys in assigned for key in keys if key in shards.OWN_PROCESS_SUITES], [])
         self.assertTrue(all(assigned[:-1]), [len(keys) for keys in assigned])
+        self.assertRegex(self.jobs["route"], r"(?m)^        test-provider-1 macos_arm64 .* balanced 12x32$")
 
     def test_existing_required_check_requires_every_lane_even_after_failures(self):
         job = self.jobs["provider-test-gate"]
@@ -504,19 +563,19 @@ class ProviderCIWorkflowTests(unittest.TestCase):
                 restores = [step for step in steps
                             if "actions/cache/restore@" in step and field(step, "id") != "git-cache"]
                 if lane == "provider":
-                    # The verified MiMo metadata downloads after the products,
-                    # then the shards' prompt fixture downloads. Provider Gates
-                    # restores its audio codec before the products: it needs
-                    # none, so it is fetched while the build runs.
-                    caches = {"test-provider": [("mimo-metadata-cache", "mimo-metadata-v1-", True),
-                                                ("prompt-fixture-cache", "prompt-fixtures-v1-", True)],
-                              GATES: [("mimo-audio-cache", "mimo-audio-source-v2-", False),
-                                      ("mimo-metadata-cache", "mimo-metadata-v1-", True)]}
+                    # The verified MiMo metadata downloads, shard 1's prompt
+                    # fixture downloads and Provider Gates' audio codec before
+                    # the products: they need none, so they are fetched while
+                    # the build runs.
+                    caches = {"test-provider": [("mimo-metadata-cache", "mimo-metadata-v1-"),
+                                                ("prompt-fixture-cache", "prompt-fixtures-v1-")],
+                              GATES: [("mimo-metadata-cache", "mimo-metadata-v1-"),
+                                      ("mimo-audio-cache", "mimo-audio-source-v2-")]}
                     expected = caches[job_id]
-                    self.assertEqual([field(step, "id") for step in restores], [cache for cache, _, _ in expected])
-                    for restore, (_, key, after_products) in zip(restores, expected):
+                    self.assertEqual([field(step, "id") for step in restores], [cache for cache, _ in expected])
+                    for restore, (_, key) in zip(restores, expected):
                         self.assertIn(key, restore)
-                        self.assertEqual(steps.index(restore) > steps.index(builds[0]), after_products)
+                        self.assertLess(steps.index(restore), steps.index(builds[0]))
                 else:
                     self.assertEqual(restores, [])
                 self.assertNotIn("spm-v3-", self.jobs[job_id])
@@ -534,7 +593,7 @@ class ProviderCIWorkflowTests(unittest.TestCase):
         # each shard merges them after every test step, which cannot change
         # the test results, and uploads them with its executed counts.
         self.assertEqual(collect, build + 1)
-        self.assertIn('echo "LLVM_PROFILE_FILE=$profiles/%p-%m.profraw" >> "$GITHUB_ENV"', steps[collect])
+        self.assertIn('echo "LLVM_PROFILE_FILE=$profiles/%4m.profraw" >> "$GITHUB_ENV"', steps[collect])
         self.assertIn('echo "PROVIDER_COVERAGE_DIR=$profiles" >> "$GITHUB_ENV"', steps[collect])
         self.assertGreater(merge, max(tests))
         self.assertGreater(shard_upload, merge)
@@ -568,8 +627,24 @@ class ProviderCIWorkflowTests(unittest.TestCase):
         for index in (audit, report):
             self.assertEqual(field(steps[index], "if"), skipped_tests)
             self.assertNotIn("continue-on-error:", steps[index])
-        self.assertIn("swift test list --skip-build", steps[audit])
-        self.assertIn('provider-test-shards.py audit-job "$RUNNER_TEMP/provider-tests.txt"', steps[audit])
+        # The list is read beside the tests, right before them and on their
+        # condition; the audit waits for it and fails at once if it never
+        # started, so a missing list cannot skip or stall the audit.
+        suite_list = names.index(SUITE_LIST_STEP)
+        self.assertEqual(suite_list, swift_tests - 1)
+        self.assertEqual(field(steps[suite_list], "id"), "suite-list")
+        self.assertEqual(field(steps[suite_list], "if"), PROVIDER_MIMO_READY)
+        self.assertEqual(field(steps[suite_list], "working-directory"), "provider-swift")
+        self.assertEqual(run_command(steps[suite_list]), SUITE_LIST_COMMAND)
+        self.assertNotIn("continue-on-error:", steps[suite_list])
+        # The test processes' flags (scripts/run-provider-tests.sh), so no
+        # process of the shard meets another on .build's lock or database.
+        shared_flags = re.search(r"(?m)^    shared_build_flags=\((.+)\)$",
+                                 (ROOT / "scripts/run-provider-tests.sh").read_text()).group(1)
+        self.assertEqual(shared_flags, "--ignore-lock --disable-build-manifest-caching")
+        self.assertIn(f"swift test list --skip-build {shared_flags} > ", SUITE_LIST_COMMAND)
+        self.assertEqual(field(steps[audit], "SUITE_LIST_OUTCOME", indent=10), "${{ steps.suite-list.outcome }}")
+        self.assertEqual(run_command(steps[audit]), AUDIT_COMMAND)
         self.assertEqual(field(steps[audit], "SHARD", indent=10), "${{ matrix.shard }}/${{ strategy.job-total }}")
         self.assertEqual(field(steps[audit], "PROVIDER_TEST_PROCESSES", indent=10), f"'{PROVIDER_PROCESSES}'")
         self.assertEqual(run_command(steps[report]), '../scripts/report-provider-coverage.sh '
@@ -597,8 +672,12 @@ class ProviderCIWorkflowTests(unittest.TestCase):
         collect, merge = (names.index(name) for name in GATES_COVERAGE_STEPS)
         report = names.index("Report provider coverage")
         upload = names.index("Upload provider coverage report")
+        # The MiMo metadata preparation's self-test runs in the background
+        # before the products (test_mimo_metadata_is_prepared_while_the_build_runs).
+        # It runs only Python, never a provider binary, so it writes no profile.
         tests = [index for index, step in enumerate(steps)
-                 if "run-nested-suite.sh" in step or "scripts/test-" in (run_command(step) or "")]
+                 if run_command(step) != MIMO_METADATA_START
+                 and ("run-nested-suite.sh" in step or "scripts/test-" in (run_command(step) or ""))]
         self.assertEqual(collect, download + 1)
         shard_steps = {field(step, "name", indent=6): step for step in step_blocks(self.jobs["test-provider"])}
         self.assertEqual(run_command(steps[collect]), run_command(shard_steps[COVERAGE_STEPS[0]]))
@@ -653,18 +732,23 @@ class ProviderCIWorkflowTests(unittest.TestCase):
             "../scripts/run-nested-suite.sh testNativeAudioRelease --no-parallel",
             "./scripts/test-install-atomic.sh",
         )
-        expected = {"test-provider": (MIMO_HTTP_PREPARE, MIMO_PROVIDER_PREPARE, PROVIDER_TEST_COMMAND),
-                    GATES: (*gates[:4], MIMO_HTTP_PREPARE, MIMO_PROVIDER_PREPARE, *gates[4:])}
+        # The MiMo metadata preparation starts before the products and is
+        # waited for where it stood (test_mimo_metadata_is_prepared_while_the_build_runs).
+        expected = {"test-provider": (MIMO_METADATA_START, MIMO_METADATA_WAIT, MIMO_PROVIDER_PREPARE, PROVIDER_TEST_COMMAND),
+                    GATES: (MIMO_METADATA_START, *gates[:4], MIMO_METADATA_WAIT, MIMO_PROVIDER_PREPARE, *gates[4:])}
         for job_id, commands in expected.items():
             with self.subTest(job=job_id):
                 steps = work_steps(self.jobs[job_id])
                 runs = [run_command(step) for step in steps
                         if field(step, "run") and field(step, "name", indent=6) not in
-                        (*COVERAGE_STEPS, *GATES_COVERAGE_STEPS, *PARITY_STEPS, *SHARD_CHECK_STEPS)]
+                        (*COVERAGE_STEPS, *GATES_COVERAGE_STEPS, *PARITY_STEPS, PARITY_DOWNLOAD_START,
+                         *(wait for wait, _, _ in PARITY_DOWNLOADS.values()), *FAILURE_DIAGNOSTIC_STEPS, *SHARD_CHECK_STEPS)]
                 self.assertEqual(runs, list(commands))
         everywhere = Counter(run_command(step) for job in self.jobs.values() for step in step_blocks(job))
         for command in (*gates, PROVIDER_TEST_COMMAND):
             self.assertEqual(everywhere[command], 1, command)
+        for command in (MIMO_METADATA_START, MIMO_METADATA_WAIT):
+            self.assertEqual(everywhere[command], 2, command)
         # No step of a shard is the last shard's alone: the last shard differs
         # only by the isolated processes, which run-provider-tests.sh runs.
         self.assertNotIn("== strategy.job-total", self.jobs["test-provider"])
@@ -722,7 +806,34 @@ class ProviderCIWorkflowTests(unittest.TestCase):
         self.assertIn("          path: |\n            ${{ runner.temp }}/provider-test-diagnostics\n"
                       "            ${{ runner.temp }}/provider-unit-shard/slot-*.out\n", upload)
         self.assertEqual(field(upload, "retention-days", indent=10), "7")
-        self.assertEqual(continues_on_error(self.jobs["test-provider"]), [SAMPLER_STEPS[-1]])
+        self.assertEqual(continues_on_error(self.jobs["test-provider"]), [*FAILURE_DIAGNOSTIC_STEPS, SAMPLER_STEPS[-1]])
+
+    def test_failed_tests_collect_bounded_system_diagnostics_that_cannot_change_the_result(self):
+        job = self.jobs["test-provider"]
+        steps = {field(step, "name", indent=6): step for step in step_blocks(job)}
+        names = list(steps)
+        collect, upload = (steps[name] for name in FAILURE_DIAGNOSTIC_STEPS)
+        # Right after the test step's own diagnostics, only when the test step
+        # failed; each continues on error, and the test step itself does not.
+        self.assertEqual(names.index(FAILURE_DIAGNOSTIC_STEPS[0]), names.index("Upload provider test diagnostics") + 1)
+        self.assertEqual(names.index(FAILURE_DIAGNOSTIC_STEPS[1]), names.index(FAILURE_DIAGNOSTIC_STEPS[0]) + 1)
+        for step in (collect, upload):
+            self.assertEqual(field(step, "if"), "${{ failure() && steps.provider-unit-tests.outcome == 'failure' }}")
+            self.assertEqual(field(step, "continue-on-error"), "true")
+        self.assertNotIn("continue-on-error:", steps["Run Swift tests"])
+        # Bounded: an hour of reports within 32 MiB, ten minutes of the log
+        # within 150 s and 32 MiB, and the whole step within 5 minutes.
+        self.assertEqual(field(collect, "timeout-minutes"), "5")
+        for bound in ("-type f -mmin -60", "budget=$((32 * 1024 * 1024))", "timeout=150",
+                      "/usr/bin/log show --last 10m", "head -c $((32 * 1024 * 1024))"):
+            self.assertIn(bound, run_command(collect))
+        self.assertEqual(field(upload, "uses"), "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1")
+        self.assertEqual(field(upload, "name", indent=10), "provider-system-diagnostics-${{ matrix.shard }}")
+        self.assertEqual(field(upload, "path", indent=10), "${{ runner.temp }}/provider-system-diagnostics")
+        self.assertEqual(field(upload, "if-no-files-found", indent=10), "ignore")
+        self.assertEqual(field(upload, "retention-days", indent=10), "5")
+        # Nothing secret to redact: the job reads no repository secret.
+        self.assertNotIn("secrets.", job)
 
     def test_coverage_summary_preserves_weighted_rows_and_failure_checks(self):
         summary_script = COVERAGE_REPORT.read_text().split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
@@ -800,12 +911,16 @@ class ProviderCIWorkflowTests(unittest.TestCase):
         names = [field(step, "name", indent=6) for step in steps]
         tests = names.index("Run Swift tests")
         shard = f"matrix.shard == {(shards.PARITY_SHARD - 1) // PROVIDER_PROCESSES + 1}"
+        # Each parity step also needs its own pinned downloads, and only those.
+        downloads = {name: "steps.%s.outcome == 'success'" % wait_id for name, (_, wait_id, _) in PARITY_DOWNLOADS.items()}
         conditions = {
             "Verify public prompt golden vectors":
                 "${{ !cancelled() && %s && steps.test-products.outcome == 'success' && "
-                "steps.mimo-prompt-fixtures.outcome == 'success' }}" % shard,
+                "steps.mimo-prompt-fixtures.outcome == 'success' && %s }}"
+                % (shard, downloads["Verify public prompt golden vectors"]),
             "Verify pinned Nemotron prompts and numeric cache plans":
-                "${{ !cancelled() && %s && steps.test-products.outcome == 'success' }}" % shard,
+                "${{ !cancelled() && %s && steps.test-products.outcome == 'success' && %s }}"
+                % (shard, downloads["Verify pinned Nemotron prompts and numeric cache plans"]),
         }
         self.assertEqual(sorted(filter_ for _, filter_, _ in PARITY_STEPS.values()),
                          sorted(shards.PARITY_FILTERS))
@@ -865,8 +980,8 @@ class ProviderCIWorkflowTests(unittest.TestCase):
         self.assertEqual(field(save, "key", indent=10), "${{ steps.prompt-fixture-cache.outputs.cache-primary-key }}")
         for step in (restore, save):
             self.assertEqual(field(step, "path", indent=10), cache)
-        self.assertEqual(field(restore, "if"),
-                         gated("${{ !cancelled() && matrix.shard == 1 && steps.test-products.outcome == 'success' }}"))
+        # Restored before the products, while the build runs (it needs none).
+        self.assertEqual(field(restore, "if"), gated("${{ !cancelled() && matrix.shard == 1 }}"))
         # A push saves once both parity steps verified every artifact; a pull
         # request or an exact hit saves nothing.
         self.assertEqual(field(save, "if"),
@@ -878,6 +993,56 @@ class ProviderCIWorkflowTests(unittest.TestCase):
         self.assertLess(steps.index(parity[1]), steps.index(save))
         for step in parity:
             self.assertEqual(field(step, "PROMPT_PARITY_DOWNLOAD_CACHE", indent=10), cache)
+        # The same downloader fetches what the entry lacks into that cache in
+        # the background, from the products' interpreter on, while the build
+        # runs: one download per parity step, from its script's manifests and
+        # CDN. Each parity step waits for its own and runs only if it succeeded.
+        # Every shard starts the MiMo metadata preparation first, with the same
+        # interpreter (test_mimo_metadata_is_prepared_while_the_build_runs).
+        python = next(step for step in steps if (uses(step) or "").startswith("actions/setup-python@"))
+        mimo_restore, mimo_start = (steps[names.index(name)] for name in
+                                    ("Restore verified MiMo metadata downloads", MIMO_METADATA_START_STEP))
+        start = steps[names.index(PARITY_DOWNLOAD_START)]
+        products = next(step for step in steps if field(step, "uses") == PRODUCTS_ACTION)
+        tests = steps[names.index("Run Swift tests")]
+        self.assertEqual(field(python, "python-version", indent=10), "'3.12.10'")
+        self.assertEqual([steps.index(step) for step in (python, mimo_restore, mimo_start, restore, start, products)],
+                         list(range(steps.index(python), steps.index(python) + 6)))
+        self.assertEqual(field(python, "if"), "${{ !cancelled() }}")
+        self.assertEqual(field(start, "if"), "${{ !cancelled() && matrix.shard == 1 }}")
+        self.assertEqual(field(start, "id"), "prompt-fixture-downloads")
+        self.assertEqual(field(start, "PROMPT_PARITY_DOWNLOAD_CACHE", indent=10), cache)
+        # The downloader refuses a path with a symbolic link in it, so both roots are physical.
+        self.assertEqual(run_command(start), textwrap.dedent("""\
+            root=$(pwd -P)
+            work=$(cd "$RUNNER_TEMP" && pwd -P)/prompt-fixture-prefetch
+            mkdir "$work"
+            for contracts in v1 nemotron; do
+              python3 scripts/ci-background-step.py start "$RUNNER_TEMP/prompt-fixture-downloads/$contracts" \\
+                python3 scripts/prepare-prompt-fixtures.py \\
+                --manifest-source-directory "$root/fixtures/prompt-contract/$contracts/manifests" \\
+                --cdn-url "${PROMPT_PARITY_CDN_URL:-https://models.darkbloom.ai}" \\
+                --artifact-root "$work/$contracts/artifacts" --manifest-directory "$work/$contracts/manifests" \\
+                --download-cache "$PROMPT_PARITY_DOWNLOAD_CACHE"
+            done"""))
+        for name, (wait_name, wait_id, contracts) in PARITY_DOWNLOADS.items():
+            with self.subTest(step=name):
+                script = PARITY_STEPS[name][0]
+                source = (ROOT / script).read_text()
+                self.assertIn(f'--manifest-source-directory "$ROOT/fixtures/prompt-contract/{contracts}/manifests"', source)
+                self.assertIn('--cdn-url "${PROMPT_PARITY_CDN_URL:-https://models.darkbloom.ai}"', source)
+                wait = steps[names.index(wait_name)]
+                self.assertEqual(steps.index(wait) + 1, names.index(name))
+                self.assertLess(steps.index(tests), steps.index(wait))
+                self.assertEqual(field(wait, "id"), wait_id)
+                self.assertEqual(field(wait, "if"), "${{ !cancelled() && matrix.shard == 1 && "
+                                                    "steps.test-products.outcome == 'success' && "
+                                                    "steps.prompt-fixture-downloads.outcome == 'success' }}")
+                self.assertEqual(run_command(wait), 'python3 scripts/ci-background-step.py wait '
+                                                    f'"$RUNNER_TEMP/prompt-fixture-downloads/{contracts}"')
+                self.assertNotIn("continue-on-error:", wait)
+        for step in (python, start):
+            self.assertNotIn("continue-on-error:", step)
         # Both scripts hand the cache to the one downloader, which re-verifies it.
         for script, _, _ in PARITY_STEPS.values():
             source = (ROOT / script).read_text()
@@ -887,19 +1052,67 @@ class ProviderCIWorkflowTests(unittest.TestCase):
 
     def test_fixture_prerequisites_are_fail_closed_in_provider(self):
         # The shards and Provider Gates prepare the same fixtures, so each
-        # gate sees the environment it had in the last shard.
+        # gate sees the environment it had in the last shard. The metadata's
+        # wait keeps the preparation's id, so every step that needs the
+        # metadata still runs only once it succeeded.
         for job_id in ("test-provider", GATES):
             with self.subTest(job=job_id):
                 steps = step_blocks(self.jobs[job_id])
-                fixtures = [step for step in steps if run_command(step) == MIMO_HTTP_PREPARE]
+                fixtures = [step for step in steps if run_command(step) == MIMO_METADATA_WAIT]
                 self.assertEqual(len(fixtures), 1)
                 self.assertEqual(field(fixtures[0], "id"), "mimo-prompt-fixtures")
-                self.assertEqual(field(fixtures[0], "if"), READY)
+                self.assertEqual(field(fixtures[0], "if"),
+                                 "${{ !cancelled() && steps.test-products.outcome == 'success' && "
+                                 "steps.mimo-metadata-downloads.outcome == 'success' }}")
+                self.assertEqual([step for step in steps if "python3 scripts/prepare-mimo-prompt-fixtures.py" in step],
+                                 [step for step in steps if run_command(step) == MIMO_METADATA_START])
                 synthetic, = [step for step in steps if run_command(step) == MIMO_PROVIDER_PREPARE]
                 self.assertEqual(field(synthetic, "id"), "mimo-fixtures")
                 self.assertEqual(field(synthetic, "if"), READY)
         # The HTTP preparation includes the plain prompt-fixture preparation.
         self.assertIn(MIMO_PREPARE, MIMO_HTTP_PREPARE)
+
+    def test_mimo_metadata_is_prepared_while_the_build_runs(self):
+        # The metadata needs no test products. Every shard and Provider Gates
+        # restores the verified downloads and starts the preparation's own
+        # commands in the background before the products, with the products'
+        # interpreter, and waits for it where the preparation stood: before
+        # the first step that reads the metadata, and before the save, which
+        # still saves only what a succeeded preparation verified.
+        # The variables' file is new: `start` refuses an existing directory.
+        background = (ROOT / "scripts/ci-background-step.py").read_text()
+        self.assertIn("directory.mkdir(parents=True, exist_ok=False)", background)
+        first_reader = {"test-provider": "Run Swift tests", GATES: "Test Gemma quoted numeric argument conformance switches"}
+        for job_id, reader in first_reader.items():
+            with self.subTest(job=job_id):
+                steps = step_blocks(self.jobs[job_id])
+                names = [field(step, "name", indent=6) for step in steps]
+                python = next(step for step in steps if (uses(step) or "").startswith("actions/setup-python@"))
+                restore, start, wait, save, synthetic = (steps[names.index(name)] for name in (
+                    "Restore verified MiMo metadata downloads", MIMO_METADATA_START_STEP, MIMO_METADATA_WAIT_STEP,
+                    "Save verified MiMo metadata downloads", "Prepare bounded synthetic MiMo provider fixtures offline"))
+                products = next(step for step in steps if field(step, "uses") == PRODUCTS_ACTION)
+                self.assertEqual(field(python, "if"), "${{ !cancelled() }}")
+                self.assertEqual(field(python, "python-version", indent=10), "'3.12.10'")
+                self.assertEqual([steps.index(step) for step in (python, restore, start)],
+                                 list(range(steps.index(python), steps.index(python) + 3)))
+                self.assertLess(steps.index(start), steps.index(products))
+                self.assertEqual(field(restore, "id"), "mimo-metadata-cache")
+                self.assertEqual(field(restore, "if"), gated("${{ !cancelled() }}"))
+                self.assertEqual(field(start, "id"), "mimo-metadata-downloads")
+                self.assertEqual(field(start, "if"), "${{ !cancelled() }}")
+                self.assertEqual(run_command(start), MIMO_METADATA_START)
+                self.assertEqual(run_command(wait), MIMO_METADATA_WAIT)
+                self.assertEqual([steps.index(step) for step in (wait, save, synthetic)],
+                                 list(range(steps.index(wait), steps.index(wait) + 3)))
+                self.assertLess(steps.index(products), steps.index(wait))
+                self.assertLess(steps.index(synthetic), names.index(reader))
+                self.assertEqual(field(save, "if"),
+                                 gated("${{ !cancelled() && " + SAVE_CACHES + " && steps.mimo-prompt-fixtures.outcome == 'success' "
+                                       "&& steps.mimo-metadata-cache.outputs.cache-hit != 'true' }}"))
+                for step in (python, restore, start, wait):
+                    self.assertNotIn("continue-on-error:", step)
+                    self.assertNotIn("timeout-minutes:", step)
 
     def test_native_mimo_gates_keep_isolated_processes_and_fixture_guards(self):
         steps = step_blocks(self.jobs[GATES])
@@ -935,14 +1148,15 @@ class ProviderCIWorkflowTests(unittest.TestCase):
         # The 1.87 GB codec is fetched only when the gate's inputs changed;
         # the gate needs the fixture, so it skips with it.
         # It needs no test products, so the codec is fetched before them,
-        # while the build runs, with the interpreter the later steps use.
+        # while the build runs, with the interpreter the later steps use
+        # (selected for the MiMo metadata too, so on every run).
         audio_ready = "${{ !cancelled() && inputs.mimo_audio == 'true' }}"
         self.assertEqual(field(fixture, "if"), audio_ready)
         restore = next(s for s in steps if field(s, "id") == "mimo-audio-cache")
         self.assertEqual(field(restore, "if"), gated(audio_ready))
         products = next(s for s in steps if field(s, "id") == "test-products")
         python = next(s for s in steps if (uses(s) or "").startswith("actions/setup-python@"))
-        self.assertEqual(field(python, "if"), audio_ready)
+        self.assertEqual(field(python, "if"), "${{ !cancelled() }}")
         self.assertEqual(field(python, "python-version", indent=10), "'3.12.10'")
         self.assertLess(steps.index(python), steps.index(restore))
         self.assertLess(steps.index(restore), steps.index(fixture))
@@ -996,9 +1210,10 @@ class ProviderCIWorkflowTests(unittest.TestCase):
             "Run cluster console checks": (focused, 2, "bash provider-swift/Tests/ClusterConsoleChecks/run.sh"),
             "Run cluster qualification checks":
                 (focused, 2, "bash libs/darkbloom-cluster-worker/Tests/QualificationChecks/run.sh"),
-            # It also runs the provider's pairing, diagnostics and placement
-            # flow runners (scripts/cluster-test-plan.py).
-            "Run cluster focused checks": (focused, 1, "python3 scripts/cluster-test-plan.py run focused 1"),
+            # Each shard's runner scripts of the plan's focused lane; on shard 1
+            # also the provider's pairing, diagnostics and placement flow
+            # runners (scripts/cluster-test-plan.py).
+            "Run cluster focused checks": (focused, None, 'python3 scripts/cluster-test-plan.py run focused "$SHARD"'),
         }
         for job in (focused, release):
             steps = step_blocks(job)
@@ -1079,77 +1294,77 @@ class ProviderCIWorkflowTests(unittest.TestCase):
         self.assertIn('task_jobs="${DARKBLOOM_CLUSTER_METADATA_BUILD_JOBS:-4}"', support)
         self.assertIn('--jobs "$task_jobs"', support)
 
-    def test_runtime_shard_six_runs_the_worker_lifecycle_tests_while_it_waits(self):
+    def test_runtime_shard_six_runs_the_worker_lifecycle_tests_from_the_cluster_build(self):
         # The worker package's own tests (D6's no-exit path among them), which
-        # no other job runs, need no test products: shard 6 builds and runs
-        # them in the background while it waits for the cluster build. They
-        # fail the job, end before the runtime tests start, and the runtime
-        # tests run whatever their result.
+        # no other job runs: Build cluster test products builds their test
+        # bundle, and shard 6 downloads and runs it with --skip-build after
+        # the cluster products, before the runtime tests, which run whatever
+        # its result. No test job builds them.
         job = self.jobs["test-cluster"]
         self.assertIn("          - {shard: 6, lane: test-cluster-2}\n", job)
         steps = step_blocks(job)
         named = {field(step, "name", indent=6): step for step in steps}
         order = [field(step, "name", indent=6) for step in steps]
-        toolchain, start, wait = (named[name] for name in (
-            "Select SDK 27 provider toolchain", "Start the worker's request lifecycle tests",
-            "Wait for the worker's request lifecycle tests"))
-        self.assertEqual(field(toolchain, "id"), "toolchain")
-        self.assertEqual(field(toolchain, "if"), "${{ matrix.shard == 6 }}")
-        self.assertEqual(run_command(toolchain), "./scripts/prepare-provider-release-toolchain.sh")
-        self.assertEqual(field(start, "id"), "worker-lifecycle")
-        self.assertEqual(field(start, "if"), "${{ matrix.shard == 6 && steps.toolchain.outcome == 'success' }}")
-        self.assertEqual(run_command(start), 'python3 scripts/ci-background-step.py start "$RUNNER_TEMP/worker-lifecycle" '
-                                             "bash libs/darkbloom-cluster-worker/Tests/LifecycleChecks/run.sh")
-        self.assertEqual(field(start, "DARKBLOOM_WORKER_TEST_JOBS", indent=10), "'4'")
-        # Built outside the checkout, beside which the cluster products unpack.
-        self.assertEqual(field(start, "DARKBLOOM_WORKER_TEST_SCRATCH", indent=10),
-                         "${{ runner.temp }}/worker-lifecycle-build")
-        self.assertEqual(field(wait, "if"), "${{ !cancelled() && steps.worker-lifecycle.outcome == 'success' }}")
-        self.assertEqual(run_command(wait), 'python3 scripts/ci-background-step.py wait "$RUNNER_TEMP/worker-lifecycle"')
-        for step in (toolchain, start, wait):
+        products, run = (named[name] for name in ("Download worker test products",
+                                                   "Run the worker's request lifecycle tests"))
+        self.assertEqual(field(products, "id"), "worker-products")
+        self.assertEqual(field(run, "if"), "${{ !cancelled() && steps.worker-products.outcome == 'success' }}")
+        self.assertEqual(run_command(run), "bash libs/darkbloom-cluster-worker/Tests/LifecycleChecks/run.sh --skip-build")
+        for step in (products, run):
             self.assertNotIn("continue-on-error:", step)
-        download = next(step for step in steps if field(step, "uses") == PRODUCTS_ACTION)
-        sequence = [order.index(name) for name in (
-            "Select SDK 27 provider toolchain", "Start the worker's request lifecycle tests")]
-        sequence += [steps.index(download)]
-        sequence += [order.index(name) for name in (
-            "Wait for the worker's request lifecycle tests", "Run cluster runtime tests")]
-        self.assertEqual(sequence, sorted(sequence))
+        self.assertEqual([order.index(name) for name in ("Download cluster test products", "Download worker test products",
+                                                          "Run the worker's request lifecycle tests",
+                                                          "Run cluster runtime tests")],
+                         sorted(order.index(name) for name in ("Download cluster test products",
+                                                                "Download worker test products",
+                                                                "Run the worker's request lifecycle tests",
+                                                                "Run cluster runtime tests")))
         self.assertEqual(field(named["Run cluster runtime tests"], "if"),
                          "${{ !cancelled() && steps.test-products.outcome == 'success' }}")
-        script = ROOT / "libs/darkbloom-cluster-worker/Tests/LifecycleChecks/run.sh"
-        self.assertIn('task_jobs="${DARKBLOOM_WORKER_TEST_JOBS:-4}"', script.read_text())
-        self.assertIn('--scratch-path "$DARKBLOOM_WORKER_TEST_SCRATCH"', script.read_text())
+        script = (ROOT / "libs/darkbloom-cluster-worker/Tests/LifecycleChecks/run.sh").read_text()
+        self.assertIn('task_jobs="${DARKBLOOM_WORKER_TEST_JOBS:-4}"', script)
+        self.assertIn('--scratch-path "$DARKBLOOM_WORKER_TEST_SCRATCH"', script)
         self.assertEqual([job_id for job_id, text in self.jobs.items() if "LifecycleChecks/run.sh" in text],
                          ["test-cluster"])
+        cluster = next(step for step in step_blocks(ACTION.read_text(), indent=4)
+                       if field(step, "id", indent=6) == "cluster-build")
+        self.assertIn("--package-path ../darkbloom-cluster-worker --product DarkbloomClusterWorkerPackageTests", cluster)
 
     def test_each_lane_builds_once_and_its_test_jobs_run_its_products(self):
         # Each lane builds once, on a large runner (its lane asks with its
         # size), and uploads its products only when its tests run; a push of a
         # tested tree skips the build jobs as well as the test jobs
-        # (provider-plan.yml).
+        # (provider-plan.yml), except the provider build on a dev push that
+        # moves its cache's dependency tier (warm_provider_cache), which
+        # builds and saves its caches and uploads nothing.
         self.assertNotIn("refresh-caches", self.jobs)
+        runs_when = {"build-provider": "inputs.provider == 'true' || inputs.warm_provider_cache == 'true'",
+                     "build-cluster": "inputs.cluster == 'true'"}
         for job_id, lane in BUILD_JOBS.items():
             with self.subTest(job=job_id):
                 job = self.jobs[job_id]
                 self.assertIn(f"    runs-on: ${{{{ fromJSON(inputs.routes)['{job_id}'] }}}}\n", job)
-                self.assertIn(f"    if: ${{{{ inputs.{lane} == 'true' }}}}\n", job)
-                # Requested exactly when the job runs: the plan's components
-                # (already false when skip is true in provider-plan.yml).
+                self.assertIn(f"    if: ${{{{ {runs_when[job_id]} }}}}\n", job)
+                # Requested exactly when the job runs: the plan's outputs
+                # (components already false when skip is true in provider-plan.yml).
+                count = runs_when[job_id].replace("inputs.", "needs.components.outputs.")
+                count = f"({count})" if "||" in count else count
                 self.assertRegex(self.jobs["route"], re.escape(
                     f"        {job_id} macos_arm64 {BLACKSMITH_MAC} "
-                    f"${{{{ needs.components.outputs.{lane} == 'true' && 1 || 0 }}}} ") + LANE_PLACEMENT_AND_SIZE + r"\n")
+                    f"${{{{ {count} && 1 || 0 }}}} ") + LANE_PLACEMENT_AND_SIZE + r"\n")
                 self.assertNotRegex(job, r"(?m)^    (needs|strategy):")
                 steps = step_blocks(job)
                 builds = [step for step in steps if field(step, "uses") == BUILD_ACTION]
                 self.assertEqual(len(builds), 1)
                 self.assertEqual(field(builds[0], "lane", indent=10), lane)
                 self.assertIsNone(field(builds[0], "if"))
-                upload, = [step for step in steps if field(step, "uses") == PRODUCTS_ACTION]
-                self.assertEqual(steps.index(upload), steps.index(builds[0]) + 1)
-                self.assertEqual(field(upload, "if"), f"${{{{ inputs.{lane} == 'true' }}}}")
-                self.assertEqual(field(upload, "lane", indent=10), lane)
-                self.assertEqual(field(upload, "direction", indent=10), "upload")
+                uploads = [step for step in steps if field(step, "uses") == PRODUCTS_ACTION]
+                self.assertEqual([field(upload, "lane", indent=10) for upload in uploads], UPLOADED_LANES[job_id])
+                self.assertEqual([steps.index(upload) for upload in uploads],
+                                 list(range(steps.index(builds[0]) + 1, steps.index(builds[0]) + 1 + len(uploads))))
+                for upload in uploads:
+                    self.assertEqual(field(upload, "if"), f"${{{{ inputs.{lane} == 'true' }}}}")
+                    self.assertEqual(field(upload, "direction", indent=10), "upload")
                 self.assertEqual(continues_on_error(job), [SAMPLER_STEPS[-1]])
         # The test jobs never build their products: each starts beside its
         # lane's build job (no `needs`, so its Mac, checkout and toolchain are
@@ -1164,9 +1379,13 @@ class ProviderCIWorkflowTests(unittest.TestCase):
                 self.assertIn("    permissions:\n      contents: read\n      actions: read\n", job)
                 self.assertNotIn(build, self.jobs["provider-test-gate"])
                 self.assertNotIn(BUILD_ACTION, job)
-                download, = [step for step in step_blocks(job) if field(step, "uses") == PRODUCTS_ACTION]
+                download, *worker = [step for step in step_blocks(job) if field(step, "uses") == PRODUCTS_ACTION]
                 self.assertEqual(field(download, "lane", indent=10), BUILD_JOBS[build])
                 self.assertEqual(field(download, "direction", indent=10), "download")
+                # Only runtime shard 6 also runs the worker's test bundle.
+                self.assertEqual([(field(step, "lane", indent=10), field(step, "direction", indent=10), field(step, "if"))
+                                  for step in worker],
+                                 [("worker", "download", "${{ matrix.shard == 6 }}")] if job_id == "test-cluster" else [])
         # A called workflow's job gets only what its caller's job grants;
         # GitHub refuses a run whose called job asks for more.
         for caller in (DEV_WORKFLOW, MASTER_WORKFLOW):
@@ -1324,16 +1543,17 @@ class ProviderCIWorkflowTests(unittest.TestCase):
 
     def test_every_checkout_reuses_master_git_and_falls_back_to_a_cold_checkout(self):
         # The gate checks out only the tree lookup's script, the plan job the
-        # full blobless history its classifier diffs (the lookup script with
-        # it), and the CI plan checks the files they read (blobs on demand),
-        # all without the .git cache.
+        # full blobless history its classifier diffs with only scripts/ (and
+        # the top-level files) in its working tree, and the CI plan checks the
+        # files they read (blobs on demand), all without the .git cache.
         gate = self.jobs["provider-test-gate"]
         self.assertEqual(gate.count("actions/checkout@"), 1)
         self.assertIn("sparse-checkout: scripts/ci-tested-tree.py\n", gate)
         plan = self.jobs["components"]
         self.assertEqual(plan.count("actions/checkout@"), 1)
         self.assertEqual([option for option in checkout_options(step_blocks(plan)[0]) if option],
-                         ["fetch-depth: 0", "filter: blob:none", "persist-credentials: false"])
+                         ["fetch-depth: 0", "filter: blob:none", "sparse-checkout: scripts",
+                          "persist-credentials: false"])
         self.assertNotIn("actions/cache", plan)
         plan_checks = self.jobs["ci-plan-checks"]
         self.assertEqual(plan_checks.count("actions/checkout@"), 1)
@@ -1606,7 +1826,7 @@ class ProviderCIWorkflowTests(unittest.TestCase):
 
     def test_cold_retry_deletes_only_a_loose_tier_build(self):
         helper = ROOT / "scripts/provider-ci-cold-retry.sh"
-        builds = ("provider-swift/.build", "libs/darkbloom-cluster/.build")
+        builds = ("provider-swift/.build", "libs/darkbloom-cluster/.build", "libs/darkbloom-cluster-worker/.build")
         for matched, retries in (("", False), ("strict-abc-commit", False), ("strict-abc-day-2026-11-04", False),
                                  ("strict-other-commit", True)):
             with self.subTest(matched=matched), tempfile.TemporaryDirectory() as work:

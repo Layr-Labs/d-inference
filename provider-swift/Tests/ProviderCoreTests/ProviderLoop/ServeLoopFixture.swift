@@ -47,7 +47,8 @@ struct ServeLoopFixture: Sendable {
         memoryGB: UInt64 = 64,
         models: [ModelInfo] = [],
         backend: BackendSettings = BackendSettings(),
-        modelType: String? = nil
+        modelType: String? = nil,
+        artifactHashes: [String: String] = [:]
     ) async throws -> ServeLoopFixture {
         let mock = MockCoordinator()
         let localURL = try await mock.start().mockProviderWebSocketURL()
@@ -95,7 +96,7 @@ struct ServeLoopFixture: Sendable {
         await loop.installModelSlotForTesting(
             modelId: modelId,
             container: cancelledPrefixContainer(tokenizer: tokenizer),
-            tokenizer: TokenizerHandle(tokenizer), engineV2: bridge,
+            tokenizer: TokenizerHandle(tokenizer, artifactHashes: artifactHashes), engineV2: bridge,
             sizing: .init(
                 weightsBytes: 0, fp16KVBytesPerToken: 4_000,
                 maxContextLength: 8192, defaultMaxTokens: 4096),
@@ -137,7 +138,8 @@ struct ServeLoopFixture: Sendable {
     func pushChatRequest(
         requestId: String,
         consumer: NodeKeyPair = NodeKeyPair.generate(),
-        body: Data? = nil
+        body: Data? = nil,
+        responsePadding: Int? = nil
     ) async throws {
         let providerKey = await loop.keyPair.publicKeyBase64
         let request = try body ?? JSONSerialization.data(withJSONObject: [
@@ -147,7 +149,7 @@ struct ServeLoopFixture: Sendable {
         ])
         try await mock.pushInferenceRequest(
             requestId: requestId, providerPublicKeyBase64: providerKey,
-            chatRequestJSON: request, consumerKeyPair: consumer)
+            chatRequestJSON: request, consumerKeyPair: consumer, responsePadding: responsePadding)
     }
 
     /// Waits until the engine has `count` submitted streams.

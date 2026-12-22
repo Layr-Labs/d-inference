@@ -63,6 +63,18 @@ struct BenchmarkProductionGrantTests {
         }
     }
 
+    @Test func benchmarkLoadProbeCarvesTheSameOperatorReserveAsItsBudget() {
+        let requested = UInt64(4 * gib)
+        let budget = GlobalKVCacheBudget(
+            capFraction: 0.90, activationReserveBytes: UInt64(2 * gib),
+            configReserveBytes: requested, environment: [:])
+        let probe = EngineV2Factory.benchmarkHeadroomProbeReserves(
+            activationReserveBytes: UInt64(2 * gib), budget: budget)
+        #expect(probe.activation == UInt64(2 * gib))
+        #expect(probe.config == requested)
+        #expect(probe.config == budget.configReserveBytes)
+    }
+
     @Test func explicitNativeOperatorReserveIsPreservedInTheGrant() throws {
         let physical = UInt64(64 * gib), requested = UInt64(24 * gib)
         let native = try EngineV2Factory.benchmarkProductionGrant(

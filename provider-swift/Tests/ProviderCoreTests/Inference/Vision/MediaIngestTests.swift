@@ -111,6 +111,54 @@ func vlmDataFromDataURIBadBase64Throws() {
     }
 }
 
+@Test("DARKBLOOM_FAST_BASE64_MEDIA is on unless exactly 0, and reaches the provider job")
+func vlmFastBase64Switch() {
+    let key = FastBase64Media.environmentKey
+    #expect(key == "DARKBLOOM_FAST_BASE64_MEDIA")
+    #expect(FastBase64Media.isEnabled(environment: [:]))
+    #expect(FastBase64Media.isEnabled(environment: [key: "1"]))
+    #expect(!FastBase64Media.isEnabled(environment: [key: "0"]))
+    #expect(LaunchAgent.passthroughEnvironment(from: [key: "0"]) == [key: "0"])
+}
+
+@Test("dataFromDataURI gives the same bytes or the same error on both base64 paths")
+func vlmDataFromDataURIFastMatchesCharacterPath() {
+    func outcome(_ uri: String, cap: Int, fast: Bool) -> String {
+        do {
+            return try MediaIngest.dataFromDataURI(uri, maxMediaDecodedBytes: cap, fast: fast)
+                .base64EncodedString()
+        } catch {
+            return "error: \(error)"
+        }
+    }
+    let raw = Data((0 ..< 3_000).map { UInt8(truncatingIfNeeded: $0 &* 131 &+ $0 >> 3) })
+    // Every padding length, plain and line-wrapped.
+    var payloads = (0 ... 3).flatMap { drop -> [String] in
+        let data = raw.dropLast(drop)
+        return [
+            data.base64EncodedString(),
+            data.base64EncodedString(options: [.lineLength76Characters, .endLineWithCarriageReturn]),
+        ]
+    }
+    payloads += [
+        tinyPNGBase64, "", "=", "==", "====", "QQ", "QQ=", "QQ==", "QQ===", "QUI=", "QUJD", "QUJDRA", "QQ==QUJD",
+        "QUJ-RA_=", "QUJD\u{0}", "QUJD\u{7f}", "QUJD\u{a0}QUJD", "QUJD\u{2003}", "QUJDé", " QUJD", "QUJD\t", "%51%51==",
+        "!!!not base64!!!",
+    ]
+    for payload in payloads {
+        for header in ["data:image/png;base64", "data:;base64", "data:text/plain", "data:image/png;BASE64"] {
+            let uri = header + "," + payload
+            let decoded = payload.utf8.count / 4 * 3
+            for cap in [MediaIngest.maxMediaDecodedBytes, decoded, decoded - 1, decoded - 2, decoded - 3, 0] {
+                #expect(outcome(uri, cap: cap, fast: true) == outcome(uri, cap: cap, fast: false),
+                    "\(header) \(payload.prefix(24).debugDescription) cap \(cap)")
+            }
+        }
+    }
+    #expect(outcome("data:image/png;base64," + raw.base64EncodedString(), cap: raw.count, fast: true)
+        == raw.base64EncodedString())
+}
+
 // MARK: - decodeImage
 
 @Test("decodeImage decodes a base64 data: URI into a CIImage")
@@ -230,6 +278,37 @@ func vlmDecodeVideoQuickTimeDataURI() async throws {
         return
     }
     #expect(framePixels == 64 * 64)
+}
+
+@Test("decodeVideo refuses a reference movie whose samples are in another file")
+func vlmDecodeVideoRefusesAReferenceMovie() async throws {
+    let folder = FileManager.default.temporaryDirectory
+        .appendingPathComponent("reference-movie-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let source = folder.appendingPathComponent("source.mp4")
+    try #require(Data(base64Encoded: tinyMP4Base64)).write(to: source)
+    let asset = AVURLAsset(url: source)
+    let movie = AVMutableMovie()
+    try await movie.insertTimeRange(
+        CMTimeRange(start: .zero, duration: asset.load(.duration)), of: asset, at: .zero,
+        copySampleData: false)
+    let reference = folder.appendingPathComponent("reference.mov")
+    try movie.writeHeader(to: reference, fileType: .mov, options: .truncateDestinationToMovieHeaderOnly)
+    let uri = "data:video/quicktime;base64," + (try Data(contentsOf: reference)).base64EncodedString()
+
+    do {
+        _ = try await MediaIngest.decodeVideo(uri)
+        Issue.record("a reference movie decoded")
+    } catch let error as MediaIngest.MediaError {
+        guard case .unsupportedMedia(let detail) = error else {
+            Issue.record("expected unsupportedMedia, got \(error)")
+            return
+        }
+        #expect(detail.contains("reference movies are not supported"))
+        let failure = ProviderLoop.sanitizedInferenceFailure(from: error, phase: .request)
+        #expect(failure.statusCode == 400 && failure.code == .unsupportedMedia)
+    }
 }
 
 @Test("startup purge removes only exact legacy plaintext-video temp files")

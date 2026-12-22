@@ -217,6 +217,19 @@ struct Status: AsyncParsableCommand {
             + "`\(BuildEnvironment.current.cliName) doctor` says what to change"
     }
 
+    /// Names the coordinator's runtime-hash mismatch and the fix, or nil when
+    /// no mismatch is recorded, or the recorded mismatch is older than 15
+    /// minutes -- the coordinator never sends `verified:true`, so this age
+    /// check is what clears a stale record.
+    func runtimeIntegrityStatusLine(state: DaemonState, now: Double) -> String? {
+        guard let runtimeIntegrity = state.runtimeIntegrity else { return nil }
+        guard now - runtimeIntegrity.receivedAt <= 900 else { return nil }
+        let count = runtimeIntegrity.mismatchCount
+        let plural = count == 1 ? "" : "es"
+        return "Runtime: outdated (\(count) mismatch\(plural)) — excluded from routing; "
+            + "run `darkbloom update` to fix"
+    }
+
     /// Prints the running daemon's live state, including the coordinator's last
     /// trust reason — the answer to "am I earning, and if not, why?".
     private func printDaemonStatus(config: ProviderConfig, models: [ModelInfo], hardware: HardwareInfo?,
@@ -242,8 +255,10 @@ struct Status: AsyncParsableCommand {
         if let drain = Self.lifecycleDrainLine(state.lifecycle) { print(drain) }
         if let hold = Self.addonHoldLine(state.addonHold) { print(hold) }
         if let hold = Self.bootSecurityHoldLine(Self.liveBootSecurityHold(state, now: now)) { print(hold) }
+        let accountKey = AccountKeyState.once(coordinatorURL: config.coordinator.url)
         for line in Self.servingLines(state: state, liveEndpoint: LocalEndpoint.readLiveInfo(), route: config.local?.route,
-                                      accountKeySaved: { Start.accountKeySaved() },
+                                      accountKeySaved: { accountKey().usable },
+                                      accountKeyForAnotherCoordinator: { accountKey() == .forAnotherCoordinator },
                                       server: .of(state, paired: pair.paired)) {
             print(line)
         }
@@ -287,6 +302,9 @@ struct Status: AsyncParsableCommand {
         if Self.lifecycleDrainLine(state.lifecycle) == nil, !state.isStale(now: now),
            let verdict = ServingReadiness.verdict(state, now: now) {
             for line in Self.trafficLines(verdict) { print(line) }
+        }
+        if let line = runtimeIntegrityStatusLine(state: state, now: now) {
+            print(line)
         }
 
         print("Warm models: \(WarmModelsFormat.warmModelsLine(warmModels: state.warmModels, currentModel: state.currentModel))")

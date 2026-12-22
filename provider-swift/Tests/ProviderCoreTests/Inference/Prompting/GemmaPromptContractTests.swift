@@ -132,7 +132,8 @@ struct GemmaPromptContractTests {
             let asked = controls.servingCoordinatorRequest(
                 planned: planned, gemmaPromptContract: 2, enabled: true, at: now)
             #expect(asked.gemmaPromptContract == 2)
-            #expect(asked == controls.servingCoordinatorRequest(planned: planned)
+            #expect(!asked.unplannedGemmaParts)
+            #expect(asked == controls.servingCoordinatorRequest(planned: planned, counted: true)
                 .askingGemmaPromptContract(2, enabled: true).resolvingPromptDate(at: now))
             for version in [nil, 1, 3] as [Int?] {
                 #expect(controls.servingCoordinatorRequest(

@@ -197,19 +197,16 @@ final class JinjaSanitizationTests: XCTestCase {
         let spec = sanitized![0]
         XCTAssertFalse(containsUnrepresentableLeaf(spec))
 
-        // Structure + ordering of real values preserved; nulls dropped.
+        // Local schemas retain explicit nulls as representable Jinja values.
         let function = spec["function"] as? [String: any Sendable]
         let parameters = function?["parameters"] as? [String: any Sendable]
         let properties = parameters?["properties"] as? [String: any Sendable]
         let unit = properties?["unit"] as? [String: any Sendable]
         XCTAssertEqual(unit?["type"] as? String, "string")
-        XCTAssertNil(unit?["default"])
+        XCTAssertEqual(unit?["default"] as? Jinja.Value, .null)
         let enumValues = unit?["enum"] as? [any Sendable]
-        // Assert the element COUNT (not just the String-filtered view): the null
-        // element must actually be removed, so a regression that left an
-        // unrepresentable leaf in the array would fail here rather than be
-        // silently hidden by the `as? String` cast below.
-        XCTAssertEqual(enumValues?.count, 2)
+        XCTAssertEqual(enumValues?.count, 3)
+        XCTAssertEqual(enumValues?.last as? Jinja.Value, .null)
         XCTAssertEqual(enumValues?.compactMap { $0 as? String }, ["celsius", "fahrenheit"])
     }
 

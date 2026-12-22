@@ -6,10 +6,13 @@ import Foundation
 /// removes them from the process environment it serves with (`SSDPrefixCacheFactory.sanitizedProcessEnvironment`),
 /// and its `darkbloom` refuses to start while any of them is set (`PrefixCacheTestEnvironmentGate`), so a run never
 /// measures without the SSD cache it asked for. Explicit in-process `environment:` dictionaries are unaffected.
+///
+/// Each setting is a `DeveloperSwitch` declared for every build: that declaration is what an explicit dictionary
+/// gets. `honoredInThisBuild`, not the declaration, decides whether the process environment reaches them.
 public enum PrefixCacheTestEnvironment {
-    public static let allowEphemeralKey = "DARKBLOOM_PREFIX_CACHE_ALLOW_EPHEMERAL"
-    public static let testRootKey = "DARKBLOOM_PREFIX_CACHE_TEST_ROOT"
-    public static let testPersistentKey = "DARKBLOOM_PREFIX_CACHE_TEST_PERSISTENT_KEY"
+    public static let allowEphemeralKey = DeveloperSwitch.prefixCacheAllowEphemeral.environmentKey
+    public static let testRootKey = DeveloperSwitch.prefixCacheTestRoot.environmentKey
+    public static let testPersistentKey = DeveloperSwitch.prefixCacheTestPersistentKey.environmentKey
 
     public static let keys: Set<String> = [allowEphemeralKey, testRootKey, testPersistentKey]
 

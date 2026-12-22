@@ -108,7 +108,8 @@ enum SSDHybridCheckpointStoreFactory {
         let ttl = SSDPrefixCachePolicy.ttlSeconds(environment: environment)
         let budget: @Sendable () -> Int = {
             PrefixCachePolicy.ssdDiskBudgetBytes(environment: environment,
-                freeBytes: PrefixCachePolicy.volumeFreeBytes(at: wholeRoot))
+                freeBytes: PrefixCachePolicy.volumeFreeBytes(at: wholeRoot),
+                existingCacheBytes: SSDWholeRootMaintainer.shared.existingBytes(under: wholeRoot))
         }
         let maintain: @Sendable () -> Void = {
             _ = SSDWholeRootMaintainer.shared.maintain(root: wholeRoot, ttlSeconds: ttl,
@@ -116,11 +117,10 @@ enum SSDHybridCheckpointStoreFactory {
         }
         let maxWriteBytesPerDay = SSDPrefixCachePolicy.maxWriteBytesPerDay(environment: environment)
         let writeBudget: SSDWriteBudget?
+        let isolated = SSDPrefixCacheFactory.isolatedTestRoot(environment: environment) != nil
         do {
             writeBudget = try CacheStorage.makeWriteBudget(
-                maxWriteBytesPerDay: maxWriteBytesPerDay,
-                payloadRoot: wholeRoot,
-                isolated: SSDPrefixCacheFactory.isolatedTestRoot(environment: environment) != nil)
+                maxWriteBytesPerDay: maxWriteBytesPerDay, payloadRoot: wholeRoot, isolated: isolated)
         } catch { return refuse(.writeBudgetUnavailable, error) }
         let minEffectiveTokens = SSDPrefixCachePolicy.minEffectiveTokens(environment: environment)
         let memoryOnlyTier = attachesMemoryOnlyTier
@@ -129,9 +129,23 @@ enum SSDHybridCheckpointStoreFactory {
                 config: .init(identity: identity, backendLayout: backendLayout, minEffectiveTokens: minEffectiveTokens),
                 kvBudget: kvBudget, pool: kvBudget?.memoryOnlyPool ?? .shared)
             : nil
+        let sharedAccount = SSDPrefixCachePolicy.sharedWriteBudget(environment: environment)
+            ? SSDWriteSharedBudgetRegistry.shared.account(
+                root: wholeRoot,
+                capBytesPerDay: maxWriteBytesPerDay,
+                repeatReserveFraction: SSDCheckpointDemand.repeatReserveFraction,
+                writeBudget: writeBudget)
+            : nil
+        // Without its own persistent ledger a speculative allowance could
+        // refill at every store build, so the store then admits none.
+        let speculativeWriteBudget = try? CacheStorage.makeWriteBudget(
+            maxWriteBytesPerDay: maxWriteBytesPerDay, payloadRoot: wholeRoot, isolated: isolated,
+            fileName: SSDWriteBudget.speculativeFileName)
         let cache = SSDHybridCheckpointStore(config: .init(
             modelId: modelId, identity: identity, backendLayout: backendLayout,
             nativePrefillChunkSize: nativePrefillChunkSize,
+            losslessCompression: SSDPrefixCachePolicy.losslessCompressionEnabled(
+                modelId: modelId, environment: environment),
             root: root, dedicatedRoot: wholeRoot,
             epochStore: epoch,
             maxReadBytes: SSDPrefixCachePolicy.completeCheckpointMaxStageBytes(environment: environment),
@@ -143,11 +157,23 @@ enum SSDHybridCheckpointStoreFactory {
             maintainWholeRoot: maintain,
             incrementalCheckpoints: SSDPrefixCachePolicy.incrementalCheckpoints(environment: environment),
             parallelStage: SSDPrefixCachePolicy.parallelStage(environment: environment),
-            memoryOnlyTier: memoryOnlyTier),
+            fastCheckpointCodec: SSDPrefixCachePolicy.fastCheckpointCodec(environment: environment),
+            memoryOnlyTier: memoryOnlyTier,
+            duplicateIdentityCache: SSDPrefixCachePolicy.duplicateIdentityCache(environment: environment),
+            terminalGeneratedCheckpoint: SSDPrefixCachePolicy.terminalGeneratedCheckpoint(
+                environment: environment),
+            exactBudgetAdmission: SSDPrefixCachePolicy.exactBudgetAdmission(environment: environment),
+            fullReadyAnchors: SSDPrefixCachePolicy.readyFullAnchors(environment: environment),
+            pinnedRecoveryScan: SSDPrefixCachePolicy.pinnedRecoveryScan(environment: environment),
+            utilityRetentionEnabled: SSDPrefixCachePolicy.utilityRetentionEnabled(
+                environment: environment, modelId: modelId),
+            coveredWritesOnly: SSDPrefixCachePolicy.coveredWritesOnly(
+                environment: environment, modelId: modelId)),
             kekKey: material.key, kvBudget: kvBudget,
             maxWriteBytesPerDay: maxWriteBytesPerDay,
             usesEphemeralKey: material.ephemeral,
-            writeBudget: writeBudget)
+            writeBudget: writeBudget, speculativeWriteBudget: speculativeWriteBudget,
+            requiresSpeculativeLedger: true, sharedWriteBudgetAccount: sharedAccount)
         await Task.detached(priority: .utility) {
             cache.scanOnDisk()
             maintain()

@@ -60,7 +60,7 @@ private actor RotationService: AppAttestService {
 final class StalledOperationAndRotationTests: XCTestCase {
     private let account = String(repeating: "a", count: 64)
     private let endpoint = Data(repeating: 7, count: 32).base64EncodedString()
-    private let status = AppAttestStatus(osVersion: "27.2.0", osBuild: "test", appVersion: "0.9.9", chip: "test", binaryHash: String(repeating: "b", count: 64))
+    private let status = AppAttestStatus(osVersion: "27.2.0", osBuild: "test", appVersion: "0.9.9", chip: "test", binaryHash: String(repeating: "b", count: 64), servingMode: AppAttestServingMode.serve, coordinatorPeer: "coordinator.example")
     private let context = AppAttestRuntimeContext(launchSession: .background, bootTime: 1_789_430_804)
 
     private func request(_ action: String, session: UInt8 = 3, key: String? = nil) -> AppAttestShadowPayload {

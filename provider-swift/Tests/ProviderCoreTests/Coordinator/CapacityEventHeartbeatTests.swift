@@ -235,13 +235,24 @@ private func capacity(_ slots: [BackendSlotCapacity]) -> BackendCapacity {
 
 // MARK: - Throttle (deterministic clock)
 
+@Test func throttleForwardsOnlyBoundedIntervals() {
+    let key = CapacityHeartbeatThrottle.environmentKey
+    #expect(CapacityHeartbeatThrottle.minInterval == .milliseconds(150))
+    for value in ["150", "500", "2000", "999"] {
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: value])[key] == value)
+    }
+    for value in ["149", "2001", "0", "-1", " 150", "0150", "off"] {
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: value])[key] == nil)
+    }
+}
+
 @Test func throttleSendsImmediatelyOutsideCapWindow() {
     var throttle = CapacityHeartbeatThrottle()
     let t0 = ContinuousClock.Instant.now
     let first = throttle.noteMaterialChange(now: t0)
     #expect(first == .sendNow)
     // Past the window: immediate again.
-    let second = throttle.noteMaterialChange(now: t0.advanced(by: .milliseconds(500)))
+    let second = throttle.noteMaterialChange(now: t0.advanced(by: .milliseconds(150)))
     #expect(second == .sendNow)
 }
 
@@ -251,14 +262,14 @@ private func capacity(_ slots: [BackendSlotCapacity]) -> BackendCapacity {
     let immediate = throttle.noteMaterialChange(now: t0)
     #expect(immediate == .sendNow)
 
-    // 200ms later: inside the window → exactly one trailing send scheduled
-    // at window end (300ms out).
-    let t1 = t0.advanced(by: .milliseconds(200))
+    // 50ms later: inside the 150ms window → exactly one trailing send scheduled
+    // at window end (100ms out).
+    let t1 = t0.advanced(by: .milliseconds(50))
     let scheduled = throttle.noteMaterialChange(now: t1)
-    #expect(scheduled == .scheduled(after: .milliseconds(300)))
+    #expect(scheduled == .scheduled(after: .milliseconds(100)))
 
     // Further changes inside the window coalesce into that one send.
-    let t2 = t0.advanced(by: .milliseconds(300))
+    let t2 = t0.advanced(by: .milliseconds(100))
     let coalescedA = throttle.noteMaterialChange(now: t2)
     let coalescedB = throttle.noteMaterialChange(now: t2)
     #expect(coalescedA == .coalesced)
@@ -266,7 +277,7 @@ private func capacity(_ slots: [BackendSlotCapacity]) -> BackendCapacity {
 
     // The trailing timer fires: the send must happen (never dropped) and is
     // accounted against the cap.
-    let t3 = t0.advanced(by: .milliseconds(500))
+    let t3 = t0.advanced(by: .milliseconds(150))
     let fired = throttle.takeScheduledSend(now: t3)
     #expect(fired)
     // Duplicate service of the same verdict is refused.
@@ -275,16 +286,16 @@ private func capacity(_ slots: [BackendSlotCapacity]) -> BackendCapacity {
 
     // The trailing send restarted the cap window: an immediate change is
     // throttled again.
-    let t4 = t3.advanced(by: .milliseconds(100))
+    let t4 = t3.advanced(by: .milliseconds(50))
     let rethrottled = throttle.noteMaterialChange(now: t4)
-    #expect(rethrottled == .scheduled(after: .milliseconds(400)))
+    #expect(rethrottled == .scheduled(after: .milliseconds(100)))
 }
 
-@Test func throttleEnforcesTwoPerSecond() {
+@Test func throttleEnforcesSteadyStateRateCap() {
     var throttle = CapacityHeartbeatThrottle()
     let t0 = ContinuousClock.Instant.now
     var sends = 0
-    // A change every 50ms for one second: 2 immediate+trailing pairs max.
+    // A non-urgent change every 50ms for one second.
     var scheduledAt: ContinuousClock.Instant?
     for i in 0..<20 {
         let now = t0.advanced(by: .milliseconds(50 * i))
@@ -304,10 +315,98 @@ private func capacity(_ slots: [BackendSlotCapacity]) -> BackendCapacity {
     if let due = scheduledAt {
         if throttle.takeScheduledSend(now: due) { sends += 1 }
     }
-    // 1s of continuous churn at a 500ms min interval: ≤ 3 sends land inside
-    // the window [t0, t0+1s] (t0, t0+500ms, t0+1s) — never one per change.
-    #expect(sends <= 3)
-    #expect(sends >= 2)
+    // 1s of continuous churn at a 150ms min interval: ≤ 8 sends land inside
+    // the window [t0, t0+1.05s] — never one per 50ms change (20).
+    #expect(sends <= 8)
+    #expect(sends >= 6)
+}
+
+@Test func urgentAvailabilityEdgesAreClassifiedCorrectly() {
+    let running = capacity([slot(state: "running", numRunning: 1, numWaiting: 0, used: 2000)])
+    let idle = capacity([slot(state: "idle", numRunning: 0, numWaiting: 0, used: 0)])
+    // running -> idle is urgent.
+    #expect(CapacityHeartbeatMateriality.isUrgentAvailabilityEdge(previous: running, current: idle))
+    // idle -> running is NOT urgent (admit stays steady-state throttled).
+    #expect(!CapacityHeartbeatMateriality.isUrgentAvailabilityEdge(previous: idle, current: running))
+    // First rebuild (previous == nil) returns false (already sends immediately).
+    #expect(!CapacityHeartbeatMateriality.isUrgentAvailabilityEdge(previous: nil, current: idle))
+
+    // numRunning decreasing (2 -> 1) and numWaiting decreasing (2 -> 1) are urgent.
+    let busy2 = capacity([slot(state: "running", numRunning: 2, numWaiting: 0)])
+    let busy1 = capacity([slot(state: "running", numRunning: 1, numWaiting: 0)])
+    #expect(CapacityHeartbeatMateriality.isUrgentAvailabilityEdge(previous: busy2, current: busy1))
+    #expect(!CapacityHeartbeatMateriality.isUrgentAvailabilityEdge(previous: busy1, current: busy2))
+
+    let waiting2 = capacity([slot(state: "running", numRunning: 1, numWaiting: 2)])
+    let waiting1 = capacity([slot(state: "running", numRunning: 1, numWaiting: 1)])
+    #expect(CapacityHeartbeatMateriality.isUrgentAvailabilityEdge(previous: waiting2, current: waiting1))
+    #expect(!CapacityHeartbeatMateriality.isUrgentAvailabilityEdge(previous: waiting1, current: waiting2))
+
+    // Both entering and recovering from reloading/crashed are urgent so
+    // swap-start ("reloading") and crash edges are never throttled after a
+    // 0 ms running -> idle heartbeat.
+    let reloading = capacity([slot(state: "reloading", numRunning: 0)])
+    let crashed = capacity([slot(state: "crashed", numRunning: 0)])
+    #expect(CapacityHeartbeatMateriality.isUrgentAvailabilityEdge(previous: reloading, current: idle))
+    #expect(CapacityHeartbeatMateriality.isUrgentAvailabilityEdge(previous: crashed, current: idle))
+    #expect(CapacityHeartbeatMateriality.isUrgentAvailabilityEdge(previous: idle, current: reloading))
+    #expect(CapacityHeartbeatMateriality.isUrgentAvailabilityEdge(previous: idle, current: crashed))
+
+    // Slot removal (victim unload / eviction) is urgent.
+    let twoSlots = capacity([
+        slot(model: "org/model-a", state: "idle", numRunning: 0, used: 0),
+        slot(model: "org/model-b", state: "idle", numRunning: 0, used: 0),
+    ])
+    let oneSlot = capacity([
+        slot(model: "org/model-a", state: "idle", numRunning: 0, used: 0),
+    ])
+    #expect(CapacityHeartbeatMateriality.isUrgentAvailabilityEdge(previous: twoSlots, current: oneSlot))
+
+    // Both loadTransitionActive edges (true -> false and false -> true) are urgent.
+    var loading = idle
+    loading.loadTransitionActive = true
+    #expect(CapacityHeartbeatMateriality.isUrgentAvailabilityEdge(previous: loading, current: idle))
+    #expect(CapacityHeartbeatMateriality.isUrgentAvailabilityEdge(previous: idle, current: loading))
+
+    // wholeMacServiceUsed dropping is urgent (native retirement freeing headroom).
+    var serviceBusy = idle
+    serviceBusy.wholeMacServiceUsed = 1.0
+    var serviceFree = idle
+    serviceFree.wholeMacServiceUsed = 0.0
+    #expect(CapacityHeartbeatMateriality.isUrgentAvailabilityEdge(previous: serviceBusy, current: serviceFree))
+    #expect(!CapacityHeartbeatMateriality.isUrgentAvailabilityEdge(previous: serviceFree, current: serviceBusy))
+}
+
+@Test func urgentAvailabilityEdgeBypassesThrottleAndCancelsTrailingTimer() {
+    var throttle = CapacityHeartbeatThrottle()
+    let t0 = ContinuousClock.Instant.now
+    // Admit heartbeat sends immediately.
+    let admitVerdict = throttle.noteMaterialChange(now: t0, urgent: false)
+    #expect(admitVerdict == .sendNow)
+    // Prefill heartbeat 20ms later schedules a trailing send at +130ms.
+    let t1 = t0.advanced(by: .milliseconds(20))
+    let prefillVerdict = throttle.noteMaterialChange(now: t1, urgent: false)
+    #expect(prefillVerdict == .scheduled(after: .milliseconds(130)))
+    // Request finishes (running -> idle) at 40ms: urgent bypass sends NOW at 0ms
+    // and cancels the pending trailing send so it never double-fires.
+    let gen1 = throttle.trailingGeneration
+    let t2 = t0.advanced(by: .milliseconds(40))
+    let urgentVerdict = throttle.noteMaterialChange(now: t2, urgent: true)
+    #expect(urgentVerdict == .sendNow)
+    #expect(throttle.trailingGeneration != gen1)
+    let cancelledFired = throttle.takeScheduledSend(now: t0.advanced(by: .milliseconds(150)), generation: gen1)
+    #expect(!cancelledFired)
+    // Non-urgent change right after urgent send schedules a new generation (gen2);
+    // a stale timer from gen1 cannot consume gen2's scheduled send.
+    let t3 = t2.advanced(by: .milliseconds(20))
+    let postUrgentVerdict = throttle.noteMaterialChange(now: t3, urgent: false)
+    #expect(postUrgentVerdict == .scheduled(after: .milliseconds(130)))
+    let gen2 = throttle.trailingGeneration
+    #expect(gen2 != gen1)
+    let staleGenFired = throttle.takeScheduledSend(now: t3, generation: gen1)
+    #expect(!staleGenFired)
+    let currentGenFired = throttle.takeScheduledSend(now: t2.advanced(by: .milliseconds(150)), generation: gen2)
+    #expect(currentGenFired)
 }
 
 // MARK: - capacity_seq monotonicity (per connection)

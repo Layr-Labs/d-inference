@@ -1,9 +1,10 @@
 # Provider And Native Evidence
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-20
 
 Dated records and raw native evidence retain their original content, revisions and limitations. A record is not a fresh test result or proof of private platform compatibility.
 
+- [Co-residency simulation receipts](data/co-residency-simulation-w2-20/README.md) - modeled memory traces under capacity-backed and demand-backed KV accounting. The hardware canary remains unrun.
 - [Gemma pipeline prompt experts](2026-11-01-gemma-pipeline-prompt-experts.md) - the registered Gemma stages' prompt expert blocks in one shared dispatch with the same bytes: CPU and M5 Ultra GPU equality evidence and synthetic one-layer timings; no pair or qualification result.
 - [Gemma 4 26B QAT's lattice revision on two-Mac pairs](2026-11-15-gemma-c-public-pair.md) - the catalog's Gemma QAT build since 2026-11-14 (`2026-11-13-qat-lattice8-r1`) registered for pairs: its identity, quantization table, pair qualification records on a DevNet pair and production rollout; the evidence document of `ClusterPublicModels.gemmaQATLattice`.
 - [Qwen3.8-27B public tensor assistant](2026-11-05-qwen27-public-assistant.md) - the parity evidence of Qwen3.8-27B's resident assistant on tensor-parallel pairs served through Darkbloom: same-request speculative and plain decodes on one pair, sampling, tools, images and logprobs; the evidence document of `ClusterPublicModels.qwen27TensorAssistant`.

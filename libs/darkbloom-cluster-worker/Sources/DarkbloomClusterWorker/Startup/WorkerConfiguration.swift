@@ -11,6 +11,9 @@ struct WorkerConfiguration {
     let evidenceDirectory: String?
     /// When named by the owner, the worker ends itself here unless it is ready.
     let startupDeadlineUptimeNanoseconds: UInt64?
+    /// Digests of the GPU code this worker runs, as its launcher checked them
+    /// (`ClusterWorkerLaunchDigest`); compared at startup (`WorkerLaunchDigestCheck`).
+    let launchDigests: [ClusterWorkerLaunchDigest: String]
     /// How the two ranks divide a request (`--generation-mode`); the pipeline
     /// when the argument is absent. Both ranks must be started with the same
     /// mode, and it must be one the registered model's resident row lists.
@@ -25,6 +28,9 @@ struct WorkerConfiguration {
     /// Installed policy pins the header inventory before payload reads. Nil
     /// retains the explicit diagnostic depth path without claiming saved policy.
     let tensorAssistantPolicy: ClusterQwenTensorAssistantPolicy?
+    /// Gemma tensor parallel's assistant (`ClusterGemmaTensorAssistant`): its
+    /// local directory and pinned aggregate, with `--mtp-depth`. Nil decodes plain.
+    let gemmaAssistant: (directory: URL, aggregateSHA256: String)?
     /// `--qualification-switches yes`: the explicit test flag without which a
     /// qualification switch in the environment stops the worker at startup.
     /// A private unqualified media owner passes it with its exact profile.
@@ -60,10 +66,12 @@ struct WorkerConfiguration {
         let names: Set<String> = ["--model-dir", "--rank", "--stage-cut", "--membership-epoch",
             "--model-id", "--artifact-sha256", "--configuration-sha256", "--peer0-id",
             "--peer0-build-sha256", "--peer1-id", "--peer1-build-sha256", "--deadline-uptime-nanoseconds"]
-        let optionalNames: Set<String> = ["--prefill-schedule", "--evidence-directory", "--startup-deadline-uptime-nanoseconds",
+        let optionalNames = Set<String>(["--prefill-schedule", "--evidence-directory", "--startup-deadline-uptime-nanoseconds",
             "--generation-mode", "--qualification-switches", "--keep-warm", "--mtp-depth", "--data-plane",
             "--prefix-ssd-key", "--tensor-shares", "--glm-qualification", "--runtime-profile",
-            ClusterQwenTensorAssistantPolicy.inventoryArgument, ClusterQwenTensorAssistantPolicy.verificationArgument]
+            ClusterQwenTensorAssistantPolicy.inventoryArgument, ClusterQwenTensorAssistantPolicy.verificationArgument,
+            ClusterGemmaTensorAssistant.directoryArgument, ClusterGemmaTensorAssistant.aggregateArgument,
+        ] + ClusterWorkerLaunchDigest.allCases.map(\.argument))
         let bootstrapCounts = [0, WorkerBootstrapConfiguration.names.count, WorkerBootstrapConfiguration.names.count + 1]
         let counts = bootstrapCounts.map { names.count + $0 }.flatMap { required in
             (0...optionalNames.count).map { (required + $0) * 2 }
@@ -182,7 +190,12 @@ struct WorkerConfiguration {
             // MiMo tensor parallel's speculative rounds (the trained heads replicated on both ranks).
             let mimoTensorParallelRounds = generationMode == .tensorParallel && registered?.family == .mimoV26
                 && dataPlaneEncrypted && fields["--runtime-profile"] == nil
-            guard generationMode.usesSpeculativeHead || tensorAssistant || mimoTensorParallelRounds,
+            // Gemma tensor parallel's rounds with the pinned assistant artifact.
+            let gemmaTensorParallelRounds = generationMode == .tensorParallel
+                && fields["--model-id"].map(ClusterGemmaTensorAssistant.runtimeModelIDs.contains) == true
+                && fields[ClusterGemmaTensorAssistant.directoryArgument] != nil && dataPlaneEncrypted
+                && fields["--runtime-profile"] == nil
+            guard generationMode.usesSpeculativeHead || tensorAssistant || mimoTensorParallelRounds || gemmaTensorParallelRounds,
                   let depth = Int(text), String(depth) == text,
                   let terms = try? QwenMTPTerms(depth: depth) else {
                 throw WorkerFailure.invalid("--mtp-depth takes 1...\(QwenMTPTerms.maximumDepth) and only with keyed Qwen TP on a row with an inline head or a speculative generation mode ("
@@ -213,6 +226,21 @@ struct WorkerConfiguration {
             }
             tensorAssistantPolicy = nil
         }
+        if let directory = fields[ClusterGemmaTensorAssistant.directoryArgument] {
+            let components = directory.split(separator: "/", omittingEmptySubsequences: false)
+            guard let depth = speculativeTerms?.depth, ClusterGemmaTensorAssistant.depths.contains(depth),
+                  generationMode == .tensorParallel, fields[ClusterGemmaTensorAssistant.aggregateArgument] != nil,
+                  directory.hasPrefix("/"), components.dropFirst().allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
+                  !directory.utf8.contains(where: { $0 < 32 || $0 == 127 }) else {
+                throw WorkerFailure.invalid("A Gemma tensor assistant requires keyed Gemma TP, --mtp-depth 1...4, its pinned aggregate and a normalized absolute directory")
+            }
+            gemmaAssistant = (URL(fileURLWithPath: directory, isDirectory: true), try hash(ClusterGemmaTensorAssistant.aggregateArgument))
+        } else {
+            guard fields[ClusterGemmaTensorAssistant.aggregateArgument] == nil else {
+                throw WorkerFailure.invalid("A Gemma tensor assistant aggregate requires its directory")
+            }
+            gemmaAssistant = nil
+        }
         if let text = fields["--tensor-shares"] {
             let weights = text.split(separator: ":", omittingEmptySubsequences: false).compactMap { Int($0) }
             guard generationMode == .tensorParallel, weights.count == 2, weights.allSatisfy({ (1...64).contains($0) }),
@@ -242,6 +270,15 @@ struct WorkerConfiguration {
             }
         }
         evidenceDirectory = fields["--evidence-directory"]
+        var launchDigests = [ClusterWorkerLaunchDigest: String]()
+        for digest in ClusterWorkerLaunchDigest.allCases {
+            guard let value = fields[digest.argument] else { continue }
+            guard ClusterWorkerLaunchDigest.isValid(value) else {
+                throw WorkerFailure.invalid("Worker SHA256 must be lowercase hexadecimal")
+            }
+            launchDigests[digest] = value
+        }
+        self.launchDigests = launchDigests
         let peers = try (0...1).map { index -> ClusterWorkerPeer in
             let label = fields["--peer\(index)-id"]!
             guard label.utf8.count <= 128, label.utf8.allSatisfy({ (33...126).contains($0) }) else {

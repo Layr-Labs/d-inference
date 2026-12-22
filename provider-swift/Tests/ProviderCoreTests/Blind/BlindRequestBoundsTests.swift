@@ -41,11 +41,13 @@ struct BlindRequestBoundsTests {
             engine: PrefillScriptEngine(), modelId: "blind-bounds",
             tokenizer: TokenizerHandle(CancelledPrefixTokenizer(prompt: [1, 2, 3])), eosTokenIds: [],
             kvBytesPerToken: 4_000, kvBudget: budget)
-        #expect(bridge.outputTokens(requested: 1_000, promptTokens: 3) == 1_000)
+        // A blind request is the coordinator's.
+        let route = ServingRoute.coordinator(nil)
+        #expect(bridge.outputTokens(requested: 1_000, promptTokens: 3, route: route) == 1_000)
         BlindRequestBounds.$current.withValue(Self.bounds(maxTokens: 8)) {
-            #expect(bridge.outputTokens(requested: nil, promptTokens: 3) == 8)
-            #expect(bridge.outputTokens(requested: 4, promptTokens: 3) == 4)
-            #expect(bridge.outputTokens(requested: 1_000, promptTokens: 3) == 8)
+            #expect(bridge.outputTokens(requested: nil, promptTokens: 3, route: route) == 8)
+            #expect(bridge.outputTokens(requested: 4, promptTokens: 3, route: route) == 4)
+            #expect(bridge.outputTokens(requested: 1_000, promptTokens: 3, route: route) == 8)
         }
         await bridge.shutdown()
     }

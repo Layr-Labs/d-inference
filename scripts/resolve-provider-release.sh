@@ -34,9 +34,19 @@ if [ "${GITHUB_EVENT_NAME:-}" = push ] && [ "${GITHUB_REF_TYPE:-}" = branch ]; t
   validation_only=false
   RELEASE_VERSION_OVERRIDE=
 elif [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] && [ "${GITHUB_REF_TYPE:-}" = branch ] && [ "${GITHUB_REF:-}" = refs/heads/dev ]; then
+  # A dispatch on dev publishes a dev release, or a pen-test release. The
+  # pen-test release takes the dev lane's path (dev source, signed in the dev
+  # environment) and goes only to the pen-test's bucket. It takes its version
+  # from the source and is never a validation build.
   case "$release_environment" in
     dev) dev_push=true ;;
-    *) echo "::error::Dev branch releases publish dev only (got ${release_environment:-<empty>})" >&2; exit 1 ;;
+    pentest)
+      if [ -n "${RELEASE_VERSION_OVERRIDE:-}" ] || [ "$validation_only" != false ]; then
+        echo '::error::A pen-test release takes its version from the source and is never a validation build' >&2
+        exit 1
+      fi
+      ;;
+    *) echo "::error::Dev branch releases publish dev or pentest only (got ${release_environment:-<empty>})" >&2; exit 1 ;;
   esac
   validation_only=false
   RELEASE_VERSION_OVERRIDE=
@@ -45,20 +55,17 @@ fi
 # source-matching tag; staging comes from a master push or a dispatch; dev comes
 # from a dev push, or from master only as a signed validation build that is
 # never published. pentest, the pen-test environment, comes only from a
-# dispatch on master: its lane signs reviewed master source and uploads to the
-# pen-test's bucket only (release-provider.yml, job stage-pentest).
+# dispatch on dev: its lane signs dev source in the dev environment, as a dev
+# release does, and uploads to the pen-test's bucket only (release-provider.yml,
+# job stage-pentest).
 case "$release_environment" in
   dev|prod|staging|pentest) ;;
   *) echo '::error::Release environment must be dev, prod, staging or pentest' >&2; exit 1 ;;
 esac
 if [ "$release_environment" = pentest ]; then
   if [ "${GITHUB_EVENT_NAME:-}" != workflow_dispatch ] || [ "${GITHUB_REF_TYPE:-}" != branch ] ||
-     [ "${GITHUB_REF:-}" != refs/heads/master ]; then
-    echo '::error::A pen-test release requires workflow_dispatch on master' >&2
-    exit 1
-  fi
-  if [ -n "${RELEASE_VERSION_OVERRIDE:-}" ]; then
-    echo '::error::A pen-test release takes its version from the source; leave version_override empty' >&2
+     [ "${GITHUB_REF:-}" != refs/heads/dev ]; then
+    echo '::error::A pen-test release requires workflow_dispatch on dev' >&2
     exit 1
   fi
 fi

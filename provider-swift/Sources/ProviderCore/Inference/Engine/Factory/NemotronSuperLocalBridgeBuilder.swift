@@ -690,7 +690,9 @@ enum NemotronSuperLocalBridgeBuilder {
         }
         let store = complete?.cache, storeQuantization = complete?.checkpointQuantization
         let bridge = try installed.withNativeSetup(construction: construction) { _ in
-            try EngineV2Factory.makeBridge(
+            let tokenTableRowCount = try EngineV2TokenIDBounds.validateLoadedModel(
+                assembly.target, tokenizer: tokenizer.inner)
+            return try EngineV2Factory.makeBridge(
                 modelId: modelID, tokenizer: tokenizer,
                 eosTokenIds: eosTokenIDs, defaultMaxTokens: sizing.defaultMaxTokens,
                 maxConcurrentRequests: requests,
@@ -715,6 +717,7 @@ enum NemotronSuperLocalBridgeBuilder {
                 // an early terminal would end nothing sooner. It would leave a
                 // wedged request's answer waiting on a retirement that may not come.
                 terminalBeforeCheckpointPublication: false,
+                tokenTableRowCount: tokenTableRowCount,
                 makeEngine: {
                     try EngineV2Factory.assembleProductionBuild(
                         model: assembly.target, tokenizer: tokenizer.inner, prefixCache: nil,

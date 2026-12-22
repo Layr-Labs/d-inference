@@ -16,9 +16,11 @@ import MachO
 public enum ServingVolumeCheck {
     public static let environmentKey = "DARKBLOOM_SERVING_VOLUME_CHECK"
 
-    /// `DARKBLOOM_SERVING_VOLUME_CHECK=refuse` (or `1`, `on`, `true`, in any
-    /// case) turns refusing on. Unset or anything else, the provider serves
-    /// and reports where it runs from; the report is the same either way.
+    /// Whether a network-serving start refuses off the internal disk: always
+    /// in a release build (`enforcedByDefault`), whatever the environment says.
+    /// In a debug build `DARKBLOOM_SERVING_VOLUME_CHECK=refuse` (or `1`, `on`,
+    /// `true`, in any case) turns refusing on; unset or anything else, it
+    /// serves. The report is the same either way.
     public static func refuses(
         environment: [String: String] = ProcessInfo.processInfo.environment,
         enforcedByDefault: Bool = ServiceLaunchCheck.enforcedInThisBuild

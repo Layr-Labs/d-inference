@@ -1,6 +1,6 @@
 # Provider Encryption And Privacy
 
-> Last updated: 2026-12-11
+> Last updated: 2026-12-21
 
 This page describes the provider's plaintext boundary, encrypted network traffic
 and local cache storage. Backend cryptographic implementation and consumer
@@ -44,29 +44,64 @@ after inference. `NodeKeyPair` zeroes the buffers it creates with `secureZero`
 (`memset_s`, `provider-swift/Sources/ProviderCore/Security/SecurityHardening.swift`):
 the decrypted request body, which the inference handler releases only after
 the request's response has been sent, on every path including refusals,
-cancellation and errors, and which a background queue then zeroes and frees,
-off the request's path; the copy it makes of each response chunk to seal it,
-zeroed right after sealing; and its copies of the endpoint secret and of the
-request's shared key
+cancellation and errors, and which a background queue then zeroes and frees
+from a stable heap-allocated `ReleasedBuffer`, off the request's path; the copy
+it makes of each response chunk to seal it, zeroed right after sealing; and its
+copies of the endpoint secret and of the request's shared key. To avoid a
+redundant Curve25519 scalar multiply and per-chunk base64 work on the hot path,
+`NodeKeyPair` caches `publicKeyBase64` at initialization and exposes
+`decryptAndPrecomputeSharedKey(senderPublicKey:ciphertext:)`, which computes
+the X25519 `beforenm` shared key once for both inbound request decryption (via
+swift-sodium's split `(authenticatedCipherText:nonce:)` overload) and outbound
+SSE response sealing, zeroing `sharedKeyBytes` in place on decryption failure
+and releasing both buffers through `ReleasedBufferWipe` on completion
 (`provider-swift/Tests/ProviderCoreTests/Crypto/RequestBufferWipeTests.swift`
-reads the test process's memory after each step). The response text the
-inference handler gathers while it streams (the output the response hash covers,
-the delivered text for the cancelled-stream billing floor and the reasoning it
-counts) is held in storage it owns (`ResponseTextBuffer`), zeroed as it grows
-and when the request ends; the response hash is computed from it without
-another copy. Counting reasoning tokens (and, for a cancelled stream, the
-delivered text) hands the tokenizer a string copy, which is not zeroed. Only
-these buffers are zeroed; copies made by other layers are not.
+reads the test process's memory after each step). With
+`DARKBLOOM_PROVIDER_WIRE_FAST_PATH=1` the sealer keeps one request-lifetime
+copy of the shared key for libsodium and zeroes it when the sealer is
+released, and its single padding-and-plaintext buffer is zeroed right after
+sealing; the wire payload, nonce numbering and digest are unchanged. The
+response text the inference handler gathers while it streams (the output the
+response hash covers, the delivered text for the cancelled-stream billing floor
+and the reasoning it counts) is held in storage it owns (`ResponseTextBuffer`),
+zeroed as it grows and when the request ends; the response hash is computed
+from it without another copy. Counting reasoning tokens (and, for a cancelled
+stream, the delivered text) hands the tokenizer a string copy, which is not
+zeroed. The default-on fast seal (`DARKBLOOM_PROVIDER_WIRE_FAST_PATH`, `0`/`false`/`no`/`off` disables
+and byte-exact with the parent path) reuses those buffers to cut
+per-chunk allocations, and digests the raw `nonce ‖ box` directly instead of
+decoding the base64 payload back; rollback is setting the switch to `0`. Only these
+buffers are zeroed; copies made by other layers are not.
 Consumer-facing verification copy therefore describes process protections.
 [Qualified App Attest serving authorization](../../reference/provider-authorization.md)
 is an independent path and never implies legacy APNs verification; see
 [`attestation.md`](./attestation.md).
 
-### Legacy APNs relay
+### Legacy APNs registration
 
-The foreground network CLI owns the keys and handles decrypted code-identity
-challenges. The optional `darkbloom-apns-relay` executable owns APNs
-registration and runs AppKit. The CLI passes the private Unix socket in
+APNs registration runs in the serving process, as in 0.10.28; the AppKit split
+is deferred to 0.11.1. A start that serves in its own process
+(`ProviderAppKitHost.shouldHost`: the launchd `--foreground` daemon, a cluster
+part, or `--local` serving here) runs under `NSApplication(.accessory)` in the
+signed `darkbloom` CLI. It calls `registerForRemoteNotifications()` and never
+requests user-notification authorization, so an alert-mode push is never
+stored in the Notification Center database. The app delegate hands the device
+token and each push to `APNsBridge`. Every loop the process starts waits for
+the token before registering (`apnsStartupTokenWaitSeconds: Double = 10`),
+answers code-identity pushes and reconnects when a late token arrives
+(`apnsLateTokenWaitSeconds: Double = 60`); see `InProcessAPNsRegistration` and
+`ProviderLoopConfig.apnsRelayAvailable`. The
+loop that holds the keys decrypts and signs each challenge. AppKit therefore
+runs in the process that holds the keys. The release binary gate allows AppKit
+in the main CLI only; see
+[Signing Validation](../../operations/provider-release.md#signing-validation).
+See `provider-swift/Sources/darkbloom/ProviderAppKitHost.swift`
+(`ProviderAppDelegate`).
+
+The optional `darkbloom-apns-relay` executable is not shipped, and no release
+launches it. It would move AppKit and APNs registration out of the serving
+process. Returning to an AppKit-free CLI requires relay provisioning and
+hardware qualification. In that design, the CLI passes the private Unix socket in
 `DARKBLOOM_APNS_RELAY_SOCKET` and allowlists the helper's environment. Each
 side verifies the peer's effective user ID. The CLI checks the PID of the
 helper it launched, and the helper checks that the listener is its parent
@@ -93,6 +128,30 @@ the numbers whether it received every chunk once and in order, and settle
 from the sealed usage. The plaintext `usage` stays for coordinators that read
 only it, and every chunk is still an ordinary NaCl box
 (`provider-swift/Sources/ProviderCore/Crypto/ResponseFrameSealer.swift`).
+
+A streamed delta is one chunk, so an unpadded sealed chunk is as long as the
+text in it plus a constant. For a coordinator that asks
+(`inference_request.response_padding`, sent only to a provider that registered
+`response_padding`), the provider pads each chunk's plaintext before sealing it:
+the chunk, a `0x80` byte, then zeros to a multiple of 256 bytes, or to Padmé's
+step past 8 KiB. The coordinator strips the padding and refuses a malformed one
+like a chunk that does not open
+([response chunk padding](../../reference/protocol-messages.md#response-chunk-padding)).
+A token's few bytes then stay inside one bucket, so anything that sees the
+sealed traffic but not the session key no longer reads token lengths from chunk
+sizes. It still sees how many chunks there are and when they leave, a delta that
+crosses a bucket boundary, and the unpadded `inference_complete`. A blind
+request's chunks, which the client opens, are never padded. Measured in a debug test build on an
+Apple-silicon Mac with one-token OpenAI chunks (about 214 bytes of plaintext):
+the `inference_response_chunk` frame grows from about 532 to 588 bytes (+56
+bytes, about 10%, or about 4.5 KB/s at 80 tokens/s), ten different tokens give
+one frame size instead of four, and sealing a frame takes about 27 µs instead of
+10 µs, under 0.2% of an 80 tokens/s token interval. Chunks are not coalesced,
+so no delta waits.
+
+A release build serves the prefix cache only under a scope that reached it
+sealed, so the clear `cache_scope` of a frame never selects cached state
+([sealed cache scope](../../reference/protocol-messages.md#sealed-cache-scope)).
 
 The sealed usage also carries the response's terminal fields: the finish
 reason, the caller's stop string that ended it, the response hash and its
@@ -124,6 +183,25 @@ are domain-separated from APNs push and `app_attest_shadow` `assert` nonces:
 `<44-byte-base64>.<43-byte-base64url>` shape, refusing bare 44-byte push or
 `assert` nonces on the resume handler.
 
+**Wire v2 streaming session (default on, negotiated).** With `DARKBLOOM_WIRE_V2` on a
+provider (default on; `0`/`false`/`no`/`off` disables) and `EIGENINFERENCE_WIRE_V2=1` on the coordinator, a connection can
+replace per-request X25519 key agreement for provider → coordinator chunks with
+one authenticated ECDH session: the provider offers a fresh ephemeral X25519 key
+and 16-byte session id in `register` (`wire_protocol: 2`,
+`wire_session_id`, `wire_session_public_key`), the coordinator returns a signed
+`wire_v2` grant bound by the coordinator request-signing key whose key the
+provider pins (`WireV2Handshake`), and both derive per-request chunk/usage keys
+and per-epoch frame MAC keys from the X25519 shared secret using HKDF-SHA256.
+Raw `nonce || box` chunk records travel in strictly sequenced, HMAC-authenticated
+binary frames (`0xDB 0x02 0x01`) with a fresh key pair/session id per connection,
+4096-frame MAC-key rotation, and rejection of replayed, reordered, wrong-session
+or tampered frames. Either flag off, a missing/invalid grant, blind requests and
+the coordinator → provider request leg keep the v1 path; legacy JSON chunks and
+legacy per-request sealed usage remain accepted. Shared conformance vectors live
+beside `Protocol/WireV2.swift` and in the platform's
+[coordinator/internal/wirev2](https://github.com/Layr-Labs/darkbloom-platform/tree/master/coordinator/internal/wirev2)
+package (`wire_v2_vectors.json`).
+
 Provider cryptography is implemented by
 `provider-swift/Sources/ProviderCore/Crypto/NodeKeyPair.swift` and the provider loop.
 Authentication, code identity and encrypted transport are distinct properties.
@@ -134,7 +212,10 @@ page when macOS permits it. If locking fails, the key is still zeroed on wipe
 and deallocation. A system sleep notification wipes the key, closes request
 admission and starts teardown of the serving connection and inference work.
 The provider releases the RAM-only checkpoint pool and drains queued plaintext
-wipes. It logs when the Mac's hibernation mode can write RAM to disk or cannot
+wipes. It acknowledges the notification when teardown finishes or after
+10 seconds (`ProviderLoop.handleSystemWillSleep`); a longer teardown continues
+in the background, so its remaining buffers can still be in RAM when the Mac
+sleeps. It logs when the Mac's hibernation mode can write RAM to disk or cannot
 be verified.
 
 Daemon status lists progress only for explicitly local requests. It omits
@@ -397,7 +478,16 @@ a keychain an owner copied before the update stay readable with each other on
 that Mac: the epoch protects what is written after it.
 That key material sits on disk protected only by file ownership, mode `0600`
 and the volume's encryption, not the Secure Enclave; release builds do not
-contain this path. Lookup names remain keyed HMACs. Some operational
+contain this path. The variable is a `DeveloperSwitch`
+(`provider-swift/Sources/ProviderBuildEnvironment/DeveloperSwitch.swift`)
+declared `debugOnly`, as are `DARKBLOOM_DEBUG_SE_KEY_FILE` and
+`DARKBLOOM_KEYCHAIN_ACCESS_GROUP`: `value(environment:posture:)` returns nil in
+every signed build, production's and DevNet's, and the two key-file reads also
+sit inside `#if DEBUG` blocks
+([developer switches](../../reference/configuration.md#build-posture-and-developer-switches)).
+`SignedReleaseIdentity.verifyCurrent`, without which benchmark evidence is not
+labelled signed, takes the release configuration from the same
+`BuildPosture.current`. Lookup names remain keyed HMACs. Some operational
 metadata (sizes, model/layout binding and times) remains visible; the precise
 [format and observable fields](../../reference/ssd-kv-cache.md#dbk3-file-format)
 list it. A delta checkpoint names its parent only through a keyed commitment, so
@@ -483,9 +573,17 @@ across the Thunderbolt cable:
   possession of the paired key, not that a Secure Enclave holds it: nothing
   Apple-rooted in the pairing vouches for the other Mac's key or for the
   hardware and boot posture its attestation reports. The posture shown gates
-  nothing; `darkbloom cluster pair` marks it as reported by the other Mac, not
-  verified (`ClusterPairingTerminal.reportedPosture`). Both screens show the
-  same six-digit code, which commits to both keys, and both owners confirm it.
+  nothing; `darkbloom cluster pair` shows it once, marked as reported by the
+  other Mac, not verified (`ClusterPairingTerminal.reportedPosture`), and the
+  stored pairing keeps no posture (`ClusterPairingPeerPosture.notRecorded`).
+  Both screens show the same six-digit code, which commits to both keys, and
+  both owners confirm it. The connector commits to everything it puts in the
+  code (its identity and ephemeral keys, name, interface, attestation and
+  nonce) before it sees the listener's nonce, and nothing either Mac sends
+  after that enters the code: each Mac's known roster generation travels in
+  its identity-signed proof instead (`ClusterPairingProtocol`, version 2). A
+  Mac on another pairing protocol version is refused (`unsupported_version`)
+  and nothing is stored.
   The peer's pin is stored owner-only (0600) before any data-plane key exists.
   A DEBUG build without the signed build's keychain entitlement may keep its
   Secure Enclave key's opaque handle in an owner-only file

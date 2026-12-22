@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Exercise publication ordering/retries without credentials or live writes."""
+import contextlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -160,7 +162,7 @@ class PublicationTests(PublicationFixture):
         def get(path):
             events.append(path)
             return self.git_state[path]
-        def api(env, path, payload=None):
+        def api(env, path, payload=None, oidc_token=None):
             events.append(path)
             return self.payload
         with patch.object(self.source_api, 'get', side_effect=get), \
@@ -226,7 +228,7 @@ class PublicationTests(PublicationFixture):
 
     def test_registration_and_readiness_precede_all_publication(self):
         events = []
-        def api(env, path, payload=None):
+        def api(env, path, payload=None, oidc_token=None):
             events.append(path)
             return self.payload
         def upload(root, key, env):
@@ -240,7 +242,7 @@ class PublicationTests(PublicationFixture):
 
     def test_retry_uses_same_bytes_and_old_release_never_rolls_back_latest(self):
         before = PUB.sha256(self.root / PUB.BUNDLE)
-        def api(env, path, payload=None):
+        def api(env, path, payload=None, oidc_token=None):
             return {'version': '1.0.0', 'bundle_hash': 'f'*64}
         with patch.object(PUB, 'coordinator', side_effect=api), patch.object(PUB, 'upload') as upload, patch.object(PUB, 'publish_github_release') as github:
             for _ in range(2):
@@ -333,6 +335,169 @@ def cluster_runtime_block():
                              {'evidence_sha256': 'f' * 64, 'mode_families': ['pipeline', 'tensor_parallel']}, declared),
                        model('Qwen3.5-9B', '6', {'evidence_sha256': 'a' * 64, 'mode_families': list(ALL_FAMILIES)}),
                        model('glm-5.3-flash', '7')]}
+
+
+class ReleaseOIDCTests(PublicationFixture):
+    """The registration's GitHub Actions OIDC token: its audience binds the exact release
+    (the coordinator derives the same binding), and the token is sent and masked, never printed."""
+
+    # The fixed vector that the coordinator's own tests of the binding share.
+    VECTOR = {'version': '1.2.3', 'platform': 'macos-arm64', 'backend': 'mlx-swift', 'binary_hash': '1' * 64,
+              'bundle_hash': '2' * 64, 'metallib_hash': '3' * 64, 'code_directory_hash': '4' * 64,
+              'source_commit': '5' * 40, 'ci_run_id': '1234567890',
+              'url': 'https://cdn.example/releases/v1.2.3/darkbloom-bundle-macos-arm64.tar.gz'}
+    TOKEN = 'eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJyZWxlYXNlIn0.c2lnbmF0dXJl'
+
+    def setUp(self):
+        super().setUp()
+        self.env.update(RELEASE_OIDC_AUDIENCE='darkbloom-release-prod', GITHUB_SHA=self.payload['source_commit'],
+                        GITHUB_RUN_ID=self.payload['ci_run_id'],
+                        ACTIONS_ID_TOKEN_REQUEST_URL='https://token.example/request?api-version=2.0',
+                        ACTIONS_ID_TOKEN_REQUEST_TOKEN='request-token-never-log')
+
+    def mint(self, env=None, replies=(b'',)):
+        """release_oidc_token against replies (bytes, or an exception to raise), with its stdout."""
+        answers = iter(replies)
+
+        def open_request(request, timeout):
+            self.requests.append(request)
+            answer = next(answers)
+            if isinstance(answer, Exception):
+                raise answer
+            response = SimpleNamespace(read=lambda limit: answer[:limit])
+            return contextlib.nullcontext(response)
+
+        self.requests = []
+        out = io.StringIO()
+        with patch.object(PUB.urllib.request, 'build_opener') as opener, patch.object(PUB.time, 'sleep'), \
+                contextlib.redirect_stdout(out):
+            opener.return_value.open.side_effect = open_request
+            token = PUB.release_oidc_token(self.env if env is None else env, self.payload)
+        return token, out.getvalue()
+
+    def reply(self, value):
+        return json.dumps({'count': 1, 'value': value}).encode()
+
+    def test_the_binding_is_the_coordinators_vector(self):
+        self.assertEqual(PUB.release_binding(self.VECTOR), '5b6bef55a415876037ad68f502973d9c2dadfebc132f89f27547e3678fe62254')
+        without_metallib = {key: value for key, value in self.VECTOR.items() if key != 'metallib_hash'}
+        self.assertEqual(PUB.release_binding(without_metallib),
+                         '74319d17d2bc62dd41f599d24c978ed963a7174dce5cf6ec8dc6154b72a39350')
+        self.assertEqual(PUB.release_binding(dict(self.VECTOR, metallib_hash='')), PUB.release_binding(without_metallib))
+        self.assertEqual(PUB.release_audience('darkbloom-release-dev', self.VECTOR),
+                         'darkbloom-release-dev:5b6bef55a415876037ad68f502973d9c2dadfebc132f89f27547e3678fe62254')
+
+    def test_every_field_and_its_boundary_change_the_binding(self):
+        base = PUB.release_binding(self.VECTOR)
+        for field in PUB.RELEASE_BINDING_FIELDS:
+            with self.subTest(field=field):
+                self.assertNotEqual(PUB.release_binding(dict(self.VECTOR, **{field: self.VECTOR[field] + '0'})), base)
+        # The lengths delimit the fields: moving a byte across a boundary is another release.
+        moved = dict(self.VECTOR, version='1.2.3m', platform='acos-arm64')
+        self.assertNotEqual(PUB.release_binding(moved), base)
+        # Fields outside the binding (the notes, the qualification intent) do not change it.
+        self.assertEqual(PUB.release_binding(dict(self.VECTOR, changelog='other notes')), base)
+        with self.assertRaisesRegex(ValueError, 'not text'):
+            PUB.release_binding(dict(self.VECTOR, ci_run_id=1234567890))
+
+    def test_the_token_is_requested_for_the_release_audience_and_masked(self):
+        token, out = self.mint(replies=[self.reply(self.TOKEN)])
+        self.assertEqual(token, self.TOKEN)
+        [request] = self.requests
+        audience = 'darkbloom-release-prod:' + PUB.release_binding(self.payload)
+        self.assertEqual(request.full_url, 'https://token.example/request?api-version=2.0&audience='
+                         + audience.replace(':', '%3A'))
+        self.assertEqual(request.get_header('Authorization'), 'Bearer request-token-never-log')
+        # The mask is the one line that names the token; nothing names the request token.
+        self.assertEqual(out, f'::add-mask::{self.TOKEN}\n')
+        self.assertNotIn('request-token-never-log', out)
+
+    def test_a_transient_failure_is_retried_once(self):
+        busy = urllib.error.HTTPError('https://token.example', 503, 'busy', {}, None)
+        token, _ = self.mint(replies=[busy, self.reply(self.TOKEN)])
+        self.assertEqual(token, self.TOKEN)
+        self.assertEqual(len(self.requests), 2)
+        with self.assertRaisesRegex(RuntimeError, r'HTTP 503'):
+            self.mint(replies=[busy, busy])
+        refused = urllib.error.HTTPError('https://token.example', 403, 'refused', {}, None)
+        with self.assertRaisesRegex(RuntimeError, r'HTTP 403'):
+            self.mint(replies=[refused, self.reply(self.TOKEN)])
+        self.assertEqual(len(self.requests), 1)
+        with self.assertRaisesRegex(RuntimeError, 'URLError'):
+            self.mint(replies=[urllib.error.URLError('down'), urllib.error.URLError('down')])
+
+    def test_a_malformed_reply_is_refused_without_printing_it(self):
+        secret = 'aaaa.bbbb.cccc'
+        for label, reply in [('not JSON', b'aaaa.bbbb.cccc'), ('no value', b'{"token": "aaaa.bbbb.cccc"}'),
+                             ('not text', b'{"value": 7}'), ('two parts', self.reply('aaaa.bbbb')),
+                             ('not base64url', self.reply('aaaa.bb+b.cccc')),
+                             ('over the bound', self.reply('a' * PUB.OIDC_TOKEN_MAXIMUM_BYTES + '.b.c')),
+                             ('oversize reply', b'{"value": "' + b'a' * PUB.OIDC_REPLY_MAXIMUM_BYTES + b'"}')]:
+            with self.subTest(reply=label):
+                with self.assertRaisesRegex(ValueError, 'malformed') as raised:
+                    self.mint(replies=[reply])
+                self.assertNotIn(secret, str(raised.exception))
+
+    def test_no_audience_or_another_runs_release_sends_no_token(self):
+        for label, env in [('no audience', dict(self.env, RELEASE_OIDC_AUDIENCE='')),
+                           ('resumed signing', dict(self.env, GITHUB_SHA='e' * 40)),
+                           ('another run', dict(self.env, GITHUB_RUN_ID='456'))]:
+            with self.subTest(case=label):
+                token, out = self.mint(env=env)
+                self.assertIsNone(token)
+                self.assertEqual(self.requests, [])
+                self.assertRegex(out, r'^::(notice|warning) title=No release OIDC token::')
+                self.assertIn('administrator approved its build', out)
+
+    def test_a_lane_that_cannot_mint_fails_before_registration(self):
+        for label, env, message in [
+                ('no id-token permission', {k: v for k, v in self.env.items() if k != 'ACTIONS_ID_TOKEN_REQUEST_TOKEN'},
+                 'id-token: write'),
+                ('plain http', dict(self.env, ACTIONS_ID_TOKEN_REQUEST_URL='http://token.example/request?api-version=2.0'),
+                 'not https'),
+                ('malformed audience', dict(self.env, RELEASE_OIDC_AUDIENCE='release prod'), 'printable ASCII')]:
+            with self.subTest(case=label), patch.object(PUB, 'coordinator') as api, patch.object(PUB, 'upload') as upload:
+                with self.assertRaisesRegex(ValueError, message):
+                    PUB.publish(self.root, env)
+                api.assert_not_called()
+                upload.assert_not_called()
+
+    def test_the_registration_alone_sends_the_token_in_its_header(self):
+        calls = []
+
+        def api(env, path, payload=None, oidc_token=None):
+            calls.append((path, oidc_token))
+            return self.payload
+        with patch.object(PUB, 'release_oidc_token', return_value=self.TOKEN) as mint, \
+                patch.object(PUB, 'coordinator', side_effect=api), patch.object(PUB, 'upload'), \
+                patch.object(PUB, 'publish_github_release'):
+            PUB.publish(self.root, self.env)
+        mint.assert_called_once()
+        self.assertEqual(calls, [('/v1/releases', self.TOKEN), ('/v1/releases/latest?platform=macos-arm64', None)])
+        with patch.object(PUB.urllib.request, 'build_opener') as opener:
+            opener.return_value.open.return_value.__enter__.return_value.read.return_value = b'{}'
+            PUB.coordinator(self.env, '/v1/releases', self.payload, oidc_token=self.TOKEN)
+            request = opener.return_value.open.call_args.args[0]
+            self.assertEqual(request.get_header('X-github-oidc-token'), self.TOKEN)
+            self.assertEqual(request.get_header('Authorization'), 'Bearer never-log')
+            self.assertNotIn(self.TOKEN.encode(), request.data)
+            PUB.coordinator(self.env, '/v1/releases/latest?platform=macos-arm64')
+            self.assertIsNone(opener.return_value.open.call_args.args[0].get_header('X-github-oidc-token'))
+
+    def test_a_refused_build_says_why_without_the_token(self):
+        def refusal(code, kind):
+            body = io.BytesIO(json.dumps({'error': {'type': kind, 'message': 'refused'}}).encode())
+            return urllib.error.HTTPError('https://coordinator.example/v1/releases', code, 'refused', {}, body)
+        for code, kind, message in [(409, 'app_attest_qualification_required', 'no approval of this build'),
+                                    (409, 'qualification_failed', 'conflicting release identity or revoked artifact'),
+                                    (403, 'release_oidc_rejected', r'HTTP 403, release_oidc_rejected'),
+                                    (503, 'qualification_unavailable', r'HTTP 503, qualification_unavailable')]:
+            with self.subTest(kind=kind), patch.object(PUB.urllib.request, 'build_opener') as opener:
+                opener.return_value.open.side_effect = refusal(code, kind)
+                with self.assertRaisesRegex(RuntimeError, message) as raised:
+                    PUB.coordinator(self.env, '/v1/releases', self.payload, oidc_token=self.TOKEN)
+                self.assertNotIn(self.TOKEN, str(raised.exception))
+                self.assertIn('no latest aliases advanced', str(raised.exception))
 
 
 class PentestPublicationTests(unittest.TestCase):

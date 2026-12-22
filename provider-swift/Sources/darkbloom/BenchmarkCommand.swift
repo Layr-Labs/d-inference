@@ -212,6 +212,12 @@ struct Benchmark: AsyncParsableCommand {
     @Option(name: .long, help: "Score bounded exact token contexts from JSON with an explicit --model and --kv-backend; ordinary target only, cache and MTP off.")
     var teacherForcedInput: String?
 
+    @Option(name: .long, help: "KV quality gate: reference native teacher-forced report JSON. Requires --kv-quality-gate-candidate; exits 0 PASS, 1 FAIL, 2 INCONCLUSIVE.")
+    var kvQualityGateReference: String?
+
+    @Option(name: .long, help: "KV quality gate: candidate quantized teacher-forced report JSON paired with --kv-quality-gate-reference.")
+    var kvQualityGateCandidate: String?
+
     @Flag(name: .long, help: """
         CPU only: time prompt preparation (template render and tokenization) \
         for synthetic chat and agent conversations, uncached and through the \
@@ -223,6 +229,7 @@ struct Benchmark: AsyncParsableCommand {
     var promptPrepLengths = "2048,8192,32768"
 
     mutating func run() async throws {
+        try FlashNextLoadRefusal.check(model)
         if let conflict = benchmarkModeConflict() {
             printError(conflict)
             throw ExitCode(2)
@@ -230,6 +237,28 @@ struct Benchmark: AsyncParsableCommand {
         if let error = teacherForcedOptionError() {
             printError(error)
             throw ExitCode(2)
+        }
+        if let error = kvQualityGateOptionError() {
+            printError(error)
+            throw ExitCode(2)
+        }
+        if let reference = kvQualityGateReference, let candidate = kvQualityGateCandidate {
+            let result: KVQuantizationQualityGate.Result
+            let json: String
+            do {
+                result = try KVQuantizationQualityGate.evaluate(
+                    referenceURL: URL(fileURLWithPath: reference),
+                    candidateURL: URL(fileURLWithPath: candidate))
+                json = try KVQuantizationQualityGate.encode(result)
+            } catch {
+                printError("KV quality gate: \(error)")
+                throw ExitCode(2)
+            }
+            print(json)
+            if result.verdict != .pass {
+                throw ExitCode(KVQuantizationQualityGate.exitCode(result.verdict))
+            }
+            return
         }
         if let error = schedulerPrefillOptionError() {
             printError(error)
@@ -306,6 +335,7 @@ struct Benchmark: AsyncParsableCommand {
             throw ExitCode.failure
         }
 
+        try FlashNextLoadRefusal.check(selectedModel.id, type: selectedModel.modelType)
         guard let modelPath = ModelScanner.resolveLocalPath(modelID: selectedModel.id) else {
             printError("could not resolve local path for model '\(selectedModel.id)'")
             throw ExitCode.failure
@@ -315,11 +345,10 @@ struct Benchmark: AsyncParsableCommand {
             modelType: selectedModel.modelType, global: snapshot.config.backend.engineV2KVQuantization,
             byModel: snapshot.config.backend.engineV2KVQuantizationByModel,
             modelID: selectedModel.id, environment: ProcessInfo.processInfo.environment)
-        let checkpointPrecision = try EngineV2KVQuantizationPolicy.resolve(
+        let checkpointPrecision = try EngineV2KVQuantizationPolicy.resolveProviderCheckpoint(
             modelType: selectedModel.modelType, global: snapshot.config.backend.engineV2KVCheckpointQuantization,
             byModel: snapshot.config.backend.engineV2KVCheckpointQuantizationByModel,
-            modelID: selectedModel.id, environment: ProcessInfo.processInfo.environment,
-            purpose: .checkpoint)
+            modelID: selectedModel.id, environment: ProcessInfo.processInfo.environment)
         setenv(EngineV2KVQuantizationPolicy.environmentKey, precision.rawValue, 1)
 
         if let error = nativeBlockModeError(modelType: selectedModel.modelType) {
@@ -503,6 +532,8 @@ struct Benchmark: AsyncParsableCommand {
             (arrivalInvariance, "--arrival-invariance"),
             (parity, "--parity"),
             (teacherForcedInput != nil, "--teacher-forced-input"),
+            (kvQualityGateReference != nil || kvQualityGateCandidate != nil,
+                "--kv-quality-gate-reference/--kv-quality-gate-candidate"),
             (runtimeGeneration, "--runtime-generation"),
             (promptPrep, "--prompt-prep"),
         ].compactMap { $0.0 ? $0.1 : nil }
@@ -516,6 +547,19 @@ struct Benchmark: AsyncParsableCommand {
         guard modelType == "diffusion_gemma",
             sweep || schedulerPrefill || arrivalInvariance || parity || teacherForcedInput != nil || runtimeGeneration else { return nil }
         return "Native block diffusion uses the ordinary benchmark command; AR sweep, teacher-forcing, arrival and parity modes are unsupported for this architecture."
+    }
+
+    func kvQualityGateOptionError() -> String? {
+        guard kvQualityGateReference != nil || kvQualityGateCandidate != nil else { return nil }
+        guard let reference = kvQualityGateReference, !reference.isEmpty,
+            let candidate = kvQualityGateCandidate, !candidate.isEmpty
+        else {
+            return "--kv-quality-gate-reference and --kv-quality-gate-candidate require two nonempty report paths"
+        }
+        guard assistantModel == nil, output == nil else {
+            return "KV quality gate writes JSON to stdout; assistant and signed-decision output options do not apply"
+        }
+        return nil
     }
 
     func teacherForcedOptionError() -> String? {

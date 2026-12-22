@@ -9,6 +9,9 @@ import ProviderCore
 // applied, only diagnostics run (StartupHardeningGate).
 let processStartupHardening = ProcessStartupHardening.applyAtLaunch()
 ProcessStartupHardening.reportIfRequested()
+// An inherited capture, injection or debug setting: start again once, with a
+// scrubbed environment dyld reads, no exception ports and no core dumps
+// (`PreDyldTrampoline`).
 PreDyldTrampoline.reexecIfNeeded(inheritedExposingHandler: processStartupHardening.inherited?.exposesProcess == true)
 // Then, before AppKit or any image: Core Image's and ImageIO's diagnostics are
 // off for this process's lifetime, and none that cannot be held off is stored
@@ -24,13 +27,16 @@ StartupHardeningGate.scrubServingEnvironmentAtLaunch(Darkbloom.commandLineArgume
 // (`PrefixCacheTestEnvironmentGate`), rather than serving without them.
 PrefixCacheTestEnvironmentGate.enforce(Array(CommandLine.arguments.dropFirst()))
 
-// Entry point. The long-running serve modes (start --foreground / --local) are
-// hosted under an NSApplication(.accessory) run loop so the process can
+// Entry point. The long-running serve modes (`ProviderAppKitHost.shouldHost`:
+// start --foreground / --local serving here) are hosted under an
+// NSApplication(.accessory) run loop so the process can
 // registerForRemoteNotifications() and answer APNs code-identity challenges
-// (v0.6.0). Everything else runs through the normal ArgumentParser async
-// dispatch. The @main AsyncParsableCommand main-task drain is mutually exclusive
-// with the AppKit event loop, which is exactly why the serve path is dispatched
-// here instead of via @main on Darkbloom.
+// (v0.6.0), as 0.10.28 does; no `darkbloom-apns-relay` helper is launched. The
+// host starts only after the start-up hardening, pre-dyld re-exec and
+// environment scrub above. Everything else runs through the normal
+// ArgumentParser async dispatch. The @main AsyncParsableCommand main-task drain
+// is mutually exclusive with the AppKit event loop, which is exactly why the
+// serve path is dispatched here instead of via @main on Darkbloom.
 
 let rawArgs = Array(CommandLine.arguments.dropFirst())
 
@@ -39,6 +45,9 @@ let rawArgs = Array(CommandLine.arguments.dropFirst())
 // pair members, workers, benchmarks) sees them before any engine or parser
 // reads them. An operator value (shell or LaunchAgent) wins, `0` = 0.10.12;
 // injected keys are never written into a service plist (`SDKFeatureDefaults`).
+// A start that serves Qwen4-35B-A3B on a profiled GPU also takes its
+// shipping profile here (`SDKFeatureDefaults.launchShippingProfile`), so a
+// relaunch, `restart` or update applies the running release's profile.
 SDKFeatureDefaults.apply()
 // Before any MLX code logs, in every command and early branch: a release build's MLX lines are fixed lines naming
 // only the logger and call site (`ProviderLogRedaction`), as MLX's own handler logs its text public.
@@ -58,7 +67,7 @@ if rawArgs.first == AppAttestQualificationCommand.argument {
     await AppAttestQualificationCommand.runIfRequested(rawArgs)
 }
 
-// Before parsing (including help/version/errors) and before the hosted serve
+// Before parsing (including help/version/errors) and before the AppKit serve
 // branch, so no subcommand has to remember to print this notice. Keep stdout
 // available for JSON, completion scripts and runtime-smoke markers, and for
 // `--version`, which an updating cluster supervisor compares exactly
@@ -71,6 +80,7 @@ let commandArgs = Darkbloom.commandLineArguments
 
 #if os(macOS)
 if ProviderAppKitHost.shouldHost(commandArgs) {
+    // Takes over the main thread with the AppKit run loop and never returns.
     ProviderAppKitHost.runHosted(commandArgs)
 }
 #endif

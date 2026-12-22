@@ -6,6 +6,12 @@ set -euo pipefail
 # Darkbloom Provider Installer (Swift CLI release v0.5.0+)
 # Usage: curl -fsSL <coordinator base URL>/install.sh | bash
 #
+# To install a bundle that you copied by hand (for example from a private
+# bucket) instead of downloading it, set DARKBLOOM_BUNDLE_FILE to its path:
+#   curl -fsSL <coordinator base URL>/install.sh | DARKBLOOM_BUNDLE_FILE=<path> bash
+# The file must be the coordinator's latest release: it gets the same SHA-256
+# and code signature checks as a download.
+#
 # This script:
 #   1. Fetches the latest signed release from the coordinator that served it
 #      and selects the provider identity from the release version
@@ -611,7 +617,16 @@ echo "→ [2/5] Downloading $PROVIDER_LABEL v${VERSION}..."
 mkdir -p "$INSTALL_DIR" "$BIN_DIR"
 
 TARBALL="${TMPDIR:-/tmp}/$CLI_NAME-bundle.tar.gz"
-curl -f#L "$BUNDLE_URL" -o "$TARBALL"
+if [ -n "${DARKBLOOM_BUNDLE_FILE:-}" ]; then
+    if [ ! -f "$DARKBLOOM_BUNDLE_FILE" ]; then
+        echo "  ✗ DARKBLOOM_BUNDLE_FILE is not a file: $DARKBLOOM_BUNDLE_FILE"
+        exit 1
+    fi
+    echo "  Using the local bundle $DARKBLOOM_BUNDLE_FILE instead of a download."
+    cp "$DARKBLOOM_BUNDLE_FILE" "$TARBALL"
+else
+    curl -f#L "$BUNDLE_URL" -o "$TARBALL"
+fi
 
 ACTUAL_HASH=$(shasum -a 256 "$TARBALL" | cut -d' ' -f1)
 if [ "$ACTUAL_HASH" != "$BUNDLE_HASH" ]; then

@@ -7,8 +7,8 @@ import Darwin
 /// Process-start seam shared by every serving/benchmarking entry point
 /// (`start` daemon/foreground/local, `benchmark`): the authoritative
 /// `[gemma_optimizations]` TOML projection must be applied first, then the
-/// immutable metallib snapshot must be bound, and only then may MLX be touched
-/// by `requireMetal`.
+/// metallib bytes must be read, hashed and given to MLX, and only then may MLX
+/// be touched by `requireMetal`.
 ///
 /// A rejected projection throws before binding. Binding strictly precedes the
 /// first MLX device access, so diagnostics and later model loads cannot select
@@ -17,7 +17,7 @@ enum ServeRuntimePreparer {
 
     /// Apply `settings`, bind the runtime metallib, then probe Metal.
     ///
-    /// The returned hash identifies the retained anonymous snapshot. Nil is
+    /// The returned hash is of the bytes MLX creates its library from. Nil is
     /// preserved for fail-closed capability detection: NAX is never advertised
     /// without a successfully bound hash.
     @discardableResult

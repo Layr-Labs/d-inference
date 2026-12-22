@@ -61,10 +61,15 @@ extension SSDHybridCheckpointStore {
             do { try check() } catch { staged.close(); throw error }
             let installed = lock.withLock {
                 guard !Task.isCancelled, !closed, reading[requestID] === access,
-                    epochMatches(epoch) else { return false }
+                    epochMatches(epoch),
+                    let generation = index.retentionGeneration(tag16: Data(candidate.tag.prefix(16)))
+                else { return false }
                 stages[requestID] = staged
                 if !loaded.usesProcessMemoryOwner { stageReservations[requestID] = lease }
-                authenticatedReceipts[requestID] = (epoch, [Data(candidate.tag.prefix(16)): loaded.file])
+                // The exact-file lease is still held here. A replacement after
+                // staging cannot give this old authenticated stage a new witness.
+                authenticatedReceipts[requestID] = (
+                    epoch, [Data(candidate.tag.prefix(16)): loaded.file], UUID(), generation)
                 restoredCheckpoints[requestID] = (loaded.restored, false)
                 return true
             }
@@ -129,15 +134,23 @@ extension SSDHybridCheckpointStore {
     /// keeps its old mtime: whole-root TTL expiry checks this index first and
     /// persists the last hit (`SSDOwnedEntryRetirement.remove`), but a restart
     /// scan before that sweep ages the file from the old mtime.
-    private func persistRecency(of candidate: ReadCandidate, access: SSDCheckpointFileCoordinator.Access) {
-        guard config.ttlMode.refreshesOnHit else { return }
+    /// Returns true when the leaf file's persisted mtime was updated, meaning
+    /// its recorded `fstat` identity changed and must be re-opened before
+    /// streaming. On the common path (recency current or concurrent reader),
+    /// returns false so the caller reuses the already-open cursors.
+    @discardableResult
+    private func persistRecency(of candidate: ReadCandidate, access: SSDCheckpointFileCoordinator.Access) -> Bool {
+        guard config.ttlMode.refreshesOnHit else { return false }
         let now = config.nowSeconds()
+        var leafTouched = false
         for tag in candidate.chain where !recencyIsCurrent(at: fileURL(tag), now: now) {
             whileSoleHolder(of: tag, in: candidate, access: access) {
                 SSDBlockStore.setAttributesIfSafe([.modificationDate: Date(timeIntervalSince1970: Double(now))],
                                                 at: fileURL(tag), under: config.root)
+                if tag == candidate.chain.last { leafTouched = true }
             }
         }
+        return leafTouched
     }
 
     /// A future or unreadable mtime is not current.
@@ -166,9 +179,10 @@ extension SSDHybridCheckpointStore {
         var importer: SSDCheckpointImport?
         defer { importer?.close() }
         statsBox.update { $0.filesRead += candidate.chain.count }
-        let manifest = try openChain(candidate, promptTokens: request.promptTokens, tracksIdentity: false,
-                                     check: check, beforeRead: budget.beforeRead,
-                                     countRead: countRead, blame: blame).last!.link.manifest
+        var files = try openChain(candidate, promptTokens: request.promptTokens, tracksIdentity: true,
+                                  check: check, beforeRead: budget.beforeRead,
+                                  countRead: countRead, blame: blame)
+        let manifest = files.last!.link.manifest
         guard manifest.position == candidate.position, manifest.identity == identity,
             manifest.backendLayout == config.backendLayout,
             manifest.cacheSalt == request.checkpointCacheSalt, request.promptTokens.starts(with: manifest.prefixTokens)
@@ -219,13 +233,21 @@ extension SSDHybridCheckpointStore {
         } catch { throw ReadControl.capacity }
         readScratch.close()
         guard let filling = importer else { throw CBv2CompleteCheckpointError.allocationFailed }
-        // Any touch precedes the identity this second open records.
-        persistRecency(of: candidate, access: access)
-        statsBox.update { $0.filesRead += candidate.chain.count }
-        var files = try openChain(candidate, promptTokens: request.promptTokens, tracksIdentity: true,
+        // Only reopen the chain when `persistRecency` actually touched the
+        // leaf file's mtime (moving ctime and invalidating the identity
+        // recorded on the initial open). On the common fast path (recency
+        // current within `recencyRefreshSeconds` or concurrent readers), reuse
+        // the already-open cursors positioned at chunk 1 without re-unwrapping
+        // DEKs or re-decoding the manifest.
+        if persistRecency(of: candidate, access: access) {
+            // Release initial file descriptors before opening the replacement chain.
+            files = []
+            statsBox.update { $0.filesRead += candidate.chain.count }
+            files = try openChain(candidate, promptTokens: request.promptTokens, tracksIdentity: true,
                                   check: check, beforeRead: budget.beforeRead,
                                   countRead: countRead, blame: blame)
-        guard files.last?.link.manifest == manifest else { throw CBv2CompleteCheckpointError.incompatibleCheckpoint }
+            guard files.last?.link.manifest == manifest else { throw CBv2CompleteCheckpointError.incompatibleCheckpoint }
+        }
         let authenticatedFile = try streamChain(&files, parallel: parallel, check: check, blame: blame) {
             try filling.appendSegment(tensorIndex: $0, byteOffset: $1, data: $2)
         }

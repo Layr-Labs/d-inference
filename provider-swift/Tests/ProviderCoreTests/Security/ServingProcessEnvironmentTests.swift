@@ -206,6 +206,19 @@ struct ServingProcessEnvironmentTests {
         #expect(Self.disallowed(kept) == [])
     }
 
+    /// A governed MLX setting is kept only at a value the LaunchAgent forwards:
+    /// `MLX_ENABLE_TF32` at exactly `0` or `1`, never another spelling.
+    @Test func tf32IsKeptOnlyAtItsForwardedValues() {
+        let key = "MLX_ENABLE_TF32"
+        #expect(LaunchAgent.passthroughGovernedKeys.contains(key))
+        for value in ["0", "1"] {
+            #expect(Self.disallowed([key: value]) == [], "\(value)")
+        }
+        for value in ["", "2", "true", "on", " 0", "0 "] {
+            #expect(Self.disallowed([key: value]) == [key], "\(value)")
+        }
+    }
+
     @Test func coreImageAndImageIOSettingsAreKeptOnlyAtZero() {
         for key in CoreImageDiagnostics.pinnedKeys {
             for (value, kept) in [("0", true), (Self.dump, false), ("", false), ("1", false)] {
@@ -323,6 +336,28 @@ struct ServingProcessEnvironmentTests {
         #expect(Self.disallowed(["DARKBLOOM_QWEN4_CHIP_TIERS": "every-chip"]) == ["DARKBLOOM_QWEN4_CHIP_TIERS"])
     }
 
+    /// Every reviewed Qwen4 kill switch still works in a serving process: its
+    /// restoring value survives the launch scrub. The value that would only ask
+    /// for a default doesn't, so it can't turn a path on for another chip.
+    @Test func everyQwen4RestoringValueSurvivesTheLaunchScrub() {
+        for entry in Qwen4KillSwitches.all {
+            for value in entry.restoringValues {
+                #expect(Self.disallowed([entry.key: value]) == [], "\(entry.key)=\(value)")
+            }
+        }
+        for (key, restoring, other) in [
+            ("DARKBLOOM_QWEN4_MTP_IMAGE_REQUESTS", "0", "1"),
+            ("DARKBLOOM_QWEN4_MULTIROW_POSITIONS", "0", "1"),
+            ("DARKBLOOM_QWEN4_MTP_IMAGE_ALONE", "1", "0"),
+            ("DARKBLOOM_QWEN4_HC_PREFILL_DOWN_WIDE", "0", "1"),
+            ("DARKBLOOM_QWEN4_SHARED_GATE_UP_WIDE", "0", "1"),
+            ("DARKBLOOM_QWEN4_GDN_WIDE_GATED_NORM", "0", "1"),
+        ] {
+            #expect(Qwen4KillSwitches.byKey[key]?.restoringValues == [restoring], "\(key)")
+            #expect(Self.disallowed([key: other]) == [key], "\(key)=\(other)")
+        }
+    }
+
     /// Values this process set itself are kept, with the markers that say so;
     /// an operator's value of the same key follows the service's rules instead.
     @Test func valuesTheProviderSetAreKept() {
@@ -357,6 +392,29 @@ struct ServingProcessEnvironmentTests {
                                                          allowQwen4SSDOffload: false) == [named])
         #expect(ServingProcessEnvironment.disallowedKeys(in: [named: "ssd"], injected: [], qwen4ResidencyProjected: true,
                                                          allowQwen4SSDOffload: false) == [named])
+    }
+
+    /// A release build (one that enforces the serving gate) keeps no operator
+    /// Qwen4 residency: the launch scrub removes both keys, the posture check
+    /// still vouches for what is left, and the service plist carries neither.
+    /// A debug build keeps and forwards both, as before.
+    @Test func aReleaseBuildRemovesAndNeverForwardsAnOperatorsQwen4Residency() {
+        let named = Qwen4NgramResidency.residencyEnvironmentKey, offload = Qwen4NgramResidency.environmentKey
+        let residency = [named: Qwen4NgramResidency.ssd.rawValue, offload: "1"]
+        let start = Self.held.merging(residency) { _, new in new }
+        #expect(ServingProcessEnvironment.allowsQwen4SSDOffload == !ServiceLaunchCheck.enforcedInThisBuild)
+        for allowed in [false, true] {
+            ServingProcessEnvironment.$allowsQwen4SSDOffloadForTesting.withValue(allowed) {
+                #expect(Self.disallowed(start) == (allowed ? [] : [named, offload].sorted()), "allowed: \(allowed)")
+                let fake = FakeVariables(start)
+                #expect(fake.scrubAtLaunch(), "allowed: \(allowed)")
+                #expect(fake.values == (allowed ? start : Self.held), "allowed: \(allowed)")
+                #expect(fake.scrub(overrideApplied: true), "allowed: \(allowed)")
+            }
+            let forwarded = LaunchAgent.passthroughEnvironment(
+                from: residency, injected: [], qwen4ResidencyProjected: false, allowQwen4SSDOffload: allowed)
+            #expect(forwarded == (allowed ? residency : [:]), "allowed: \(allowed)")
+        }
     }
 
     /// `passthroughGovernedKeys` names every key the forwarder can carry, so
@@ -580,4 +638,16 @@ struct ServingProcessEnvironmentTests {
         #expect(decoded.extent.size == CGSize(width: width, height: height))
         #expect(try ownCopies() == before)
     }
+}
+
+/// The per-user temporary directory as the system reports it
+/// (`confstr(_CS_DARWIN_USER_TEMP_DIR)`), which does not read `TMPDIR`: where
+/// Core Image's diagnostic would write. The provider no longer reads it, since
+/// it creates MLX's Metal library from memory.
+private func darwinUserTemporaryDirectory() -> String? {
+    let length = confstr(_CS_DARWIN_USER_TEMP_DIR, nil, 0)
+    guard length > 1 else { return nil }
+    var buffer = [CChar](repeating: 0, count: length)
+    guard confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, length) == length else { return nil }
+    return String(cString: buffer)
 }

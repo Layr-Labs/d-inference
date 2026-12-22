@@ -283,6 +283,107 @@ struct MeFirstGiveWayTests {
     }
 }
 
+@Suite(.serialized)
+struct ProviderTerminalCapacityTests {
+    @Test(arguments: [false, true])
+    func suspendedAdmitCannotOverwriteCleanupOrShutdown(shutdown: Bool) async throws {
+        let h = try await MeFirstGiveWayTests.harness(meFirst: false)
+        let gate = GiveWayGate()
+        defer { gate.open() }
+        await h.loop.blockCapacityRefresh(gate)
+        await h.loop.scheduleAggregateCapacityUpdate()
+        let drain = try #require(await h.loop.coalescedCapacityUpdateTask)
+        try #require(await eventually { gate.isWaiting })
+        if shutdown {
+            await h.loop.invalidateCapacityRefreshes()
+        } else {
+            let direct = GiveWayGate()
+            direct.open()
+            await h.loop.blockCapacityRefresh(direct)
+            await h.loop.updateAggregateCapacity()
+            let latest = await h.loop.capacitySnapshotTicket
+            #expect(await h.loop.capacityPublishedTicketForTesting == latest)
+        }
+        let expected = await h.loop.capacityPublishedTicketForTesting
+        gate.open()
+        await drain.value
+        #expect(await h.loop.capacityPublishedTicketForTesting == expected)
+        await h.remove()
+    }
+
+    @Test func daemonForwardsExplicitOptIn() {
+        let key = ProviderLoop.coalesceTerminalCapacityKey
+        #expect(LaunchAgent.passthroughEnvironment(from: [:])[key] == nil)
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: "1"])[key] == "1")
+        let admit = ProviderLoop.coalesceAdmitCapacityKey
+        #expect(LaunchAgent.passthroughEnvironment(from: [:])[admit] == nil)
+        #expect(LaunchAgent.passthroughEnvironment(from: [admit: "1"])[admit] == "1")
+    }
+
+    @Test(arguments: [false, true])
+    func admitSamplingOnlyReturnsEarlyWhenEnabled(enabled: Bool) async throws {
+        let h = try await MeFirstGiveWayTests.harness(meFirst: false)
+        let gate = GiveWayGate()
+        defer { gate.open() }
+        await h.loop.configureAdmitCapacity(enabled)
+        await h.loop.blockCapacityRefresh(gate)
+        let refresh = Task { await h.loop.refreshAdmittedCapacity() }
+        try #require(await eventually { gate.isWaiting })
+        let drain = await h.loop.coalescedCapacityUpdateTask
+        #expect((drain != nil) == enabled)
+        gate.open()
+        await refresh.value
+        await drain?.value
+        await h.remove()
+    }
+
+    @Test(arguments: [false, true])
+    func signedUsageRelativeToCapacityRefresh(coalesce: Bool) async throws {
+        let h = try await MeFirstGiveWayTests.harness(meFirst: false)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let history = directory.appendingPathComponent("usage-history.json")
+        await h.loop.setUsageHistoryForTesting(history)
+        await h.loop.configureTerminalCapacity(coalesce)
+        let id = "terminal-capacity"
+        try await h.network(id)
+        h.engine.token(0)
+        try #require(await eventually { h.outbound.contentFrames(for: id, decryptingWith: h.sender) == 1 })
+
+        // The first frame has passed the startup refresh. Block the next refresh
+        // and observe the actual encrypted terminal, without a timing threshold.
+        let gate = GiveWayGate()
+        defer { gate.open() }
+        await h.loop.blockCapacityRefresh(gate)
+        h.engine.finish(0)
+        try #require(await eventually { gate.isWaiting })
+        // Single-Mac completions always send the encrypted terminal before the
+        // single post-cleanup capacity refresh (no pre-terminal double-rebuild).
+        #expect(h.outbound.completed(for: id))
+        #expect(await !h.loop.hasInflightTaskForTesting(id))
+        gate.open()
+        try #require(await eventually { await !h.loop.hasInflightTaskForTesting(id) })
+        #expect(h.outbound.terminals(for: id) == 1)
+        let sealed = try #require(h.outbound.sealedUsage(for: id))
+        let terminal = try JSONDecoder().decode(SealedResponseUsage.self, from: h.sender.decryptPayload(sealed))
+        #expect(terminal.usage.completionTokens == 1)
+        #expect(terminal.usage.promptTokens == 3)
+        #expect(terminal.finishReason == .stop)
+        let expected = computeResponseAttestation(identity: nil, requestId: id, completionTokens: 1, responseBody: "a")
+        #expect(terminal.responseHash == expected.hash)
+        try #require(await eventually { ProviderUsageHistory.read(url: history).count == 1 })
+        let record = try #require(ProviderUsageHistory.read(url: history).first)
+        #expect(record.exact && record.inputTokens == 3 && record.outputTokens == 1)
+        await h.remove()
+    }
+}
+
+private extension ProviderLoop {
+    func configureAdmitCapacity(_ enabled: Bool) { coalesceAdmitCapacity = enabled }
+    func configureTerminalCapacity(_ enabled: Bool) { coalesceTerminalCapacity = enabled }
+    func blockCapacityRefresh(_ gate: GiveWayGate) { capacityRebuildForTesting = { await gate.wait() } }
+}
+
 extension ProviderLoop {
     /// A coordinator request's terminal reads MLX's allocator: these CPU-only tests skip it.
     func skipTerminalMemoryReadForTesting() { terminalMemoryForTesting = { (0, 0) } }
@@ -362,6 +463,11 @@ final class GiveWayOutbound: @unchecked Sendable {
 
     func completed(for id: String) -> Bool {
         messages(for: id).contains { if case .inferenceComplete = $0 { return true } else { return false } }
+    }
+
+    func sealedUsage(for id: String) -> EncryptedPayload? {
+        for case .inferenceComplete(_, _, _, let sealed, _) in messages(for: id) { return sealed }
+        return nil
     }
 
     /// The frames that carried generated text.

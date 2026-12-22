@@ -56,7 +56,7 @@ struct CoordinatorRequestJWSVectorTests {
     @Test("every frame vector verifies or is refused for its stated reason")
     func frameVectors() throws {
         let vectors = try Vectors()
-        #expect(vectors.frames.count == 38)
+        #expect(vectors.frames.count == 39)
         for vector in vectors.frames {
             let name = try #require(vector["name"] as? String)
             let expect = try #require(vector["expect"] as? [String: Any])
@@ -103,6 +103,33 @@ struct CoordinatorRequestJWSVectorTests {
         let keys = try #require(vectors.root["keys"] as? [String: [String: Any]])
         #expect(CoordinatorRequestJWS.protectedHeader(kid: vectors.pins[0].keyID)
             == keys["pinned"]?["protected_header"] as? String)
+    }
+
+    @Test("noncanonical base64url trailing bits in the signature are refused as malformed_jws")
+    func noncanonicalBase64URLTrailingBits() throws {
+        let vectors = try Vectors()
+        let mutation = try #require(vectors.root["payload_mutation"] as? [String: Any])
+        let base = try #require(vectors.frames.first { $0["name"] as? String == mutation["base"] as? String })
+        let frame = try #require(base["frame"] as? [String: Any])
+        let signed = try #require(frame["signed_request"] as? String)
+        let parts = signed.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        #expect(parts.count == 3)
+        if case .failure(let refusal) = try vectors.verify(frame) {
+            Issue.record("canonical minimal frame refused: \(refusal)")
+            return
+        }
+        let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+        let signature = parts[2]
+        let index = try #require(signature.last.flatMap { alphabet.firstIndex(of: $0) })
+        #expect(index % 16 == 0)
+        for offset in 1..<16 {
+            let variant = String(signature.dropLast()) + String(alphabet[index + offset])
+            let jws = parts[0] + "." + parts[1] + "." + variant
+            #expect(try vectors.verify(frame, signedRequest: jws) == .failure(.malformedJWS),
+                "trailing bits \(offset) accepted")
+        }
+        #expect(CoordinatorRequestJWS.decodeBase64URL(Substring("Zg")) == Data([0x66]))
+        #expect(CoordinatorRequestJWS.decodeBase64URL(Substring("Zh")) == nil)
     }
 
     @Test("a signature scalar at or above the group order is not canonical")

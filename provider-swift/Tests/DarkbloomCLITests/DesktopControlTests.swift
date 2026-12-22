@@ -2,11 +2,38 @@ import Foundation
 import Hummingbird
 import HummingbirdTesting
 import NIOCore
+import ProviderCore
 import Testing
 
 @testable import darkbloom
 
 struct DesktopControlTests {
+  @Test func everyLifecycleOutcomeThatRefusesNewWorkReadsAsDraining() {
+    let running: [ProviderDrainStatus?] = [nil, ProviderDrainStatus(outcome: .serving),
+      ProviderDrainStatus(outcome: .drained), ProviderDrainStatus(outcome: .forced)]
+    for lifecycle in running {
+      #expect(DesktopBackend.phase(fresh: true, current: true, localEndpointListening: false,
+                                   lifecycle: lifecycle) == "running")
+    }
+    for outcome in [ProviderDrainStatus.Outcome.draining, .busy, .timedOut] {
+      let lifecycle = ProviderDrainStatus(requestID: "drain-1", outcome: outcome)
+      #expect(DesktopBackend.phase(fresh: true, current: true, localEndpointListening: false,
+                                   lifecycle: lifecycle) == "draining")
+    }
+    for outcome in [ProviderDrainStatus.Outcome.drained, .forced] {
+      let lifecycle = ProviderDrainStatus(requestID: "drain-1", outcome: outcome)
+      #expect(DesktopBackend.phase(fresh: true, current: true, localEndpointListening: false,
+                                   lifecycle: lifecycle) == "draining")
+    }
+    #expect(DesktopBackend.phase(fresh: true, current: true, localEndpointListening: true,
+                                 lifecycle: ProviderDrainStatus(outcome: .timedOut)) == "draining")
+    #expect(DesktopBackend.phase(fresh: false, current: true, localEndpointListening: false,
+                                 lifecycle: nil) == "stale")
+    #expect(DesktopBackend.phase(fresh: false, current: false, localEndpointListening: false,
+                                 lifecycle: nil) == "stopped")
+    #expect(DesktopBackend.phase(fresh: false, current: false, localEndpointListening: true,
+                                 lifecycle: nil) == "running")
+  }
   @Test func workerDrainsOutputBeforeCompletingAndBoundsTheTail() async throws {
     let worker = DesktopWorker(executable: URL(fileURLWithPath: "/usr/bin/printf"))
     let (status, output) = try await worker.run(["%50000s%s", "x", "final-marker"])

@@ -4,10 +4,11 @@
 //
 // Re-homed from the retired `BatchScheduler+Telemetry` implementation's
 // `measuredLiveKVHeadroomBytes` / `hasServeableKVHeadroom`: pure
-// `UnifiedMemoryCap` math over the live MLX + OS memory counters, used by
-// the post-load guard in `ensureModelLoaded` (a model that loads with no
-// serveable KV headroom is unloaded + 503'd instead of advertising a slot
-// whose every request the KV gate would reject).
+// `UnifiedMemoryCap` math over the MLX + OS memory counters, used by the
+// post-load guards (a model that loads with no serveable KV headroom is
+// unloaded + 503'd instead of advertising a slot whose every request the KV
+// gate would reject). `ensureModelLoaded` reads the counters through the
+// owner's `GlobalKVCacheBudget`; the other forms read them live.
 
 import Foundation
 import MLX
@@ -25,13 +26,31 @@ public enum KVHeadroomProbe {
     /// admits at the serving-set floor is unloaded here against the larger
     /// flat one — the admit-then-fail churn #653 removes.
     public static func measuredLiveKVHeadroomBytes(
-        activationReserveBytes: UInt64? = nil
+        activationReserveBytes: UInt64? = nil,
+        configReserveBytes: UInt64 = 0
     ) -> UInt64 {
         let mlxUsed = UInt64(max(0, MLX.GPU.activeMemory)) + UInt64(max(0, MLX.GPU.cacheMemory))
         return UnifiedMemoryCap.liveKVHeadroomBytes(
             mlxUsedBytes: mlxUsed,
             systemAvailableBytes: SystemMemory.availableBytes() ?? .max,
-            activationReserveBytes: activationReserveBytes)
+            activationReserveBytes: activationReserveBytes,
+            configReserveBytes: configReserveBytes)
+    }
+
+    /// The same measurement over one sample from `budget`'s memory reader.
+    /// A load owner's post-load guards use this, so they read memory from the
+    /// source its load admission reads. The production budget samples the
+    /// live MLX and OS counters that the parameterless form reads.
+    static func measuredLiveKVHeadroomBytes(
+        budget: GlobalKVCacheBudget, activationReserveBytes: UInt64, configReserveBytes: UInt64 = 0
+    ) -> UInt64 {
+        let sample = budget.memoryHeadroomSnapshot()
+        let (mlxUsed, overflow) = sample.activeBytes.addingReportingOverflow(sample.cacheBytes)
+        return UnifiedMemoryCap.liveKVHeadroomBytes(
+            physicalBytes: sample.totalBytes,
+            mlxUsedBytes: overflow ? .max : mlxUsed,
+            systemAvailableBytes: sample.systemAvailableBytes,
+            activationReserveBytes: activationReserveBytes, configReserveBytes: configReserveBytes)
     }
 
     /// Post-load guard: true iff the freshly-loaded model leaves at least
@@ -42,11 +61,13 @@ public enum KVHeadroomProbe {
     /// BEFORE probing, or transient load buffers false-reject a serveable
     /// model.
     public static func hasServeableKVHeadroom(
-        activationReserveBytes: UInt64? = nil
+        activationReserveBytes: UInt64? = nil,
+        configReserveBytes: UInt64 = 0
     ) -> Bool {
         UnifiedMemoryCap.loadIsServeable(
             measuredLiveKVHeadroomBytes: measuredLiveKVHeadroomBytes(
-                activationReserveBytes: activationReserveBytes))
+                activationReserveBytes: activationReserveBytes,
+                configReserveBytes: configReserveBytes))
     }
 
     /// Post-BRIDGE serveable-KV verdict for a freshly-built slot.
@@ -71,10 +92,13 @@ public enum KVHeadroomProbe {
         kvBackendKind: EngineV2KVBackendKind,
         pagedPoolBytes: UInt64,
         activationReserveBytes: UInt64? = nil,
+        configReserveBytes: UInt64 = 0,
         measuredHeadroomBytes: @autoclosure () -> UInt64? = nil
     ) -> Bool {
         let measured = measuredHeadroomBytes()
-            ?? measuredLiveKVHeadroomBytes(activationReserveBytes: activationReserveBytes)
+            ?? measuredLiveKVHeadroomBytes(
+                activationReserveBytes: activationReserveBytes,
+                configReserveBytes: configReserveBytes)
         switch kvBackendKind {
         case .paged:
             return pagedPoolBytes >= UnifiedMemoryCap.minimumLoadKVBytes

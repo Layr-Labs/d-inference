@@ -299,6 +299,11 @@ final class MiMoV26ServingLoadTests: XCTestCase {
         XCTAssertFalse(load.plan.bundlePlan.provenance.artifactID.contains(root.path))
         XCTAssertEqual(load.request.binding.conversionManifestSHA256,
             MiMoV26ServingLoad.hash(try Data(contentsOf: root.appendingPathComponent("conversion_manifest.json"))))
+        // The serving load requires its verified read to hash the plan's metadata the same, under the same names.
+        let verified = try XCTUnwrap(VerifiedWeightFiles.read(snapshotDir: root))
+        XCTAssertEqual(Set(load.planMetadataSHA256.keys),
+                       ["config.json", "model.safetensors.index.json", "conversion_manifest.json"])
+        for (name, sha256) in load.planMetadataSHA256 { XCTAssertEqual(verified.entries[name]?.sha256, sha256, name) }
         var changed = try Data(contentsOf: root.appendingPathComponent("conversion_manifest.json"))
         changed.append(10)
         try changed.write(to: root.appendingPathComponent("conversion_manifest.json"))

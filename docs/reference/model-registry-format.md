@@ -1,6 +1,6 @@
 # Model registry format
 
-> Last updated: 2026-12-09
+> Last updated: 2026-12-21
 
 Exact shapes for everything the model registry stores or accepts: the
 `manifest.json` a publisher uploads to R2, the registration and admin requests,
@@ -53,10 +53,24 @@ load, so a request can ask for
 (`provider-swift/Sources/ProviderCoreFoundation/HFTemplateFilters.swift`); the
 file, its hash and the prompt contract stay the same.
 
+Gemma 4's opt-in native chat encoder (`gemma4`, `gemma4_text`; default `off`,
+`DARKBLOOM_GEMMA4_NATIVE_ENCODER=shadow` compares off-path, `=on` serves it,
+gated on this template's sha256 `94899c0f…`) renders the same token IDs without
+swift-jinja; the file and its hash stay the same, and the prompt contract
+renderer stays the shared `swift-jinja-request-date-compatible-v4` in every
+mode (the native render is byte-identical with the same token IDs). Every other
+model type, template or unsupported prompt falls back to the template route.
+
 A `qwen4_moe` (Qwen4-35B-A3B) artifact must carry `tokenizer.json` and
 `chat_template.jinja` at its root: its upstream tokenizer is remote code, and
 discovery skips a snapshot without them
 (`provider-swift/Sources/ProviderCore/Inference/Prompting/Qwen4CompatTokenizer.swift`).
+For `qwen4_moe` and `qwen4_moe_text`, `PromptContractIdentity.renderer`
+in `provider-swift/Sources/ProviderCoreFoundation/PromptContractIdentity.swift`
+selects `qwen4-native-encoder-v1` by default. The encoder-off renderer is
+`qwen4-moe-template-transformers-json-v1`. Each renderer produces a distinct
+contract ID over the configuration, template and tokenizer artifacts; the
+renderer name alone is not a contract ID.
 Its scan quote follows the n-gram residency the SDK loads it with; only SSD
 rows report `ssd_offloaded_weight_bytes`
 ([Qwen4-35B-A3B support](qwen4-35b-a3b-support.md#n-gram-table-residency-and-memory)).
@@ -261,8 +275,10 @@ weights before refusing to advertise them.
 ## Hugging Face download artifact
 
 `VerifiedModelArtifacts` captures regular-file bytes for `config.json`,
-`tokenizer.json`, `tokenizer_config.json`, `chat_template.jinja` and
-`preprocessor_config.json`, including files reached through snapshot symlinks.
+`tokenizer.json`, `tokenizer_config.json`, `chat_template.jinja`,
+`chat_template.json`, `preprocessor_config.json` and `generation_config.json`
+(`VerifiedModelArtifacts.artifactNames`), including files reached through
+snapshot symlinks.
 The per-file limit is 64 MiB and `config.json` is required. The capture records
 SHA-256 per file and hashes the filename-sorted manifest, encoded as one
 filename, tab, lowercase hex digest and newline per record. The serving
@@ -507,3 +523,7 @@ means R2-only for a new version and preserves the stored source on retry.
 - [api-contracts.md](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/docs/reference/api-contracts.md) — consumer-facing `GET /v1/models`.
 - [`protocol-messages.md`](protocol-messages.md) — `desired_models`, `models_update`, `prefetch_model_status` field tables.
 - [`configuration.md`](configuration.md) — `MODEL_REGISTRY_CDN_BASE_URL`, `MODEL_REGISTRY_PUBLISHING_KEY`, `DARKBLOOM_R2_CDN_URL`.
+
+## Chunked transport
+
+A file can include an ordered `r2_chunks` list of up to 4096 objects. Each has a positive `size_bytes` below 500,000,000 and a lowercase `sha256`. Sizes must add up to the original file size. A retry rechecks complete prefix chunks; publication still requires the assembled file digest. `DARKBLOOM_R2_CHUNKS=0` selects whole-file transport and omits `r2_chunked_downloads`.

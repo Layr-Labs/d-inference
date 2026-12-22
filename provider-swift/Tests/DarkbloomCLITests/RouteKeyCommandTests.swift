@@ -12,6 +12,9 @@ import Testing
 @Suite("route key")
 struct RouteKeyCommandTests {
     static let key = "sk-synthetic-route-key-5e1d0c9b8a7f6e5d"
+    /// The coordinator a key is checked with and saved for.
+    static let upstream = URL(string: "https://coordinator.invalid")!
+    static let issuer = AuthTokenStore.normalizedOrigin(of: upstream)!
 
     /// What a flow said, line by line; the other `route` suites use it too.
     final class Lines: @unchecked Sendable {
@@ -25,7 +28,8 @@ struct RouteKeyCommandTests {
     private func flow(_ check: RouteKeyCheck, route: LocalSettings.Route? = nil,
                       store: InMemoryLocalRouterAccountKeyStore = .init()) -> (RouteKeyFlow, Lines) {
         let lines = Lines()
-        return (RouteKeyFlow(store: store, savedRoute: route, check: { _ in check }, say: { lines.append($0) }), lines)
+        return (RouteKeyFlow(store: store, savedRoute: route, upstream: Self.upstream, check: { _ in check },
+                             say: { lines.append($0) }), lines)
     }
 
     @Test func theFlagsParseAndRefuseTogether() throws {
@@ -38,8 +42,9 @@ struct RouteKeyCommandTests {
         let store = InMemoryLocalRouterAccountKeyStore()
         let (flow, lines) = flow(.accepted(models: 2), store: store)
         #expect(await flow.save("  \(Self.key)\n") == 0)
-        #expect(try store.load() == Self.key)
-        #expect(lines.all.first?.hasPrefix("✓ Account key saved in this Mac's Keychain.") == true)
+        #expect(try store.load() == LocalRouterAccountKey(secret: Self.key, issuer: Self.issuer))
+        #expect(lines.all.first?.hasPrefix("✓ Account key saved in this Mac's Keychain. It goes to "
+            + "https://coordinator.invalid:443 only.") == true)
         #expect(lines.all.contains("Your requests: this Mac first, then your other Macs (free)."))
         #expect(!lines.all.joined().contains(Self.key))
     }
@@ -48,7 +53,7 @@ struct RouteKeyCommandTests {
         let store = InMemoryLocalRouterAccountKeyStore("sk-previous-key")
         let (flow, lines) = flow(.refused("invalid API key"), store: store)
         #expect(await flow.save(Self.key) == 1)
-        #expect(try store.load() == "sk-previous-key")
+        #expect(try store.load()?.secret == "sk-previous-key")
         #expect(lines.all == ["✗ Darkbloom refused this key (invalid API key). Nothing was saved."])
     }
 
@@ -56,7 +61,8 @@ struct RouteKeyCommandTests {
         let store = InMemoryLocalRouterAccountKeyStore()
         let (flow, lines) = flow(.unchecked("this Mac is offline"), route: .myMacsFirst, store: store)
         #expect(await flow.save(Self.key) == 0)
-        #expect(try store.load() == Self.key)
+        #expect(try store.load() == LocalRouterAccountKey(secret: Self.key, issuer: Self.issuer),
+                "a key that couldn't be checked is still saved for the coordinator it was meant for")
         #expect(lines.all.first?.contains("couldn't be checked with Darkbloom now (this Mac is offline)") == true)
         #expect(lines.all.contains { $0.contains("self-route-only key") })
         #expect(!lines.all.joined().contains(Self.key))
@@ -67,13 +73,55 @@ struct RouteKeyCommandTests {
     func whatCannotBeAnAccountKeyIsRefusedBeforeAnyCheck(_ candidate: String) async throws {
         let store = InMemoryLocalRouterAccountKeyStore()
         let lines = Lines()
-        let flow = RouteKeyFlow(store: store, savedRoute: nil, check: { _ in
+        let flow = RouteKeyFlow(store: store, savedRoute: nil, upstream: Self.upstream, check: { _ in
             Issue.record("checked a key that was refused")
             return .accepted(models: 0)
         }, say: { lines.append($0) })
         #expect(await flow.save(candidate) == 1)
         #expect(try store.load() == nil)
         #expect(lines.all.first?.hasPrefix("✗ Not saved: ") == true)
+    }
+
+    /// A coordinator URL that names no single origin (user info) gets no key: nothing is checked or saved.
+    /// What `start`, `status`, `local` and `route` are told of the saved key: none, one for the configured coordinator,
+    /// or one saved for another coordinator (or by an older build, with none recorded), which isn't sent here.
+    @Test func theKeyStateNamesTheCoordinatorItIsFor() {
+        #expect(AccountKeyState.read(coordinatorURL: "https://coordinator.invalid",
+                                     store: InMemoryLocalRouterAccountKeyStore()) == .none)
+        let saved = InMemoryLocalRouterAccountKeyStore(Self.key, issuer: Self.issuer)
+        #expect(AccountKeyState.read(coordinatorURL: "https://coordinator.invalid", store: saved) == .forThisCoordinator)
+        #expect(AccountKeyState.read(coordinatorURL: "wss://coordinator.invalid/ws/provider", store: saved)
+            == .forThisCoordinator)
+        #expect(AccountKeyState.read(coordinatorURL: "https://elsewhere.invalid", store: saved) == .forAnotherCoordinator)
+        #expect(AccountKeyState.read(coordinatorURL: "https://coordinator.invalid",
+                                     store: InMemoryLocalRouterAccountKeyStore(Self.key)) == .forAnotherCoordinator)
+        #expect(AccountKeyState.forThisCoordinator.usable)
+        #expect(!AccountKeyState.forAnotherCoordinator.usable && !AccountKeyState.none.usable)
+    }
+
+    @Test func aCoordinatorWithoutAnOriginGetsNoKey() async throws {
+        let store = InMemoryLocalRouterAccountKeyStore()
+        let lines = Lines()
+        let flow = RouteKeyFlow(store: store, savedRoute: nil,
+                                upstream: URL(string: "https://user:secret@coordinator.invalid")!, check: { _ in
+            Issue.record("checked a key for a coordinator without an origin")
+            return .accepted(models: 0)
+        }, say: { lines.append($0) })
+        #expect(await flow.save(Self.key) == 1)
+        #expect(try store.load() == nil)
+        #expect(lines.all == ["✗ Not saved: the configured coordinator URL can't be used with an account key."])
+    }
+
+    /// Without a readable configuration there is no telling which coordinator the key is for, so nothing is checked or
+    /// saved.
+    @Test func anUnreadableConfigurationSavesNoKey() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("route-key-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let config = directory.appendingPathComponent("provider.toml")
+        try Data("[coordinator\nurl = ".utf8).write(to: config)
+        let command = try RouteKey.parse(["--config", config.path, "--stdin"])
+        await #expect(throws: ExitCode(1)) { try await command.run() }
     }
 
     @Test func removingTheKeyKeepsRequestsOnThisMac() throws {
@@ -123,7 +171,7 @@ struct RouteKeyCommandTests {
     @Test func aRunningLocalAPIWithoutALocalKeyKeepsRequestsOnThisMac() async throws {
         let lines = Lines()
         var flow = RouteKeyFlow(store: InMemoryLocalRouterAccountKeyStore(), savedRoute: .myMacs,
-                                check: { _ in .accepted(models: 1) }, say: { lines.append($0) })
+                                upstream: Self.upstream, check: { _ in .accepted(models: 1) }, say: { lines.append($0) })
         flow.liveEndpointHasNoLocalKey = true
         #expect(await flow.save(Self.key) == 0)
         #expect(lines.all.contains("The running local API has no local key (--no-auth): it keeps every request "

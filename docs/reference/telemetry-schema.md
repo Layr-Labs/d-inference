@@ -1,6 +1,6 @@
 # Telemetry event schema
 
-> Last updated: 2026-12-03
+> Last updated: 2026-12-16
 
 The shape of a telemetry *event* as it exists in three mirrors (Go, Swift,
 TypeScript), the closed enums it carries, and the tests that keep the mirrors
@@ -18,7 +18,7 @@ compatibility. Coordinate changes and record private qualification
 separately, without introducing a backend build into the public provider suite.
 
 The terminal-profile [prediction decision fields](prediction-decision-telemetry.md)
-use the separate Go/Swift profiler protocol, not this event shape or its
+(since 0.10.25 including `prefill_rate_source` and its floor values) use the separate Go/Swift profiler protocol, not this event shape or its
 TypeScript mirror. Their optional `unbounded_reason` is a closed engine cause
 folded by the coordinator before storage; it adds no event fields. So do the
 profile's optional tool-call counts, `tool_calls` and
@@ -105,6 +105,23 @@ remaining-work count changes. It contains only `operation = provider_drain`,
 models, credentials, prompts or responses. These local records are not uploaded;
 the privacy-disabled `TelemetryClient` and the wire enums remain unchanged. A process with no registered coordinator session (during
 startup, while idle outside its schedule, or while reconnecting) can be drained without claiming `coordinator_acknowledged = true`. The daemon state and CLI also report the drain deadline and outcome.
+
+## Local batched provider diagnostics
+
+`DARKBLOOM_PROVIDER_TELEMETRY_BATCH` (default on; `0`/`false`/`no`/`off` disables) wires `TelemetryClient` into
+`provider-swift/Sources/ProviderCore/Telemetry/ProviderTelemetryBatch.swift`,
+which projects the closed operational diagnostic kinds onto a fixed label
+allowlist and writes aggregated, bounded NDJSON batch lines to the owner-only
+local file `~/.darkbloom/provider-telemetry.jsonl`. The file is a local
+diagnostic aid, not a `TelemetryEvent` wire mirror: it has its own `schema: 1`
+line (`version`, `window_start`, `window_end`, `events`, `overflowed`,
+`buckets[]`), never carries `message`, `stack`, `request_id`, `machine_id`,
+`account_id`, prompts or completions, is never uploaded, and adds no coordinator
+protocol fields or kinds. With the switch off the client remains inert. The
+same switch applies the change-only `ProviderTelemetryDaemonStateGate` to the
+provider loop's daemon-state snapshot writes (see
+[telemetry architecture](../architecture/telemetry.md#default-off-batched-diagnostics-and-daemon-state-writes)
+and [configuration](../reference/configuration.md)).
 
 
 ## Mirrors

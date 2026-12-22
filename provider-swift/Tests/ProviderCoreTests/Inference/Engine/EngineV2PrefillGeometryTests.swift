@@ -17,6 +17,15 @@ private func decodeGeometryConfig<T: Decodable>(_ json: [String: Any]) throws ->
     try JSONDecoder().decode(T.self, from: JSONSerialization.data(withJSONObject: json))
 }
 
+/// The published attention shape and window over four small layers.
+private func geometryMuseGlimmer() throws -> MuseGlimmerTextModel {
+    MuseGlimmerTextModel(try decodeGeometryConfig([
+        "hidden_size": 64, "num_hidden_layers": 4, "num_attention_heads": 32,
+        "num_key_value_heads": 2, "head_dim": 128, "intermediate_size": 128,
+        "sliding_window": 2048, "vocab_size": 96, "rope_parameters": ["rope_theta": 500000.0],
+    ]))
+}
+
 private func geometryGPTOSS() throws -> GPTOSSModel {
     GPTOSSModel(try decodeGeometryConfig([
         "model_type": "gpt_oss", "num_hidden_layers": 2, "num_local_experts": 4,
@@ -50,6 +59,10 @@ private func geometryDenseQwen() throws -> Qwen35Model {
 private func geometryMoEQwen() throws -> Qwen35MoEModel {
     Qwen35MoEModel(try decodeGeometryConfig(qwenTextConfig(moe: true)) as Qwen35Configuration)
 }
+
+/// Qwen 3.5's rollback of its four decode-only steps between chunks
+/// (`EngineV2Factory.productionSchedulerConfig`).
+private let qwen35InterleaveKey = "DARKBLOOM_QWEN35_DECODE_INTERLEAVE"
 
 /// `vision` bidirectional attention lets the tiny text tower serve CBv2 spans.
 private func geometryGemma4Text() throws -> Gemma4TextModel {
@@ -96,6 +109,17 @@ private func sdkGeometry(stripe: Int?) -> Geometry {
 
 @Suite("Production prefill geometry")
 struct EngineV2PrefillGeometryTests {
+    @Test func qwen4MoEStripePolicySupportsBothReleaseGrids() {
+        #expect(EngineV2Factory.defaultQwen4MoESoloPrefillStripeTokens == 4096)
+        let key = EngineV2Factory.qwen4A3BStripeKey
+        for width in [2048, 4096] {
+            let environment = LaunchAgent.passthroughEnvironment(from: [key: String(width)])
+            #expect(EngineV2Factory.qwen4A3BStripeOverride(
+                modelType: "qwen4_moe_text", environment: environment) == String(width))
+            #expect(EngineV2Factory.qwen4A3BStripeOverride(modelType: "qwen4_exp", environment: environment) == nil)
+        }
+    }
+
     @Test("only Gemma 4 takes the wide chunk by default")
     func gemmaUsesWideChunk() throws {
         #expect(geometry(try geometryGemma4Text()) == wide(stripe: nil))
@@ -113,6 +137,26 @@ struct EngineV2PrefillGeometryTests {
         }
         #expect(geometry(try geometryDenseQwen())
             == sdkGeometry(stripe: EngineV2Factory.defaultDenseQwenSoloPrefillStripeTokens))
+    }
+
+    /// The SDK cuts Muse Glimmer's prompts on its 1,024-token grid, which is
+    /// also its checkpoint capture stride; the stripe sizes the paged pool's
+    /// prompt write to one cell. Off-grid settings resolve here as for any
+    /// model, and the load refuses them (`MuseGlimmerPrefillGridTests`).
+    @Test("Muse Glimmer's stripe ends a range on every checkpoint stride point")
+    func museGlimmerStripe() throws {
+        let glimmer = try geometryMuseGlimmer()
+        #expect(EngineV2Factory.museGlimmerSoloPrefillStripeTokens == 1024)
+        #expect(geometry(glimmer) == sdkGeometry(stripe: EngineV2Factory.museGlimmerSoloPrefillStripeTokens))
+        let config = EngineV2Factory.productionSchedulerConfig(
+            maxConcurrentRequests: 8, model: glimmer, environment: [:])
+        #expect(config.soloPrefillStripeTokens == 1024)
+        // The pool sizes window rings from max(chunk, stripe): still below the window.
+        let resolved = geometry(glimmer)
+        #expect(max(resolved.prefillChunkTokens, resolved.soloPrefillStripeTokens ?? 0) < 2048)
+        // An explicit stripe still wins, and the rollback restores the SDK chunk.
+        #expect(geometry(glimmer, [EngineV2Factory.soloPrefillStripeKey: "2048"]).soloPrefillStripeTokens == 2048)
+        #expect(geometry(glimmer, [EngineV2Factory.soloPrefillStripeKey: "0"]).soloPrefillStripeTokens == nil)
     }
 
     @Test("the scheduler config carries exactly the resolved geometry")
@@ -269,11 +313,45 @@ struct EngineV2PrefillGeometryTests {
         }
         // Chunk geometry is unchanged.
         #expect(geometry(gemma, [key: "4"]) == geometry(gemma))
-        // Other families keep a chunk in every step, whatever the key says.
-        let others: [any LanguageModel] = [try geometryGPTOSS(), try geometryDenseQwen(), try geometryMoEQwen()]
-        for model in others {
-            #expect(steps(model) == 0)
-            #expect(steps(model, [key: "4"]) == 0)
+        // Other families keep their own hold, whatever the key says: Qwen 3.5's
+        // four steps, or none under its own rollback.
+        for model in [try geometryDenseQwen(), try geometryMoEQwen()] as [any LanguageModel] {
+            #expect(steps(model) == 4)
+            #expect(steps(model, [key: "0"]) == 4)
+            #expect(steps(model, [key: "9"]) == 4)
+            #expect(steps(model, [key: "4", qwen35InterleaveKey: "0"]) == 0)
+        }
+    }
+
+    @Test("GPT-OSS decode steps are opt-in; unset, 0 or any bad value keeps a chunk in every step")
+    func gptossDecodeStepsBetweenChunks() throws {
+        let key = EngineV2Factory.gptossDecodeStepsKey
+        #expect(key == "DARKBLOOM_GPTOSS_DECODE_STEPS_BETWEEN_CHUNKS")
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
+        func steps(_ model: any LanguageModel, _ environment: [String: String] = [:]) -> Int {
+            EngineV2Factory.productionSchedulerConfig(
+                maxConcurrentRequests: 8, model: model, environment: environment
+            ).decodeStepsBetweenPrefillChunks
+        }
+        let gptoss = try geometryGPTOSS()
+        #expect(steps(gptoss) == 0)
+        let cases = [
+            ("0", 0), ("1", 1), ("4", 4), (" 64 ", 64), ("", 0), (" ", 0), ("65", 0), ("-1", 0),
+            ("off", 0), ("two", 0),
+        ]
+        for (raw, expected) in cases {
+            #expect(steps(gptoss, [key: raw]) == expected, "\(raw)")
+        }
+        // Chunk geometry is unchanged, and Gemma 4's key does not move GPT-OSS.
+        #expect(geometry(gptoss, [key: "4"]) == geometry(gptoss))
+        #expect(steps(gptoss, [EngineV2Factory.gemma4DecodeStepsKey: "0"]) == 0)
+        // Other families keep their own hold, whatever the key says: Qwen 3.5's
+        // four steps, or none under its own rollback.
+        for model in [try geometryDenseQwen(), try geometryMoEQwen()] as [any LanguageModel] {
+            #expect(steps(model) == 4)
+            #expect(steps(model, [key: "0"]) == 4)
+            #expect(steps(model, [key: "9"]) == 4)
+            #expect(steps(model, [key: "4", qwen35InterleaveKey: "0"]) == 0)
         }
     }
 }
@@ -468,5 +546,98 @@ struct EngineV2PrefillGeometryEngineTests {
             maxContextLength: 2_048)
         #expect(media.visionChunks == 1)
         #expect(media.prefillChunkTokensMax >= UInt32(span.length))
+    }
+
+    @Test("Qwen4-35B-A3B uses its release stripe for both the grid and step budget")
+    func qwen4MoEWidensStripeAndStepBudget() throws {
+        let stripe = 4096
+        #expect(EngineV2Factory.defaultSoloPrefillStripeTokens == 2048)
+
+        for (label, model) in Qwen4DecodeStepsDefaultTests.loadedTargets(
+            textType: "qwen4_moe_text", topLevelType: "qwen4_moe")
+        {
+            let defaultGeometry = geometry(model)
+            #expect(defaultGeometry == Geometry(
+                prefillChunkTokens: 512, maxBatchedTokensPerStep: stripe,
+                soloPrefillStripeTokens: stripe, bidirectionalMediaPrefillChunkCeiling: nil), "\(label)")
+
+            // The 2,048 grid comes only from the M5 Ultra shipping profile, applied at
+            // process start; without it M5 Ultra and M5 Max take the 4,096 default.
+            let profile = SDKFeatureDefaults.plan(
+                onByDefault: [], shippingProfile: SDKFeatureDefaults.shippingProfiles["applegpu_g17d"] ?? [:],
+                environment: [:]).set
+            #expect(profile[EngineV2Factory.qwen4A3BStripeKey] == "2048")
+            for chip in [(family: ChipFamily.m5, tier: ChipTier.ultra), (family: ChipFamily.m5, tier: ChipTier.max)] {
+                let bare = EngineV2Factory.prefillGeometry(model: model, chipIdentity: chip, environment: [:])
+                #expect(bare.soloPrefillStripeTokens == stripe, "\(label) \(chip)")
+                #expect(bare.maxBatchedTokensPerStep == stripe, "\(label) \(chip)")
+                let shipped = EngineV2Factory.prefillGeometry(model: model, chipIdentity: chip, environment: profile)
+                #expect(shipped.soloPrefillStripeTokens == 2048, "\(label) \(chip)")
+                #expect(shipped.maxBatchedTokensPerStep == 6208, "\(label) \(chip)")
+            }
+
+            let key = EngineV2Factory.qwen4A3BStripeKey
+            for width in [2048, 4096, 8192] {
+                let shell = [key: String(width)]
+                let service = LaunchAgent.passthroughEnvironment(from: shell)
+                #expect(geometry(model, shell) == geometry(model, service))
+                #expect(geometry(model, service).soloPrefillStripeTokens == width)
+                #expect(geometry(model, service).maxBatchedTokensPerStep == width)
+            }
+            let equal = [key: "2048", EngineV2Factory.prefillChunkKey: "2048"]
+            let saved = LaunchAgent.passthroughEnvironment(from: equal)
+            #expect(geometry(model, saved) == geometry(model, equal))
+            #expect(geometry(model, saved).soloPrefillStripeTokens == nil)
+            #expect(geometry(model, saved).prefillChunkTokens == 2048)
+            #expect(geometry(model, [key: "0"]).soloPrefillStripeTokens == nil)
+            #expect(geometry(model, [key: "513"]) == defaultGeometry)
+
+            let wide8k = geometry(model, [EngineV2Factory.soloPrefillStripeKey: "8192"])
+            #expect(wide8k == Geometry(
+                prefillChunkTokens: 512, maxBatchedTokensPerStep: 8192,
+                soloPrefillStripeTokens: 8192, bidirectionalMediaPrefillChunkCeiling: nil), "\(label)")
+
+            let narrow2k = geometry(model, [EngineV2Factory.soloPrefillStripeKey: "2048"])
+            #expect(narrow2k == Geometry(
+                prefillChunkTokens: 512, maxBatchedTokensPerStep: 2048,
+                soloPrefillStripeTokens: 2048, bidirectionalMediaPrefillChunkCeiling: nil), "\(label)")
+
+            let stripeOff = geometry(model, [EngineV2Factory.soloPrefillStripeKey: "0"])
+            #expect(stripeOff == Geometry(
+                prefillChunkTokens: 512, maxBatchedTokensPerStep: 2048,
+                soloPrefillStripeTokens: nil, bidirectionalMediaPrefillChunkCeiling: nil), "\(label)")
+
+            // Step budget never clamps below the stripe, and honors an explicit larger budget.
+            #expect(geometry(model, [
+                EngineV2Factory.soloPrefillStripeKey: "8192",
+                EngineV2Factory.stepTokenBudgetKey: "2048",
+            ]).maxBatchedTokensPerStep == 8192, "\(label)")
+            #expect(geometry(model, [
+                EngineV2Factory.stepTokenBudgetKey: "10240",
+            ]).maxBatchedTokensPerStep == 10240, "\(label)")
+        }
+
+        // Flash-Next (`qwen4_exp`) retains the global 2,048-token default stripe and step budget.
+        for (label, model) in Qwen4DecodeStepsDefaultTests.loadedTargets(
+            textType: "qwen4_exp_text", topLevelType: "qwen4_exp")
+        {
+            #expect(geometry(model, [EngineV2Factory.qwen4A3BStripeKey: "8192"]) == geometry(model))
+            #expect(geometry(model) == sdkGeometry(stripe: EngineV2Factory.defaultSoloPrefillStripeTokens),
+                "\(label)")
+        }
+
+        // The paged pool follows both the release stripe and an explicit wider stripe.
+        for (overrides, expected) in [([String: String](), stripe), ([EngineV2Factory.soloPrefillStripeKey: "8192"], 8192)] {
+            let qwen4Text = Qwen4ExpTextModel(Qwen4DecodeStepsDefaultTests.tinyText(modelType: "qwen4_moe_text"))
+            eval(qwen4Text)
+            let prepared = try EngineV2Factory.prepareProductionBackend(
+                model: qwen4Text, kvBytesCapacity: 128 << 20, maxConcurrentRequests: 2,
+                kvBackend: .paged, maxContextLength: 8192,
+                environment: Self.environment.merging(overrides) { _, explicit in explicit })
+            #expect(prepared.kind == .paged)
+            #expect(prepared.schedulerConfig.soloPrefillStripeTokens == expected)
+            #expect(prepared.schedulerConfig.maxBatchedTokensPerStep == expected)
+            #expect(prepared.pagedPoolConfig?.maxPrefillChunk == expected)
+        }
     }
 }

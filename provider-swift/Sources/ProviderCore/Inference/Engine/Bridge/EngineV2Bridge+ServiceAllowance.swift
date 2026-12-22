@@ -175,7 +175,7 @@ extension EngineV2Bridge {
     func acquirePromptPreparation(requestID: String,
         firstContentDeadline: FirstContentDeadline?) throws -> PromptPreparationShare? {
         guard let serviceBudget, OwnerMemoryWait.current == nil
-            || !OwnerMemoryWait.servesOwnerRequest(firstContentDeadline: firstContentDeadline) else { return nil }
+            || !ServingRoute.current(firstContentDeadline: firstContentDeadline).isOwnerRequest else { return nil }
         let ownerID = serviceOwnerPrefix + ":" + requestID
         guard serviceBudget.acquirePreparation(ownerID: ownerID,
             concurrency: currentPerformanceProfile?.wholeMacConcurrency
@@ -199,7 +199,53 @@ extension EngineV2Bridge {
         if nativeMediaBootstrapRequestID == requestID {
             nativeMediaBootstrapRequestID = nil
         }
+        // A row whose pump still runs counts as occupied until `clearPumpTask`:
+        // a request refused in between waits for it, whatever kind of row it was.
+        if pumpTasks[requestID] == nil {
+            rowsAwaitingRelease.remove(requestID)
+        } else {
+            rowsAwaitingRelease.insert(requestID)
+        }
         serviceBudget?.release(ownerID: serviceOwnerPrefix + ":" + requestID)
+    }
+
+    /// For a capacity refusal that a retiring row's release would admit. A
+    /// row whose client went away, or already has its answer, keeps its slot,
+    /// its whole-Mac share and its KV until the engine drops it and its pump
+    /// releases them (`EngineV2Bridge+Events`); work that arrives meanwhile on
+    /// a full Mac was refused for a slot already being freed. Waits for one such
+    /// row's release, at most `CancelledRowAdmissionWait.bound`: false when
+    /// none is draining, the switch is off, or the bound passes first. The
+    /// caller then asks again, so nothing is admitted before an actual release.
+    func waitForRetiringRowRelease() async -> Bool {
+        guard waitsForCancelledRows else { return false }
+        // Only rows that still hold something; a stale entry is never waited on.
+        rowsAwaitingRelease = rowsAwaitingRelease.filter {
+            active[$0] != nil || pendingSubmissionIDs.contains($0) || pumpTasks[$0] != nil
+        }
+        guard let row = rowsAwaitingRelease.first else { return false }
+        return await waitForRowRelease(requestId: row, within: CancelledRowAdmissionWait.bound)
+    }
+}
+
+/// Whether a capacity refusal first waits for a cancelled or finished row's release
+/// (`EngineV2Bridge.waitForRetiringRowRelease`). On by default for every
+/// model: it only delays a refusal while such a row is retiring, and
+/// admits nothing before the release.
+///
+/// `DARKBLOOM_CANCELLED_ROW_ADMISSION_WAIT`: `0`, `off` or `false` refuses at
+/// once, as before.
+enum CancelledRowAdmissionWait {
+    static let environmentKey = "DARKBLOOM_CANCELLED_ROW_ADMISSION_WAIT"
+    /// A decode step at full width and the pump's cleanup usually take well
+    /// under a second (Muse Glimmer at 8 rows: about 50 ms a step); past this
+    /// the row may be wedged, and the request is refused.
+    static let bound: Duration = .seconds(2)
+    static let current = enabled(environment: ProcessInfo.processInfo.environment)
+
+    static func enabled(environment: [String: String]) -> Bool {
+        let raw = environment[environmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return !["0", "off", "false"].contains(raw ?? "")
     }
 }
 

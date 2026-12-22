@@ -265,6 +265,38 @@ struct GPTOSSToolSchemaRenderTests {
                 #expect(!served.servedCold && served.context.scope == "scope", "\(modelType)")
             }
         }
+        // `tool_choice: "none"` or a clean named function keeps the cache context.
+        func body(toolChoice: Any) throws -> Data {
+            try JSONSerialization.data(withJSONObject: [
+                "model": "gpt-oss-20b",
+                "messages": [["role": "user", "content": "Go."]],
+                "tool_choice": toolChoice,
+                "tools": [
+                    ["type": "function", "function": [
+                        "name": "clean", "description": "d",
+                        "parameters": ["type": "object", "properties": ["id": ["type": "string"]]],
+                    ]],
+                    ["type": "function", "function": [
+                        "name": "union_tool", "description": "d",
+                        "parameters": ["type": "object", "properties": ["v": ["type": ["string", "integer"]]]],
+                    ]],
+                ],
+            ] as [String: Any])
+        }
+        for choice: Any in ["none", ["type": "function", "function": ["name": "clean"]]] {
+            let data = try body(toolChoice: choice)
+            let served = GPTOSSToolSchemaCache.servingContext(
+                planned, for: try ProviderLoop.decodeOpenAIRequest(data),
+                declared: ProviderLoop.extractChatTemplateControls(from: data).declaredTools,
+                modelType: "gpt_oss")
+            #expect(!served.servedCold && served.context == planned)
+        }
+        let selectedUnion = try body(toolChoice: ["type": "function", "function": ["name": "union_tool"]])
+        let servedUnion = GPTOSSToolSchemaCache.servingContext(
+            planned, for: try ProviderLoop.decodeOpenAIRequest(selectedUnion),
+            declared: ProviderLoop.extractChatTemplateControls(from: selectedUnion).declaredTools,
+            modelType: "gpt_oss")
+        #expect(servedUnion.servedCold && servedUnion.context.scope == nil && servedUnion.context.receiptNonce == nil)
     }
 
     @Test("the local API renders the declarations as written")

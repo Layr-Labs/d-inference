@@ -84,7 +84,7 @@ struct SSDShorterNativeBlockRestoreTests {
                 return plan
             }
             #expect(probe.positions == [512, 256])
-            #expect(result.stagedTokens == 256 && store.stats().filesRead == 3)
+            #expect(result.stagedTokens == 256 && store.stats().filesRead == 2)
             #expect(store.stats().stageMilliseconds == result.stageMs)
             #expect(store.stats().stageReadBytes <= store.config.maxReadBytes)
             #expect(store.stats().entries == 2 && store.stats().corruptDropped == 0)

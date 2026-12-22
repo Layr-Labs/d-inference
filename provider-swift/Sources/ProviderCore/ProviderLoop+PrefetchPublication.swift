@@ -39,6 +39,13 @@ extension ProviderLoop {
             return false
         }
         guard autopilotAllowsModel(modelId) else { return false }
+        // A process that applied a shipping profile at start loads no other model: never advertise one, nor drop
+        // the build it serves for it (`desiredSwapDrop`).
+        if shippingProfileRefuses(modelId) {
+            desiredSwapDrop.removeValue(forKey: modelId)
+            logger.info("Prefetch verified \(modelId), which does not load under this process's shipping profile; not advertising")
+            return false
+        }
         if revisionUpdatesInProgress.contains(modelId), expectedRevision == nil { return false }
         modelAdvertisementsInFlight += 1
         defer { modelAdvertisementsInFlight -= 1 }
@@ -51,8 +58,9 @@ extension ProviderLoop {
             prefetchPublicationCounts[modelId, default: 1] -= 1
             if prefetchPublicationCounts[modelId] == 0 { prefetchPublicationCounts.removeValue(forKey: modelId) }
         }
-        guard ModelRuntimeRequirements.isEligible(
-            modelID: modelId, available: loopConfig.runtimeCapabilities)
+        guard ModelRuntimeRequirements.isNetworkEligible(
+            modelID: modelId, localOnlyModelIDs: loopConfig.localOnlyModelIDs,
+            available: loopConfig.runtimeCapabilities)
         else {
             desiredSwapDrop.removeValue(forKey: modelId)
             desiredPrefetchTargets.remove(modelId)
@@ -77,7 +85,8 @@ extension ProviderLoop {
             computed = (verifiedArtifact.0, verifiedArtifact.1)
         } else {
             computed = await Task.detached(priority: .utility) { () -> (ModelInfo, String?)? in
-                guard let info = Self.scanVerifiedModelInfo(modelId: modelId) else { return nil }
+                guard let info = Self.scanVerifiedModelInfo(modelId: modelId),
+                      !FlashNextLoadRefusal.blocks(info) else { return nil }
                 let hash = WeightHasher.computeHash(for: modelId)
                 var withHash = info
                 withHash.weightHash = hash
@@ -137,7 +146,7 @@ extension ProviderLoop {
         // whose family has no CBv2 adapter can never serve — advertising it
         // would invite requests that always refuse. Keep the previous build
         // serving; the catalog entry is the thing that needs fixing.
-        guard EngineV2SupportedModels.isSupported(model: info) else {
+        guard !FlashNextLoadRefusal.blocks(info), EngineV2SupportedModels.isSupported(model: info) else {
             desiredSwapDrop.removeValue(forKey: modelId)
             logger.error(
                 "Prefetch verified \(modelId) but model_type '\(info.modelType ?? "unknown")' "

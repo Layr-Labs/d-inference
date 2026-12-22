@@ -12,7 +12,7 @@ struct MiMoStagePreparedInventory {
 
 /// Stage 1 enters through the residual. This weight exists only so the module
 /// tree keeps its shape; a token lookup through it is a programming error.
-private final class MiMoStageResidualEmbedding: Embedding {
+private final class MiMoStageResidualEmbedding: Embedding, LayerStageAbsentTokenTable {
     init(hiddenSize: Int, dtype: DType) {
         super.init(weight: MLXArray.zeros([1, hiddenSize], dtype: dtype))
     }

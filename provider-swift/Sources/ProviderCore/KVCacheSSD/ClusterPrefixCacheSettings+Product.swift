@@ -12,15 +12,20 @@ extension ClusterPrefixCacheSettings {
     /// Resolve from saved settings and the process environment. `freeBytes`
     /// is measured at the root (nil when it cannot be: the product's
     /// conservative fallback budget then applies, as on one Mac).
+    /// `existingCacheBytes` supplies tracked cache bytes at the root when the
+    /// caller has them; zero keeps the free/2 basis.
     public static func product(cacheSettings: CacheSettings, environment: [String: String] = ProcessInfo.processInfo.environment,
-                               freeBytes: ((URL) -> Int?)? = nil) -> ClusterPrefixCacheSettings {
+                               freeBytes: ((URL) -> Int?)? = nil,
+                               existingCacheBytes: ((URL) -> Int?)? = nil) -> ClusterPrefixCacheSettings {
         // `<base>/<namespace>/kv3` is the single-Mac tier; the pair's root is `<base>/<namespace>/cluster-prefix-v1`.
         let base = CacheStorage.root(for: cacheSettings).deletingLastPathComponent().deletingLastPathComponent()
         let root = Self.root(cacheBase: base)
         let free = (freeBytes ?? PrefixCachePolicy.volumeFreeBytes(at:))(root)
+        let existing = existingCacheBytes?(root) ?? 0
         return .init(root: root, volumeUUID: cacheSettings.volumeUUID,
                      prefixCacheEnabled: PrefixCachePolicy.isGloballyEnabled(environment: environment),
-                     byteBudget: PrefixCachePolicy.ssdDiskBudgetBytes(environment: environment, freeBytes: free),
+                     byteBudget: PrefixCachePolicy.ssdDiskBudgetBytes(
+                        environment: environment, freeBytes: free, existingCacheBytes: existing),
                      dailyWriteBytes: CacheStorage.dailyWriteBytes(settings: cacheSettings, environment: environment),
                      ttlSeconds: Int(SSDPrefixCachePolicy.ttlSeconds(environment: environment)),
                      fixedTTL: !SSDPrefixCachePolicy.ttlMode(environment: environment).refreshesOnHit)

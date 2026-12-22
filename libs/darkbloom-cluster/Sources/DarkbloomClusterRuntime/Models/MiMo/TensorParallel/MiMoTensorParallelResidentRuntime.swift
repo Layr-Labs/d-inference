@@ -214,6 +214,8 @@ public final class MiMoTensorParallelResidentRuntime {
                         beforeRead: { _, _ in try checked() }, check: checked)
                 }
                 loaded = value.model; retired = value.model
+                try LayerStageTokenTables.require(model: value.model.model, vocabularySize: admission.profile.vocabularySize,
+                                                  rank: collective.rank)
                 guard value.receipt.verifiedAggregateSHA256 == admission.specification.artifactSHA256 else {
                     throw ProbeError("MiMo tensor-parallel shard was not read from the registered artifact")
                 }

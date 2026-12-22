@@ -10,7 +10,9 @@ typealias AutoToolArgumentValue = MLXLMCommon.JSONValue
 /// `tool_choice: auto` returns the model's calls as generated unless a
 /// declared function sets `strict: true`; strict and forced choices stay
 /// validated, and every refusal names the check it failed.
-@Suite("Automatic tool-call validation")
+// Pins the pre-guard rules (`DARKBLOOM_TOOL_CALL_SCHEMA_GUARD=0`, the rollback);
+// `ToolCallSchemaGuardTests` covers the default (TC).
+@Suite("Automatic tool-call validation", .toolCallSchemaGuardOff)
 struct AutoToolCallValidationTests {
     /// `value` and `note` declare no type: JSON Schema accepts any value
     /// there. The ingress normalizer still fills in `type: "string"` for the

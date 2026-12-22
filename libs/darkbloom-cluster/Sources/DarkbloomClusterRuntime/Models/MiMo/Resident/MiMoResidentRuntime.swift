@@ -301,6 +301,9 @@ public final class MiMoResidentRuntime {
                     log(try LayerStageLoadedRange.verify(model: loaded.model, plannedLayers: ownStage.layers.count,
                         firstGlobalLayer: ownStage.sourceRange.lowerBound, rank: collective.rank,
                         model: admission.specification.model.rawValue))
+                    let vocabularySize = admission.profile.vocabularySize
+                    try LayerStageTokenTables.require(model: loaded.model, vocabularySize: vocabularySize,
+                                                      rank: collective.rank)
                     guard (producer != nil) == holdsProducer else { throw ProbeError("Resident MiMo producer stage load differs from its mode") }
                     if let producer {
                         let producerStage = admission.plan.stages[0]
@@ -308,6 +311,8 @@ public final class MiMoResidentRuntime {
                         log(try LayerStageLoadedRange.verify(model: producer.model, plannedLayers: producerStage.layers.count,
                             firstGlobalLayer: producerStage.sourceRange.lowerBound, rank: collective.rank,
                             model: admission.specification.model.rawValue))
+                        try LayerStageTokenTables.require(model: producer.model, vocabularySize: vocabularySize,
+                                                          rank: collective.rank)
                     }
                     let finished = DispatchTime.now().uptimeNanoseconds
                     func speculativeBytes(_ chunk: Int) throws -> Int {

@@ -17,8 +17,9 @@ struct Qwen4PagingPrefixIntegrationTests {
          EngineV2KVQuantizationPolicy.environmentKey: "native"]
     }
 
-    private func tinyTarget() throws -> Qwen4ExpTextModel {
+    private func tinyTarget(modelType: String = "qwen4_exp_text") throws -> Qwen4ExpTextModel {
         var text = Qwen4ExpTextConfiguration()
+        text.modelType = modelType
         text.hiddenSize = 64
         text.hiddenLayers = 2
         text.attentionHeads = 2
@@ -148,5 +149,40 @@ struct Qwen4PagingPrefixIntegrationTests {
             hasMTPDrafter: true, supportsMTPPrefixCheckpoint: true,
             environment: [PrefixCachePolicy.environmentFlag: "0",
                           PrefixCachePolicy.memoryEnvironmentFlag: "1"]) == nil)
+    }
+
+    @Test("near-prompt-end demanded cut stays off for Qwen4 MoE until its switch is on")
+    func nearEndDemandedCutIsGatedForQwen4MoE() async throws {
+        let moe = try tinyTarget(modelType: "qwen4_moe_text")
+        let flash = try tinyTarget()
+        let fixture = try SSDHybridCheckpointTestFixture(paged: true)
+        defer { fixture.remove() }
+        let store = try fixture.makeStore()
+        defer { store.close() }
+        let key = EngineV2Factory.qwen4NearEndCheckpointKey
+        let on = [key: "1"]
+        #expect(EngineV2Factory.demandedLatestCheckpointMinimumTokens(
+            model: moe, backend: .paged, store: store, environment: [:]) == nil)
+        for off in ["", "0", "off", "false", "no", "2"] {
+            #expect(EngineV2Factory.demandedLatestCheckpointMinimumTokens(
+                model: moe, backend: .paged, store: store, environment: [key: off]) == nil)
+        }
+        for word in ["1", " TRUE ", "yes", "on"] {
+            #expect(EngineV2Factory.demandedLatestCheckpointMinimumTokens(
+                model: moe, backend: .paged, store: store, environment: [key: word])
+                == store.config.minEffectiveTokens)
+        }
+        #expect(EngineV2Factory.demandedLatestCheckpointMinimumTokens(
+            model: flash, backend: .paged, store: store, environment: on) == nil)
+        #expect(EngineV2Factory.demandedLatestCheckpointMinimumTokens(
+            model: moe, backend: .contiguous, store: store, environment: on) == nil)
+        #expect(EngineV2Factory.demandedLatestCheckpointMinimumTokens(
+            model: moe, backend: .paged, store: nil, environment: on) == nil)
+        #expect(EngineV2Factory.demandedShortCheckpointMinimumTokens(
+            model: moe, backend: .paged, store: store) == nil)
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: "1"], injected: [])[key] == "1")
+        #expect(!SDKFeatureDefaults.onByDefault.contains(key))
+        await store.closeAndWait()
     }
 }

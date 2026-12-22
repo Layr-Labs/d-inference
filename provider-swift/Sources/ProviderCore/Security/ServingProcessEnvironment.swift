@@ -22,7 +22,8 @@ private let envLogger = Logger(subsystem: BuildEnvironment.current.serviceLogSub
 ///   so a foreground start supports what the installed service does. A
 ///   setting that writes request content (`requestDataKeys`) is kept only by
 ///   a build that does not enforce the serving gate, for diagnosis, and
-///   `env_scrubbed` is false while one is set;
+///   `env_scrubbed` is false while one is set. A build that enforces it keeps
+///   no operator Qwen4 n-gram residency (`allowsQwen4SSDOffload`);
 /// - the MLX settings the provider documents or forwards to its cluster
 ///   workers (`honouredMLXKeys`);
 /// - the values this process set itself: the Gemma projection, the SDK
@@ -66,7 +67,7 @@ public enum ServingProcessEnvironment {
     ///   (`DistributedInstalledPlan.nativeEnvironment`), which never holds one.
     static let requestDataKeys: Set<String> = [
         "DARKBLOOM_QWEN4_DUMP_DIR", "DARKBLOOM_QWEN4_DUMP_STAGES", "DARKBLOOM_QWEN4_MTP_ROUND_LOG",
-        "DARKBLOOM_DEBUG_LOCAL_ERRORS", "DARKBLOOM_CLUSTER_BATCH_LOGIT_DIRECTORY",
+        DeveloperSwitch.debugLocalErrors.environmentKey, "DARKBLOOM_CLUSTER_BATCH_LOGIT_DIRECTORY",
         "DARKBLOOM_CLUSTER_MIMO_STEP_EVIDENCE",
     ]
 
@@ -83,6 +84,20 @@ public enum ServingProcessEnvironment {
     /// The settings in `environment` that write request content, sorted.
     static func requestDataSettings(in environment: [String: String]) -> [String] {
         requestDataKeys.filter { environment[$0] != nil }.sorted()
+    }
+
+    /// Tests stand in for a build that allows Qwen4 SSD offload (`true`, a
+    /// debug build) or one that does not (`false`, a release build).
+    @TaskLocal static var allowsQwen4SSDOffloadForTesting: Bool?
+
+    /// Whether this build keeps an operator's Qwen4 n-gram residency
+    /// (`Qwen4NgramResidency.residencyEnvironmentKey`, `environmentKey`). A
+    /// build that enforces the serving gate does not: network serving pins
+    /// memory (`Qwen4NgramResidency.enforceMemoryResidencyForNetworkServing`)
+    /// and the LaunchAgent forwards neither key, so only the values this
+    /// process set itself stay.
+    static var allowsQwen4SSDOffload: Bool {
+        allowsQwen4SSDOffloadForTesting ?? !ServiceLaunchCheck.enforcedInThisBuild
     }
 
     /// MLX settings the configuration reference documents for a foreground
@@ -114,7 +129,7 @@ public enum ServingProcessEnvironment {
         in environment: [String: String],
         injected: Set<String> = SDKFeatureDefaults.injectedKeys,
         qwen4ResidencyProjected: Bool = Qwen4NgramResidency.projectedHere,
-        allowQwen4SSDOffload: Bool = !ServiceLaunchCheck.enforcedInThisBuild,
+        allowQwen4SSDOffload: Bool = allowsQwen4SSDOffload,
         removesRequestData: Bool = removesRequestDataSettings
     ) -> [String] {
         let governed = LaunchAgent.passthroughGovernedKeys
@@ -134,6 +149,8 @@ public enum ServingProcessEnvironment {
             if CoreImageDiagnostics.pinnedKeys.contains(key) { return value == CoreImageDiagnostics.offValue }
             if sessionKeys.contains(key) || sessionPrefixes.contains(where: key.hasPrefix) { return true }
             if providerSet(key, value) { return true }
+            if !allowQwen4SSDOffload && (key == Qwen4NgramResidency.residencyEnvironmentKey
+                || key == Qwen4NgramResidency.environmentKey) { return false }
             // At the value the process holds: the forwarder may canonicalize it (the
             // memory policy), but this process reads the same raw value.
             if governed.contains(key) { return forwarded[key] != nil }

@@ -1452,68 +1452,100 @@ class BinaryPolicyTests(unittest.TestCase):
         clean += ["/usr/lib/libSystem.B.dylib", "@rpath/AppKit.framework.backup/file"]
         self.assertEqual(VALIDATION.forbidden_linked_dylibs(otool_output("binary", *clean)), [])
 
-    def test_stubbed_otool_and_exact_helper_exemption(self):
+    def test_stubbed_otool_and_the_cli_alone_may_link_appkit(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             app = root / "Darkbloom Dev.app"
             write_app_with_cluster_helpers(app)
             (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": "darkbloom-dev"}))
             main = app / "Contents/MacOS/darkbloom-dev"
-            helper = app / VALIDATION.APPKIT_EXEMPT_HELPERS[0]
+            enclave = app / "Contents/MacOS/darkbloom-enclave-dev"
+            fan_helper = app / "Contents/Helpers/darkbloom-fan-helper"
             worker = app / "Contents/Helpers/darkbloom-cluster-worker"
-            for path in (main, helper):
+            for path in (main, enclave, fan_helper):
                 path.write_bytes(MACHO_ARM64[:8])
+            built = root / "bin"
+            built.mkdir()
+            cli, built_enclave = built / "darkbloom", built / "darkbloom-enclave"
+            for path in (cli, built_enclave):
+                path.write_bytes(MACHO_ARM64)
+            # otool -L, linking libSystem and the frameworks STUB_LINKS names for the file's name.
             stub = root / "otool"
-            stub.write_text("""#!/bin/sh
-[ "$1" = "-L" ] || exit 2
-case "$STUB_OTOOL" in
-  failed) exit 1 ;;
-  empty) exit 0 ;;
-  malformed) printf '%s:\n\tgarbage\n' "$2"; exit 0 ;;
-esac
-case "$2" in
-  *darkbloom-apns-relay) dylib=/System/Library/Frameworks/AppKit.framework/AppKit ;;
-  *) dylib=/usr/lib/libSystem.B.dylib ;;
-esac
-printf '%s:\n\t%s (compatibility version 1.0.0, current version 1.0.0)\n' "$2" "$dylib"
+            stub.write_text(f"""#!{sys.executable}
+import json, os, sys
+if sys.argv[1:2] != ["-L"]:
+    sys.exit(2)
+case = os.environ["STUB_OTOOL"]
+if case == "failed":
+    sys.exit(1)
+if case == "empty":
+    sys.exit(0)
+path = sys.argv[2]
+if case == "malformed":
+    print(path + ":\\n\\tgarbage")
+    sys.exit(0)
+print(path + ":")
+print("\\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1.0.0)")
+for name in json.loads(os.environ["STUB_LINKS"]).get(os.path.basename(path), []):
+    print(f"\\t/System/Library/Frameworks/{{name}}.framework/Versions/A/{{name}} "
+          "(compatibility version 1.0.0, current version 1.0.0)")
 """)
             stub.chmod(0o755)
-            env = {**os.environ, "PATH": f"{root}:{os.environ['PATH']}", "STUB_OTOOL": "clean"}
-            for args in (("--app", app), ("--binary", main, "--binary", worker),
-                         ("--app", app, "--binary", main)):
-                result = self.command(*args, env=env)
+
+            def run(*args, links=None, case="clean"):
+                env = {**os.environ, "PATH": f"{root}:{os.environ['PATH']}", "STUB_OTOOL": case,
+                       "STUB_LINKS": json.dumps(links or {})}
+                return self.command(*args, env=env)
+
+            def refused(result, problem):
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(problem, result.stderr)
+
+            # The main CLI, staged or built, may link AppKit.
+            appkit = {"darkbloom-dev": ["AppKit"], "darkbloom": ["AppKit"]}
+            for args in (("--app", app), ("--cli", cli, "--binary", built_enclave, "--binary", worker),
+                         ("--app", app, "--cli", cli)):
+                result = run(*args, links=appkit)
                 self.assertEqual(result.returncode, 0, result.stderr)
-            helper.write_bytes(b"text")
-            refused = self.command("--app", app, env=env)
-            self.assertNotEqual(refused.returncode, 0)
-            self.assertIn("is not a thin arm64 Mach-O file", refused.stderr)
-            helper.write_bytes(MACHO_ARM64)
-            refused = self.command("--app", app, "--binary", helper, env=env)
-            self.assertNotEqual(refused.returncode, 0)
-            self.assertIn("links forbidden frameworks: AppKit.framework", refused.stderr)
-            lookalike = app / "Contents/MacOS/darkbloom-apns-relay"
-            lookalike.write_bytes(MACHO_ARM64)
-            refused = self.command("--app", app, env=env)
-            self.assertIn("links forbidden frameworks: AppKit.framework", refused.stderr)
-            lookalike.unlink()
+            # No other executable may, staged or built.
+            for other in (enclave, fan_helper, worker, app / "Contents/Helpers/darkbloom-cluster-plan"):
+                with self.subTest(executable=other.name):
+                    refused(run("--app", app, links={**appkit, other.name: ["AppKit"]}),
+                            f"{other.relative_to(app)} links forbidden frameworks: AppKit.framework")
+            refused(run("--cli", cli, "--binary", built_enclave, links={**appkit, "darkbloom-enclave": ["AppKit"]}),
+                    "darkbloom-enclave links forbidden frameworks: AppKit.framework")
+            refused(run("--binary", cli, links=appkit), "bin/darkbloom links forbidden frameworks: AppKit.framework")
+            refused(run("--cli", built_enclave), "darkbloom-enclave is not a provider CLI")
+            # The APNs relay helper is not shipped and has no exemption.
+            for relay in (app / "Contents/Helpers/darkbloom-apns-relay", app / "Contents/MacOS/darkbloom-apns-relay"):
+                relay.write_bytes(MACHO_ARM64)
+                refused(run("--app", app, links={**appkit, "darkbloom-apns-relay": ["AppKit"]}),
+                        f"{relay.relative_to(app)} links forbidden frameworks: AppKit.framework")
+                relay.unlink()
+            # Info.plist cannot make another executable the CLI.
+            (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": "darkbloom-enclave-dev"}))
+            refused(run("--app", app), "Info.plist names darkbloom-enclave-dev, which is not a provider CLI")
+            (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": "darkbloom-dev"}))
+            # The CLI still may not link HIToolbox, Carbon, GPUToolsCapture or MetalTools.
+            for framework in ("HIToolbox", "Carbon", "GPUToolsCapture", "MetalTools"):
+                with self.subTest(framework=framework):
+                    for args in (("--app", app), ("--cli", cli)):
+                        result = run(*args, links={name: ["AppKit", framework] for name in appkit})
+                        refused(result, f"links forbidden frameworks: {framework}.framework\n")
+                        self.assertNotIn("AppKit.framework", result.stderr)
             metallib = app / "Contents/MacOS/mlx.metallib"
             metallib.write_bytes(MACHO_ARM64)
-            refused = self.command("--app", app, env=env)
-            self.assertNotEqual(refused.returncode, 0)
-            self.assertIn("is a listed data file with a Mach-O header", refused.stderr)
+            refused(run("--app", app), "is a listed data file with a Mach-O header")
             metallib.write_bytes(b"MTLB metal kernels")
             for case in ("failed", "empty", "malformed"):
-                result = self.command("--binary", main, env={**env, "STUB_OTOOL": case})
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("otool -L", result.stderr)
+                for args in (("--binary", main), ("--cli", cli)):
+                    refused(run(*args, case=case), "otool -L")
             for path in (worker, main):
                 path.unlink()
-                result = self.command("--app", app, env=env)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(f"{path.relative_to(app)} is missing", result.stderr)
+                refused(run("--app", app), f"{path.relative_to(app)} is missing")
                 path.write_bytes(MACHO_ARM64)
-            for args in ((), ("--binary", root / "absent")):
-                self.assertNotEqual(self.command(*args, env=env).returncode, 0)
+            for args in ((), ("--binary", root / "absent"), ("--cli", built / "absent" / "darkbloom")):
+                self.assertNotEqual(run(*args).returncode, 0)
 
     @unittest.skipUnless(sys.platform == "darwin", "requires macOS clang and otool")
     def test_real_arm64_macho(self):
@@ -1521,20 +1553,61 @@ printf '%s:\n\t%s (compatibility version 1.0.0, current version 1.0.0)\n' "$2" "
             root = Path(temporary)
             source = root / "main.c"
             source.write_text("int main(void) { return 0; }\n")
-            for name, frameworks in (("clean", ("Foundation", "Metal")), ("appkit", ("AppKit",)),
-                                     ("carbon", ("Carbon",))):
-                with self.subTest(name=name):
-                    binary = root / name
-                    command = ["xcrun", "clang", "-arch", "arm64", str(source), "-o", str(binary)]
-                    for framework in frameworks:
-                        command += ["-framework", framework]
-                    subprocess.run(command, check=True, capture_output=True)
-                    result = self.command("--binary", binary)
-                    if name == "clean":
-                        self.assertEqual(result.returncode, 0, result.stderr)
-                    else:
-                        self.assertNotEqual(result.returncode, 0)
-                        self.assertIn(f"links forbidden frameworks: {frameworks[0]}.framework", result.stderr)
+
+            def build(name, *frameworks):
+                binary = root / name
+                binary.parent.mkdir(parents=True, exist_ok=True)
+                command = ["xcrun", "clang", "-arch", "arm64", str(source), "-o", str(binary)]
+                for framework in frameworks:
+                    command += ["-framework", framework]
+                subprocess.run(command, check=True, capture_output=True)
+                return binary
+
+            clean = self.command("--binary", build("clean", "Foundation", "Metal"))
+            self.assertEqual(clean.returncode, 0, clean.stderr)
+            cli = build("cli/darkbloom", "AppKit")
+            for args, framework in ((("--binary", build("appkit", "AppKit")), "AppKit"),
+                                    (("--binary", build("carbon", "Carbon")), "Carbon"),
+                                    (("--binary", cli), "AppKit"),
+                                    (("--cli", build("cli-carbon/darkbloom", "AppKit", "Carbon")), "Carbon")):
+                with self.subTest(args=args):
+                    result = self.command(*args)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f"links forbidden frameworks: {framework}.framework\n", result.stderr)
+            allowed = self.command("--cli", cli)
+            self.assertEqual(allowed.returncode, 0, allowed.stderr)
+
+    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("xcrun"), "requires macOS swiftc and otool")
+    def test_swift_appkit_host_links_appkit_and_no_other_refused_framework(self):
+        # The serving host's AppKit use (ProviderAppKitHost): importing AppKit
+        # and registering for remote notifications adds AppKit as the only
+        # refused framework the executable loads directly. AppKit's own
+        # dependencies, HIToolbox among them, load transitively at run time.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "main.swift"
+            source.write_text(
+                "import AppKit\n"
+                "@MainActor final class Host: NSObject, NSApplicationDelegate {\n"
+                "    func applicationDidFinishLaunching(_: Notification) {\n"
+                "        NSApplication.shared.registerForRemoteNotifications()\n"
+                "    }\n"
+                "    func application(_: NSApplication, didReceiveRemoteNotification userInfo: [String: Any]) {\n"
+                "        print(userInfo.count)\n"
+                "    }\n"
+                "}\n"
+                "if CommandLine.arguments.count > 9 {\n"
+                "    let host = Host()\n"
+                "    NSApplication.shared.delegate = host\n"
+                "    NSApplication.shared.setActivationPolicy(.accessory)\n"
+                "    withExtendedLifetime(host) { NSApplication.shared.run() }\n"
+                "}\n")
+            cli = root / "darkbloom"
+            subprocess.run(["xcrun", "swiftc", "-swift-version", "6", "-O", str(source), "-o", str(cli)],
+                           check=True, capture_output=True)
+            self.assertEqual(VALIDATION.forbidden_frameworks(VALIDATION.linked_dylibs(cli)), ["AppKit.framework"])
+            allowed = self.command("--cli", cli)
+            self.assertEqual(allowed.returncode, 0, allowed.stderr)
 
     def test_workflows_gate_unsigned_apps_before_archiving_and_before_signing(self):
         for name, staging, unpacked in (("provider-signing-validation", "unsigned-stage", "signing-stage"),
@@ -1555,13 +1628,18 @@ printf '%s:\n\t%s (compatibility version 1.0.0, current version 1.0.0)\n' "$2" "
 
     def test_release_and_validation_builds_gate_linked_binaries_immediately(self):
         action = (ROOT / ".github/actions/provider-release-build/action.yml").read_text()
+        # The CLI alone with --cli; the enclave and fan helper are refused AppKit.
         self.assertIn(
-            'python3 ../scripts/provider-signing-validation.py binary-policy --binary "$BIN_DIR/$product"',
+            'python3 ../scripts/provider-signing-validation.py binary-policy --cli "$BIN_DIR/$PRODUCT_CLI_NAME" \\\n'
+            '          --binary "$BIN_DIR/$PRODUCT_ENCLAVE_NAME" --binary "$BIN_DIR/darkbloom-fan-helper"',
             action,
         )
+        self.assertLess(action.index("binary-policy --cli"), action.index('echo "bin_dir=$BIN_DIR"'))
         validation = (ROOT / ".github/workflows/provider-signing-validation.yml").read_text()
         linked_check = validation.index("tooling/scripts/provider-signing-validation.py binary-policy \\\n"
-                                        '            --binary "$bin_dir/$PRODUCT_CLI_NAME"')
+                                        '            --cli "$bin_dir/$PRODUCT_CLI_NAME" \\\n'
+                                        '            --binary "$bin_dir/$PRODUCT_ENCLAVE_NAME" \\\n'
+                                        '            --binary "$bin_dir/darkbloom-fan-helper"')
         stage = validation.index("scripts/provider-signing-validation.py stage")
         self.assertLess(linked_check, stage)
         helper_check = validation.index("tooling/scripts/provider-signing-validation.py binary-policy \\\n"

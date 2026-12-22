@@ -99,7 +99,7 @@ final class EnrollmentRecoveryTests: XCTestCase {
     private let scope = "test:production:account:" + String(repeating: "a", count: 64)
     private let endpoint = Data(repeating: 7, count: 32).base64EncodedString()
     private let oldKey = Data(repeating: 9, count: 32).base64EncodedString()
-    private let status = AppAttestStatus(osVersion: "27.0", osBuild: "test", appVersion: "0.9.8", chip: "test", binaryHash: String(repeating: "b", count: 64))
+    private let status = AppAttestStatus(osVersion: "27.0", osBuild: "test", appVersion: "0.9.8", chip: "test", binaryHash: String(repeating: "b", count: 64), servingMode: AppAttestServingMode.serve, coordinatorPeer: "coordinator.example")
 
     private func request(_ action: String, key: String? = nil) -> AppAttestShadowPayload {
         var p = AppAttestShadowPayload(action: action, session: Data(repeating: 3, count: 32).base64EncodedString())
@@ -423,6 +423,38 @@ final class EnrollmentRecoveryTests: XCTestCase {
         XCTAssertNil(storage.load(scope: scope)?.retryEnrollment)
     }
 
+    /// An enrollment kept for retry after Apple was unavailable is replayed
+    /// only to a process with the same signed serving values: a process
+    /// started otherwise is refused before any Apple call, and the record
+    /// stays for the process it describes.
+    func testRetryEnrollmentIsReplayedOnlyToTheProcessItDescribes() async {
+        let storage = EnrollmentStorage(); let service = EnrollmentService(enrollmentFailure: .appleUnavailable)
+        storage.save(ShadowKeyRecord(keyID: oldKey, attested: false, createdAt: Date(timeIntervalSinceNow: -7200)), scope: scope)
+        let first = AppAttestShadowClient(scope: "test", service: service, storage: storage, retrySleep: { _ in })
+        _ = await first.respond(to: request("prepare"), publicKey: endpoint)
+        let unavailable = await first.respond(to: request("attest", key: oldKey), publicKey: endpoint, status: status)
+        XCTAssertEqual(unavailable.result, "apple_unavailable")
+        XCTAssertNotNil(storage.load(scope: scope)?.retryEnrollment)
+        await service.allowEnrollment()
+        let attempts = await service.calls().count
+        var diagnostic = status; diagnostic.servingMode = AppAttestServingMode.diagnostic
+        let restarted = AppAttestShadowClient(scope: "test", service: service, storage: storage)
+        var prepare = request("prepare"); prepare.session = Data(repeating: 11, count: 32).base64EncodedString()
+        let ready = await restarted.respond(to: prepare, publicKey: endpoint)
+        var retry = request("attest", key: ready.keyID); retry.session = prepare.session
+        retry.protocolVersion = AppAttestTranscript.v4
+        let refused = await restarted.respond(to: retry, publicKey: endpoint, status: diagnostic)
+        XCTAssertEqual(refused.result, "invalid_request")
+        XCTAssertNil(refused.proof)
+        let afterRefusal = await service.calls().count
+        XCTAssertEqual(afterRefusal, attempts, "no Apple call for a process the record does not describe")
+        XCTAssertNotNil(storage.load(scope: scope)?.retryEnrollment)
+        retry.protocolVersion = AppAttestTranscript.v3
+        let recovered = await restarted.respond(to: retry, publicKey: endpoint, status: status)
+        XCTAssertEqual(recovered.result, "ok")
+        XCTAssertEqual(recovered.status, status)
+    }
+
     func testCancellationDuringUnavailableBackoffKeepsRetryableKey() async throws {
         let storage = EnrollmentStorage(); let service = EnrollmentService(enrollmentFailure: .appleUnavailable)
         storage.save(ShadowKeyRecord(keyID: oldKey, attested: false, createdAt: Date()), scope: scope)
@@ -475,6 +507,26 @@ final class EnrollmentRecoveryTests: XCTestCase {
             let calls = await service.calls(); XCTAssertTrue(calls.isEmpty, scenario)
             let count = await service.generated(); XCTAssertEqual(count, 1, scenario)
         }
+    }
+
+    func testRetryTranscriptRequiresCanonicalSessionText() {
+        let canonical = Data(repeating: 0, count: 32).base64EncodedString()
+        let noncanonical = String(canonical.dropLast(2)) + "B="
+        XCTAssertEqual(noncanonical.utf8.count, 44)
+        XCTAssertEqual(Data(base64Encoded: noncanonical)?.count, 32)
+        XCTAssertNotEqual(noncanonical, canonical)
+
+        func attempt(session: String) -> ShadowEnrollmentAttempt {
+            ShadowEnrollmentAttempt(keyID: oldKey, clientHash: Data(repeating: 1, count: 32),
+                                    session: session, protocolVersion: 3, status: status,
+                                    createdAt: Date(timeIntervalSinceNow: -60))
+        }
+        let now = Date()
+        let valid = attempt(session: canonical)
+        XCTAssertTrue(valid.canResume(keyID: oldKey, session: canonical, protocolVersion: 3, now: now))
+        XCTAssertFalse(valid.canResume(keyID: oldKey, session: noncanonical, protocolVersion: 3, now: now))
+        XCTAssertFalse(attempt(session: noncanonical).canResume(keyID: oldKey, session: canonical, protocolVersion: 3, now: now))
+        XCTAssertFalse(attempt(session: noncanonical).canResume(keyID: oldKey, session: noncanonical, protocolVersion: 3, now: now))
     }
 
     func testReplacementRespectsSharedGenerationBudgetAcrossAccounts() async {

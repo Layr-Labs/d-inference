@@ -11,7 +11,7 @@ import Testing
 struct GemmaQuotedArgumentConformanceTests {
     private let enabled = ProcessInfo.processInfo.environment["DARKBLOOM_GEMMA_SCHEMA_COERCION"] == "1"
 
-    @Test("strict validation sees the completed numeric conversion", arguments: [false, true])
+    @Test("strict validation sees the completed numeric conversion", .toolCallSchemaGuardOff, arguments: [false, true])
     func validatesCompletedCall(stream: Bool) throws {
         let (prepared, handler) = try setup(schema: #"{"type":"integer"}"#, stream: stream)
         let frame = #"<|tool_call>call:count_items{count:<|"|>3<|"|>}<tool_call|>"#
@@ -53,16 +53,18 @@ struct GemmaQuotedArgumentConformanceTests {
         }
     }
 
-    @Test("render types do not erase caller-admitted strings", arguments: [false, true])
+    private static let stringUnions = [
+        #"{"anyOf":[{"type":"integer"},{"type":"string"}]}"#,
+        #"{"anyOf":[{"type":"string"},{"type":"integer"}]}"#,
+        #"{"type":["integer","string"]}"#,
+        #"{"type":["string","integer"]}"#,
+        #"{"anyOf":[{"type":["integer","string"]},{"type":"null"}]}"#,
+        #"{"allOf":[{"anyOf":[{"type":"integer"},{"type":"string"}]}]}"#,
+    ]
+
+    @Test("render types do not erase caller-admitted strings", .toolCallSchemaGuardOff, arguments: [false, true])
     func unionStrings(stream: Bool) throws {
-        for schema in [
-            #"{"anyOf":[{"type":"integer"},{"type":"string"}]}"#,
-            #"{"anyOf":[{"type":"string"},{"type":"integer"}]}"#,
-            #"{"type":["integer","string"]}"#,
-            #"{"type":["string","integer"]}"#,
-            #"{"anyOf":[{"type":["integer","string"]},{"type":"null"}]}"#,
-            #"{"allOf":[{"anyOf":[{"type":"integer"},{"type":"string"}]}]}"#,
-        ] {
+        for schema in Self.stringUnions {
             let (prepared, handler) = try setup(schema: schema, stream: stream)
             let frame = #"<|tool_call>call:count_items{count:<|"|>003<|"|>}<tool_call|>"#
             let calls: [ToolCall]
@@ -83,7 +85,7 @@ struct GemmaQuotedArgumentConformanceTests {
         }
     }
 
-    @Test("invalid numeric text fails before completed-call exposure")
+    @Test("invalid numeric text fails before completed-call exposure", .toolCallSchemaGuardOff)
     func rejectsFractionBeforeResponseStarts() throws {
         let (prepared, handler) = try setup(schema: #"{"type":"integer"}"#, stream: true)
         var router = NativeToolStreamRouter(handler: handler, requiresToolCall: false, nativePrefix: nil,
@@ -100,6 +102,45 @@ struct GemmaQuotedArgumentConformanceTests {
             _ = try router.process("<tool_call|>")
         }
         #expect(router.completedToolCalls.isEmpty)
+    }
+
+    @Test func guardedCallSettlesQuotedIntegers() throws {
+        try ToolCallSchemaGuard.$enabled.withValue(true) {
+            let integer = #"{"type":"integer"}"#
+            let repaired = try withheldCall("3", schema: integer)
+            #expect(repaired.function.arguments["count"] == .int(3))
+            for schema in Self.stringUnions {
+                let admitted = try withheldCall("003", schema: schema)
+                #expect(admitted.function.arguments["count"] == .string("003"))
+            }
+            #expect(throws: MultiModelBatchSchedulerEngineError.toolChoiceViolation(ToolNoncomplianceCheck.schemaViolation)) {
+                _ = try withheldCall("3.5", schema: integer)
+            }
+        }
+    }
+
+    /// A streaming client still receives no call fragments before the scheduler
+    /// settles the whole auto call against the caller's declaration.
+    private func withheldCall(_ text: String, schema: String) throws -> ToolCall {
+        let (prepared, handler) = try setup(schema: schema, stream: true)
+        var router = NativeToolStreamRouter(handler: handler, requiresToolCall: false, nativePrefix: nil,
+            streamedCalls: prepared)
+        #expect(!router.streamsToolCalls)
+        let frame = #"<|tool_call>call:count_items{count:<|"|>\#(text)<|"|>}<tool_call|>"#
+        for character in frame {
+            let events = try router.process(String(character))
+            #expect(events.isEmpty)
+        }
+        let flush = try router.finishText()
+        #expect(flush.isEmpty)
+        let finished = try router.finishCompleteCalls(truncated: false)
+        try #require(finished.calls.count == 1)
+        var calls = try ToolCallSchemaGuard.settle(finished.calls, prepared: prepared,
+            modelID: "gemma-4-26b-qat-4bit", modelType: "gemma4", responseStarted: router.responseStarted)
+        try ToolConstraintValidation.validateWithheld(&calls, prepared: prepared, cutAtLimit: false,
+            responseStarted: router.responseStarted)
+        #expect(calls.count == 1)
+        return try #require(calls.first)
     }
 
     private func setup(schema: String, stream: Bool) throws

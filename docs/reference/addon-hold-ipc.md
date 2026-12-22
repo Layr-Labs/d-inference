@@ -1,6 +1,6 @@
 # Add-on hold IPC reference
 
-> Last updated: 2026-10-27
+> Last updated: 2026-12-20
 
 The local `hold.v1` contract between the provider and add-ons such as the
 Darkbloom Sandbox: socket, framing, operations, fields, errors, peer checks and
@@ -22,8 +22,8 @@ directory.
 | `addon-hold.json` | provider, `0600` | Active holds (`schema: 1`, `holds[]` with `hold_id`, `addon`, `vm_bytes`, `state`, `since_ms`, `lease_seconds`, `lease_expires_at_ms`); absent when not held. Opened with `O_NONBLOCK` and `O_NOFOLLOW` and read only as an owner-only regular file of at most 64 KiB (`AddonHoldStore.maximumBytes`); anything else, including a FIFO, is ignored as unreadable |
 | `ownership.lock` | add-on | Held exclusively (`flock`) while any lease or VM exists. The provider only probes it with a non-blocking shared lock; a missing file is free and any other probe failure counts as held |
 
-`DARKBLOOM_ADDON_SOCKET` overrides the socket path for tests; every build
-honors it, but the LaunchAgent does not pass it. The socket's directory then
+`DARKBLOOM_ADDON_SOCKET` overrides the socket path for tests; only debug
+builds honor it, and the LaunchAgent does not pass it. The socket's directory then
 holds all three files, matching add-ons, which keep `ownership.lock` beside
 the socket; see [configuration](configuration.md#add-on-hold).
 

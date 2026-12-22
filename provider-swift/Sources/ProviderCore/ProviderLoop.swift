@@ -84,8 +84,8 @@ public final class SendHandle: @unchecked Sendable {
     /// NWConnection via the ChunkSender (no actor hop, no AsyncStream, no
     /// cooperative-pool scheduling gap). Falls back to the control path when no
     /// direct sender is wired (tests) or encoding fails.
-    public func sendChunk(_ message: OutboundMessage) {
-        if let chunkSender, chunkSender.sendChunk(message) {
+    public func sendChunk(_ message: OutboundMessage, flushImmediately: Bool = false) {
+        if let chunkSender, chunkSender.sendChunk(message, flushImmediately: flushImmediately) {
             return
         }
         fn(message)
@@ -313,12 +313,19 @@ public actor ProviderLoop {
     /// Defaults to the process-global instance; tests inject an isolated one.
     internal var engineV2Runtime: EngineV2Runtime = .shared
 
+    /// Test seam: replaces `ensureModelLoaded` for the hot-swap
+    /// transactional rollback so tests can verify restoration order and
+    /// eviction-disabled identity without loading weights. nil in production.
+    internal var hotSwapRestoreForTesting: (@Sendable (String, Bool) async throws -> Void)?
     /// Test seam (`ProviderLoop+Testing`): overrides the environment, the
     /// container EOS snapshot, and the production CBv2 engine builder used
     /// by `makeEngineV2BundleForSlot`. nil in production.
     internal var engineV2SlotHooks: EngineV2SlotHooks?
     /// Stands in for `ClusterGPUHold.productionServesHere` in tests of the load's production guard. nil in production.
     internal var productionServesForTesting: (@Sendable () -> String?)?
+    /// Stands in for the shipping profile this process applied at start (`SDKFeatureDefaults.appliedProfile`) in
+    /// tests of the load and switch guards. nil in production.
+    internal var appliedShippingProfileForTesting: SDKFeatureDefaults.AppliedShippingProfile?
     #if DEBUG
     /// Replaces the GLM publication verdict so its unwind is testable without
     /// an undersized real pool.
@@ -394,8 +401,21 @@ public actor ProviderLoop {
     /// entries. Release cleanup is distinct from network placement authority.
     internal var autopilotSupersededModels: Set<String> = []
     /// Inventory targets of succeeded operations that keep serving after the
-    /// lease (`ProviderLoop+AutopilotPlacement`). In memory only.
+    /// lease (`ProviderLoop+AutopilotPlacement`). A restart restores them from
+    /// `autopilotPlacementRecord` (`ProviderLoop+AutopilotRelaunch`).
     internal var autopilotAdoptedModelIDs: Set<String> = []
+    /// Which resident models Autopilot placed, as last read or written.
+    internal var autopilotPlacementRecord = AutopilotPlacementRecord()
+    /// Per-loop location for the placement record (default:
+    /// `AutopilotPlacementStore.path()`); tests set it.
+    internal var autopilotPlacementsFileOverride: URL?
+    /// The placements this start keeps, until the startup preload settles them.
+    internal var autopilotRelaunchKept: [String] = []
+    /// The models Autopilot owned on this Mac before this start, read once at
+    /// the top of `run()` (`captureAutopilotPriorOwned`); nil when unknown.
+    internal var autopilotPriorOwnedModels: Set<String>?
+    /// Tests only: the files' current fingerprint (nil: read them).
+    internal var autopilotRelaunchFingerprintOverride: (@Sendable (String) -> String?)?
     /// Placement holds by model. An expired hold stays as the idle anchor
     /// until the placement ends; only an unexpired hold protects a slot.
     internal var autopilotHolds: [String: AutopilotHold] = [:]
@@ -421,6 +441,13 @@ public actor ProviderLoop {
     /// unhashed (`startAutopilotCandidateVerification`); cancelled at shutdown.
     internal var autopilotCandidateVerification: Task<Void, Never>?
     internal var autopilotCandidateVerificationDone = false
+    /// Last look for builds the operator downloaded while the provider runs
+    /// (`rescanAutopilotOperatorDownloads`).
+    internal var autopilotOperatorRescanAt: ContinuousClock.Instant?
+    /// The running look, if any; it stops between builds once shutdown starts.
+    internal var autopilotOperatorRescan: Task<Void, Never>?
+    /// The snapshot already tried for each such build, by model ID.
+    internal var autopilotOperatorRescanTried: [String: String] = [:]
     /// Replaces the registered-connection check and the planned reconnect of
     /// `refreshAutopilotInventoryRegistration` in tests; nil in production.
     internal var autopilotRegistrationSeamForTesting:
@@ -525,6 +552,10 @@ public actor ProviderLoop {
     internal var deferredPrefetchWakeups: [String: Task<Void, Never>] = [:]
     internal var loadGateWaiters: [CheckedContinuation<Void, Never>] = []
     internal var isLoadingAny: Bool = false
+    /// True while surviving slots' idle Metal residency heartbeats are paused
+    /// for an active Autopilot command or model load transition.
+    internal var idleResidencyHeartbeatsSuppressed: Bool = false
+    internal var idleResidencyHeartbeatSuppressionGeneration: UInt64 = 0
     internal var isShuttingDown: Bool = false
     internal var servingDrain = ProviderDrain()
     /// Synchronized state for system sleep teardown: marks admission closed
@@ -562,6 +593,8 @@ public actor ProviderLoop {
     internal var meFirstResumeTimer: Task<Void, Never>?
     internal var meFirstTimerGeneration: UInt64 = 0
     internal var meFirstNowMs: @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) }
+    var coalesceTerminalCapacity = ProcessInfo.processInfo.environment[ProviderLoop.coalesceTerminalCapacityKey] == "1"
+    var coalesceAdmitCapacity = ProcessInfo.processInfo.environment[ProviderLoop.coalesceAdmitCapacityKey] == "1"
     /// Test seam, nil in production: replaces the capacity rebuild, which
     /// reads MLX's Metal allocator, so loop tests on a serving Mac never open
     /// the GPU.
@@ -596,8 +629,13 @@ public actor ProviderLoop {
     /// IO-only seams keep validation on real scanner/hash paths in lifecycle tests.
     internal var modelSwitchSnapshotResolver: @Sendable (String) -> URL? = { ModelScanner.resolveLocalPath(modelID: $0) }
     internal var modelSwitchWeightHasher: @Sendable (URL, String) -> String? = { WeightHasher.computeHash(snapshotDir: $0, modelID: $1) }
-    /// The full weight read behind load-time hash captures (`captureWeightHash`).
-    internal var loadWeightHasher: @Sendable (URL, String) -> String? = { WeightHasher.computeHash(snapshotDir: $0, modelID: $1) }
+    /// The full weight read of a serving load (`readVerifiedWeights`).
+    internal var loadWeightReader: @Sendable (URL, String) -> VerifiedWeightFiles? = { directory, _ in
+        VerifiedWeightFiles.read(snapshotDir: directory)
+    }
+    /// The verified weight files each loading or loaded model reads through,
+    /// registered from its pre-load read until it unloads or its load fails.
+    internal var verifiedWeightFiles: [String: VerifiedWeightRegistry.Registration] = [:]
     /// Invalidates prefetch work begun before an operator replaced the set.
     internal var modelSelectionRevision: UInt64 = 0
     internal var modelAdvertisementsInFlight = 0
@@ -702,7 +740,11 @@ public actor ProviderLoop {
     internal var modelsUnloading: Set<String> = []
     /// A removed slot's survivors may still have their old, shared grants.
     internal var pendingSurvivorRegrowth: [UUID: String] = [:]
-    internal var unloadingWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
+    internal var unloadingWaiters: [String: [CheckedContinuation<Void, any Error>]] = [:]
+    /// Unloads that could not prove their engine stopped (`failUnload`). The
+    /// model keeps its slot and stays in `modelsUnloading`, still charged,
+    /// until the process restarts; every wait for its unload ends with this.
+    internal var failedUnloads: [String: any Error] = [:]
     internal var qwen4MemoryRetirement: NativeMemoryRetirementWindow?
     /// Set when a Nemotron Super slot retires: macOS returns its ~80 GB of
     /// physical pages up to about a second after Metal drops them, so any
@@ -735,6 +777,24 @@ public actor ProviderLoop {
     /// Tracks in-flight inference tasks by request ID so they can be cancelled.
     internal var inflightTasks: [String: Task<Void, Never>] = [:]
 
+    /// Request resume v1 (`ProviderLoop+RequestResume.swift`): each resumable
+    /// request by its generation's own request id, that request id by resume
+    /// id, and the generation an attached dispatch's request id names.
+    internal var resumableRequests: [String: ResumableRequestEntry] = [:]
+    internal var resumableRequestByResumeID: [String: String] = [:]
+    internal var attachedResumeRequests: [String: String] = [:]
+    internal var resumableRequestSequence: UInt64 = 0
+    internal var heldRequestExpiryTask: Task<Void, Never>?
+    /// `RequestResume.window`; tests set it.
+    internal var requestResumeWindow: Duration = RequestResume.window
+    /// `RequestResume.maxBufferedOutputBytes`; tests set it.
+    internal var requestResumeMaxBufferedBytes = RequestResume.maxBufferedOutputBytes
+    /// When the connection-control reader saw each connection end, oldest
+    /// first, one per `.disconnected` the work loop has not handled yet
+    /// (`noteCoordinatorDisconnect`): the resume window counts from the
+    /// disconnect, not from when work ahead of it let the handler run.
+    internal var coordinatorDisconnectStamps: [ContinuousClock.Instant] = []
+
     /// A detached task can finish before the actor stores it in `inflightTasks`.
     /// Track that edge so the post-spawn registration does not leave a stale task.
     internal var completedBeforeTaskRegistration = Set<String>()
@@ -753,7 +813,9 @@ public actor ProviderLoop {
     /// Last kernel memory-pressure level reported by `MemoryPressureMonitor`
     /// (heartbeat `backend_capacity.telemetry.memory_pressure_level`).
     /// Written from the monitor's dispatch queue, read on the actor — hence
-    /// the lock. Sticky: the DispatchSource never fires `.normal`.
+    /// the lock. The DispatchSource never fires `.normal`, so each capacity
+    /// refresh probes `kern.memorystatus_vm_pressure_level` to clear a
+    /// recovered warning/critical level.
     internal nonisolated let lastMemoryPressureLevel = MemoryPressureLevelBox()
 
     /// Mutable advertised-model set, seeded from `loopConfig.models`. Background
@@ -851,6 +913,8 @@ public actor ProviderLoop {
     /// The pair slot this leader member serves (S09), at most one; nil on a
     /// follower and whenever the pair is not ready.
     internal var clusterPairSlot: ClusterPairSlotHandle?
+    // Pair-only models require a coordinator that validates the pair inventory.
+    var publishPairCache = ProcessInfo.processInfo.environment["DARKBLOOM_PAIR_CACHE_ADVERTISEMENT"] == "1"
     /// Keeps the member's published capacity current while a pair slot exists.
     internal var clusterPairCapacityTask: Task<Void, Never>?
     /// The last pair formation's warmup canary (S18), for the member heartbeat.
@@ -864,10 +928,11 @@ public actor ProviderLoop {
     internal var clusterPairWedgedSince: ContinuousClock.Instant?
     /// The leader's serving context for committed starts (S10), the one
     /// start it serves (held from its serve until its session's stop), and
-    /// the last start whose session stopped, which is never served after.
+    /// the last start whose session stopped, which is never served after,
+    /// with how that session ended.
     internal var clusterPairServing: ClusterPairServingContext?
     internal var clusterPairServingEpoch: UUID?
-    internal var clusterPairServingEndedEpoch: UUID?
+    internal var clusterPairServingEnded: (epoch: UUID, end: ClusterPairStopCause.SessionEnd)?
     /// The follower member's link serving of its committed starts; retained
     /// here because the session control holds its serving host weakly.
     internal var clusterPairFollower: DistributedMemberLinkFollower?
@@ -885,6 +950,9 @@ public actor ProviderLoop {
     /// choke point every material slot-state change already flows through.
     /// Loop-actor state; the pure policy lives in `CapacityEventHeartbeats`.
     internal var capacityHeartbeatThrottle = CapacityHeartbeatThrottle()
+    /// Default-on `DARKBLOOM_PROVIDER_TELEMETRY_BATCH` gate (`=0` disables) for daemon-state
+    /// snapshot writes (`ProviderLoop+Trust.writeDaemonState`).
+    internal var providerTelemetryDaemonStateGate = ProviderTelemetryDaemonStateGate()
     internal var desktopActivityObservedAt: Double?
 
     /// The one in-flight trailing-edge timer servicing a
@@ -939,6 +1007,18 @@ public actor ProviderLoop {
     /// (default: `LoadedModelsStore.path()`).
     internal var loadedModelsFileOverride: URL?
 
+    /// Autopilot's expiring exclusions (`ProviderLoop+AutopilotExclusions`),
+    /// as last read from or written to their store.
+    internal var autopilotExclusions = AutopilotExclusions()
+    /// Per-loop location for the exclusion store (default:
+    /// `AutopilotExclusionStore.path()`); tests set it.
+    internal var autopilotExclusionsFileOverride: URL?
+    /// The excluded models that are not resident, which every model list leaves out.
+    internal var autopilotHiddenModels: Set<String> = []
+    /// Set by `run()`: this loop publishes `autopilotHiddenModels` to the
+    /// process-wide `AutopilotExclusionFilter`. Tests never do.
+    internal var publishesAutopilotExclusionFilter = false
+
     /// Per-loop location for the daemon-state file `writeDaemonState()`
     /// persists to (default: `DaemonStateFile.path()`). Per-loop, unlike the
     /// process-global `DARKBLOOM_STATE_FILE` env var — two suites mutating
@@ -953,17 +1033,18 @@ public actor ProviderLoop {
     /// Normal serving enables these services.
     internal var serveUsesHostServices = true
 
-    /// Whether an APNs relay producer is running for this serving process.
-    /// Tracked separately from `serveUsesHostServices` so a standard bundle
-    /// without `darkbloom-apns-relay` still runs host services without waiting
-    /// on APNs token delivery.
+    /// Whether this serving process has an APNs producer
+    /// (`ProviderLoopConfig.apnsRelayAvailable`): the AppKit host's own
+    /// registration, or the optional relay. Tracked separately from
+    /// `serveUsesHostServices` so a process without one still runs host
+    /// services without waiting on APNs token delivery.
     internal var serveHasAPNsRelay: Bool
 
-    /// Bridge between the APNs relay and the serving loop (injectable in tests).
+    /// Bridge between the APNs producer and the serving loop (injectable in tests).
     internal var apnsBridge: APNsBridge = .shared
 
     /// Background watcher waiting for a late APNs device token after
-    /// registration when an APNs relay is running. Cancelled on shutdown.
+    /// registration when an APNs producer runs. Cancelled on shutdown.
     internal var apnsLateTokenTask: Task<Void, Never>?
 
     /// APNs code-identity push receipt/reply history beside the state file.
@@ -1041,23 +1122,15 @@ public actor ProviderLoop {
     /// Cached binary hash for attestation responses.
     internal var binaryHash: String?
 
-    /// Live per-model weight hashes. Seeded from the startup scan and REFRESHED
-    /// whenever a model is (re)loaded from disk, so attestation challenge
-    /// responses report the weights actually being served — not the state of
-    /// the disk when the daemon started. Previously the startup map was frozen
-    /// for the process lifetime: a model re-published while the daemon ran kept
-    /// the stale hash and tripped the coordinator's model-swap hard-untrust
-    /// even though the disk (and the loaded model) were correct.
+    /// Per-model registration weight hashes (models[].weight_hash, which the
+    /// coordinator's catalog routing filter reads). Seeded from the startup
+    /// scan and refreshed by each verified load, so a reconnect registers the
+    /// bytes this process last verified; unload keeps them for cold routing.
+    /// Challenges never read this map: they report installed slots' digests
+    /// (`ModelSlot.modelArtifactSHA256`).
     internal var liveModelHashes: [String: String]
 
-    /// Per-model snapshot fingerprints (paths + sizes + mtimes) recorded when a
-    /// weight hash was last computed. A model whose fingerprint is unchanged at
-    /// reload skips the full multi-second re-hash — idle-unload/lazy-reload
-    /// cycles happen hourly, and re-reading ~30 GB of unchanged weights each
-    /// time would tax cold-start TTFT for nothing. Seeded from the config so
-    /// the FIRST load doesn't re-read weights already hashed at startup.
     internal var modelHashFingerprints: [String: String]
-
     /// Diagnostics: the most recent trust_status from the coordinator and the
     /// most recent model-load failure, plus the daemon start time. Persisted to
     /// the daemon state file so `darkbloom status`/`doctor` can show the
@@ -1074,6 +1147,16 @@ public actor ProviderLoop {
     internal var unauthorizedReconnectAttempts = 0
     internal var unauthorizedReconnectJitter = Double.random(
         in: 0..<UnauthorizedConnectionRecovery.thresholdJitter)
+    /// Most recent `runtime_status{verified:false}` from the coordinator.
+    /// Cleared by `clearConnectionAuthorization()`; a stale record ages out
+    /// separately in `StatusCommand.runtimeIntegrityStatusLine`. See
+    /// `recordRuntimeOutdated` in `ProviderLoop+Trust.swift`.
+    internal var lastRuntimeIntegrity: DaemonState.RuntimeIntegrity?
+    /// When the last coordinator-triggered update check (from
+    /// `runtime_status{verified:false}`) started, for
+    /// `RuntimeOutdatedUpdateTrigger`'s 10-minute spacing. nil before the
+    /// first trigger.
+    internal var lastRuntimeUpdateCheckAt: Double?
     internal var lastModelLoadError: DaemonState.ModelLoadError?
     /// Live per-slot KV-backend + MTP posture, resampled once per capacity
     /// refresh (`updateAggregateCapacity`) because `mtpStatusSnapshot()` is
@@ -1096,22 +1179,62 @@ public actor ProviderLoop {
     /// reflect active/queued requests and adaptive batch-cap changes while
     /// long-running generations are still in flight.
     internal var capacityRefreshTask: Task<Void, Never>?
+    /// Single in-flight coalesced background capacity refresh triggered by
+    /// hot inference transitions (`scheduleAggregateCapacityUpdate`), plus a
+    /// dirty flag and generation token so shutdown/restart races cannot spawn
+    /// or clobber a task handle.
+    internal var coalescedCapacityUpdateTask: Task<Void, Never>?
+    internal var coalescedCapacityUpdatePending = false
+    internal var coalescedCapacityUpdateGeneration: UInt64 = 0
+    // All refreshes, including cleanup, tick and member snapshots, share this clock.
+    var capacitySnapshotTicket: UInt64 = 0
+    var capacityPublishedTicketForTesting: UInt64?
     /// Rebuild capacity on shared service acquisition/retirement, independently
     /// of slot counters and the periodic capacity monitor.
     internal var serviceAllowanceRefreshTask: Task<Void, Never>?
     /// Rebuild after once-only prompt/terminal measurements, independent of
     /// output tokens and the periodic monitor. The heartbeat throttle bounds sends.
     internal var performanceRefreshTask: Task<Void, Never>?
+    /// Fires an event heartbeat as soon as an attention-only `SSDPrefixCache`
+    /// completes its async startup disk scan (`scanReady: false -> true`).
+    internal var prefixCacheReadyTask: Task<Void, Never>?
 
     /// Background task that periodically checks for provider updates and
     /// applies them automatically. nil when auto-update is disabled or
     /// before `run()` starts it.
     internal var autoUpdateTask: Task<Void, Never>?
 
+    /// Tracked handle for the immediate update check `handleRuntimeOutdatedEvent`
+    /// starts on `runtime_status{verified:false}`. Cancelled alongside
+    /// `autoUpdateTask` at every stop/shutdown site so a coordinator-triggered
+    /// check cannot outlive the loop. A trigger while this is still non-nil
+    /// does not replace it (`triggerRuntimeOutdatedUpdateCheckIfDue`).
+    internal var runtimeOutdatedUpdateTask: Task<Void, Never>?
+    /// Identity token for `runtimeOutdatedUpdateTask`: the task clears its own
+    /// tracked handle on exit only when this still matches, so a handle a
+    /// teardown site already cleared is never clobbered.
+    internal var runtimeOutdatedUpdateTaskID: UUID?
+
     /// Reacts to kernel memory pressure (reclaim MLX cache, mark an imminent
     /// OOM). Held for the loop's lifetime so the DispatchSource isn't
     /// deallocated. See `MemoryPressureMonitor` / `OOMDetector`.
     internal var memoryPressureMonitor: MemoryPressureMonitor?
+    /// Provider pressure/drain signalling state (`pressure_signals` feature,
+    /// default off). Written only by `ProviderLoop+PressureSignals.swift`.
+    internal var pressureSignalSeq: UInt64 = 0
+    internal var lastPublishedPressure: ProviderPressureSignal?
+    internal var pressureShedRefusals: UInt64 = 0
+    internal var pressureDrainDeadlineMs: Int64?
+    /// What the last memory-protection event heartbeat said (`announceMemoryRefusalChange`).
+    internal var memoryRefusalAnnounced = false
+    internal var pressureInputsForTesting: (() -> ProviderPressurePolicy.Inputs)?
+    internal var kernelMemoryPressureProbeForTesting: (() -> MemoryPressureLevel?)?
+
+    /// Provider admission/backpressure/cancellation control
+    /// (`ProviderLoop+AdmissionControl.swift`). Its gate holds no controller
+    /// with the switch off, so none of the new arrival, cancel or metrics code
+    /// runs and the serve-loop hot path takes no actor hop for it.
+    internal nonisolated let admissionControlGate = ProviderAdmissionControlGate()
 
     internal let logger: ProviderLogger
 
@@ -1150,8 +1273,10 @@ public actor ProviderLoop {
             ? nil : Set(enabledModels).union(config.models.map(\.id))
         self.savedEnabledModels = enabledModels
         self.autopilotInventoryModels = Dictionary(config.autopilotInventory.filter {
-            $0.weightHash?.isEmpty == false && EngineV2SupportedModels.isSupported(model: $0)
-                && ModelRuntimeRequirements.isEligible(modelID: $0.id, available: config.runtimeCapabilities)
+            !FlashNextLoadRefusal.blocks($0) && $0.weightHash?.isEmpty == false && EngineV2SupportedModels.isSupported(model: $0)
+                && ModelRuntimeRequirements.isNetworkEligible(
+                    modelID: $0.id, modelType: $0.modelType,
+                    localOnlyModelIDs: config.localOnlyModelIDs, available: config.runtimeCapabilities)
         }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         self.nativeMiMoRegistry = nativeMiMoRegistryForTesting ?? .shared
         self.specDecFunnel = SpecDecArtifactFunnel(
@@ -1170,7 +1295,7 @@ public actor ProviderLoop {
         var unsupportedModelIds: [String] = []
         var ineligibleModelIds: [String] = []
         for model in config.models where advertised[model.id] == nil {
-            guard config.admitsModel(model.id)
+            guard !FlashNextLoadRefusal.blocks(model), config.admitsModel(model.id, modelType: model.modelType)
             else {
                 ineligibleModelIds.append(model.id)
                 continue
@@ -1267,6 +1392,9 @@ public actor ProviderLoop {
     static func inferReasoningParser(for modelType: String?) -> ReasoningParserFormat {
         guard let type = modelType?.lowercased() else { return .qwen3 }
         if type == "gpt_oss" { return .harmony }
+        // Muse Glimmer's framed channels are split natively
+        // (`MuseGlimmerChannelSplitter`); no think-tag parser may reread them.
+        if MuseGlimmerModelPolicy.isModelType(type) { return .none }
         if type.hasPrefix("gemma") || type == "diffusion_gemma" { return .gemma4 }
         if type.hasPrefix("qwen") { return .qwen3 }
         if type.hasPrefix("deepseek") { return .deepseekR1 }
@@ -1289,8 +1417,13 @@ public actor ProviderLoop {
         /// Scheduler-free sizing facts (weights, fp16 KV rate, context) —
         /// feeds re-slicing, heartbeat fleet context, and the vision gate.
         let sizing: SlotSizingSnapshot
-        /// Load-bound profile identity, retained across engine rebuilds.
-        /// Reviewed candidates verify matching reads around the container load.
+        /// The SHA-256 digest verified for the bytes this slot loaded: full
+        /// reads before and after the container load matched, and one of the
+        /// model's accepted digests when it has any. Both signed challenge
+        /// fields report it, and unload drops it with the slot. Also the
+        /// load-bound profile identity, retained across engine rebuilds. nil
+        /// only for a model with no accepted digest whose weights could not be
+        /// read. A cluster pair slot carries its pair's artifact identity instead.
         let modelArtifactSHA256: String?
         /// Separate cache eligibility; nil never removes the artifact identity.
         let cacheEligibleWeightHash: String?
@@ -1436,7 +1569,7 @@ public actor ProviderLoop {
     /// a pin is worth storing only when the next start signs with the same key.
     public static func clusterPairingSigner() -> (signer: any AttestationSigner, persistent: Bool)? {
         #if DEBUG
-        if let path = ProcessInfo.processInfo.environment["DARKBLOOM_DEBUG_SE_KEY_FILE"], path.hasPrefix("/"),
+        if let path = DeveloperSwitch.debugSEKeyFile.value(), path.hasPrefix("/"),
            SecureEnclaveIdentity.isAvailable, let key = try? SecureEnclaveIdentity.debugPersisted(at: path) {
             return (key, true)
         }
@@ -1452,7 +1585,7 @@ public actor ProviderLoop {
     private static func createAttestationSigner() -> (any AttestationSigner)? {
         let log = ProviderLogger(subsystem: BuildEnvironment.current.serviceLogSubsystem, category: "loop")
         #if DEBUG
-        if let path = ProcessInfo.processInfo.environment["DARKBLOOM_DEBUG_SE_KEY_FILE"], path.hasPrefix("/"),
+        if let path = DeveloperSwitch.debugSEKeyFile.value(), path.hasPrefix("/"),
            SecureEnclaveIdentity.isAvailable {
             do { return try SecureEnclaveIdentity.debugPersisted(at: path) }
             catch { log.warning("Debug Secure Enclave key file unusable (\(error)); using the ordinary signer") }

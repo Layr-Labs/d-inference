@@ -8,9 +8,1669 @@ or console deployment, feature activation, model promotion or hardware
 qualification. Sections marked historical retain the original candidate's
 qualification, opt-in and deployment limits rather than claiming activation.
 
-## v0.10.22 — candidate (unpublished)
+## v0.11.2 — candidate (unpublished)
 
-Prepared on 2026-12-04; tagging and publication are separate steps.
+Prepared on 2026-12-22; tagging and publication are separate steps.
+
+### Upgrade and rollout notes
+
+- Builds on `v0.11.1`, which is `v0.11.0` plus the Gemma 4 `#` fix.
+- Saved prompts start over once, as after every update.
+- Every change that could need it has a switch; the [release notes](docs/releases/provider-v0.11.2.md) list them.
+
+### Pins
+
+- MLX Swift LM SDK `44a9929b`, MLX Swift `b44b8989`, MLX `62b02d87`.
+
+### Read long Qwen4 prompts one after another
+
+- Adds `DARKBLOOM_CBV2_ARRIVAL_ORDER_PREFILL` (off by default, forwarded to an
+  installed service). When several long Qwen4-35B-A3B prompts overlap, it reads
+  them one after another instead of side by side. A shorter prompt can still
+  wait until the long ones before it are read, as in 0.11.0. Prompt chunks, and
+  so answers, don't change. `0` turns it off.
+
+### Long Qwen4 prompts one after another on M5 Ultra
+
+- Turns `DARKBLOOM_CBV2_ARRIVAL_ORDER_PREFILL` on in the M5 Ultra profile for
+  Qwen4-35B-A3B, served alone or beside other models. Served alone, requests
+  that are already writing keep the two steps of their own that 0.11.0 gives
+  them per 2,048-token prompt chunk; beside other models they get one per 4,096
+  prompt tokens. `DARKBLOOM_CBV2_ARRIVAL_ORDER_PREFILL=0` brings back the order
+  0.11.0 used, up to three long prompts side by side.
+
+### A load prepares its engine while the weights are read
+
+- Two steps of an engine build that need no weights now run while the weights
+  load: the text decoder's vocabulary, for every model, and the kernel test in
+  a separate process, for Qwen4-35B-A3B. Before, a load waited for them at its
+  end.
+- `DARKBLOOM_EARLY_ENGINE_PREPARATION=0` runs them at the end again. Installed
+  services accept `0` and `1`.
+
+### Images sent as base64 are decoded much faster
+
+- Every model that takes images or video decodes them from the request's bytes
+  instead of character by character: 919 KB take 3 ms instead of 47 ms, and each
+  image is decoded up to three times per request. The result is the same.
+- `DARKBLOOM_FAST_BASE64_MEDIA=0` restores the earlier decoding. Installed
+  services accept `0` and `1`.
+
+### Image requests to Qwen4 start sooner on an M5 Ultra
+
+- Qwen4 now prepares images beside running text instead of waiting for its turn
+  behind every step of it, as Qwen 3.5, 3.6 and 3.8 do. Answers are the same.
+- It is on by default on an M5 Ultra only.
+  `DARKBLOOM_FAST_IMAGE_PREPARATION=1` turns it on for another Mac and `0` turns
+  it off. Installed services accept both values.
+
+### Loads read a model's files from disk once
+
+- The read that verifies a model's files before a load now leaves them in
+  memory for the load, which used to read them from disk a second time. It does
+  so only where the Mac has the memory to spare, and frees it when the load is
+  done. The read itself is faster too. Every part of the weights is still
+  checked in the memory the model uses.
+- `DARKBLOOM_FAST_WEIGHT_READ=0` restores the earlier reads. Installed services
+  accept `0` and `1`.
+
+### A request sent right after an answer no longer meets a full Mac
+
+GLM 5.3 Flash and other engines that retire a request after its answer ends kept its slot for a moment longer. A request that arrived in that moment could be refused as `whole-Mac service allowance exhausted` (HTTP 503). It now waits up to two seconds for the slot, as it already did for a cancelled request. `DARKBLOOM_CANCELLED_ROW_ADMISSION_WAIT=0` refuses at once.
+
+### Flash-Next can be switched on again
+
+- Release builds still refuse Flash-Next (`qwen3.8-flash-next`) by default. `DARKBLOOM_FLASH_NEXT=1` offers it on Ultra Macs with at least 192 GB, on the network, in local serving and in benchmarks. `0` refuses it.
+- The model no longer crashes while loading. Prompt processing skips the fast path built for Qwen4-35B-A3B's layer sizes when a model's sizes differ.
+- Its n-gram (PLE) table stays in memory, so the Mac needs room for about 119 GB. Release builds never move that table to SSD, and still ignore `DARKBLOOM_QWEN4_PLE_RESIDENCY` and `DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD`. Compared with 0.10.28, Macs with 128 GB or less can't offer Flash-Next on the release network.
+- Other Macs skip it at startup and refuse loads with `model_load_refused_unsupported`. Models selected beside it keep serving.
+- Switched on beside Qwen4-35B-A3B on an M5 Ultra, Flash-Next leaves that model its speed settings. The two share the settings that only the Qwen4 code reads.
+
+### Gemma 4 26B writes fewer prompt checkpoints to the SSD
+
+- 0.11.0 turned Gemma 4 26B's SSD prompt cache back on beside its draft model;
+  0.10.28 had it off. A common beginning of 1,024 tokens then admitted a
+  checkpoint at the unique end of every prompt that has it, about 115 MB each,
+  which almost no later prompt restored.
+- Up to 4,096 tokens, only the checkpoints inside the repeated prefix are
+  written now, besides those of conversations and of prompts this Mac has seen
+  before. Common prefixes are restored as before. Deeper checkpoints are still
+  written, because the second turn of a chat with a long first prompt has the
+  most to read.
+- The second turn of a chat whose first prompt has up to about 5,000 tokens can
+  restore less than in 0.11.0, so its first word comes later: 0.1 seconds after
+  2,000 to 3,000 tokens in our tests, 0.3 seconds after 5,000.
+- `DARKBLOOM_PREFIX_CACHE_SSD_COVERED_WRITES=0` restores 0.11.0's writes.
+
+### A Gemma tool call no longer stalls the Mac's other Gemma requests
+
+- Working out which tokens a Gemma 4 tool call may use next now takes one pass
+  over the vocabulary, for forced and automatic calls. In a forced call, the first
+  `<` in a text could take 30 seconds or longer in one step, during which every
+  other Gemma request on that Mac waited, and some could be ended. It now takes about half a
+  second. The allowed tokens are unchanged. Set
+  `DARKBLOOM_GEMMA_FORCED_CALL_SCAN` to `0` for the previous calculation.
+
+### Gemma 4 retries after a refused tool call
+
+- With `DARKBLOOM_GEMMA_FORMAT_RESAMPLE` or `DARKBLOOM_GEMMA_CHOSEN_TOOL_RETRY`
+  on, a tool call that breaks its declared schema is retried once on the same Mac
+  again. Since 0.11.0 the schema check refused the call first and no retry
+  started. Both switches stay off by default. The retried call is checked before it
+  leaves, and a second miss is refused.
+
+### Text goes on between the images of a Gemma 4 request
+
+- On an M5 Ultra, a Gemma 4 request with several images now prepares them one
+  after another. Other answers on the same Mac used to stop until all of them
+  were done.
+- `DARKBLOOM_GEMMA_IMAGE_BY_IMAGE=1` turns it on for another Mac and `0` turns it
+  off. Installed services accept both values.
+
+### Clearer error for Gemma 4 tool definitions
+
+- A Gemma 4 request with a very large tool definition that is also malformed now
+  fails with "Tool schema not supported" (`tool_schema_unsupported`) instead of a
+  chat template error. Large definitions that work today still work, and other
+  template errors are unchanged. Requests with images keep the earlier error.
+- `DARKBLOOM_GEMMA_TOOL_SCHEMA_REFUSAL=0` restores the earlier error.
+
+### Gemma 4 prepares an image faster on an M5 Ultra
+
+- Its vision model computes its position tables once per image instead of twice
+  in every block. An image takes about 18% less time there; the results are
+  identical.
+- `DARKBLOOM_GEMMA_VISION_FAST_PATH=0` restores the earlier path. Installed
+  services accept `0` and `1`.
+
+### Faster Gemma 4 prompts on M5 Ultra
+
+- Turns `DARKBLOOM_GEMMA4_NAX_GROUP32` on for M5 Ultra, so Gemma 4 26B QAT reads
+  prompts with the accelerator kernel for experts stored in groups of 32. Set it
+  to `0` for the previous kernel.
+
+### GLM-5.3-Flash load check rollback
+
+- Installed services accept `DARKBLOOM_GLM5NEXT_PARALLEL_LOAD_CHECKS` at exactly `0`
+  or `1`. `0` checks GLM-5.3-Flash weights in 1 MiB chunks on one core while
+  loading, instead of 128 KiB chunks on several; every byte is checked either
+  way. It takes effect with an `mlx-swift-lm` that reads it.
+
+### GLM-5.3-Flash loads read each file once
+
+- A GLM-5.3-Flash load now fills the model's buffers in the same read that
+  checks each file against its manifest SHA-256, instead of reading the files
+  once to verify them and again to load them. Nothing is built until every file
+  has matched, and a changed or damaged file still fails the load.
+- `DARKBLOOM_GLM_SINGLE_READ_LOAD=0` restores the two reads. `keep-cache` leaves
+  the files in the file cache, so a restart can load them from memory. Installed
+  services accept `0`, `1` and `keep-cache`.
+
+### The first image after an update is read like every later one
+
+- macOS compiles its image resizing on first use and until then resizes slightly
+  differently, so the first answer about an image could differ from the next
+  one. Loading a model that takes images now makes macOS do this beforehand.
+- `DARKBLOOM_IMAGE_RESIZE_WARMUP=0` turns it off. Installed services accept `0`
+  and `1`.
+
+### The first Qwen4 load on an M5 Max compiles its kernels in parallel
+
+- The kernel list that shortens the first Qwen4-35B-A3B load after an update on
+  an M5 Ultra now has a counterpart for the M5 Max.
+
+### The first Qwen4 load after an update compiles its kernels in parallel
+
+- On an M5 Ultra, a Qwen4-35B-A3B load now compiles its GPU kernels on several
+  cores while the model's files are read. Before, each kernel compiled when the
+  load first used it, one after another, which took most of the first load
+  after an update. The kernels and the checks they pass are the same.
+- `DARKBLOOM_KERNEL_WARMUP=0` compiles them one by one again. Installed services
+  accept `0` and `1`.
+
+### Local API: saved prompt prefixes are reused after a restart
+
+- The local API's prefix-cache scope is derived from this Mac's own local API key instead of being random for each
+  start, so an "Only me" provider finds the prefixes it saved before a restart, within their 30-minute lifetime. Since
+  0.11.0 every start began cold. The scope stays apart from every coordinator request's, and a new key starts cold.
+- Saved prefixes of attention-only models now record the program, the Metal library and the macOS version that computed
+  them, as every other model's do, so an update starts them cold.
+- With `--no-auth`, a key this app did not make, or a diffusion model, the scope is still random for each start.
+- `DARKBLOOM_LOCAL_CACHE_SCOPE=start` restores a random scope for each start.
+- A provider that serves the Darkbloom network still keeps its cache key in memory only, so it starts cold after a
+  restart.
+
+### Send a local answer's first word as soon as it exists
+
+- A streamed request on this Mac's local API now gets its first token when the
+  model produces it. Before, the response waited for a check that ran at growing
+  intervals, so the first tokens could arrive up to a quarter of a second late
+  and all at once. Answers don't change, a request refused for memory still
+  gets its error before the response starts, and requests from the coordinator
+  were never held. `DARKBLOOM_LOCAL_HEAD_HOLD_WAKE=0` restores the old timing.
+
+### A local-only load checks the weights it loads
+
+- With prefix caches on, `darkbloom start --local` read a model's files in full
+  before and after loading them, to refuse a load whose files changed. It now
+  reads them once and checks every chunk of the weights against that read in the
+  buffer the model uses, as a connected provider already does. Configuration,
+  tokenizer and template files, and weights that do not load this way, are still
+  read again after the load.
+- `DARKBLOOM_LOCAL_VERIFIED_LOAD=0` restores the two full reads. Installed
+  services accept `0` and `1`.
+
+### A Mac short of memory says so to the network
+
+- While memory protection refuses new requests, the provider's heartbeat now says
+  `draining`, so requests go to other Macs instead of being tried and refused
+  again. Running requests, loaded models and local use are unaffected. Set
+  `DARKBLOOM_OOM_CONTAINMENT_HEARTBEAT` to `0` for the previous heartbeat.
+
+### Attestation challenges sign the tokenizer and template each loaded model uses
+
+A provider now registers `model_artifact_protocol: 1`. A coordinator that supports it asks, in each attestation challenge, for `model_artifact_hashes`: for every loaded model, the SHA-256 of the configuration, tokenizer and chat template files that its tokenizer was built from. The status signature covers them, and the coordinator compares them with its catalog's files for the model revision whose weight hash the provider reports. Older coordinators never ask, and the provider then signs its status as before.
+
+The App Attest coordinator peer is now recorded only for a TLS handshake that matched the build's pin (the build's coordinator host over a pinned authority), also in a build that does not refuse other handshakes.
+
+`DARKBLOOM_MODEL_ARTIFACT_PROTOCOL=0` turns the digests off: the provider neither offers nor answers them.
+
+### Faster Qwen4-35B-A3B on M5 Max
+
+- An M5 Max now applies the M5 Ultra's Qwen4-35B-A3B speed settings that pay on it, whatever else the Mac serves. Whole requests of about 2,400 tokens in and 106 out were 9% faster alone and 6 to 7% faster with two or three at once, and the first word came 7% sooner (against 0.11.0's defaults on one M5 Max, not throttled). Prompts keep their 4,096-token chunks, and answers were the same in every measured case. `DARKBLOOM_QWEN4_M5_MAX_PROFILE=0` turns the settings off, for an installed service too.
+
+### Qwen4-35B-A3B keeps its speed settings when Flash-Next is also selected
+
+- On an M5 Ultra, a selection of Qwen4-35B-A3B and Flash-Next now gives Qwen4-35B-A3B its measured speed settings while this release refuses to load Flash-Next. In 0.11.0 it lost them although it was the only model served.
+
+### Qwen4-35B-A3B speed settings beside other models on M5 Ultra
+
+- An M5 Ultra that serves Qwen4-35B-A3B together with other models, or takes part in Autopilot, now gives it the measured speed settings. Until now only a Mac serving it as its only model did. Every setting that can reach it alone is applied to it alone; `MLX_ENABLE_TF32` and the wired memory limit, which reach every model, stay at their defaults there.
+- Other models run as before: their schedulers, engines and saved prefix caches do not see the settings, and Autopilot can place them. Such a provider refuses no model for the settings. A start whose models include another Qwen4 checkpoint takes none of them, as before.
+- `DARKBLOOM_QWEN4_SHIPPING_PROFILE=0` turns this off, for an installed service too.
+
+### Qwen4-35B-A3B reads prompts beside other models as in 0.11.0 on M5 Ultra
+
+- Where an M5 Ultra serves Qwen4-35B-A3B together with other models, the new speed settings keep 0.11.0's prompt chunks: 4,096 tokens, one chunk a step. So a prompt of up to 4,096 tokens is still read in one step, also while the other model is busy, and prompts are cut where 0.11.0 cuts them there. `DARKBLOOM_QWEN4_SHARED_STEP_TOKENS=2112` reads 2,048-token chunks, as where Qwen4 is served alone, for Qwen4 only.
+
+### Qwen4-35B-A3B shipping profile on M5 Ultra
+
+- On an M5 Ultra, a provider serving Qwen4-35B-A3B as its only model now applies the measured overlap profile when it starts: three partial prefills on the 2,048-token grid in 6,208-token steps, its kernel, MTP and scheduling settings, the wide sparse selector with key-major three-row scores and deferred recurrent commits. Installed services, launchd relaunches, `darkbloom restart` and updates pick up the running release's profile; `darkbloom start --local --here` takes it too. The service plist never carries it. Both prefix caches keep their defaults. Other chips, multi-model, Autopilot-enrolled and cluster jobs, and an explicit kernel profile are unchanged. A service decides for the models it actually serves, including a selection `darkbloom switch` saved.
+- The profile's settings apply to the whole process, so a provider serving under it loads no other model: `darkbloom switch` to another selection fails before draining, and an Autopilot placement or a request for another model is refused while the A3B keeps serving. A new `darkbloom start` naming the models decides again; `DARKBLOOM_QWEN4_SHIPPING_PROFILE=0` turns the profile and the refusal off.
+- Each such refusal carries the code `model_load_refused_profile`: in the Autopilot operation's and the coordinator `load_model`'s failed status, and in the local API's 503. An Autopilot operation for another model is now refused before it unloads anything, so a replace no longer unloads the A3B and then fails, leaving the Mac without it; an operation for the A3B itself runs. A desired build or a prefetch of another model never displaces the A3B, and the selected-model recovery evicts nothing for one.
+- With Autopilot consent, such a provider's Autopilot state reports `plannable: false` with `unplannable_reason: shipping_profile`, so the coordinator places no other model there and still manages the A3B. Every other provider omits both, as before.
+- A failed Autopilot operation or coordinator load now reports its code (such as `provider_draining`, `model_not_cached` or `autopilot_activation_reserve`) where it reported a generic error sentence.
+- An operator's value for any of the 89 settings wins over the profile, and each setting's rollback reaches an installed service. `DARKBLOOM_QWEN4_SHIPPING_PROFILE=0` turns the whole profile off. `darkbloom start` names each built-in setting and how many keys an operator value kept. The reference lists every key with its rollback.
+
+### Faster Qwen4 answers with images on an M5 Ultra
+
+- A Qwen4-35B request with images now drafts its answer like a text request
+  does, alone and beside others, and text beside it keeps drafting. In tests on
+  an M5 Ultra, one request with an image was typically 36% faster than with
+  0.11.0, three at once 20%, and a text beside an image 22%. Answers are the
+  same: the model still checks every draft.
+- `DARKBLOOM_QWEN4_MTP_IMAGE_REQUESTS=0` restores the earlier behaviour,
+  `DARKBLOOM_QWEN4_MTP_IMAGE_ALONE=1` drafts only for a request that runs alone,
+  and `DARKBLOOM_QWEN4_MULTIROW_POSITIONS=0` restores the earlier shared step,
+  with which groups with images don't draft.
+
+### Qwen4 kernel choice and load check rollbacks
+
+- Installed services accept `DARKBLOOM_QWEN4_KERNEL_CHOICE_TABLE` at exactly `0` or
+  `1`. `0` times the Qwen4 kernels at each load on an M5 Ultra, as in 0.11.0,
+  instead of using the built-in table.
+- Installed services accept `DARKBLOOM_QWEN4_CHECK_BATCH` from `1` to `64`. `1` waits
+  for the GPU after each load-time probe, as in 0.11.0. Both take effect with an
+  `mlx-swift-lm` that reads them.
+
+### Qwen4 prompts skip last-layer work that is never read
+
+- With drafting on, a long Qwen4-35B prompt ran the last layer's attention and experts for every token, although drafting keeps only the newest 512. M5 Macs now run them for those tokens only, so long prompts are read a little faster. Answers are unchanged. `DARKBLOOM_QWEN4_LAST_LAYER_HISTORY_TAIL=0` restores the old path.
+
+### Qwen4 on M5 Max always starts with the same kernels
+
+- An M5 Max no longer times Qwen4's kernels against each other while the model
+  loads. A built-in table measured over 40 loads decides, as on an M5 Ultra.
+  Every kernel still passes its bit check first.
+  `DARKBLOOM_QWEN4_KERNEL_CHOICE_TABLE=0` restores the timing.
+
+### Slightly faster Qwen4-35B-A3B prompts on M5 Ultra
+
+- Three combined prompt kernels that served only blocks of about 512 tokens, or none, now serve most blocks of up to 2,048. On an M5 Ultra a lone prompt of 480 to 2,400 tokens reaches its first word about 3% sooner (2 to 8 ms). Prompts under 449 tokens are unchanged, and so are the answers: each kernel returns the same bits as the separate launches it replaces and is compared with them at load.
+- On for an M5 Ultra only. `DARKBLOOM_QWEN4_HC_PREFILL_DOWN_WIDE=0`, `DARKBLOOM_QWEN4_SHARED_GATE_UP_WIDE=0` and `DARKBLOOM_QWEN4_GDN_WIDE_GATED_NORM=0` each restore the separate launches of one kernel.
+
+### Qwen4-35B-A3B keeps its index current when requests share a step
+
+- Qwen4-35B-A3B requests below 2,048 tokens that run together keep the index for
+  long contexts in one shared copy. When a request ran on its own for a step and
+  then joined the others again, the shared copy could miss its latest tokens. The
+  index is first read past 2,048 tokens, prompt and answer together, so an answer
+  that grew past that point could continue differently than it should. The shared
+  copy is now rebuilt after such a step.
+- Versions 0.10.23 to 0.11.1 are affected. A request that ran on its own
+  throughout, a prompt that already had more than 2,048 tokens, and other models are not.
+
+### Decode several Qwen4 requests without copying their state
+
+On M5 Macs, two to four Qwen4-35B requests decoding together now read each
+request's recurrent state where it is. Before, every state was copied before
+every step. Answers are unchanged.
+`DARKBLOOM_QWEN4_GDN_STATES_IN_PLACE=0` brings the copies back.
+
+### Qwen4 tool calls stream while they are generated
+
+- Qwen4-35B-A3B `tool_choice` `auto` calls now reach a streaming client as they are written, instead of whole at the end of the answer. This applies to tools whose schema the call grammar fully enforces: plain objects, strings, string enums, booleans, numbers, integers and arrays of these. Calls to any other tool still arrive whole, after today's check.
+- The end of a streamed call is sent only after the whole call passes its schema check. A call that is cancelled, cut by the token limit or stopped by a failure is never closed.
+- A held call that fails its schema check is still left out once anything of the response has been sent, and the response finishes with the other calls. A streamed call now counts as sent, as text and reasoning already did, including the line break Qwen4 writes between calls. Only a response of which nothing has been sent is refused and served again. The local schema counts show the call as `dropped`.
+- Requests with stop strings, or an output limit under 4,096 tokens, keep whole calls. `DARKBLOOM_QWEN4_STREAM_TOOL_CALLS=0` restores whole calls for every request.
+- `/metrics` counts calls streamed, calls held and why, and calls that ended early, without any call content.
+
+### Qwen4-35B-A3B prepares images faster on an M5 Ultra
+
+- Its vision model now builds its position tables once per image and skips a
+  padding step. Six images take about 15% less time there; the results are
+  identical.
+- `DARKBLOOM_QWEN35_VISION_FAST_PATH=0` and `DARKBLOOM_QWEN3VL_FUSED_SDPA_72=0`
+  each restore the earlier path.
+
+### Request JSON rewrites
+
+- The provider checks a request value before Foundation's JSON writer writes it back out (`WritableJSON`). Foundation's parser reads a negative number literal past the double range, such as `-1e400`, as negative infinity, and its writer raises an exception for that value which ends the process. The tool-schema repair, the `$ref` resolution, the chat repairs (`developer` role, legacy `function_call`), the LM Studio request rewrite and the local API's Responses and router rewrites now refuse such a body as malformed, or leave it as sent, instead.
+- A tool call the model writes with such a number, in the JSON tool-call format, is no longer read as a call instead of ending the process.
+
+### A response with a `seed` ends with its last token
+
+- A request that sends a `seed` gets its finish reason, usage and end of stream as soon as its answer is complete. In
+  0.11.0 it waited until its prompt was saved to the prefix cache on disk: 7 to 13 s for three new 131K prompts together
+  on Qwen4-35B-A3B, and about 0.5 s for one new 50K prompt. Requests without a `seed` already ended at once.
+- The same seed and prompt still give the same output as before, also when the identical request arrives while the first
+  one is still being saved.
+- A follow-up sent during that save can't use the new entry yet: it restores an earlier one, if there is one, and reads
+  the rest of the prompt again. Requests without a `seed` already worked this way.
+- The memory and service share of an answered request stay reserved until its save ends.
+- GLM-5.3-Flash, MiMo V2.6 and Nemotron Super still end a response after its save, and a pair of Macs is unchanged.
+- `DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION=0` restores the previous order for every request, for an
+  installed service too.
+
+### Keep the cause and action of tool-call schema counts
+
+- The Mac's local telemetry file now keeps why a tool call failed its schema check and whether it was repaired, refused or dropped. Only the total was kept before. Still counts only, never a call's content.
+
+### Fewer GPU launches for long Gemma 4 prompts on M5 Ultra
+
+- Equal attention blocks of a prompt go to the GPU in groups of four. Answers
+  stay the same. `DARKBLOOM_GEMMA4_PREFILL_BLOCK_GROUP=0` sends each on its own,
+  `4` groups them on other M5 chips too.
+
+### Fewer GPU launches for Gemma 4's experts on M5 Ultra
+
+- Gemma 4 puts its expert rows back in order, weights and sums them in one GPU
+  launch instead of three while it reads a prompt. Answers stay the same.
+  `DARKBLOOM_GEMMA4_FUSED_EXPERT_REDUCTION=0` restores the previous steps, `1`
+  turns it on for other M5 chips, where its speed isn't measured.
+
+### Several images at once: answers start sooner on M5 Ultra
+
+- When Qwen4-35B-A3B requests with images arrive together, the next one is
+  prepared once the image prompt before it has been read, so that its
+  preparation takes no GPU time from that prompt's first word or from answers
+  being written. It waits one second at most, without holding memory, and not for
+  prompts of more than 6,144 tokens. Answers are unchanged.
+  `DARKBLOOM_IMAGE_PROMPTS_IN_TURN=0` turns it off.
+
+### Qwen4 answers sooner after a pause on Macs that serve several models
+
+- On an M5 Ultra with 256 GB or more that may serve other models beside Qwen4-35B-A3B, the models' memory stays ready for the GPU. Until now macOS let go of it about 1 second after a model's last work, and the next short request waited about 0.17 seconds longer for its first word, also when only another model had worked in between. Measured with Gemma beside it, 500-token prompts: 80 instead of 250 ms for Qwen4, 88 instead of 140 ms for Gemma.
+- The memory Darkbloom uses anyway can no longer be swapped out while Qwen4-35B-A3B is loaded: about 51 GiB with these two models at rest, more with long conversations. At least 16 GiB or 10% of the Mac's memory, whichever is more, always stays outside this. On an M5 Ultra with less memory nothing changes, so that other programs keep their room; `DARKBLOOM_QWEN4_WIRED_RESIDENCY=1` turns it on there. `0` brings the old behavior back, also in the installed service; saved prompts stay valid either way.
+
+## v0.11.1 — candidate (unpublished)
+
+Prepared on 2026-12-21; tagging and publication are separate steps.
+
+### Upgrade and rollout notes
+
+- Builds on `v0.11.0` (`4fc1dba8`).
+- Contains one fix and nothing else. The SDK and MLX are those of `v0.11.0`.
+- The fix has no switch. The way back is the previous version.
+
+### Gemma 4 writes `#` again
+
+- On Macs serving the network, 0.11.0 lost every single `#` that Gemma 4 wrote: `C#` arrived as `C`, and a Python comment without its `#`. A `#` in a prompt also reached the model as a different token.
+- Answers with a JSON `response_format` start faster, and follow their schema's rules while they are written again. 0.11.0 couldn't build those rules for Gemma 4, tried again on every request, and then served it without them.
+- The cause was a parser that drops the invisible character U+FEFF, which Gemma 4's `tokenizer.json` uses in some entries. Every entry is now kept. Tokenizers without that character are read as before.
+
+## v0.11.0 — candidate (unpublished)
+
+Prepared on 2026-12-18; tagging and publication are separate steps.
+
+### Upgrade and rollout notes
+
+- Builds on `v0.10.28` (`4510163c`), preserving committed structured Chat stream completion (`reportFormatMiss` / `onCommittedFormatFailure:`) and `nullable: true` JSON schema handling.
+- Advances `PromptContractIdentity.normalizationVersion` from `v9` to `v10` with client budget-marker stripping (`#3009`). Deploy coordinator `v9`+`v10` support before rolling out `v0.11.0` so both versions earn prefix-cache credit.
+- Prevents `<512`-token cold prompts on ordinary CBv2 engines from poisoning published prefill TPS (`#2841`, `DARKBLOOM_TTFT_SHORT_PREFILL_FILTER=0` disables).
+- `LaunchAgentForwardingRegistry` forwards 593 unique provider and watchdog environment keys (594 total entries), including all `0.11.0` default-ON kill switches and opt-in SDK switches. Every new default-ON provider feature has a single-variable `=0` rollback switch.
+- Applies 4 behavior-preserving internal refactors (`MemoryOnlyCheckpointPool`, `PrefixCacheEvidenceSequencer`, `TTFTQuantileTracker`, `ToolConstraintFactory`).
+- Signing certificate pins remain unchanged (`95b67556…`) pending the dedicated dual-certificate renewal commit.
+
+### Pin
+
+- MLX Swift LM SDK `4d63a736` ([Layr-Labs/mlx-swift-lm#690](https://github.com/Layr-Labs/mlx-swift-lm/pull/690)).
+
+### Shorter prompt preparation during startup warmup
+
+- The provider prepares long synthetic kernel warmup inputs from a short tokenized passage. On Gemma, rendering and tokenizing the full synthetic chat could delay the local listener beyond the warmup budget.
+
+### Strip Claude Code client budget markers and advance normalization to v10
+
+- Provider request preparation strips Claude Code's per-request `\n{0,2}<total_tokens>\d+ tokens left</total_tokens>` marker from system and developer content before response-format and tool-choice instructions and before family normalization, so the changing counter no longer invalidates the prefix cache on every turn. Inbound decoded requests, local requests reaching the scheduler, `ChatTemplateFixes.normalizeMessages` (dictionary and typed overloads), `ToolChoicePromptPolicy.prepare`, GLM-5.3 text/media/cluster paths and Nemotron 3.5 Super's request plan all apply the same guard. A system message is dropped only when a removed marker leaves it whitespace-only; messages without a matched marker, including empty or whitespace-only system messages, and user/assistant/tool content are unchanged. The coordinator prompt sidecar mirrors the strip before family dispatch and its Inkling 2/Qwen4 caller-JSON capture.
+- Advance provider contract normalization to `darkbloom-request-normalization-v10` (renderer unchanged). Every model's prompt contract ID and contract-seeded block hashes change, while prompt tokens change only for marker-bearing system text, so preloaded contracts and exact artifact allowlists must be regenerated under the new identity and providers and the coordinator must move together to earn cache credit; ordinary serving continues across mixed versions.
+
+### Two-Mac cluster link, stop and update hold their limits
+
+- A two-Mac pair's link channel shuts a replaced session down both ways within
+  a second of the newer one taking over, instead of reading it until the other
+  Mac says goodbye, and keeps at most four replaced sessions winding down per
+  edge: a newer session past that is refused and the live one kept.
+- The link listener's pending-handshake limit now counts handshake threads: a
+  handshake evicted for a newer connection keeps its slot until its thread has
+  ended, and the newer connection is admitted then.
+- A device profile from the other Mac whose memory figures would overflow when
+  summed is refused as contradicting itself, and the sums a plan reads from a
+  valid one can no longer overflow.
+- `darkbloom cluster stop --service`, `cluster leave`, `cluster pair --forget`,
+  `uninstall` and the start that moves a cluster service to its login agent no
+  longer go on as if this Mac's cluster service had stopped when it holds its
+  lock but no pid file names its process (a service started outside launchd):
+  the stop fails and says so, and leaving or uninstalling unpairs nothing.
+- The pair's coordinated update checks this Mac's part again just before it
+  installs: a part that started or restarted during the drain, or finished
+  starting and no longer holds the drain, defers the update to the next slot
+  instead of restarting under it. A drain the pair releases before the part
+  begins it no longer closes the part's admission, and a drained part that
+  takes requests again on its own says so to its supervisor.
+
+### Two-Mac pairing and model copies check more
+
+- Pairing protocol version 2: the six-digit code now covers everything each
+  Mac commits to before it sees the other's nonce, and each Mac's known roster
+  generation moves into its signed proof. Both Macs must run a release with
+  version 2 to pair; a Mac on the earlier version is refused and nothing is
+  stored. Pairings made earlier keep working.
+- A pairing no longer stores the other Mac's self-reported hardware and boot
+  posture. It is still shown once, beside the code, as reported and not
+  verified.
+- The cluster service refuses a request that reaches it over a pairing that
+  is no longer this Mac's, instead of acting on it until its listener's next
+  check. A lease of such a pairing no longer changes what this Mac records it
+  may serve, and a model the leader asked this Mac to send stops at its next
+  file.
+- A model copy over the cable refuses resume offsets outside their files on
+  both Macs, and the catalog manifest fetch stops as soon as its body passes
+  1 MiB or its time limit passes.
+
+### Desktop app checks and bounds what it sends and reads
+
+- The desktop app's main process now checks every action the window asks it to run before
+  copying or serializing it: the action must be one the app sends, with only that action's
+  fields, each of the expected type, and its strings and lists must fit in the 16 KiB the local
+  runtime reads. The posted body is also held to 16 KiB by its exact UTF-8 size. Actions the app
+  sends are posted exactly as before.
+- Answers from the local runtime's control API are counted in bytes as they arrive, and an answer
+  is cancelled as soon as it passes 4 MB instead of being read in full first.
+- The Studio's cURL example single-quotes the endpoint address and the JSON body for the shell,
+  so a copied command passes them to `curl` exactly as shown.
+- The network map groups regions that share a map cell in time linear in their number.
+
+### Failed model unloads end their waits; failed update downloads leave no file
+
+- A model unload that cannot prove its engine stopped (a GLM retirement
+  failure) now ends every wait for it with that failure, and later waits end
+  at once. Requests for the model fail instead of waiting until the provider
+  stops, a model switch retiring it is refused with the load gate released,
+  and the startup self-test retirement finishes. The model stays resident and
+  counted against memory until the provider restarts, as before.
+- An update download whose archive can't be read to check its hash is now
+  deleted, like every other failed download.
+
+### GLM pair media memory
+
+- On a GLM-5.3-Flash tensor-parallel pair, the leader now reserves host memory
+  for a request's images and video before it decodes any of them, priced from
+  each image's header and each video's container as a single Mac prices them
+  (or from the processor's ceilings when a part can't be read that way). A
+  request this Mac can't hold now is refused before decoding with
+  `media_memory_unavailable`, which the coordinator reroutes without a
+  capacity strike. The Qwen and GLM pairs share one host ledger in the
+  provider process.
+- Rank 0 charges each image's decoded source raster, from the stored size the
+  leader reads from its header, and decodes an image only when its header
+  states that size. A request whose rasters pass its per-request ceiling is
+  refused.
+- A cancelled or withdrawn GLM media request keeps its memory charge on rank 0
+  until its preparation has actually stopped, so a decode still running is
+  counted against every request admitted meanwhile.
+
+### Rollout qualification harness for provider update/rollback and LaunchAgent
+
+Add `scripts/rollout-qualification/run.sh` plus standalone LaunchAgent and
+update/rollback harnesses and a contract test. The harness compiles the real
+`LaunchAgent`, `LaunchctlControl` and update recovery/rollback sources against
+temporary install roots and a scripted launchctl runner, runs 16 LaunchAgent
+rollout scenarios and 18 update/rollback journal scenarios in an isolated
+`HOME`, and emits JSON receipts with source file hashes. No installed service
+or real launchd job is touched. Documented in
+`docs/provider/rollout-qualification.md`.
+
+### Token ids are bounded by the model's embedding tables
+
+- Loading a model now checks every id its tokenizer can emit and its logits
+  width against the token tables the model indexes directly. The ids come from
+  the loaded tokenizer itself, read from the same parsed files with the same
+  key lookups it was built with: the vocabulary, added tokens under either key
+  spelling, and `tokenizer_config.json`'s `added_tokens_decoder`. A negative id,
+  an id at or past the smallest table, or a logits width that is zero or wider
+  than that table fails the load. The check runs at every engine construction,
+  so cached revisions are checked as well as fresh downloads; manifest hashes
+  alone do not show that tokenizer and weights agree.
+- Token ids named in `config.json` and `generation_config.json` (every key
+  ending `token_id`, `token_ids` or `token_index`) must be null, a
+  non-negative `Int32` integer or an array of them, and are held to the same
+  bound, matching the catalog's registration check.
+- A unigram tokenizer decodes an id past its vocabulary as nothing rather than
+  reading past its pieces; logits can be wider than its vocabulary.
+- Nemotron Super and cluster pairs check their tokenizers too. The Mac that
+  serves a pair checks its loaded pinned tokenizer against the pair's
+  vocabulary, and each rank's worker fails a load whose token embedding has
+  fewer rows than that vocabulary or whose output head is wider.
+- A speculative-decoding assistant with its own token tables must cover the
+  target's ids and draft none past them, or the model serves without it. The
+  Gemma 4 assistant loads from the bytes checked against its digests, read
+  once, and refuses a `token_ordering` that is not a permutation of its
+  vocabulary (mlx-swift-lm).
+- Every tokenized submission is refused before it reaches the engine when a
+  prompt id is negative, does not fit `Int32`, or is at or past that table. The
+  engine applies the same bound at admission (mlx-swift-lm).
+- Gemma 4 maps ids outside its per-layer table to row 0 for that table only, and
+  the repetition penalty never counts an id outside the vocabulary.
+
+### v0.10.28 Train-B provider consolidation and proven default-ON upgrades
+
+- **Core transport, framing, and rollback foundation (#3012, #3025, #3016)**: Consolidated negotiated compact binary chunk framing, coordinator TCP keepalive, Gemma 4 native chat encoder, prefix-cache heartbeat advertisement coalescing, media-key derivation, provider pressure/drain signals, Gemma/Qwen tool-schema fixes, shared paged-MTP rollback forwarding (`EngineRollbackForwarding`), and always-on cancelled-preload responses with recovered pressure and honest OOM attribution while preserving `#3053`'s zero-contention `SSDWriteBudget` off-lock coalesced `F_FULLFSYNC` and `LedgerRegistry`.
+- **Proven provider fast paths and resilience features flipped DEFAULT ON (every switch backed by an explicit `=0`/`false`/`no`/`off` launchd kill-switch)**:
+  - Byte-identical fast paths: SSD complete-checkpoint codec (`DARKBLOOM_PREFIX_CACHE_SSD_FAST_CHECKPOINT_CODEC`, #3015), encrypted wire response sealer & sorted-key JSON encoder (`DARKBLOOM_PROVIDER_WIRE_FAST_PATH`, #3018), Gemma 4 native chat fast renderer (`DARKBLOOM_GEMMA4_NATIVE_ENCODER_FAST_RENDER`, #3024), and pinned-descriptor SSD recovery scan (`DARKBLOOM_PREFIX_CACHE_SSD_PINNED_RECOVERY_SCAN`, #3041).
+  - Networking, wire protocol, and tokenization: O(1) coordinator ring backlog and networking tuning (`DARKBLOOM_PROVIDER_NET_TUNING`, #3046), capability-negotiated Wire v2 streaming sessions & chunk batches with automatic v1 fallback (`DARKBLOOM_WIRE_V2`, #3031), verified negotiated prompt-token carry (`DARKBLOOM_PROMPT_TOKEN_CARRY`, #3030), and verified incremental byte-level detokenizer (`DARKBLOOM_INCREMENTAL_DETOKENIZER`, #3039).
+  - Reliability, scheduling, memory, and observability: OOM detection & containment (`DARKBLOOM_PROVIDER_OOM_CONTAINMENT` / `[provider] oom_containment = true`, #3049), batched local operational telemetry & change-only daemon-state writes (`DARKBLOOM_PROVIDER_TELEMETRY_BATCH`, #3050), bounded waiting admission ledger with hysteresis watermarks (`DARKBLOOM_PROVIDER_ADMISSION_CONTROL`, #3033), prefill/decode scheduling fairness gate (`DARKBLOOM_PROVIDER_SCHED_FAIRNESS`, #3035), typed stream error taxonomy, retry & cancel architecture (`DARKBLOOM_STREAM_ERROR_ARCH_V2`, #3042), transactional model hot-swap planner (`DARKBLOOM_MODEL_HOTSWAP_ARCH`, #3038), and Qwen4 paged KV bounded-quantum segment tail forwarding (`DARKBLOOM_QWEN4_PAGED_SEGMENT_TAIL`, #3021 paired with SDK #631).
+- **Centralized LaunchAgent forwarding registry, activation matrix, config schema, release determinism & hardware telemetry (#3019, #3047, #3052, #3023, #3037, #3048)**: Consolidated all 593 unique forwarded provider and watchdog environment keys (594 entries) (including `#3053`, Wave 1–3, and all Train-B default-ON SDK rollback switches) into `LaunchAgentForwardingRegistry`, added `darkbloom switch-matrix` and `darkbloom config-schema` with refreshed golden schema matrix (`docs/reference/provider-switch-schema.md`), added deterministic release archive/notarization audit and SDK 27 shard balancing, and added opt-in local `/metrics` hardware telemetry (`DARKBLOOM_HARDWARE_TELEMETRY`).
+
+- **CBv2 allocator governor** (SDK #660) defaults off: measured 6–8% B4 decode and 10% cold 64K TTFT cost on M5 Ultra; opt in with `DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR=1`.
+- **Opt-in memory-mapped safetensors weight loading** (`DARKBLOOM_MMAP_WEIGHTS=1`, #3029 paired with SDK #646): default off pending a Gemma 4 correctness fix; first token correct then zeros with mapped weights.
+
+### Zero-delay idle wake, instant availability reporting, and prefix-cache fast paths
+
+- **Idle Metal residency heartbeat across resident EngineV2 slots**: Enabled the 1 s idle Metal residency heartbeat by default for all resident non-native-shutdown EngineV2 models (opt-out via `DARKBLOOM_IDLE_RESIDENCY_HEARTBEAT=0`) to eliminate the 200–300 ms first-command-buffer re-wiring hitch after ≥2 s of idle time.
+- **Instant busy-to-idle availability reporting and cancellation cleanup**: Bypassed `CapacityHeartbeatThrottle` on urgent slot-freed / availability-recovery edges, coalesced bridge capacity reads and removed diagnostics-only MTP snapshot loops from the hot heartbeat path, fixed profile-matched `cancelIfOwned` cancellation and cancel/native-retirement ghost-busy ordering, moved local usage logging off the completion critical path, and bypassed redundant WorkFIFO queueing for warm resident models.
+- **Zero-contention `SSDWriteBudget` endurance accounting**: Serialized in-process callers per ledger inode via a shared process registry, served advisory (`consume: false`) checks from a stat-verified short-TTL in-memory rolling-hour snapshot without `flock` or disk reads, added bounded cross-process `flock` retry, and coalesced `F_FULLFSYNC` outside both locks to eliminate spurious `write_rate_limited` donation drops.
+- **Token-1 prefix-cache lookup push and early donor terminal**: Emitted `prefix_cache_lookup_v2` at `onPrefillCompleted` (Token 1) so `PrefixCacheEvidenceSequencer` unlocks RAM/SSD `prefix_cache_ready_v2` receipts immediately instead of waiting for end-of-decode, and defaulted `DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION` on for unseeded non-native-tracked donors (`0`/`false`/`no`/`off` disables).
+- **Default `gemma-4-26b-8bit` caching, ZDR defense-in-depth, and event-driven SSD telemetry**: Added `gemma-4-26b-8bit` to default prefix caching, added defense-in-depth `memory_only` isolation guards against shared resident probes in submission, and wired event-driven SSD telemetry publishing on write and eviction completions alongside the 15 s periodic fallback.
+- **Provider Autopilot v2 swap safety and `.28` readiness**: Fixed `withdrawInactiveAutopilotModels()` leaking unloaded or failed-load inventory models in `advertisedModels` during active control leases and relaxed activation reserves on cleanup/lease clear; made swap-start `reloading`/`crashed`, slot removal, and `loadTransitionActive` (including active Autopilot commands and unloads) 0 ms urgent heartbeat edges with an immediate swap-start `sendEventHeartbeat()`; fenced warm-direct WorkFIFO admission against Autopilot/lifecycle transitions and short-circuited arriving requests pre-decrypt during active swaps; filtered unloading slots from prefix-cache snapshots before `bridge.shutdown()` (eliminating false `cacheClosed` errors) and fired an immediate event heartbeat when `SSDPrefixCache.scanOnDisk()` flips ready; gated Autopilot `inflight_work` on pending post-terminal publication retirement (`EngineV2Bridge.hasPendingPublicationRetirement`), added `reconcileAutopilotPlacements()` to `finishNemotronSuperRetirement`, and paused surviving slots' `IdleResidencyHeartbeat` during active swaps or model loads.
+
+## v0.10.28 — candidate (unpublished)
+
+Prepared on 2026-12-17; tagging and publication are separate steps.
+
+### Upgrade and rollout notes
+
+- A final format mismatch no longer interrupts a network Chat stream after output starts. The provider preserves the generated text, finish reason, usage and `[DONE]`, and logs only the failed rule category. Non-streaming requests still reject invalid completed answers. Token-limit cuts keep `length`.
+- JSON schema validation accepts `null` for `nullable: true` fields unless `enum` or `const` excludes it.
+
+### Pin
+
+- MLX Swift LM SDK `2e91426e`.
+
+## v0.10.27 — candidate (unpublished)
+
+Prepared on 2026-12-16, updated on 2026-12-17; tagging and publication are separate steps.
+
+### Upgrade and rollout notes
+
+- Qwen4-35B-A3B can draft across four replies again. Set `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS=2` and restart to return to solo drafting. The scheduler declines uncertain first-token estimates rather than promising a deadline it cannot substantiate.
+- Expect cold fills after the upgrade. Cache restores check layout and device settings; memory accounting includes pending evictions. See [operator controls](docs/releases/provider-v0.10.27.md) for hardware defaults and opt-ins.
+- The SDK checks completed structured responses and can report incompatible JSON as HTTP 422. A streamed Chat answer cut off by the token limit keeps its generated text, `finish_reason: "length"` and requested usage instead of failing final validation. It also fixes single-batch position shapes and loads affine biases.
+- Nemotron Super extends larger Metal command buffers to single-token depth-zero target-only rounds. The SDK reuses a per-thread JSON encoder for server-sent events.
+
+### First-token estimates and generated-token checkpoints
+
+- Cap the forecast of future decoding work at the number of peers that could still generate tokens. This reduces unnecessary refusals without raising the concurrency limit or relaxing the deadline.
+- With `DARKBLOOM_PREFIX_CHECKPOINT_GENERATED=1`, chained decode steps now carry each request's planned prefill chunk limit into checkpoint capture, just like the first step. The switch stays off by default.
+
+### App Attest provider flow hardening
+
+- Provider App Attest registration serial parsing now applies one bounded, ASCII-alphanumeric validator to `ioreg`, text and JSON `system_profiler` outputs; malformed or localised serial text is omitted from the signed attestation blob.
+- Retry enrollment transcripts require canonical base64 session text, the App Attest worker rejects response-only diagnostic fields and non-canonical sealed challenge ciphertexts, the client requires the exact canonical custody answer nonce, and the host refuses peer socket paths that are symlinks or outside a private owned directory.
+- The supervised worker's code-signing entitlement check also refuses `com.apple.security.cs.debugger` and `com.apple.security.cs.disable-executable-page-protection`.
+- No live Apple attestation or Secure Enclave key call is added; the supervised worker remains default-off.
+
+### Teacher-forced KV quantization quality gate
+
+- `darkbloom benchmark --kv-quality-gate-reference <native.json> --kv-quality-gate-candidate <quantized.json>` evaluates a native and a quantized teacher-forced report pair without loading a model, config or weights. It binds matching model aggregate, input hash, executable, metallib, paged backend, checkpoint precision, KV capacity, Gemma settings, forward activity and per-position forced contexts, rechecks report controls, and evaluates mean and worst-position NLL drift, top-1 agreement, first divergence, and forced-token/matched-argmax logit, log-sum-exp and top-two-margin errors against strict quality-neutral thresholds.
+- Exit status is 0 only for PASS, 1 for a threshold FAIL, and 2 for INCONCLUSIVE or invalid input. The gate is evaluation tooling only: live KV precision stays native by default and per-model quantized profiles are not enabled by this change.
+
+### Provider security hardening
+
+- The saved provider auth token and its issuer metadata are written through owner-only `0600` sibling files renamed into place (`AtomicFile.write`); the token is never observable with default `0644` permissions between write and chmod.
+- `verifyBundleSignature` verifies Darkbloom's designated requirement (`--verify --strict -R=...`) instead of structural validity alone, so an app bundle re-signed ad-hoc or with another certificate fails the release serving gate.
+- Hardened-runtime detection parses the `flags=0x...(...)` field of the `CodeDirectory` line from `codesign --display --verbose` instead of matching the substring `runtime` anywhere in its output, so an executable path containing `runtime` (or `flags=(runtime)`) no longer reports hardened runtime enabled.
+- The App Attest shadow client requires canonical standard base64 for the 32-byte session and endpoint key and a lowercase-hex 64-character account scope, matching the App Attest worker's validation.
+
+### Provider update recovery, start-check rollback and update-banner SemVer
+
+- Finish interrupted rollbacks with the same install-generation accounting whichever recovery path restores the predecessor: when the journaled rollback's staged copy is missing, the rebuild from the retained predecessor now advances `install_generation` once (with overflow refusal) as the staged-copy and already-live recovery paths do.
+- Reconcile the update record with the installed app before a cluster start-check failure rolls the pending release back (`ClusterCandidateRecovery.recordFailedStartCheck`), matching launches and counted failed starts: a release installed outside the updater is recorded and left in place instead of being overwritten by a rollback of the stale pending record.
+- Compare startup update-banner versions with the updater's `SemanticVersion` precedence when both are complete versions: a stable release now shows against its prerelease (`0.10.27` over `0.10.27-dev.1`), a leading `v` is accepted, and build metadata no longer produces a spurious banner; loose partial versions keep the previous numeric-part fallback.
+
+### Strict canonical base64url in request-signature JWS verification
+
+- `CoordinatorRequestJWS` now requires both base64url segments (payload and signature) to use the canonical RFC 4648 section 3.5 spelling: non-zero unused trailing bits are refused as `malformed_jws` before signature verification, matching the Go reference verifier and test vectors. The lenient Foundation decoder previously accepted all 16 spellings of the same 64-byte signature (15 noncanonical).
+- The shared vectors add `noncanonical_signature_base64url`; a test covers all 15 alternate trailing-bit signature spellings plus direct canonical decoding, and the canonical minimal frame still verifies.
+
+### Optional single-Mac capacity refresh coalescing
+
+Single-Mac providers can opt into `DARKBLOOM_COALESCE_TERMINAL_CAPACITY=1` to send completion without waiting for a duplicate capacity refresh.
+
+### Forward wave-4 SDK opt-in and rollback switches to installed services
+
+- Forward the wave-4 `mlx-swift-lm` switches at the operator's exact value through `LaunchAgent.inferencePassthroughEnvKeys`: `DARKBLOOM_QWEN35_A3B_ROW_OWNED_ROUTER`, `DARKBLOOM_QWEN4_MOE_NAX_GATEUP_BM128`, `DARKBLOOM_QWEN3VL_FUSED_SDPA_72`, `DARKBLOOM_GLM5NEXT_ABSORBED_VALUE_BF16`, `DARKBLOOM_DEEPSEEK_V4_SPARSE_GATHER_1D`, `DARKBLOOM_DEEPSEEK_INDEXER_NAX`, `DARKBLOOM_RESIDUAL_RMS_NORM_M4`, `DARKBLOOM_GEMMA4_MTP_BATCHED_ATTENTION`, and the shared paged MTP rollback keys `DARKBLOOM_NEMOTRON35_MTP_BATCHED_ATTENTION` and `DARKBLOOM_PAGED_MTP_MULTI_QUERY`. The provider injects no default for any of them; unset keeps the SDK's default, and off words restore the parent path where the SDK defines them. `DARKBLOOM_QWEN4_MOE_NAX_GATEUP_BM128` drops reviewed serving profiles when set under the existing `DARKBLOOM_QWEN4_*` rule. The new partition, DC32 and masked-tile tuning switches require exact `1`. `DARKBLOOM_QWEN4_DECODE_TEXT_POSITIONS` retains the provider default `1`; set `0` to restore broadcast positions.
+- Changing or removing an inference kernel override now invalidates incompatible complete checkpoints and attention-only SSD blocks, including after a service restart.
+
+### Provider SSD duplicate identity reuse and RAM-only pending-victim accounting
+
+- Opt-in `DARKBLOOM_PREFIX_CACHE_SSD_DUPLICATE_IDENTITY_CACHE` (off by default; `1`, `true`, `yes` or `on` enables, forwarded by LaunchAgent) lets a repeated un-staged duplicate donation of an unchanged durable complete checkpoint reuse the metadata-only file identity recorded by a previous successful full duplicate validation instead of decrypting the file again. Off keeps full reauthentication for every duplicate. Staging reads, fresh writes and failed validations never populate the bounded cache; any device, inode, size, mtime, ctime or delta parent-chain change forces full revalidation, a delta is cached only with its non-nil parent chain and requires the same fresh chain at lookup, and removal, retirement, scan and close clear the cache while an epoch mismatch rejects a cached proof.
+- Memory-only checkpoint admissions tentatively move least recently used entries aside instead of releasing them before the ledger headroom check. Refused or cancelled admissions restore the victims with their original charges and LRU order; pending victims stay wired, charged and counted in `bytesInUse` and the process ledger until commit releases them, with concurrent admissions bounded at twice the pool budget in committed, pending and reserved bytes. Forced and shortfall releases also free pending victims.
+
+### Provider SSD checkpoint maintenance, memory-only restore pinning and cluster-pair prefix snapshot
+
+- Complete-checkpoint writes run whole-root maintenance at most once per 5 seconds per root across all stores in the process; per-write disk-budget enforcement, the periodic 60-second sweep and startup passes are unchanged.
+- Complete checkpoints on Macs with at least 128 GiB of memory can opt into a 16 GiB (`DARKBLOOM_PREFIX_CACHE_SSD_ELEVATED_STAGE=1`) stage byte cap under the existing 15-second cap; 48 GiB and above defaults to 7 GiB and smaller Macs keep the 1 GiB default. `DARKBLOOM_PREFIX_CACHE_SSD_MAX_STAGE_MB` and `_MS` still override both tiers. The 400K Qwen4 checkpoint fit is arithmetic only; hardware restore qualification is pending.
+- The automatic box-wide SSD disk budget is half of free space plus tracked existing cache bytes under the maintained root (published block files plus live non-stale temp files; a write not yet on disk is not counted). `DARKBLOOM_PREFIX_CACHE_DISK_GB` and the 20 GiB unknown-space fallback are unchanged.
+- Memory-only checkpoint lookups pin their entry until the restore finishes; TTL, least-recently-used and refused-charge eviction skip pinned entries, and an expired pinned entry stays until its last pin ends.
+- A settled donation skips re-reading and decrypting blocks when the store is closed, the request has no ready receipt, or the block-count bound already fits the highest ready token frontier; the donated outcome is unchanged.
+- With `DARKBLOOM_PAIR_CACHE_ADVERTISEMENT=1`, cluster pair members publish their pair slot's prefix-cache snapshot (resident memory evidence, statuses and runtime-identity availability) at protocol v2 on capacity refresh and clear it on retirement. This requires the paired coordinator-side registration validation for cluster member cache eligibility.
+
+### Provider headroom, vision budget, GPT-OSS scheduling, tool-schema and local request-path changes
+
+- Post-load KV headroom probes now receive the operator `memory_reserve_gb` config reserve (`KVHeadroomProbe.measuredLiveKVHeadroomBytes`, `hasServeableKVHeadroom`, `postBuildServeable` via `ProviderLoop.resolvedConfigReserveBytes`), matching the runtime `GlobalKVCacheBudget` cap and preventing loads from passing models the KV gate rejects (previously overstated by 0.4–2.0 GiB on 16–36 GiB Macs with the default 4 GiB reserve). The GLM5Next benchmark loader passes its budget's `operatorReserveBytes` to its probe too; standalone probes (whose budgets pass 0) are unchanged.
+- Vision towers with 72- or 96-dim attention heads (Qwen's 72-dim head padded to 80 by Qwen3VLVision, and 96-dim heads) are priced as fused (one N² attention plane instead of 16), admitting valid large Qwen images that previously returned a retriable 503 on smaller unified-memory ceilings. Requires the pinned MLX to retain fused 72/96 support.
+- GPT-OSS decode-only steps between prompt chunks are opt-in: `DARKBLOOM_GPTOSS_DECODE_STEPS_BETWEEN_CHUNKS` accepts `1`–`64`, while unset or `0` keeps a chunk in every step (the default); forwarded to installed services. Only GPT-OSS is affected; chunk geometry and tokens are unchanged, other families are unchanged, and the default stays off until GPT-OSS measurements exist.
+- Exact `DARKBLOOM_TOOL_SCHEMA_PASSTHROUGH=1` selects intrinsic schema rewrite tracking instead of structural comparison. Both paths keep the same numeric safeguards.
+- Local chat requests that do not ask for `logprobs: true` skip logprobs request-spec extraction and its extra JSON body parse; requests with `logprobs: true` follow the same path as before.
+
+### Re-enable concurrent Qwen4-35B-A3B speculative decoding on M5 Max and M5 Ultra
+
+- Pin `libs/mlx-swift-lm` to the concurrent Qwen4-35B-A3B MTP fix (`mlx-swift-lm` #596): batched cohort prefold (`prefoldVerifyWindows`), step-0 reuse, an all-copied draft shortcut, prefix-tiered multirow draft logits, exact-divisor `Qwen4ExpTileQMV` tiles through 16 rows, load-time MTP/multirow kernel pre-warming (`DARKBLOOM_QWEN4_PREPARE_MTP_KERNELS`), and `moeDefaultCohortMaximumRows = 5` (concurrent MTP through four decode rows).
+- Remove `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS=2` from `SDKFeatureDefaults.chipScopedOnByDefault` for M5 Max and M5 Ultra while retaining rollback inheritance cleanup for children spawned by 0.10.26 parents.
+- Forward `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS=2` (0.10.26 solo-only rollback alongside `4` and `5`) and `DARKBLOOM_QWEN4_PREPARE_MTP_KERNELS=0` in `Qwen4KillSwitches` for installed services.
+- Forward `DARKBLOOM_QWEN4_MIXED_PREFILL_LAYERS=2` for opt-in A3B layer slicing. Unset or `0` uses whole chunks.
+
+### Qwen4-35B-A3B long-context prefill, decode, and MTP scaling (4K–200K+)
+
+- Installed services forward `DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE=2048` to restore the narrower A3B grid without changing other models. Explicit overrides drop A3B serving profiles.
+- Raise Qwen4-35B-A3B (`qwen4_moe`, `qwen4_moe_text`) default prefill stripe to 4,096 tokens (`EngineV2Factory.defaultQwen4MoESoloPrefillStripeTokens`) and raise `maxBatchedTokensPerStep` to at least `max(chunk, stripe)` in `EngineV2Factory.prefillGeometry` so both the 4,096 default and explicit `DARKBLOOM_CBV2_SOLO_PREFILL_STRIPE` overrides (e.g. `8192`) widen the company-invariant fixed prefill grid and step budget instead of clamping at 2,048; global defaults for Gemma 4, GPT-OSS, dense Qwen3.5/3.8, Nemotron, Flint, and Flash-Next are unchanged.
+- Forward `DARKBLOOM_QWEN4_QSA_NAX`, `DARKBLOOM_QWEN4_QSA_INDEXER_NAX`, and `DARKBLOOM_QWEN4_GDN_PIPELINED` in `Qwen4KillSwitches` at off words (`0`/`false`/`no`/`off`) and preserve reviewed serving profiles, matching the SDK's default-on M5 prefill NAX and pipelined GDN paths while keeping decode and MTP verification bit-exact.
+- Use 512 MiB paged KV segments only for unquantized A3B on M5 with a nominal context of at least 32,768 tokens and a pool grant of at least 512 MiB. Other pools retain 64 MiB. Installed services forward `DARKBLOOM_QWEN4_PAGED_SEGMENT_MIB=64` to restore smaller segments.
+- Pick up vectorized paged gathers, cached page tables, bounded prefill mirror and pooled-index growth, balanced score-tile splits and preserved capacity buffers across MTP rollback.
+- Installed services accept off words for `DARKBLOOM_QWEN4_QSA_SELECTOR_V2` and `DARKBLOOM_QWEN4_SPARSE_VERIFY_BATCH`. Selector V2 defaults on for eligible A3B runs on M5 Ultra and Max; multi-column sparse verification defaults on only on Max.
+- Installed services can independently roll back A3B score balancing on M5 (`DARKBLOOM_QWEN4_QSA_SCORE_BALANCE=0`) and vectorized gather, bounded mirror growth and pooled index changes on eligible chips (gather and mirror on M5 Ultra and Max, pooled index on Ultra only; `DARKBLOOM_QWEN4_QSA_GATHER_V2=0`, `DARKBLOOM_QWEN4_MIRROR_BOUNDED=0`, `DARKBLOOM_QWEN4_INDEX_CAPACITY_V2=0`).
+
+### Qwen4 prompt reuse, SSD delta checkpoints, and Qwen 3.6 opt-ins
+
+- Stop forcing Qwen4-35B-A3B (`qwen4_moe`, `qwen4_moe_text`, normalized trim/lowercase) and Inkling 2 multi-turn tool-call conversations cold when earlier tool arguments contain JSON `null` (`ToolCallHistoryNullCache.rendersThroughSharedSanitizer` now excludes `TemplateJSONOrder.rendersCallerArguments(modelType:)` families whose provider and coordinator sidecar both render caller JSON nulls verbatim), and narrow `GemmaToolUnionTypeCache` / `GPTOSSToolSchemaCache` bypasses to only tools actually rendered into the prompt.
+- Preserve Qwen4 MoE answer-first defaults for output limits of 1–1,024 tokens and `logprobs: true` on planned requests. Explicit controls take precedence. A local rollback that changes the prompt or effective output limit bypasses the plan.
+- Eligible A3B on M5 with active dual-tier lookup compares resident and durable candidates and reports the adopted tier. SSD staging may already be underway. `DARKBLOOM_QWEN4_CHECKPOINT_DUAL_TIER=0` restores durable-only lookup. Normal paged A3B serving has no hybrid RAM bank or extra demanded cuts. Eligible SSD restores use the fixed grid; build and codec changes require cold fills. Qualified A3B/M5 pools may retain up to one quarter of the initial grant for a 512 MiB segment, within the 2 GiB per-pool cap.
+- Single-Mac post-admit capacity sampling remains synchronous unless `DARKBLOOM_COALESCE_ADMIT_CAPACITY=1` opts into background refresh before the first SSE frame.
+- Extend SSD hybrid delta checkpoints (`SSDCheckpointDeltaLayout`) to Qwen4 QSA text indexer tensors (`indexKeys`, `indexPositions`, with `pooledIndexKeys` replaced whole in the leaf) and Gemma 4 native historical attention (`native-paged-historical-attention-v2`), fix full delta-chain liveness validation on checkpoint re-donation, enforce `fileCap` / `maxStageMillis` in `publishReady`, and eliminate double `openChain` / DEK unwrap / chunk-0 manifest decrypt on restores (`SSDHybridCheckpointStore+ReadAttempt.swift`) by reusing open cursors positioned at chunk 1 when `persistRecency` does not update the leaf file's mtime.
+- Upgrade `Qwen4SegmentTokenCache` to a digest-keyed LRU with sliding TTL (respecting `DARKBLOOM_PREFIX_CACHE=0`), bypass the 16 MiB `TemplateRenderStack.run` OS thread spawn for native non-Jinja `qwen4Segments`, deduplicate SHA-256 block-chain hashing per submission, store immutable `EngineV2Bridge` capabilities as `nonisolated let`, floor sub-millisecond SSD checkpoint-boundary receipt `stageMs` to `>= 1.0`, and splice `signal.prefixCacheHitTokens` into `usage.prompt_tokens_details.cached_tokens` on local HTTP SSE and JSON responses.
+- Add default-off Qwen 3.6 opt-in gates forwarded through `LaunchAgent`: `DARKBLOOM_QWEN36_MTP_STOP_STRINGS`, `DARKBLOOM_QWEN36_MTP_CONSTRAINT_SPANS`, `DARKBLOOM_QWEN36_MTP_GRAMMAR`, `DARKBLOOM_QWEN36_DEMANDED_SHORT_CHECKPOINT`, and `DARKBLOOM_QWEN36_DEMANDED_LATEST_CHECKPOINT`.
+  Grammar needs constraint spans; `DARKBLOOM_QWEN36_MTP_GRAMMAR=1` alone does not enable them.
+
+### Opt-in Qwen4 near-prompt-end checkpoints and Qwen MTP batched-attention forwarding
+
+- Add `DARKBLOOM_QWEN4_NEAR_END_CHECKPOINT` (default off; trimmed, case-insensitive `1`, `true`, `yes` or `on` enables) so Qwen4-35B-A3B (`qwen4_moe`, `qwen4_moe_text`) with a paged complete-checkpoint store in an accepted layout can use the near-prompt-end demanded checkpoint cut. The cut changes the Qwen4 prefill chunk partition, so cold-versus-warm token parity with and without MTP is a pending hardware qualification before enabling. Dense Qwen keeps its existing cut; Flash-Next (`qwen4_exp`), contiguous backends and other stores are unchanged. The LaunchAgent forwards the key at its exact value, and unset or an off value keeps the parent path.
+- Forward `DARKBLOOM_QWEN_MTP_BATCHED_ATTENTION` through the LaunchAgent inference passthrough list so installed services receive the operator's exact value. The provider sets no default and changes no runner behavior; the paired SDK opt-in for Qwen 3.5-family paged rectangular verify batched multi-query attention stays default-off pending Qwen 3.5 hardware parity qualification, and unset or an off value keeps the per-column decode dispatches.
+
+### Provider request latency and cache reporting
+
+- Reuse unchanged tool request bytes only when numeric literals are safe. Unscoped template rewrites default off to preserve prompt tokens. Render verified scoped Gemma and GPT-OSS loops on a bounded worker pool, and reuse immutable Gemma constraints within eligible cache scopes. Gemma auto grammar stays opt-in and the reasoning hold stays on.
+- Reuse the request-local shared key for replies, reduce cancellation and power-management overhead, and flush first content promptly. Gemma fused norms default on for M5 Ultra and Max; the full combination with early layer submission defaults on for Ultra only. Gemma rectangular verification and A3B layer slicing stay opt-in; Gemma command buffers retain the 100-operation default.
+- On M5 Max, request Qwen4 sparse row and selection batching, selector and gather V2, bounded mirror and sparse verify batching by default. Dispatch requires SDK support; set the individual switch to `0` and restart to roll back.
+- Selector V2 includes the wide singleton scorer on M5 Ultra and Max. Index capacity V2 defaults on only on Ultra. Wide batched selection is an Ultra-only foreground opt-in (`DARKBLOOM_QWEN4_SPARSE_SELECT_WIDE=1`) requiring selector V2 and batched selection. Installed services forward only off values for this key.
+- Gemma parallel argmax and rectangular attention are OFF at this pin; opt in via `DARKBLOOM_GEMMA4_PARALLEL_ARGMAX=1` and `DARKBLOOM_GEMMA4_RECT_ATTENTION=1` with the master unset. Rectangular attention requires eligible M5 Ultra hardware.
+- Keep shared RAM opt-in and preserve isolated memory-only reuse on eligible slots. Track first-content readiness separately by cache tier, refresh local SSD observations every 15 seconds, and allow a 150–2,000 ms capacity-event interval (default 500 ms).
+
+### Terminal generated-token checkpoint ready receipts and opt-in switch
+
+- Add `DARKBLOOM_PREFIX_CHECKPOINT_GENERATED` (default off; `1`, `true`, `yes` or `on`, trimmed, any case) to the provider LaunchAgent passthrough and the provider parser, matching the SDK switch. With it off, prompt checkpoint writes and ready receipts are unchanged.
+- The switch is part of the complete-checkpoint numerics identity: an on value changes `numericsFingerprint`, so a switch-off process cannot restore terminal checkpoints written while it was on; unset or off adds nothing and keeps parent identities byte-identical.
+- Complete-checkpoint ready receipts can extend their hash and tag chain to a terminal generated-token donation's confirmed token vector: the vector must be longer than the prompt-only chain and start with it, and the write guard still requires `manifest.position < tokens.count`, so the terminal 256-token block resolves in `publishReady`.
+- The explicit complete-checkpoint evidence receipt now advertises only anchors at or below the lookup prompt anchor and recalculates `expectedPrefillTokensSaved` from the advertised final anchor, so a terminal anchor past the prompt does not discard the prompt receipt. Terminal anchors stay provider-local until the coordinator protocol can verify generated-prefix anchors.
+- Qualification is pending before enabling the switch in serving: Qwen4 decode-vs-prefill parity, MTP assistant checkpoint continuity (MTP decode steps remain excluded) and verbatim-render adoption.
+
+## v0.10.26 — candidate (unpublished)
+
+Prepared on 2026-12-12, updated on 2026-12-14; tagging and publication are separate steps.
+
+### Upgrade and rollout notes
+
+- Gemma 4 checks more tool arguments before sending a response. Waiting for a complete call can delay the first byte.
+- Qwen4-35B-A3B now holds one decode-only step between prompt chunks. Set
+  `DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS=2` to restore two.
+- On M5 Max and M5 Ultra, `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS` defaults to `2` when unset
+  (measured on Qwen4-35B-A3B; also applies to Flash-Next). Other chips keep the SDK defaults
+  (`4` for Qwen4-35B-A3B `qwen4_moe`, `5` for Flash-Next and other Qwen4 targets). Set
+  `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS=4` to restore 0.10.25 for A3B or `=5` for Flash-Next;
+  the installed service forwards both values.
+- The SDK now accounts for finishing claims in first-token forecasts when the optional
+  fixed-grid policy is enabled. It remains off by default. Coordinator updates ship separately.
+
+### Validate Inkling 2 auto calls after streaming begins
+
+Set `DARKBLOOM_INKLING_VALIDATE_EVERY_AUTO_CALL=1` on a provider receiving original tool declarations to check complete calls even after reasoning or an earlier call leaves. A later violation ends the stream with an error. The existing optional grammar and single pre-output retry can use captured argument types. The new switch defaults off and requires the existing Inkling auto-call check.
+
+### Keep Qwen4 speculative decoding for solo streams on M5 Max and M5 Ultra
+
+On M5 Max and M5 Ultra, `SDKFeatureDefaults` now injects `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS=2` when unset or empty so Qwen4 skips speculative drafts when two or more rows decode together. Requests still batch together, and a single decoding row remains eligible for speculation. This was measured on Qwen4-35B-A3B (`qwen4_moe`, whose SDK default is `4`), and because the switch is process-wide it also applies to Flash-Next (whose SDK default is `5`) when unset. `Qwen4KillSwitches` forwards exact service overrides `4` (restoring 0.10.25 for A3B) and `5` (restoring Flash-Next and other Qwen4 targets).
+
+### An opt-in sampler grammar for Gemma 4 `auto` tool calls
+
+`DARKBLOOM_GEMMA_AUTO_TOOL_GRAMMAR=1` (off by default) holds a Gemma 4 `auto`
+tool call to its declarations in the sampler once the call opens: it can only
+name a declared function and write arguments its schema takes. The thought and
+the answer stay free, and with the switch on they still draft. A request whose
+tools declare a `format`, a `pattern`, numeric or length bounds, or anything
+else outside the compiled subset is served as before. It is a measurement arm;
+its decode cost on tool requests is not yet known.
+
+### One same-Mac retry on the function a refused Gemma 4 call chose
+
+With `DARKBLOOM_GEMMA_CHOSEN_TOOL_RETRY=1`, a Gemma 4 `auto` tool call to a
+declared function that is refused before any of the response left, for a
+schema miss other than `format` or `pattern` alone (an undeclared key, a value
+of another type, a missing required key), is served once more on the same Mac
+when the request's declared tools as a whole have no compiled form. The prompt
+renders exactly as before; only the sampler's grammar is built from that
+function's schema, so the call can name only it and write only arguments its
+schema takes. Where the grammar cannot hold that schema as written, it holds
+the widened schema, and the call is checked against the schema as sent before
+it leaves. The whole response is generated again and checked again; a second
+refusal ends the response, and a retry is never retried. Nothing of the refused
+attempt leaves, and the caller is billed for the retry alone. Off by default.
+
+### Forced Gemma 4 calls are held to the schema as sent before the response starts
+
+A Gemma 4 call forced by `tool_choice` `required` or a named function, whose
+schema the tool grammar could not hold as sent (served uncompiled or under the
+widened grammar), now leaves whole instead of streaming while its checks assert
+formats (`DARKBLOOM_GEMMA_TOOL_ARGUMENT_CHECKS`, on by default), and is checked
+against the schema as sent even when its function is not `strict`. A `format`,
+`pattern` or bound the grammar dropped is then refused with the usual reason
+while nothing has left, and the coordinator tries another Mac, instead of
+leaving as generated. Such a call's first byte waits for the whole call. A
+valid call, a call after the response started, and the switch off are
+unchanged.
+
+### One same-Mac fresh draw for a Gemma 4 call refused for its format
+
+With `DARKBLOOM_GEMMA_FORMAT_RESAMPLE=1`, a Gemma 4 `auto` tool call that is
+refused before any of the response left, for its `format` or `pattern` checks
+alone, is served once more on the same Mac as it was sent: the same prompt,
+tools and tool choice, and the caller's sampling settings, so the model draws
+again. No grammar holds a format, so the grammar retry cannot serve such a
+call. The new call is checked again with its thought held; a second refusal
+ends the response with that refusal, as before, and is never retried. Nothing
+of the refused attempt leaves or is logged, and the caller is billed for the
+resample alone. Greedy and seeded requests, which would draw the same call,
+skip it, and it starts only within 4 seconds of the first attempt, so the
+exchange ends within 9 seconds, and only while its held thought still has 2
+seconds before the first-content deadline would release it. Off by default.
+
+### Gemma 4 call grammars can write line breaks, tabs and `<` in text
+
+With `DARKBLOOM_GEMMA_GRAMMAR_TEXT=1`, a free string argument in a
+grammar-held Gemma 4 call may hold tab, line feed and carriage return, and `<`
+wherever it does not spell one of the parser's structural markers, a Gemma 4
+added token or the older end-of-turn tag. Before, the grammar could not write
+multi-line text, tabbed code or HTML, though the caller's schema allows them.
+The same grammar holds every forced Gemma 4 call, the same-Mac grammar retry
+and the opt-in `auto` call grammar, so the switch sets all three. A string can
+still never close early, open call structure or spell framing from inside its
+text, and no special token but the closing quote can be written inside one.
+Other control bytes and DEL stay refused. Off by default.
+
+### Gemma 4 tool responses cut at the token limit can finish as `length`
+
+With `DARKBLOOM_GEMMA_LENGTH_FINISH_WITH_CALLS=1`, a Gemma 4 `auto` request
+with declared tools whose response the token limit ended finishes `length` even
+when it holds calls that were complete before the limit, as an Inkling 2 one
+already does. Without it, such a response finishes `tool_calls`, as before, so
+a client may act on a list the limit cut short. The calls still leave, each
+checked, and a response the limit did not end is unchanged. The switch is
+Gemma 4's own: Inkling 2 keeps its default either way, and
+`DARKBLOOM_LENGTH_FINISH_WITH_CALLS` still sets every model at once.
+
+### Gemma 4 same-Mac retries beside the loop exit
+
+A same-Mac retry of a refused Gemma 4 `auto` call (the grammar retry, the
+format resample, the chosen-tool retry) starts only for a request that cannot
+take the loop exit, and on default settings every Gemma 4 `auto` tool request
+can, so none of them starts and a refused call goes to another Mac. With
+`DARKBLOOM_GEMMA_RETRY_BESIDE_LOOP_EXIT=1`, up to three retries can run: the
+grammar retry (on by default) and, each with its own switch on, the format
+resample and the chosen-tool retry; this switch alone starts no retry whose
+own switch is off. A refused call is retried on this Mac only when the loop
+exit has not fired for that request; once it fired, the call comes from the
+exit's continuation, and its refusal goes to another Mac as before. The first
+attempt is served exactly as without the switch. A resample runs without the
+loop exit: a loop in its thought ends as `length`. Off by default.
+
+### Two opt-in Gemma tool-argument readings reach the provider job
+
+The LaunchAgent forwards two SDK switches for Gemma 4 tool calls, both off by
+default: `DARKBLOOM_GEMMA_COMPAT_SCHEMA_READING=1` reads a call the strict
+parser refuses as the strict parser does, by its schema: a typed field gets its
+value and a string-only field keeps its exact text (`1.10`, `5551234`), as it
+already does off; and `DARKBLOOM_GEMMA_QUOTED_LITERALS=1`
+reads a quoted `true`, `false` or `null` as that literal only where the field's
+declared `type` (one type, or a list without `string`) includes `boolean` or
+`null`. Types change only from the text the model
+wrote. Both are inert on the SDK version this release pins; they take effect
+once the SDK change that reads them merges and the provider's pin moves.
+
+### Gemma 4 tool calls are checked for formats and patterns
+
+Gemma 4 tool calls are now also checked for string formats (dates, email
+addresses and similar) and text patterns, as OpenRouter checks them, wherever a
+call is already checked: a `strict` function, a forced call outside the
+compiled subset, a call cut at the limit, or an `auto` call before any of the
+response has left. A call that breaks them is refused and tried on another Mac,
+and ends in an error if it still breaks them. Before, such a call left this Mac
+and counted against the endpoint as a schema mismatch.
+`DARKBLOOM_GEMMA_TOOL_ARGUMENT_CHECKS=0` turns this off; the LaunchAgent
+forwards it.
+
+### Gemma 4 tool requests hold their thought until the call is checked
+
+A Gemma 4 `auto` request that declares tools now holds its thought until the
+first byte past it by default, on the coordinator path, so a call that follows
+the thought is checked before anything leaves. A call that breaks its schema is
+served once more on the same Mac, held to its schema by Gemma's tool grammar,
+or tried on another Mac. Before, the thought started the response and a call
+after it left unchecked, where OpenRouter counted a schema miss against the
+endpoint. The cost: the response's first byte moves to the end of the thought,
+at most 5 seconds after the stream starts and never later than 4 seconds before
+the request's first-content deadline. `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD=0`
+turns it off; the LaunchAgent forwards it.
+
+### Qwen4-35B-A3B holds one decode-only step between prompt chunks
+
+While other requests decode, Qwen4-35B-A3B now runs one decode-only step after
+each prompt chunk instead of two. On a bench Mac, beside three decoding
+requests, one held step brought about 7K- and 15K-token prompts their first
+token 4.2 % and 5.3 % sooner; modeled from measured rates, a reply streamed in
+500 pieces ran 1.7 % slower beside the about 7K-token prompt and at least as
+fast beside the about 15K-token one. With one held step, beside a very long
+prompt: untested (tested prompts were about 7K-15K tokens).
+`DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS=2` restores two; the LaunchAgent
+forwards it.
+
+### An opt-in mask cache and chained decode for forced and no-tool call grammars
+
+`DARKBLOOM_TOOL_CONSTRAINT_MASKS=1` (off by default) lets a Gemma 4 request with
+`tool_choice` `required`, a named function, or `none` with tools declared, and a
+Qwen4 forced call on its native framing, reuse the sampler's mask for a grammar
+state it has already masked instead of rebuilding it from the whole vocabulary
+every step. The batch it decodes in also keeps its pipelined (chained) decode.
+The tokens each step may take are unchanged. With the switch on, a forced call
+may do bounded extra preparation near the end of its token budget: at most one
+per state visited, all inside that one request and freed with it. Output is
+unchanged. A request whose stop sequences wrap the grammar is served as before
+(a known gap). It is a measurement arm.
+
+## v0.10.25 — candidate (unpublished)
+
+Prepared on 2026-12-09; tagging and publication are separate steps.
+
+### Upgrade and rollout notes
+
+- A Mac still held on 0.10.23 takes 0.10.25 at its next start, a restart of the Mac or `darkbloom restart`: 0.10.23
+  looks for a newer release only when it starts.
+- Keys, caches and pairs carry over from 0.10.24 unchanged. `darkbloom update --rollback` puts back 0.10.24 on a Mac
+  that updated from it.
+- Qwen4-35B-A3B tool calls are now also checked for string formats (dates, email addresses and similar) and text
+  patterns, as OpenRouter checks them. `DARKBLOOM_QWEN4_TOOL_ARGUMENT_CHECKS=0` turns this off.
+- A Mac may appear twice in its operator's fleet view until the old record ages out, once it starts reporting its
+  serial number from the language-independent read.
+- Qwen4-35B-A3B: a request that asks for `logprobs` and sets no thinking control now gets no reasoning.
+  `DARKBLOOM_QWEN4_LOGPROBS_THINKING_OFF=0` keeps thinking on by default. The coordinator's logprobs floor is deployed
+  before Qwen4-35B-A3B's catalog row lists logprobs.
+- Qwen4-35B-A3B: a request with an output limit of at most 1,024 tokens and no thinking control renders the
+  no-thinking prompt, so the limit is not spent on reasoning (`DARKBLOOM_QWEN4_SMALL_LIMIT_THINKING_OFF=0` restores).
+- Qwen4-35B-A3B: a faster decode path for requests whose prompt holds an image or a video (an earlier turn's
+  included), `DARKBLOOM_QWEN4_DECODE_TEXT_POSITIONS` (on unless an operator sets it to `0`; turning it off fleet-wide
+  needs a new release). Their decode steps pass their
+  positions in the text form, which equals the three M-RoPE planes in decode, so the attention layers no longer read
+  the planes back to the host on every step. Output is unchanged, logits bit for bit (SDK
+  `Qwen4DecodeTextPositionsTests`).
+- Qwen4-35B-A3B: an opt-in per-image visual-token cap, `DARKBLOOM_QWEN4_IMAGE_TOKENS` (256–16,384; off by default). With
+  it set, each still image of a request without a video is sized to at most that many visual tokens, and the media gate
+  prices the same size. Unset or `0` keeps today's sizes.
+- Qwen4-35B-A3B: an opt-in finishing lane under the fixed prefill grid, `DARKBLOOM_CBV2_FINISHING_PROMPT_LANE_ON_GRID`
+  (off by default). With it set, a waiting text prompt that fits one grid cell takes the next step's cell instead of
+  waiting for a long prompt's whole prefill; each long prompt is passed at most twice. It is designed to leave tokens
+  unchanged: every prompt keeps the grid cuts it has without it (SDK test
+  `CBv2FixedGridFinishingClaimTests.testTheClaimLeavesEveryPromptsCutsAsWithoutIt`).
+- Qwen4-35B-A3B: a `tool_choice` `auto` call that breaks the request's declared schema is now refused before anything
+  is sent and served once more on the same Mac (both on; `DARKBLOOM_QWEN4_AUTO_CALL_CHECK=0` /
+  `DARKBLOOM_QWEN4_AUTO_CALL_RETRY=0` restore 0.10.24); an opt-in reasoning hold
+  (`DARKBLOOM_TOOL_REASONING_HOLD_QWEN4=1`, off by default) extends this to requests that show their thinking.
+- Deadline admission: before a model has an isolated prefill rate of its own, a busy Mac's contended prefill rate now
+  only lifts. Some requests that were refused at once are now admitted and may start later. The shipped per-chip table is empty in this release, so no Mac gets the fleet floor. Nothing is
+  remembered before a 0.10.25 provider has measured the model alone, including at this update.
+  `DARKBLOOM_TTFT_RATE_FLOOR=0` restores 0.10.24's admission exactly.
+- The coordinator change that stores `prefill_rate_source`, with the values `floor`, `contended_size` and
+  `fleet_floor`, is deployed before anything relies on that key.
+- Autopilot: with consent, a model an Autopilot operation placed comes back after a restart, after the operator's own
+  models and only into the room they leave; at the 0.10.25 update itself once, for 24 h unless confirmed, and only
+  a model the previous run reported as Autopilot's (adopted or held); one whose owner is unknown stays the operator's.
+- Autopilot: with consent, a model the operator downloads while the provider runs joins the Autopilot set within
+  about a minute, as a restart would; only a complete download whose bytes are the catalog's current build.
+  `[backend.autopilot_downloads] join_operator_downloads = false` keeps the earlier behaviour.
+- Autopilot: with consent, an operation may keep the models it unloads off the Mac for up to a day, across restarts
+  (`exclude_seconds`); inert until the coordinator sends it. `darkbloom autopilot clear-exclusion` ends one locally.
+- 6 changelog fragments are rendered below.
+
+### A model you download joins Autopilot without a restart
+
+- With Autopilot consent, a model you download yourself while the provider runs (`darkbloom models download`)
+  now joins your Autopilot set within about a minute, as it would at the next start: only a complete download whose
+  bytes are the catalog's current build. Models the provider downloaded itself keep their own path, and nothing
+  downloads on your behalf because of this. Set `[backend.autopilot_downloads] join_operator_downloads = false` to
+  keep the earlier behaviour, where such a model waits for a restart.
+
+### The Autopilot start prompt says Autopilot downloads models
+
+- The start prompt that asks whether to enable Autopilot now says that, while enrolled, Autopilot also downloads
+  catalog models for you (on by default, keeping at least 50 GiB of disk free, within any storage or model limits) and how to turn that off.
+
+### A busy Mac no longer prices requests at a collapsed contended prefill rate
+
+- Before an ordinary model has an isolated prefill rate of its own (right after it loads beside a busy model, until it
+  prefills a prompt alone), deadline admission priced each request at the prefill rate measured under that load, with
+  no lower bound. One slow sample, waits behind the other model included, could refuse almost every request for up to
+  two minutes at a time. That rate now only ever lifts, and only when it exists:
+  - to the fresh rate measured for prompts of the same size (`contended_size`);
+  - to one eighth of this Mac's own last isolated rate for the same model, kept across restarts in
+    `prefill_reference.json` in the provider's folder (owner-only; numbers and the model and hardware identity only)
+    (`floor`);
+  - else to one eighth of a shipped per-chip reference (`fleet_floor`); a chip with no entry gets none.
+- Some requests that were refused at once are now admitted and may start later. The deadline decision's
+  `prefill_rate_source` names each lift. A model's own isolated rate, once measured, decides as before.
+- Nothing is remembered until a 0.10.25 provider has measured the model alone, including at the update to 0.10.25
+  itself. `DARKBLOOM_TTFT_RATE_FLOOR=0` restores 0.10.24's admission exactly, with no file read or written; the
+  LaunchAgent forwards it. `darkbloom unenroll`'s full exit removes the file.
+
+### Deadline decisions record where the prefill rate came from
+
+- A request's deadline decision in its terminal profile now carries `prefill_rate_source`: which rule set priced
+  the prefill rate the admission projection used (the isolated average, an anchor floor, a fresh bucket, the contended
+  rate, a native engine's evidence, a calibration, none, or one of the contended fallback's lifts above). Recording
+  it changes nothing: each rule's rate is identical for every input, and non-finite or non-positive rates are
+  discarded first, as before. The coordinator stores the key once its matching change is deployed.
+
+### Qwen4-35B-A3B logprobs without a thinking control answer at once
+
+- A Qwen4-35B-A3B chat request that asks for `logprobs` and sets no thinking control now uses the no-thinking prompt. A small `max_tokens` therefore returns answer tokens with their logprobs. Before, a 64-token request could end inside the model's default reasoning (`finish_reason` `length`) with no answer and no logprob entries.
+- Any thinking control keeps its meaning: `enable_thinking` (or its `chat_template_kwargs` spelling), `reasoning_effort`, `reasoning.enabled`, `reasoning.effort` and `reasoning.max_tokens`. A request that asks for reasoning still reasons; its logprobs still cover the answer only.
+- `DARKBLOOM_QWEN4_LOGPROBS_THINKING_OFF=0` keeps thinking on by default, as before; the LaunchAgent forwards it.
+
+### A Mac in any language reports its serial number from the fallback read
+
+- When `ioreg` gives no serial number, the provider now reads it from `system_profiler`'s JSON report, whose
+  `serial_number` key is the same in every language, instead of the text report, which labels it in the Mac's
+  language. A missing or malformed value is still not reported.
+
+## v0.10.24
+
+Published 2026-12-09 ([release](https://github.com/Layr-Labs/d-inference/releases/tag/v0.10.24)).
+
+### Upgrade and rollout notes
+
+- A Mac held on 0.10.23 takes 0.10.24 at its next start, a restart of the Mac or `darkbloom restart`: 0.10.23 looks for
+  a newer release only when it starts. From 0.10.24 on, a held provider also looks while it holds and, when one is
+  there, restarts itself so that the next start installs it; it does not look where automatic updates are off, or on a
+  cluster member.
+- Only the boot-security hold, the Secure Boot reading and the attestation challenge's security reads change; keys,
+  caches and pairs carry over from 0.10.23 unchanged. `darkbloom update --rollback` puts back 0.10.23 on a Mac that
+  updated from it; there 0.10.23 can hold again if the Mac's primary language is not English.
+- 3 changelog fragments are rendered below.
+
+### A hung security tool no longer holds up an attestation challenge
+
+- The challenge reply's security reads (`rdma_ctl status`, `csrutil authenticated-root status`, `diskutil info /`, and
+  `csrutil status` when the kernel's SIP value can't be read) now each get at most 5 seconds, so a tool that never
+  answers can't keep the reply past the coordinator's 30-second limit. A read that doesn't answer in time reports
+  the setting as not confirmed, never as safe.
+
+### A held Mac still takes a newer release
+
+- A Mac whose boot security keeps Darkbloom serving off (macOS before 26.4, System Integrity Protection not at its
+  default, Secure Boot or the authenticated-root setting downgraded or unreadable) now still looks for a newer
+  release, five minutes after it starts holding and then every 30 minutes. When one is there, it restarts the service,
+  which installs it before it would serve. A held Mac still never registers.
+
+### Macs set to a language other than English serve again
+
+- 0.10.23 read the Secure Boot setting only when macOS reported it in English, so a Mac whose primary language is
+  Traditional Chinese, Japanese, German or any other language held serving off as "Secure Boot could not be read".
+  The provider now recognizes the setting in every language macOS reports it in, by exact match against Apple's own
+  table. A value it doesn't recognize still holds serving off, and a reduced or permissive setting is still refused.
+  A held Mac picks up 0.10.24 at its next start (a restart of the Mac or the provider).
+
+## v0.10.23
+
+Published 2026-12-08 ([release](https://github.com/Layr-Labs/d-inference/releases/tag/v0.10.23)).
+
+### Upgrade and rollout notes
+
+- Qwen 3.5 9B (`qwen3.5-9b`) tool calls read a parameter that admits only JSON null as null by default, as Qwen 3.6
+  35B's and Qwen 3.5 35B's do (`DARKBLOOM_TOOL_ARGUMENT_NULLS`; `=0` turns it off for every model).
+- Known limit, as in 0.10.22 and now including Qwen 3.5 9B: with `DARKBLOOM_TOOL_ARGUMENT_NULLS` on, a parameter that
+  combines a free string with a null listed as an `enum` or `const` value can receive JSON null where the model meant
+  the string `"null"`.
+- A provider whose connection the coordinator keeps refusing re-registers first 11 minutes plus a random 0 to 10
+  minutes after the refusal began, then at most once an hour (`DARKBLOOM_UNAUTHORIZED_RECOVERY=legacy` restores the
+  0.10.22 timing). The cost: the second attempt comes an hour after the first (0.10.22: 30 minutes), and a Mac whose cause persists keeps
+  re-registering once an hour, where 0.10.22 slowed to once every 4 hours.
+- `DARKBLOOM_TOOL_SCHEMA_PASSTHROUGH=1` (off by default) passes a request body whose tool schemas the ingress repair
+  leaves unchanged on as the caller's own bytes.
+- A release build serves the network only on macOS 26.4 or later with System Integrity Protection on, and only when it can read Secure Boot and the authenticated-root setting (else it stops serving until `darkbloom restart`); when the system's service-lookup check is on; and when its app bundle's signature verifies.
+- Keys move to a new keychain group (key epoch 2): the first start creates a new Secure Enclave key and new cache and link keys and deletes the old ones unread. The coordinator sees a new registration once (the same machine when its App Attest key continues), the SSD cache starts empty once, and pairs pair again.
+- Network-serving SSD caches start cold after every provider restart; a pair's SSD prompt cache starts cold at each pair start.
+- The updater refuses a release older than the running one; `darkbloom update --rollback` still puts back 0.10.22.
+- The coordinator certificate pin is checked in process in release builds.
+- When the coordinator asks for them, the provider signs attestation challenges and status reports under purpose labels; until then nothing changes.
+- Keep the Mac's clock in sync. A provider whose clock is more than 5 minutes off can't answer the coordinator's challenges and may stop getting work; macOS keeps it in sync when "Set time and date automatically" is on.
+- Qwen4 35B A3B (`qwen4-35b-a3b`) support on Apple M5 Max and M5 Ultra Macs with 96 GB of memory or more; it is not offered until the model is promoted, and then an eligible Mac downloads about 35 GB to serve it.
+- Required order: the coordinator 0.10.23 providers connect to reads sealed terminal fields, as for 0.10.22, and the
+  coordinator that sends sealed cache scopes is deployed before this release is tagged; never roll a coordinator back
+  below either.
+- `libs/mlx` and `libs/mlx-swift` are unchanged from 0.10.22; `libs/mlx-swift-lm` is the fork's main at `0abe55cab0bcc5227510dc30e73a344fd617296e` (Qwen4 support). 85 changelog fragments are rendered below.
+- Pairs: both Macs of a pair must run the same version; a pair on 0.10.22 updates itself. `darkbloom update
+  --rollback` puts back 0.10.22.
+- A provider registers padded sealed response chunks and a sealed-only prefix-cache scope. When the coordinator asks
+  for it, each sealed response chunk is padded to a size bucket. A release build serves a network request without the
+  prefix cache when its cache scope arrived only in the clear frame, so a coordinator that does not yet send the sealed
+  scope loses prefix-cache hits on 0.10.23 providers until it does.
+- A Gemma 4 `auto` tool call that breaks its declared schema, refused before any of the response left, is served once
+  more by default on the same Mac, held to the schema (`DARKBLOOM_GEMMA_AUTO_CALL_RETRY=0` turns it off).
+- GPT-OSS calls to a function the request did not declare, with `tool_choice: "auto"`, now fail with `undeclared_name`
+  (HTTP 422) instead of being redirected to a declared function; expect more such errors. Two-Mac pairs already answered
+  this way. `DARKBLOOM_HARMONY_AUTO_TOOL_GRAMMAR=off` still removes the whole grammar.
+- Inkling 2 Mini ends a response at a tool call identical to the one just before it, on by default
+  (`DARKBLOOM_INKLING_REPEAT_CALL_GUARD=0` turns it off), and a tool-call response the token limit cut finishes `length`.
+  Its `auto` tool grammar is off by default (`DARKBLOOM_INKLING_AUTO_TOOL_GRAMMAR=1`), and the options that act inside it
+  are off with it.
+
+### Attestation challenge and status signatures carry purpose labels
+
+- The provider registers `attestation_signing_protocol: 1`. When a challenge
+  carries `signing_protocol: 1`, it signs the challenge and its status, each
+  behind its own label (`darkbloom-attestation-challenge-v1` or
+  `darkbloom-attestation-status-v1`, then a NUL byte), so the identity key's
+  challenge, status and registration signatures cannot stand for one another.
+- A challenge without the field, from an older coordinator, is signed as
+  before; one naming an unknown signing protocol gets no signature and no
+  reply.
+
+### Benchmark: a different prompt for each concurrent row
+
+- `darkbloom benchmark --runtime-generation --runtime-concurrency <sizes> --runtime-prompt-list <path>` reads a JSON array of
+  1 to 64 prompts and gives row r of every batch entry r (wrapping), exactly as written. Batched measurements can then use
+  rows as different as real users' requests instead of one prompt numbered per row.
+- It can't be combined with `--runtime-prompt-file`. Without it, rows are "Request i. <prompt>" as before.
+
+### The provider build list can be signed with a Cloud KMS Ed25519 key
+
+`scripts/provider-release-build-list.py sign --signer kms --kms-key-version <name>` signs the provider build list with a Cloud KMS `EC_SIGN_ED25519` key version through `gcloud`, and checks each signature against the key's public key. `key --kms-key-version <name>` prints the entry to pin. No key is pinned yet, so `publish` still refuses every list; the workflows still sign dry runs with the test key.
+
+### Calibration
+
+- When a request preempts a model's first calibration bootstrap, it now retries at the next half-second idle gap instead of 30 seconds later. Until that bootstrap finishes, a slot without a reviewed deadline profile has no prefill rate, so deadline admission admits every coordinator request unprojected and cannot refuse it early as `deadline_unreachable`. A slot that was loaded lazily, or hit by a burst right after loading, now gets its rate at the burst's first idle gap. `DARKBLOOM_CALIBRATION_FAST_RETRY=0` restores the 30-second backoff; the LaunchAgent forwards it.
+
+### Tool argument formats are checked as OpenRouter's validator checks them (opt-in)
+
+- With `DARKBLOOM_TOOL_ARGUMENT_FORMATS` on (still off by default), string `format`s are now checked exactly as OpenRouter's tool-call validator checks them: its `format.ts`, ported line for line.
+- The previous table was looser in some places and stricter in others. It accepted, for example, a 30th of February, an hour of 25, a time without a zone, an offset without a colon, a `urn:uuid:` prefix and doubled dots in an email. It refused, for example, a quoted email local part, an `[IP]` email host and a leading-zero IPv4.
+- `duration`, `hostname`, `ipv6`, `uri-reference`, `uri-template`, `url` and the JSON pointer formats are now checked too.
+
+### Two-Mac clusters keep their cache key in memory only
+
+- Each Mac's cluster owner process now encrypts its rank's SSD prompt-prefix
+  records under a key it creates in memory for one pair session and never
+  writes, instead of a key derived from the persistent Secure Enclave-rooted
+  key. This applies in every pair serving mode, `cluster local` included.
+- The pair's SSD prompt cache now starts cold each time the pair starts: the
+  first long prompts after a start are prefilled from scratch, and the rank
+  deletes records an earlier session wrote when it loads the plan. Caching
+  within one pair session is unchanged. Single-Mac Only me is unchanged.
+
+### The cluster worker starts only under Darkbloom
+
+- Release builds sign the cluster worker with a parent launch constraint: macOS
+  starts it only from Darkbloom's own signed provider, and refuses it when any
+  other program, a terminal included, starts it.
+- A release provider starts a cluster worker only if its signature carries that
+  constraint; `darkbloom cluster doctor` names a worker without it, with a
+  reinstall fix.
+- Each executable's startup record (`--report-startup-hardening`) lists the
+  launch constraints macOS enforced for it.
+
+### Deadline admission
+
+- Right after a model loads, before its calibration has measured an isolated prefill rate, a request that arrives while the Mac is busy is now priced at the prefill rate measured under that load. If it cannot make its first-content deadline, it is refused at once as `deadline_unreachable` and the coordinator routes it elsewhere. Before, it was admitted without a projection and queued for as long as its deadline allowed.
+- This covers a model loaded by a request, and a burst that starts at load. An idle Mac still admits the request and measures the isolated rate from it.
+- `DARKBLOOM_CONTENDED_PREFILL_ADMISSION=0` restores the earlier admission; the LaunchAgent forwards it.
+
+### Errors
+
+- A prompt that fills one Mac's context window is now reported to the coordinator as a cluster pair reports the same limit (`capacity` / `request_exceeds_context`). OpenRouter therefore gets the coordinator's `oversized_request` answer for both, instead of a generic 400 `invalid_request_error` from one Mac.
+- The Mac's own API still answers 400 `context_length_exceeded`.
+- `DARKBLOOM_CONTEXT_REFUSAL_AS_PAIR=0` restores the earlier frame; the LaunchAgent forwards it.
+
+### Coordinator certificate pin enforced in release builds
+
+- Release builds now refuse a coordinator connection unless its certificate
+  chains, through signatures the provider verifies in its own process, to one of
+  the pinned certificate authorities (Let's Encrypt's ISRG roots, with Sectigo's
+  roots as a backup) and the host is the build's coordinator. This covers the
+  WebSocket and every coordinator HTTP call, the release check included. A root
+  added to the Mac's trust settings or a TLS-inspecting proxy no longer
+  satisfies it. Debug builds log the difference and continue, as before.
+- `darkbloom status` and `darkbloom doctor` say when the coordinator's
+  certificate was refused and why, and `doctor` adds a `coordinator certificate`
+  row.
+
+### Tool calls cut at the token limit
+
+- A call the token limit cut after its `</function>` (or after its JSON call object), before `</tool_call>`, is complete. It is now returned, and the response finishes `tool_calls`, on Qwen 3.5–3.8, Qwen4, Nemotron and the JSON dialect. Before, a call that only the end-of-generation flush completed was left open, and the response finished `length`. A call cut inside its arguments still finishes `length`.
+- A start tag the token limit left partial (`<tool_`) after complete calls is no longer shown as answer text. It opens no call, so the response finishes `tool_calls` with the complete calls, and the text before the partial tag stays.
+- `DARKBLOOM_LENGTH_FINISH_FOR_CUT_CALLS=0` restores the earlier reading of both: such a call is left open and the response finishes `length`, and the partial tag is shown as text.
+
+### A call cut by the token limit finishes `length`
+
+- When the token limit cut a call frame before any of it left (a streamed frame whose name was not yet fixed, a withheld frame, a native frame left unparsed), the frame was dropped or shown as text and the response finished `tool_calls` whenever an earlier call was whole, so a client could not tell a call was lost. Any cut inside an unfinished frame now finishes `length`, and a withheld frame's markup is no longer shown as text. Calls cut after their fragments left stay open with them, as before; `parallel_tool_calls: false` still keeps only the first call.
+- `DARKBLOOM_LENGTH_FINISH_FOR_CUT_CALLS=0` restores the earlier finish and text; the LaunchAgent forwards it.
+
+### The desktop release refuses provider code
+
+- The desktop release refuses an app that carries a provider executable: the local preview runtime, Mach-O code outside the bundle executable and `Contents/Frameworks`, or a Mach-O file with the provider's module name or application identifier. The release signer gives every Mach-O file in the app Electron's runtime exceptions, so a provider executable there would run with them and without the provider's own entitlements. The check runs on the unsigned app, in the signer before anything is signed, and on the released app.
+- The signed local preview now checks that electron-builder left its bundled API without entitlements.
+
+### Structured outputs
+
+- Constrained JSON answers can no longer contain a lone surrogate escape such as `"\ud800"`. The answer check's decoder refuses one, which `JSON.parse` would accept, so such an answer was refused with a 422 although the grammar itself had produced it.
+- The grammar now admits `\uXXXX` escapes exactly as the decoder reads them: a high surrogate only together with its low surrogate.
+- `DARKBLOOM_FLINT_SURROGATE_PAIRS=0` restores the earlier grammar; the LaunchAgent forwards it.
+
+### Forced tool choice outside the compiled schema subset
+
+- A `required` or named `tool_choice` whose parameters fall outside the compiled forced-choice subset (`anyOf`/`oneOf`/`allOf`, `pattern`, `format`, string lengths, numeric bounds, number enums, arrays of more than 16 items, non-ASCII or dotted property names, schema-valued `additionalProperties`) is served on Qwen 3.5–3.8, Qwen4 and Nemotron instead of refused with HTTP 400. The call is still forced (presence, name, cardinality); its arguments are held to the caller's schema when the function is `strict` or the call was cut off, and otherwise leave as generated, as an `auto` call without `strict` does.
+- MiMo serves such a request the same way. Gemma 4, Inkling 2 and GPT-OSS, whose forced call runs a schema grammar, hold it to the declaration widened into the compiled subset: the assertions the subset cannot spell are dropped, while types, enums and required keys stay held. The arguments are then checked as above. A schema that cannot be widened (an allow-all `{}` value) is still refused.
+- `DARKBLOOM_FORCED_TOOL_WIDEN=0` restores the refusal on every family; the LaunchAgent forwards it.
+
+### The provider signs only coordinator-shaped challenges and checks its App Attest worker before it runs
+
+- The identity key signs an attestation challenge only when its nonce is the
+  base64 of 32 bytes and its timestamp is a UTC RFC 3339 second within five
+  minutes of the provider's clock; any other challenge gets no signature and
+  no reply. The wire format is unchanged.
+- The App Attest worker starts suspended; before it runs or receives its
+  bootstrap, the provider requires the same code identity it checks on the
+  worker's socket and that the worker has never run, and otherwise kills it
+  and fails the launch.
+
+### The provider's keys move to a keychain group earlier releases cannot open
+
+The provider's Secure Enclave identity key, SSD cache key and two-Mac link keys now live in the keychain group of a key epoch (`SLDQ2GJ6TL.io.darkbloom.provider.keys.e2`; DevNet and staging have their own). No release before this one can open them. On the first start of this release each Mac creates new keys and deletes the earlier ones without reading them: the SSD cache starts empty once, the coordinator sees a new Secure Enclave key (the Mac keeps its history when it presents the same App Attest key), and the two Macs of a pair must pair again. Later updates keep the keys until a security release raises the epoch. Signing now requires a provisioning profile that grants `SLDQ2GJ6TL.*`.
+
+### Kill switches reach the installed service
+
+- The LaunchAgent now forwards three more SDK switches: `DARKBLOOM_STREAM_FAILURE_CLASS`, `DARKBLOOM_COLLECTED_LOGPROBS_AS_STREAMED` and `DARKBLOOM_RESPONSES_INCOMPLETE_ITEM`.
+- 23 more native Qwen4 kill switches join `Qwen4KillSwitches`, forwarded only at their restoring value. They include `DARKBLOOM_QWEN4_A3B_PREFILL_TILES` (exactly `1`), `DARKBLOOM_QWEN4_HC_SPLIT` (exactly `16`), `DARKBLOOM_QWEN4_GDN_PREFILL_FOLD` and `DARKBLOOM_QWEN4_QSA_ONE_WARP`. The others are the multirow, MoE, QMV, GDN, QSA, prefill-mirror and MTP switches the SDK added on 2026-12-04.
+- A listed kernel switch at its restoring value keeps reviewed serving profiles, as the others do.
+
+### Only me: opt-in quieter state files at idle
+
+- `DARKBLOOM_LIFECYCLE_WRITE_ON_CHANGE=1` has a Mac that serves only you write its lifecycle status and daemon state files when they change, and otherwise every 2 s, instead of 4 times a second. At idle that removes most of the provider's remaining background CPU and disk syncs. `stop` and `restart` respond as quickly as before, and `status` stays fresh. Off by default; the LaunchAgent forwards it.
+
+### Local API: opt-in first-token release of a held response head, and a TTFT trace
+
+- `DARKBLOOM_LOCAL_HEAD_HOLD_WAKE=1` sends a streamed local request's response head as soon as its first token exists. Without it, the head waits for the next of a set of checks that double in spacing, so the first token could reach the client tens of milliseconds late, bunched with the next few. Off by default. Requests routed by the coordinator are unaffected either way.
+- `DARKBLOOM_TTFT_TRACE=1` logs one diagnostic line per streamed local chat completion with where its time to first token went. Off by default.
+- The LaunchAgent forwards both.
+
+### Local API: a refused answer says the model's output broke the request
+
+- When the local API refuses a non-streamed answer because the model's output broke the request (a `response_format` answer that is not the requested JSON, or a second tool call with `parallel_tool_calls: false`), the 422 now carries code `tool_noncompliance` and a message naming what was broken. Before, it said "Internal inference failure.", which read as a server fault. The message never quotes the request or the output.
+- `DARKBLOOM_LOCAL_NONCOMPLIANCE_CODE=0` restores the earlier message. The LaunchAgent forwards it.
+
+### Gemma 4 byte-fallback tokens report their own byte in logprobs
+
+- Gemma 4's byte-fallback tokens now report their own byte as `bytes`. Gemma's vocabulary spells a byte it has no piece for as `<0xNN>`; rare characters, some emoji and some CJK take such tokens. Before, each reported the three bytes of U+FFFD, so the answer could not be rebuilt from `bytes`.
+- `DARKBLOOM_LOGPROB_BYTE_FALLBACK=0` restores the decoded text's bytes for those tokens only; the LaunchAgent forwards it.
+
+### Non-finite logprobs are written as -9999.0
+
+- A logprob that is not a finite number (-inf, +inf or NaN, in an entry or a `top_logprobs` alternative) is now written as -9999.0, OpenAI's value for a token outside the distribution, so a logprobs response always stays valid JSON. Raw logprobs come from the unconstrained distribution, so a constraint never produces such a value; this guards against a model's non-finite logits. Each clamped value is counted in the provider's log.
+- `DARKBLOOM_LOGPROB_FINITE_CLAMP=0` passes such values unchanged; the LaunchAgent forwards it.
+
+### Logprob `bytes` are each token's own bytes
+
+- A logprob entry's `bytes` are now the token's own bytes for byte-level BPE models (Qwen and GPT-style vocabularies), in `top_logprobs` too. Before, a token that cut a multi-byte character (CJK, emoji, accented letters) reported the three bytes of U+FFFD, so a client rebuilding the text from `bytes`, as OpenAI's contract allows, got replacement characters.
+- `token` is unchanged: for a partial character it is still the lossy decoded text, as OpenAI's is.
+- `DARKBLOOM_LOGPROB_RAW_BYTES=0` restores the decoded text's bytes; the LaunchAgent forwards it.
+
+### Qwen4-35B-A3B logprobs leave out a returned thought's tokens
+
+- A Qwen4-35B-A3B request with `logprobs` that returns its reasoning no longer gets its `<think>` span's tokens in `logprobs.content`. The entries are now the answer's tokens only and join to `content`, as they already were when the reasoning was withheld. Before, the thought's entries arrived on the first content chunk. Other models are unchanged.
+- `DARKBLOOM_LOGPROBS_RETURNED_THOUGHT_FILTER=0` returns those entries as before; the LaunchAgent forwards it.
+
+### Doctor and status count Mach IPC guard crashes
+
+- `darkbloom doctor` has a new `mach ipc guard crashes` check. It counts the last 7 days' crash reports in which a
+  Darkbloom executable (`darkbloom`, `darkbloom-enclave`, the fan helper, the cluster worker or planner) ended with
+  `EXC_GUARD`, the kernel's response to a misuse of Mach ports or messages, which Apple's platform restrictions make
+  fatal. It names each executable and its count, warns, and says what to do. `darkbloom status` prints the same counts
+  when there are any. `darkbloom verify` leaves the check out.
+- Only reports named for those executables are opened, and only their header line and the type and codes of the
+  exception are read: never threads, registers, memory or the exception message. No count leaves the Mac.
+- On an account that can't read `/Library/Logs/DiagnosticReports` (only administrators can), where a provider's crash
+  reports are written, `doctor` and `status` say the crashes can't be counted on this account instead of showing none.
+- The release now starts the cluster worker from the final signed bytes on every lane.
+
+### MTP observability
+
+- Each MTP engine's load line for the switches turned on for its slot, `engine_v2: <model> SDK feature defaults on: …`, now also reaches the serve log (stderr) and names the model type. On the local server it was logged only to the unified log, where an info line is not kept. Constraint spans turned on by a model type (the tool argument grammar's types, Qwen4-35B-A3B among them) appear in no other line.
+- `/metrics` adds `mtp_controller_fallbacks_total{model,reason}`: the MTP controller's per-reason plan counts. `reason="ineligible"` counts the decode steps that a row which cannot draft (for example one inside a held tool-call frame) kept plain.
+- `/metrics` adds `mtp_prefold_windows_total{model}`: the MTP verify windows folded into the drafter's head ahead of their round (Qwen4-35B-A3B's prefold), and `mtp_controller_fallbacks_total` no longer counts them as `reason="prefold"`, so an A3B slot's rounds no longer read as controller fallbacks. The MTP benchmark JSON reports them as `mtpMetrics.prefoldWindows`.
+
+### Diffusion Gemma's stop strings skip its thought and tool calls
+
+- Diffusion Gemma's client `stop` strings now skip its thought and its tool calls, as every other model's do, so a stop can no longer cut a call it is writing. This needs the SDK's scoped block decoder.
+- `DARKBLOOM_NATIVE_BLOCK_STOP_SCOPE=0` restores matching over the whole output; the LaunchAgent forwards it.
+
+### Network serving keeps its cache key in memory only
+
+- A Mac serving the Darkbloom network (Darkbloom, or Both) now encrypts its
+  SSD prompt caches under a key that the provider process creates in memory
+  and never writes, instead of the persistent Secure Enclave-rooted key. Its
+  caches start cold after each provider restart. Only me keeps the persistent
+  key and its restart warmth.
+
+### Apple's platform restrictions on every provider executable
+
+- The CLI, the enclave and fan helpers and the cluster worker and planner are signed with Apple's Enhanced Security platform restrictions: `com.apple.security.hardened-process`, `enhanced-security-version-string` "2" and `platform-restrictions-string` "2", with guard objects off (`no-guard-objects`) until their memory and speed cost is measured. On macOS 26.4 and later the kernel runs them under its enhanced Mach IPC policy at level V2 (earlier macOS does not read these keys), and while SIP is on it refuses any exception handler for these processes that would be sent their task port, including one a launcher sets at spawn, and a misuse of Mach messages ends the process. A handler the launcher holds on itself is still inherited; start-up hardening removes it first in `main`, as before.
+- Each executable's startup record (`--report-startup-hardening`) now includes `ipc_policy`, `ipc_policy_relaxed`, `ipc_policy_version` and `platform_restrictions`, and `darkbloom doctor` says what the kernel applied (level, relaxed, or not reported by this macOS). A local or test build, which is not signed with them, reports them off and still runs.
+- The release refuses an executable signed without exactly the qualified keys, and runs every signed executable to check the kernel applied them before upload.
+- A release build serves the network only when the kernel reports its own process as hardened: platform restrictions applied (so macOS 26.4 or later), no exception handler from whatever started it that would be sent its task port or could set its registers (launchd's identity-protected corpse-notification handler is fine), not traced or translated, a valid hardened-runtime signature without get-task-allow and never debugged, address-space randomisation on, and no other process has taken its task port, created a thread in it or set a thread's state. Otherwise it holds, and `darkbloom doctor` says why. While serving it opens a request only while no other process has modified it and nothing traces it, and stops otherwise. `darkbloom start` that installs the service refuses for platform restrictions but only warns about its own process, since the service checks its own. The registration's `privacy_capabilities` adds `ipc_policy`, `platform_restrictions`, `process_integrity` and `developer_mode`. Local and test builds report the same facts as advisory.
+
+### Reasoning and tool-call markers next to Unicode marks
+
+- The provider's stream splitters and filters now find their markers by Unicode scalar. That covers the native channel splitter (Qwen 3.x/4, MiMo, Flint, GLM, Nemotron); the GPT-OSS final-header filter and call recovery; the Diffusion Gemma and Nemotron Super reasoning channels; the router's cut checks; and the loop guard.
+- Before, a prepend mark such as U+0600 just before `</think>`, `<channel|>` or `<tool_call>`, or a combining mark just after a marker's `>`, merged with it into one character and hid it. The answer and its tool calls stayed in the reasoning, or a GPT-OSS answer starting with a combining mark came back empty.
+- The marks themselves are kept, each on its own side of the marker.
+- `DARKBLOOM_PROVIDER_SCALAR_MARKERS=0` restores the earlier searches; the LaunchAgent forwards it.
+
+### Re-registration after a refused connection: the first try sooner, then at most once an hour
+
+- A provider whose connection the coordinator keeps refusing to route (the blocked readiness verdict `status` and `doctor`
+  show) first re-registers 11 minutes plus a random 0 to 10 minutes after the refusal began, past the coordinator's own
+  1-, 5- and 10-minute verification retries. Later attempts are at least an hour apart, so a Mac whose cause persists
+  re-registers at most once per hour.
+- A re-registration still cannot fix a cause outside the connection (an old macOS, a locked keychain, a rejected device
+  login); attempts still wait until the provider is idle.
+- `DARKBLOOM_UNAUTHORIZED_RECOVERY=legacy` (or `0`, `off`, `false`, `no`) restores the 0.10.22 timing: 15 minutes plus a
+  random 0 to 15 minutes, then 30 minutes doubling to 4 hours. The LaunchAgent passes the switch through.
+
+### Held Qwen4-35B-A3B tool calls cap the whitespace the parser skips
+
+- When the grammar holds a Qwen4-35B-A3B tool call, each run of whitespace the call parser ignores is capped at 64 bytes. These are the runs between the JSON tokens of an argument, after a complete argument, and before a forced call opens. Before, a model that wanted to write something the declaration refuses, such as text after a number, could keep writing blanks until it hit `max_tokens` and return no call. Now the call closes.
+- JSON strings and text arguments are never capped, and the cap applies per run, so no valid call is refused.
+- Other families' held calls keep unbounded runs, as before, unless `DARKBLOOM_QWEN_TOOL_WHITESPACE_CAP=1`. `DARKBLOOM_QWEN_TOOL_WHITESPACE_CAP=0` restores unbounded runs everywhere. The LaunchAgent forwards it.
+
+### Held Qwen4-35B-A3B tool calls: text arguments no longer add ~160 ms each
+
+- When the grammar held a Qwen4-35B-A3B tool call, each text argument added about 160 ms. Right after the argument's `</parameter>`, the grammar checked every vocabulary entry to decide which could come next, about four times per text argument with the real tokenizer.
+- Now it checks only the entries that could be refused there: those containing `=`, `>` or another watched marker's last byte. It admits the rest as before. The set of allowed tokens is the same, so outputs don't change.
+- This applies to Qwen4-35B-A3B (`qwen4_moe`, `qwen4_moe_text`) by default. Other Qwen families and Nemotron keep the full check unless `DARKBLOOM_QWEN_VALUE_CLOSE_FAST_MASK=1`.
+- `DARKBLOOM_QWEN_VALUE_CLOSE_FAST_MASK=0` restores the full check for Qwen4 too. The LaunchAgent forwards it.
+
+### Qwen tool-call text arguments may contain `</parameter>`
+
+- A Qwen 3.5–3.8, Qwen4 or Nemotron tool call whose string argument contains `</parameter>` (for example a note explaining the tag) is returned whole. Before, under the argument grammar the value was cut at the tag (`use </parameter> to close a parameter` came back as `use `). Without the grammar the call was not recognized at all: the frame was returned as text, and a forced call failed with HTTP 422. A value now ends only at a `</parameter>` followed by whitespace and the next parameter or the end of the function, as the chat template writes it. For Qwen4-35B-A3B, the argument grammar reads values that way too, matching the SDK's parser. Other families' held calls (strict calls on Qwen 3.5–3.8, Nemotron) and the Qwen 3.5 end-of-turn guard keep closing a value at its first `</parameter>`, so they sample as before. `DARKBLOOM_QWEN_VALUE_CLOSE_GRAMMAR=1` extends the grammar side to them.
+- `DARKBLOOM_QWEN_VALUE_CLOSE=0` restores the old reading in the parser and the grammar alike; `DARKBLOOM_QWEN_VALUE_CLOSE_GRAMMAR=0` turns only the grammar side off for Qwen4-35B-A3B. The LaunchAgent forwards both.
+
+### Tool calls read a null-only parameter as null on Qwen 3.5 9B
+
+- On by default for Qwen 3.5 9B (`Qwen3.5-9B`) too, as for Qwen 3.6 and Qwen 3.5 35B: its XML call parser reads a schema's JSON `null` (`enum: [null]`, `const: null`, an OpenAI `strict` nullable enum) as null instead of the text `"null"`.
+- Other models stay off by default.
+- `DARKBLOOM_TOOL_ARGUMENT_NULLS=0` (any value other than `1`, `true`, `yes` or `on`) turns it off for every model, Qwen 3.5 9B included.
+
+### Qwen4-35B-A3B video budget
+
+- `qwen4-35b-a3b` clips take the Qwen 3.5-family video caps (32 frames a clip, 4,096 visual tokens a request) instead of the checkpoint's own sampling (up to 768 frames and 12,288 visual tokens a clip). The SDK's `Qwen4ExpProcessor` reads them; `DARKBLOOM_QWEN_VIDEO_MAX_FRAMES` / `_MAX_TOKENS` tune them and `DARKBLOOM_QWEN4_VIDEO_BUDGET=0` keeps the checkpoint's sampling. The LaunchAgent forwards the new switch.
+
+### Qwen4-35B-A3B on the native Qwen4 stack
+
+- `qwen4-35b-a3b` (served artifact `EigenLabs/Qwen4-35B-A3B-MLX-4bit-mtp`, alias `mlx-community/Qwen4-35B-A3B-oQ4e-mtp`) serves on one Mac like Flash-Next: paged KV, complete SSD prefix checkpoints, embedded MTP with exact acceptance, continuous batching, tools with native call framing, images and video. Its native 1,048,576-token context is advertised with no cap; omitted sampling knobs take its `generation_config.json` (temperature 1.0, top-p 0.95, top-k 20).
+- Efforts map to its template's `low`, `high` and `xhigh` while thinking (`medium` renders `high`, `max` renders `xhigh`) and to `off` with thinking off, for `qwen4_moe` and `qwen4_moe_text`; `reasoning_effort_vectors.json` carries the cases.
+- Media is served only for the qualified IDs with the published geometry (text 2,048 x 40 layers, `qwen4_moe_vision` tower 27 x 1,152, out 2,048).
+- The model is served from Qwen's compat `tokenizer.json` and `chat_template.jinja`; a snapshot without them is skipped at discovery and refused at load with a clear error. Its `Qwen4Tokenizer` class name loads as byte-level BPE.
+- The n-gram table stays in memory by default (35.2 GB of weights quoted); `[backend] qwen4_ngram_residency_by_model = { "qwen4-35b-a3b" = "ssd" }` or `DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD=1` reads its rows from SSD (22.4 GB of weights quoted plus the loading allowance). The LaunchAgent now forwards `DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD`; a value `provider.toml` projected is never written into the service plist.
+
+### SDK pin for Qwen4-35B-A3B
+
+- `libs/mlx-swift-lm` moves from `dev`'s `70183a70` to `Layr-Labs/mlx-swift-lm` `main` at `0abe55ca` (the Qwen4-35B-A3B integration, merged from Layr-Labs/mlx-swift-lm#587 onto `main` 64a6f34f as `57d5fc72`, then Layr-Labs/mlx-swift-lm#588, which makes `CollectedLogprobs.override` public so the provider can keep collected chat logprobs as before for every other model): `qwen4_moe` / `qwen4_moe_text` native model registration, the A3B kernels (expert-indexed QMV at 256 experts, hyper-connection projection, GQA 8 sparse attention, prefill tiles and strided KV), bit-exact decode/verify/prefill fusions, multi-row batching (paged multi-row vector-SDPA, rows-adjacent MoE/QSA folds, non-concatenated FP32 GDN row states, token-minor HC multi-row, multi-row router GEMV), multi-row MTP cohorts with acceptance break-even gating and prompt-mirror rollback/drop fixes, the n-gram table's memory/SSD residency with GPU shard gather (`memory` default for `qwen4_moe*`, `ssd` default for `qwen4_exp*`), the native `Qwen4ChatEncoder`, the reserved-token mask in the `qwen4_moe` heads (`DARKBLOOM_QWEN4_RESERVED_TOKEN_MASK=0` turns it off), `Qwen4ExpProcessor`'s video caps and per-image token counts, and the Responses API's `text.format` (`DARKBLOOM_RESPONSES_TEXT_FORMAT=0` ignores it). Flash-Next keeps its kernels and outputs. Target provider release: `0.10.23`.
+
+### Qwen4-35B-A3B keeps short requests generating beside a long prompt
+
+- While Qwen4-35B-A3B prefills a long prompt, requests that are already generating now get two steps of their own after each chunk of it, instead of one step per chunk. Beside a 441K-token prompt, a short request generates at 20.5 tokens/s with MTP (8.7 without) instead of about 3, and the long prompt's first token comes about 8 % later (6 % without MTP). Every request's output is unchanged, and a request served alone is as fast as before. Flash-Next is unchanged.
+- `DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS=0` restores one step per chunk; `1` to `64` sets the count, for Flash-Next too. The LaunchAgent forwards it.
+
+### Native Qwen4 encoder reuses repeated segments
+
+- The native Qwen4-35B-A3B encoder reuses the token IDs of long segments (message contents, tool schemas, tool results) it tokenized before in the same prompt-cache scope, so a re-sent conversation is not tokenized again (a 72K-token prompt took about 120 ms); prompts are unchanged. `DARKBLOOM_QWEN4_ENCODER_TOKEN_CACHE=0` turns it off; the LaunchAgent forwards it.
+
+### Qwen4-35B-A3B tool calls and constrained answers draft with MTP
+
+- Qwen4-35B-A3B's held tool-call frames and other grammar-constrained output now draft with MTP: each verified token is sampled under the row's grammar, so the output follows the same grammar as before. Before, a constrained row decoded one token at a time, and a batch holding one decoded without drafts. This applies where constraint spans are on, which the tool-argument grammar turns on for Qwen4-35B-A3B by default. Other models are unchanged.
+- `DARKBLOOM_QWEN4_MTP_GRAMMAR=0` restores target-only constrained rows for Qwen4-35B-A3B; `DARKBLOOM_CBV2_MTP_GRAMMAR=0` does too, and its `1` never overrides the Qwen4 switch's `0`. The LaunchAgent forwards the Qwen4 switch at `0`, `false`, `no` or `off`.
+
+### Native Qwen4 images reserve their own KV
+
+- A native Qwen4 media request's KV reservation charges each inline image the visual tokens the loaded processor's resize gives it (plus its two delimiters) instead of a flat 1,024: a Qwen4-35B-A3B image may render up to 16,384 tokens (3000x2000: 5,828). An image whose size can't be read keeps the flat charge; `DARKBLOOM_QWEN4_IMAGE_GEOMETRY_RESERVATION=0` keeps it for every request, and the LaunchAgent forwards it.
+
+### Qwen4-35B-A3B JSON answers follow the requested format
+
+- Qwen4-35B-A3B's `response_format` answers (`json_object` and `json_schema`) are now sampled under the grammar on a single Mac, as Qwen 3.5–3.8's are: after its thought, the model can write only one JSON value of the requested schema. A streamed answer is always JSON, never a code fence, and it is the same text the non-streamed response returns. Before, these answers were steered by the prompt alone, and a third of the streamed answers in our tests could not be parsed as JSON. A schema outside the supported subset is served best-effort, as on Qwen 3.5; `format` and `pattern` are not enforced.
+- `DARKBLOOM_QWEN4_JSON_ANSWERS=0` restores prompt-only answers; `1` also constrains Flash-Next. The LaunchAgent forwards it.
+
+### Native Qwen4 kill switches reach the installed service
+
+- The LaunchAgent now forwards the reviewed native Qwen4 kill switches (`Qwen4KillSwitches.all`: the multirow, MTP, decode, verify, prefill, n-gram table and logits switches, the five per-model MTP defaults and `DARKBLOOM_QWEN4_BATCHED_QSA`), only at a value that restores the earlier path (`0`, or `0`/`false`/`no`/`off` where the SDK reads those). Diagnostics such as `DARKBLOOM_QWEN4_MTP_ROUND_LOG`, non-exact opt-ins such as `DARKBLOOM_QWEN4_QSA_NAX` and values that turn a path on are not forwarded.
+- A kernel or fusion kill switch at its restoring value or default no longer drops reviewed serving profiles; the switches that change how many rows batch or speculate (`DARKBLOOM_QWEN4_BATCHED_QSA`, `_MULTIROW`, `_COMPANY_INVARIANT_PREFILL`, `_MTP_COHORTS`, `_MTP_ROW_WIDTHS`) still do.
+- Thirteen more switches join the list: the multirow GDN step, MoE, QSA and QMV folds, `DARKBLOOM_QWEN4_INDEX_ROW_BATCH`, `DARKBLOOM_QWEN4_HC_WIDE_SPLIT`, `DARKBLOOM_QWEN4_GDN_PACKED`, the capacity switches `DARKBLOOM_QWEN4_WIDE_PREFILL`, `DARKBLOOM_QWEN4_MTP_CHAINED_BASELINE` and `DARKBLOOM_CBV2_MTP_CHAINED_PROBE`, and three whose `1` brings back a removed rule (`DARKBLOOM_QWEN4_MTP_D3_BUMP`, `DARKBLOOM_QWEN4_MTP_COPY_ROUNDS_AS_SAMPLES`, `DARKBLOOM_QWEN_GDN_FROZEN_TREE_WALK`), forwarded only at `1`/`true`/`yes`/`on`.
+
+### Native Qwen4 kill switches of the SDK's current page
+
+- 89 more native Qwen4 kill switches join `Qwen4KillSwitches`, so an installed service can roll each back by environment. They are the behaviour switches on the SDK's kill-switch page (integration `2ea7c1f7`) the list lacked, forwarded only at their restoring value.
+  - Among them: `DARKBLOOM_QWEN4_SAMPLER_FUSED`, `DARKBLOOM_QWEN4_TOPK_FIRST_DRAW`, `DARKBLOOM_QWEN4_GDN_VEC_STATE`, `DARKBLOOM_QWEN4_GATHER_CAPACITY`, `DARKBLOOM_QWEN4_ASYNC_INDEXER_RELEASE`, `DARKBLOOM_QWEN4_DENSE_ROWS_READ`, `DARKBLOOM_QWEN4_PREFILL_LAYER_SUBMIT` and the idle wake (`DARKBLOOM_QWEN4_IDLE_WAKE`, `_LONG_BACKOFF`, `_COALESCE`).
+  - Also the Flash-Next stack's earlier kernel switches, which run the A3B path too.
+  - `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS` (exactly `5`, the earlier cohort cap) and the admission-pricing switches change capacity, so they drop reviewed serving profiles.
+  - Four opt-ins (`DARKBLOOM_QWEN4_HC_RPT8`, `DARKBLOOM_QWEN4_SPARSE_SELECT_WIDE`, `DARKBLOOM_QWEN4_MTP_COHORT_MAX_DEPTH`, `DARKBLOOM_QWEN4_CPU_PRERAMP`) are forwarded at their off value only.
+- Diagnostics, profilers, lab arms and tuning numbers are still never forwarded.
+
+### Qwen4-35B-A3B keeps MTP on for requests with stop strings
+
+- Rows with `stop` strings now draft under multi-token prediction on Qwen4-35B-A3B, as they already did on Gemma 4 QAT and Inkling 2. Each committed token is still checked against the stop strings one at a time, and the row ends at the first match, so the output is the same as without MTP.
+- `DARKBLOOM_QWEN4_MTP_STOP_STRINGS=0` keeps Qwen4's stop-string rows target-only; the LaunchAgent forwards it. `DARKBLOOM_MTP_STOP_STRING_ROWS=0` still turns it off for every model.
+
+### Native Qwen4-35B-A3B prompt encoder
+
+- `qwen4_moe` prompts (text, media and counts) now come from the SDK's `Qwen4ChatEncoder`, a port of the model's `encoding_qwen4.py`, instead of the compat `chat_template.jinja`: each segment is tokenized on its own, message data never becomes control tokens, and tools and earlier calls keep the request's member order. `DARKBLOOM_QWEN4_NATIVE_ENCODER=0` restores the template route; the LaunchAgent forwards it. Token IDs are as exact as the resolved BPE (swift-transformers 1.3.3: 568 of the 672 golden cases; 1.4.0's Tokenizers: all), and closer to the reference than the template route in every measured case.
+
+### Qwen4-35B-A3B on the network: M5 Max and M5 Ultra only, with a concurrency ceiling
+
+- From this version, the provider offers Qwen4-35B-A3B to the Darkbloom network only on M5 Max and M5 Ultra Macs with 96 GB or more, and limits how many network requests it serves at once. Local use is not limited: requests from this Mac, and from your own devices reaching your key-protected local API, are never counted.
+- `DARKBLOOM_QWEN4_CHIP_TIERS=ultra` narrows the tiers to M5 Ultra; `DARKBLOOM_QWEN4_TIER_CONCURRENCY` can only lower the limit (`off` turns off only the provider's own refusal). Neither can widen anything. The LaunchAgent forwards both.
+
+### Qwen4 n-gram residency: the SDK's named switch
+
+- `DARKBLOOM_QWEN4_PLE_RESIDENCY` (`memory` or `ssd`), which the SDK resolves before `DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD`, is an operator's override of `qwen4_ngram_residency_by_model` and is forwarded by the LaunchAgent. A loaded native Qwen4 model logs the n-gram residency it reports beside the one its memory was quoted for.
+
+### Other models sample exactly as before
+
+- Three tool-call changes that can alter which tokens are sampled now apply only to Qwen4-35B-A3B (`qwen4_moe`, `qwen4_moe_text`) by default:
+  - the grammar's reading of where a text argument ends (`DARKBLOOM_QWEN_VALUE_CLOSE_GRAMMAR`), also in the Qwen 3.5 end-of-turn guard for forced calls;
+  - the cap on skipped whitespace (`DARKBLOOM_QWEN_TOOL_WHITESPACE_CAP`);
+  - the faster pending-close mask (`DARKBLOOM_QWEN_VALUE_CLOSE_FAST_MASK`).
+- Held tool calls on Qwen 3.5–3.8 and Nemotron, and forced Qwen 3.5 calls, sample as they did before these changes.
+- Each switch takes `1` to apply it to every model, and `0`, `off`, `false`, `no`, `none` or `disabled` to turn it off everywhere. The LaunchAgent forwards all three.
+
+### Qwen4-35B-A3B has its own prompt contract
+
+- `qwen4_moe` models now advertise a prompt contract whose renderer is `qwen4-native-encoder-v1` (`qwen4-moe-template-transformers-json-v1` with `DARKBLOOM_QWEN4_NATIVE_ENCODER=0`) instead of the shared swift-jinja renderer. The coordinator's prompt sidecar renders neither its native encoder (Transformers tool JSON, segments tokenized on their own) nor its template with Transformers' filters, so a cache plan made from the shared contract would contradict the receipts of its tool requests (`prompt_anchor_mismatch`) and fence the provider's cache routing. With the new contract nothing plans its prompts or counts them exactly. Prompts and tokens are unchanged, and every other family keeps its contract byte for byte. The model's local SSD prefix cache starts a new epoch once. There is no switch back, because the shared contract would re-open those receipt failures. Before Qwen4-35B-A3B is listed for cache planning, the platform must mirror `encoding_qwen4.py` with its segment tokenization, compute the same contract, and pass a cross-repo parity test on the encoder's golden cases and on tool fixtures.
+
+### Qwen4-35B-A3B holds its tool calls to their declarations by default
+
+- Qwen4-35B-A3B's tool calls now follow their declared schemas as they are generated, `auto` and forced alike. Each call names a declared function, uses only declared parameters with the required ones present, and gives each value a type the schema allows. In measured OpenRouter-style traffic, calls that fail schema validation fell from 18.8% to 9.4% for `auto` choices and from 39.3% to 14.3% for forced ones.
+- Reasoning and text outside a call are unchanged and still speed up with MTP. A call itself decodes without drafting, which adds about 0.1 s per call and slows a neighbouring request while the two overlap.
+- Every other model keeps the earlier default (off). `DARKBLOOM_TOOL_ARGUMENT_GRAMMAR=0` restores Qwen4's calls as generated; `=1` still turns the grammar on for every supported model.
+- String formats and decided patterns stay off.
+
+### Qwen4-35B-A3B renders tool declarations in the client's order
+
+- Qwen4-35B-A3B renders tool declarations close to the order the client sent them, even when the coordinator forwarded the request with every key sorted. Each schema's properties list its required parameters first, in the client's order, and the declaration's fields take their usual order. On the OpenRouter tool fuzz this brought back the targeting lost to sorted declarations and removed a spurious second call. Requests whose order the client set are unchanged.
+- `DARKBLOOM_TOOL_ORDER_RESTORE=0` renders the sorted declarations, as before; the LaunchAgent forwards it.
+
+### Qwen4-35B-A3B is listed only on Macs that can load it
+
+- A Mac now advertises Qwen4-35B-A3B to the network only if it can load the model at that moment, judged at every connection. Before, a Mac with too little free memory (a 64 GB Mac with apps open, for example) still listed it and then refused every Qwen4 request sent its way.
+- Each decision, with its memory figures, is written to the provider's log. Other models are listed as before.
+- `DARKBLOOM_QWEN4_TRUTHFUL_LISTING=0` restores the previous listing. The LaunchAgent forwards it.
+
+### Qwen4-35B-A3B: opt-in standing wired residency
+
+- `DARKBLOOM_QWEN4_WIRED_RESIDENCY=1` keeps a loaded Qwen4-35B-A3B model's memory resident for the GPU until it unloads, as GLM-5.3-Flash and MiMo already do, bounded so at least max(16 GiB, 10 %) of memory stays unwired. It is off by default while we measure whether it shortens the first token after an idle gap. Token budgets and memory quotes are unchanged. The LaunchAgent forwards it.
+- While that residency is held, the engine sends the GPU one tiny piece of work after each second without any (`DARKBLOOM_QWEN4_WIRED_HEARTBEAT_MS`, default 1000, `0` off), so the memory stays resident through longer idle periods as well.
+
+### The release reads back every executable, not a fixed five
+
+- The runtime read-back on the final signed bytes (`scripts/check-platform-restrictions.sh --signed`) now starts every executable the static signature check covers, found by the same rule (`provider-signing-validation.py bundle-executables`), instead of five named ones, so an executable added later is read back too.
+- `bundle-entitlements --record` writes the executables it checked. The release, signing-validation and local qualification lanes pass that record to the read-back, which fails before it starts any executable when the final app holds one the static check did not check, lacks one it did, or holds none. The script no longer takes the CLI, enclave and fan helper names.
+
+### Usage
+
+- A Qwen4-35B-A3B response's `completion_tokens_details.reasoning_tokens` is now the number of tokens the model generated inside its thought, counted from their ids. Before, the reasoning text was re-tokenized, which counts short when the model sampled a non-canonical split (for example `\n`,`\n` instead of one `\n\n` token). Other models, Flash-Next included, re-tokenize as before.
+- `DARKBLOOM_REASONING_TOKENS_FROM_IDS=0` restores the re-tokenization; the LaunchAgent forwards it.
+
+### Declined reasoning and reasoning-token usage
+
+- `reasoning.exclude: true` and `include_reasoning: false` now withhold the reasoning on Qwen 3.5–3.8, Qwen4, MiMo, Nemotron and Diffusion Gemma, not only on Flint, GLM-5.3 and Inkling 2. This holds on chat completions, the coordinator relay and the local `/v1/responses`, which did not read the decline before. It also includes a Qwen 3.6 thought without tools, which the downstream `<think>` parser used to split and return. The model still reasons as asked; the reasoning is counted in `completion_tokens` and `reasoning_tokens` but not returned. GPT-OSS and Gemma 4 still return it: the SDK's Harmony and Gemma 4 parsers split it after the provider's router. `DARKBLOOM_DECLINED_REASONING_WITHHOLD=0` restores the earlier rule; the LaunchAgent forwards it.
+- Every chat-completions usage block, streamed or not, on the coordinator relay and the local API, carries `usage.completion_tokens_details.reasoning_tokens`, `0` when nothing was reasoned. On the local API, reasoning withheld because the request declined it is now counted too.
+
+### Release builds tighten what stays on the Mac and what they will run
+
+- The Metal library snapshot is created in a private folder (0700) under the
+  per-user temporary directory, not the folder `TMPDIR` names, and its hash is
+  taken from the bytes Metal loads. Debug builds keep using `TMPDIR`.
+- A release build no longer serves when the app bundle fails its signature
+  check, or when `codesign` cannot run to check it; `darkbloom doctor` and
+  `status` name it, with a reinstall fix.
+- Free-form log text reaches the system log only as a fixed line naming its
+  category and call site.
+- The updater refuses to stage or install a release older than the running
+  version, or one whose version can't be compared. `darkbloom update
+  --rollback` and the watchdog's rollback are unchanged.
+- `~/.darkbloom/usage-history.json` stores a keyed digest of each request ID
+  instead of the ID; older records are converted on the next write.
+- Network serving needs the kernel to report the process's original parent,
+  so it requires macOS 15.4 or later.
+
+### Release builds keep request details out of local logs
+
+- A release build writes a fixed line, naming only the logger and call site, in
+  place of free-form text in `~/.darkbloom/provider.log` and in MLX's system-log
+  lines. Release checks, model discovery, weight hashing, downloads and
+  startup loading keep their text.
+- `~/.darkbloom/provider.log` is now readable only by its owner. The install
+  creates it that way, the service fixes an older file when it next starts, and
+  `darkbloom doctor` warns when other users can read it.
+- The loop guard's system-log line no longer names the request or its token
+  count in a release build.
+- `darkbloom status` tells running requests apart by a reference that can't be
+  matched to a request ID.
+- A cluster pair member hashes its Metal library and resource library again
+  just before it launches, not only at preparation.
+- The registration reports whether the app bundle passed its signature check
+  (`bundle_signature`).
+
+### Requests
+
+- A negative integer `seed` (for example `-1`) no longer fails the request with a 400. It is read as its 64-bit two's-complement value, so the same seed still gives the same output. `DARKBLOOM_SEED_ANY_INTEGER=0` restores the 400.
+- `max_completion_tokens` is now honored as the output limit on every chat request; with `max_tokens` the smaller of the two applies, and `usage` and a `length` finish follow it. Before, the coordinator relay ignored it outside blind requests. `DARKBLOOM_MAX_COMPLETION_TOKENS=0` restores the earlier reading.
+
+### Release providers refuse to serve when macOS does not check their service lookups
+
+- macOS checks that launchd itself answers each system-service lookup a provider makes, except in a build-environment
+  mode that a start can select (`XBS_IS_CHROOTED=1` in its environment, or `/AppleInternal/XBS/.isChrooted`).
+- A release provider, always-on cluster member or cluster part started in that mode now says so and exits 1 instead
+  of serving the network, without asking launchd to start it again. Darkbloom never selects the mode, which exists
+  for Apple's build environment. Debug builds are unchanged.
+
+### The serving gate reaches the cluster worker and is proven on the signed release
+
+- A cluster worker signed by the release team now refuses, before it reads its data-plane credential, any other key or a request, when it was started with an exception handler that could be sent its task port or rewrite its registers, or when it is traced, translated, not held to a hardened-runtime signature, debuggable, not slid or modified by another process; facts it cannot read refuse too. Before each request and each continuous-batch step it checks again that no other process has modified it and that nothing traces it; otherwise it fails the active requests, releases the model and exits. A local (ad hoc) worker only reports these facts.
+- The enclave helper keeps start-up hardening but does not take this gate: every key it uses is a fresh Secure Enclave key that never leaves the Secure Enclave, and it receives no prompt, answer or serving key.
+- Each executable's startup record (`--report-startup-hardening`) now includes `process_integrity_problems`.
+- The release, signing-validation and local qualification lanes start every signed executable as a launchd job and fail unless its record shows platform restrictions, no exposing inherited handler and no process integrity problem (`scripts/check-platform-restrictions.sh --signed`). Without `--signed` the script checks a local build's platform restrictions as before.
+
+### Request validation
+
+- An empty `messages`, a `temperature` outside `[0, 2]` and a `json_schema` `response_format` whose schema is not a valid JSON Schema are refused with 400 before acceptance. Each has its own refusal reason (`empty_messages`, `sampling_out_of_range`, `invalid_response_schema`) and message. Before, the first two were served (an empty conversation answered from the template alone), and the invalid schema failed during generation as a 422 "Internal inference failure.". A `max_tokens` beyond the model's window keeps being clamped to it. `DARKBLOOM_STRICT_REQUEST_VALIDATION=0` restores the old behaviour; the LaunchAgent forwards it.
+
+### Nemotron Super's stop strings skip its reasoning and tool calls
+
+- A client `stop` string no longer ends a Nemotron Super request inside its reasoning, or inside a tool call it is writing. Before, a stop inside the call cut it, and the request failed as a malformed tool call. Super now matches stops as every other model does: in the answer only, never in the reasoning or in a tool-call frame.
+- `DARKBLOOM_SUPER_STOP_SCOPE=0` restores matching over the whole output; the LaunchAgent forwards it.
+
+### Tool-call argument grammar (off by default)
+
+- `DARKBLOOM_TOOL_ARGUMENT_GRAMMAR=on` holds every `auto` tool call of the native Qwen4 builds to its declaration in the sampler: once `<tool_call>` opens, the function must be a declared tool, its parameters declared ones with the required ones present, and each value one the parser reads as an argument of the declaration widened to what the grammar can spell (value assertions such as `pattern` or `minimum` are left to the model). Reasoning and text outside calls are sampled with no mask, so output before a call is identical to the switch off. Off by default.
+- The Qwen4 engines then draft through reasoning and text (constraint spans); a call frame decodes without drafting.
+- Under the same switch a forced (`required` or named) Qwen4 call is held the same way: reasoning free, then only declared call frames with their arguments held, and an end only after a call.
+- `on` also names the Qwen 3.5 template family (Qwen 3.5, 3.6, 3.8) and Nemotron 3.5 Lightning: every `auto` call held leniently, and `required` and named calls held with a call required instead of only an end-of-turn guard. A request the call grammar already held without the switch keeps its masks outside calls, so its output before a call is unchanged.
+- A parameter whose schema the compiled subset cannot hold (a `oneOf`/`anyOf` anywhere inside, non-ASCII or dotted keys, arrays of arrays) is no longer free text as a whole: it is widened node by node, so only the parts the grammar cannot spell admit more, while its types, keys, required keys, enums and union branches stay held.
+
+### Tool-call arguments in generation order
+
+- Qwen XML tool calls (Qwen 3.5–3.8, Qwen4, Nemotron) now return their arguments in the order the model wrote them, streamed and complete, instead of sorted by key. A call `NativeToolStreamRouter` publishes whole (a buffered `strict` Qwen 3.6 call, a forced call) writes the call's own JSON (`encodedArguments(using: .openAIServer)`), so streamed fragments, the non-stream Chat body and Responses `function_call.arguments` are the same string. Nested objects stay key-sorted.
+- `DARKBLOOM_TOOL_ARGUMENT_ORDER=0` returns them key-sorted, as before; the LaunchAgent forwards it to the installed service.
+- A parameter repeated within one Qwen XML call keeps its first value and the repeat is dropped, streamed and complete, so the arguments never hold a duplicate key (`DARKBLOOM_TOOL_PARSER_FIXES=0` restores the earlier handling and the SDK's other parser fixes; the LaunchAgent forwards it).
+
+### Sorted tool declarations are logged
+
+- A Qwen4-35B-A3B or Inkling 2 request whose tool declarations render with sorted keys, because the request's own member order was not read (the local batch route, `/v1/responses`, a body the order-preserving parser refuses, or tools sharing a name), now logs an info line (`template-json`). The prompt is unchanged: it was already sorted there, never in a dictionary's order, so the same body always gives the same prompt and prefix-cache key.
+
+### Tool schema `pattern` is checked as OpenRouter's validator checks it (opt-in)
+
+- New opt-in, `DARKBLOOM_TOOL_PATTERN_REGEX=1` (off by default, like `DARKBLOOM_TOOL_ARGUMENT_FORMATS`): the schema check for `strict` tool calls, checked `auto` calls, forced calls outside the compiled grammar and `json_schema` answers decides a regular-expression `pattern` as OpenRouter's validator does, `new RegExp(pattern, "u").test(value)`. Unset, only literal patterns are checked, as before, so a call whose string misses a pattern like `^[A-Z]{3}$` is still served.
+- The check uses a backtracking-free subset of JavaScript's `u` mode, so a hostile pattern cannot make it slow. Lookaround, backreferences, named groups and `\p{...}` are not checked either way.
+- The LaunchAgent forwards the switch.
+
+### Tool schema passthrough
+
+- `DARKBLOOM_TOOL_SCHEMA_PASSTHROUGH=1` (off by default) passes a request body whose tool schemas the provider's ingress repair leaves the same JSON (`ToolSchemaNormalization.sameJSON`, which keeps booleans and numbers apart) on as the caller's own bytes, instead of re-encoding the whole body after the repair's parse. A body the repair changes is re-encoded as before.
+
+### The tool schema check refuses only on a decisive failure
+
+- The schema check for `strict` tool calls, forced calls outside the compiled grammar, GLM-5.3-Flash answers and `json_schema` answers no longer refuses valid values because of an assertion it cannot decide.
+- Before, a non-literal `pattern`, an unasserted `format` or an unresolved `$ref` counted as satisfied. So `not`, `oneOf` and `if` refused values OpenRouter's validator accepts; a Pydantic-style `oneOf` of `$ref`s refused every value. A client that did not stream got an error that every retry repeated.
+- Now such an assertion is undecided and only a decisive failure refuses. Local `$ref`s are also resolved first, so their targets are checked.
+- `DARKBLOOM_TOOL_SCHEMA_TRISTATE=0` restores the earlier check; the LaunchAgent forwards it.
+
+### Capacity
+
+- A Mac's reported token budget for Qwen4-35B-A3B now matches what it can admit. It counts the memory the sparse-attention index and the MTP drafter's state reserve beside the KV cache, as admission charges them. Before, a 64 GB Mac reported about 520K tokens of room but refused anything over about 131K, so the coordinator kept routing it long requests it had to refuse. An idle Mac's reported budget never exceeds what one request is admitted, and every other model, Flash-Next included, reports exactly what it did. `DARKBLOOM_TRUTHFUL_AUX_BUDGET=0` restores the old figure.
+- On Qwen4-35B-A3B, a request larger than a Mac can hold even with nothing else running is now refused as `request_exceeds_node`, so the coordinator can tell it apart from a Mac that is merely busy. It still fails over to another Mac. `DARKBLOOM_EXCEEDS_NODE_REASON=0` restores `request_exceeds_node_budget`. Other models keep the reason they had before.
+- The LaunchAgent forwards both switches.
+
+### Release builds refuse to serve when Secure Boot or authenticated root can't be read
+
+A release provider now keeps Darkbloom serving off when it can't read the Secure Boot policy or authenticated root, for any reason, as it already did for a setting that is off. Before, it only warned. The service holds without connecting, `darkbloom status` and `doctor` name `Secure Boot (unread)` or `Authenticated root (unread)`, and a `darkbloom start` that would install the service stops with the remedy: run `darkbloom doctor` until it reads the setting, then `darkbloom restart`. Authenticated root now comes from the kernel's SIP value, read inside the provider, with `csrutil` as a cross-check. Debug builds still only warn. Only me is unaffected.
+
+### Gemma 4 tool calls refused by their check are retried by default, on the same Mac
+
+- A Gemma 4 `tool_choice` `auto` call that breaks the tool's declared schema, and is refused before any of the response left, is now served once more by default, on the same Mac, as a `required` call held to the declared schema by Gemma's tool grammar (`DARKBLOOM_GEMMA_AUTO_CALL_RETRY`, measured on an M5 Ultra). The request ends with a valid call instead of a refusal the coordinator must retry elsewhere.
+- `DARKBLOOM_GEMMA_AUTO_CALL_RETRY=0` (or `off`, `false`, `no`) turns it off again.
+
+### GPT-OSS calls to undeclared functions are refused, not redirected
+
+- With `tool_choice: "auto"`, a GPT-OSS call to a function the request did not declare (for example the model's
+  built-in `browser` or `python` tools) is no longer turned into a call to one of the declared functions. The
+  tool-call grammar (`DARKBLOOM_HARMONY_AUTO_TOOL_GRAMMAR`, on by default) has done that since 0.10.16.
+- The grammar now hands the rest of the answer back to free sampling at the first byte that matches no declared
+  name. The call keeps the name the model wrote, and the request fails with `undeclared_name` (HTTP 422). This
+  applies to streamed and non-streamed requests, with or without `strict`. Two-Mac pairs already answered this way.
+- Calls to declared functions still follow their schemas. `required` and named tool choices are unchanged.
+  `DARKBLOOM_HARMONY_AUTO_TOOL_GRAMMAR=off` still removes the whole grammar and returns every call as generated.
+- Expect more GPT-OSS `undeclared_name` errors than before: each one was a silently redirected call. The request
+  fails as a whole; a streamed response ends with the error after any reasoning it already sent. The change is
+  covered by unit and serving tests and was not measured on hardware.
+
+### Inkling 2 Mini can hold integer tool arguments to their declared range
+
+- With `DARKBLOOM_INKLING_AUTO_TOOL_BOUNDS=1` (off by default) and the `auto` tool grammar on, an Inkling 2 Mini integer
+  argument whose schema declares both a lower and an upper bound (up to 1024 values) is held to that range while the
+  call is generated, so a call can no longer carry a value outside it. This also holds for ranges inside arrays, unions
+  and shared definitions, and for functions that are otherwise widened. The tool is shown to the model as declared and
+  no argument is ever changed after the fact.
+- Other bounds (one-sided, on decimal numbers, or wider ranges) are handled as before. Each request whose range is held
+  logs one fixed notice line, naming nothing of the request.
+
+### Inkling 2 Mini can keep tool names when a schema is outside its grammar
+
+- With `DARKBLOOM_INKLING_AUTO_TOOL_FREE_ARGUMENTS=1` (off by default) and the `auto` tool grammar on (`DARKBLOOM_INKLING_AUTO_TOOL_GRAMMAR=1`, off by default), an Inkling 2 Mini
+  request that declares a function with a schema feature outside the compiled subset (for example `format`, `pattern`,
+  string lengths or numeric bounds) no longer loses the grammar for every function. That function's calls keep its
+  declared name and always parse, with any JSON object as their arguments, checked against its schema as before; the
+  other functions keep their schema grammar.
+- Each such request logs one fixed notice line, naming nothing of the request.
+
+### Inkling 2 Mini logs why a tool request is served without its grammar
+
+- When Inkling 2 Mini's `auto` tool grammar (off by default; `DARKBLOOM_INKLING_AUTO_TOOL_GRAMMAR=1`) serves a request
+  unconstrained because of the grammar's own gaps, the provider
+  logs one fixed notice line naming the reason: a schema outside the compiled subset, tools that do not frame, an
+  unrecognized prompt boundary or vocabulary, or an engine without token constraints. The line names nothing of the
+  request. A request's own options (media, `logprobs`, a JSON `response_format`) and the Mac's thought budget decline
+  without a line.
+- Each such declined request logs one line, so on a busy Mac the lines track the request rate. Notice lines stay on disk,
+  so declines can be counted afterwards.
+
+### Inkling 2 Mini's `auto` tool grammar is off by default
+
+- The Inkling 2 Mini `auto` tool grammar (`DARKBLOOM_INKLING_AUTO_TOOL_GRAMMAR`) is off by default in this release.
+  With it on, a request that needs a tool the client did not declare can become a well-formed call to a different,
+  declared tool, which a client may run as if it had been asked for. Off, such a call names the undeclared tool and is
+  refused or returned as generated.
+- `DARKBLOOM_INKLING_AUTO_TOOL_GRAMMAR=1` (exactly `1`, `on`, `true` or `yes`) turns it on for a provider; any other
+  value, or none, leaves it off. The options that act inside the grammar (free arguments, widening and integer ranges) are
+  off with it.
+
+### Inkling 2 Mini can hold a tool call to a widened schema
+
+- With `DARKBLOOM_INKLING_AUTO_TOOL_WIDEN=1` (off by default) and the `auto` tool grammar on (`DARKBLOOM_INKLING_AUTO_TOOL_GRAMMAR=1`, off by default), an Inkling 2 Mini function
+  whose schema uses a feature outside the compiled subset (for example `format`, `pattern`, string lengths or numeric
+  bounds) is held to that schema without those value assertions: its name, structure, types, enums and required keys
+  stay held, and a dropped assertion is checked against the declaration as before. A function no rewrite can widen keeps
+  only its name with `DARKBLOOM_INKLING_AUTO_TOOL_FREE_ARGUMENTS`, else the request is served as before.
+- Each such request logs one fixed notice line, naming nothing of the request.
+
+### Inkling 2 Mini ends a response at a repeated identical tool call
+
+- An Inkling 2 Mini call identical to the call just before it in the same response (the same function and the same
+  arguments) now ends the response instead of being returned: the response finishes normally with the calls before it
+  (`tool_calls`), and generation stops there, so a model that would repeat a call does not run on to its token limit.
+  Calls that differ, or that are separated by a different call, are kept. Usage counts every token generated; a tool
+  that is random or not idempotent by design loses such a second call. The provider logs one fixed notice line per
+  stop, naming nothing of the call.
+- This is on by default. `DARKBLOOM_INKLING_REPEAT_CALL_GUARD=0` (or `off`, `false`, `no`) turns it off; the LaunchAgent
+  forwards it. Other models are unchanged.
+
+### Inkling 2 Mini can end a long run of calls to one tool
+
+- With `DARKBLOOM_INKLING_SAME_TOOL_GROUNDING=1` (off by default), from the 4th Inkling 2 Mini call in a row to one
+  tool, the first call none of whose text arguments appears in the conversation (earlier tool results included) ends
+  the response; calls whose arguments are only numbers or booleans are never stopped.
+- With `DARKBLOOM_INKLING_SAME_TOOL_CAP=1` (off by default), the 11th call in a row to one tool ends the response.
+- Either way the response finishes normally with the calls before it (`tool_calls`) and generation stops there, as
+  with `DARKBLOOM_INKLING_REPEAT_CALL_GUARD`. The provider logs one fixed notice line per stop with its reason
+  (`ungrounded` or `cap`), naming nothing of the call.
+
+### An Inkling 2 Mini tool-call response cut at the token limit finishes `length`
+
+- An Inkling 2 Mini request with declared tools and `tool_choice` `auto` whose response the engine ended at the token
+  limit after one or more complete tool calls now finishes `length` instead of `tool_calls`: on Chat streams, collected
+  Chat and the Responses API (status `incomplete`, reason `max_output_tokens`). A client told `tool_calls` could take a
+  list the limit cut short for the model's whole turn. The calls are returned and checked as before.
+- This applies whether or not the `auto` tool grammar is on (it is off by default). Every other request keeps 0.10.22's
+  finish. `DARKBLOOM_LENGTH_FINISH_WITH_CALLS=1` applies the rule to every request, and `0` to none.
+
+### Response chunk padding and a sealed-only prefix cache scope
+
+- The provider registers `response_padding: 1`. When a coordinator's request asks for it, each sealed response chunk is
+  padded to a size bucket (a `0x80` byte then zeros, to a multiple of 256 bytes, Padmé's step past 8 KiB), so the
+  sealed size no longer follows each token's length. Blind requests, the sealed usage and `inference_complete` are
+  not padded, and the number and timing of chunks still show.
+- The provider registers `sealed_cache_scope: 1`. A release build now serves a network request without the prefix
+  cache when its cache scope arrived only in the clear frame rather than sealed in the request body (or, for a blind
+  request, without a cache salt). It counts these in the daemon state counter `promptCacheSkippedUnsealedScope` and logs
+  `Prompt cache skipped: the cache scope was not sealed; served cold`. Local and test builds still use the frame's
+  scope.
+- A coordinator that does not yet send the sealed scope loses prefix-cache hits on these providers until it does.
+
+## v0.10.22
+
+Published 2026-12-05 ([release](https://github.com/Layr-Labs/d-inference/releases/tag/v0.10.22)).
 
 ### Upgrade and rollout notes
 

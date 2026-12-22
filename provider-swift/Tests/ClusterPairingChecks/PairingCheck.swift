@@ -39,6 +39,7 @@ import Foundation
             ("ceremony: both confirm", ceremonyBothConfirm),
             ("ceremony: re-pairing raises the generation", ceremonyGeneration),
             ("ceremony: a relay sees different codes", ceremonyRelay),
+            ("ceremony: the commitment covers everything in the code", ceremonyCommitment),
             ("ceremony: tampering and refusals", ceremonyTampering),
             ("ceremony: declines and rollback", ceremonyDeclines),
             ("store: owner-only files", storeFiles),

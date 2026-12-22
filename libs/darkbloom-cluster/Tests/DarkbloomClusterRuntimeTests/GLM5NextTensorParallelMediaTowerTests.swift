@@ -1,5 +1,6 @@
 import DarkbloomClusterProtocol
 import Foundation
+import ImageIO
 import MLX
 import MLXLLM
 import MLXLMCommon
@@ -66,10 +67,15 @@ struct GLM5NextTensorParallelMediaTowerTests {
         try tower.loadNativeWeights(weights, dtype: .bfloat16)
         let encoded = try paths.map { try Data(contentsOf: URL(fileURLWithPath: $0)) }
         let kinds: [ClusterGLMMedia.Kind] = paths.map { $0.hasSuffix(".mp4") || $0.hasSuffix(".mov") ? .video : .image }
+        func source(_ data: Data) throws -> ClusterGLMMedia.SourceSize {
+            let image = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+            let properties = try #require(CGImageSourceCopyPropertiesAtIndex(image, 0, nil) as? [CFString: Any])
+            return try #require(GLM5NextTensorParallelMedia.sourceSize(properties))
+        }
         func values() throws -> ([UserInput.Image], [UserInput.Video]) {
             var images: [UserInput.Image] = [], videos: [UserInput.Video] = []
             for (data, kind) in zip(encoded, kinds) {
-                if kind == .image { images.append(try GLM5NextTensorParallelMedia.image(data)) }
+                if kind == .image { images.append(try GLM5NextTensorParallelMedia.image(data, source: try source(data))) }
                 else { videos.append(.memoryBacked(try MemoryBackedVideoAsset(videoData: data))) }
             }
             return (images, videos)
@@ -109,7 +115,7 @@ struct GLM5NextTensorParallelMediaTowerTests {
                     encoded: data[item], temporal: grid.t, height: grid.h, width: grid.w, maximumPatches: limits.maximumPatches,
                     maximumQueryTokens: limits.maximumQueryTokens, maximumScoreElements: limits.maximumScoreElements,
                     patchesSHA256: GLM5NextTensorParallelMedia.digest(pixels[start ..< row].asArray(Float.self)),
-                    tokenOffsets: offsets))
+                    tokenOffsets: offsets, source: kind == .image ? try source(data[item]) : nil))
             }
         }
         // Rank 0, from the encoded bytes and the description alone.
@@ -119,7 +125,7 @@ struct GLM5NextTensorParallelMediaTowerTests {
                 imageMaximumTokens: processorConfiguration.imageMaximumTokens,
                 videoMinimumTokens: processorConfiguration.videoMinimumTokens,
                 videoMaximumTokens: processorConfiguration.videoMaximumTokens), items: items),
-            prompt: tokens, configuration: configuration)
+            prompt: tokens, configuration: configuration, rank: 0)
         media.startPreparation()
         #expect(try media.open(rank: 0, tower: tower, sum: { $0 }, stop: { false }))
         #expect(media.shared.count == product.count && !product.isEmpty)

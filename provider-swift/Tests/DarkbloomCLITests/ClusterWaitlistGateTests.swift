@@ -91,7 +91,7 @@ struct ClusterWaitlistGateTests {
         #expect(await Self.run(leftover, Self.cluster(.approved)).calls == ["call GET cluster"])
         let older = await Self.run(.notPaired, .failure(.notOffered))
         #expect(older.code == 0)
-        #expect(older.lines == ["https://coordinator.invalid has no Clusters waitlist; going on."])
+        #expect(older.lines.isEmpty)
     }
 
     @Test("a waitlisted or revoked account is told where it stands, and nothing is set up (exit 1)")

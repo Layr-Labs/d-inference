@@ -121,9 +121,10 @@ struct ModelSlotBookkeepingTests {
         let newer = makeInertStubBridge(modelId: "test/warm-newer")
         await loop.modelLoadingInstallSlot(
             "test/warm-older", bridge: older.bridge,
-            lastInferenceAt: ContinuousClock.now.advanced(by: .seconds(-60)))
+            lastInferenceAt: ContinuousClock.now.advanced(by: .seconds(-60)), verifiedDigest: "hash-older")
         await loop.modelLoadingInstallSlot("test/warm-newer", bridge: newer.bridge)
-        await loop.modelLoadingSetLiveHash("test/warm-older", "hash-older")
+        // The registration value never stands in for a slot digest.
+        await loop.modelLoadingSetLiveHash("test/warm-newer", "registered-newer")
 
         await loop.syncWarmModelState()
         #expect(await loop.modelLoadingWarmState() == ModelLoadingWarmState(
@@ -163,82 +164,83 @@ struct ModelSlotBookkeepingTests {
         await loop.modelLoadingFinishUnloading(id)
     }
 
-    @Test("the loaded hash snapshot skips unloading slots and sends empty for unknown hashes")
-    func loadedHashSnapshotSkipsUnloadingSlots() async throws {
+    @Test("challenge hashes are installed slots' verified digests, never registration values")
+    func challengeHashesComeFromSlots() async throws {
         let sandbox = try ModelLoadingSandbox()
         defer { sandbox.remove() }
         let loop = try await ModelLoadingFixtures.makeLoop(sandbox: sandbox)
+        await loop.modelLoadingInstallSlot(
+            "test/hash-known", bridge: makeInertStubBridge(modelId: "test/hash-known").bridge,
+            lastInferenceAt: ContinuousClock.now.advanced(by: .seconds(-60)), verifiedDigest: "slot-known")
+        await loop.modelLoadingInstallSlot(
+            "test/hash-unknown", bridge: makeInertStubBridge(modelId: "test/hash-unknown").bridge,
+            lastInferenceAt: ContinuousClock.now.advanced(by: .seconds(-30)))
+        await loop.modelLoadingInstallSlot(
+            "test/hash-unloading", bridge: makeInertStubBridge(modelId: "test/hash-unloading").bridge,
+            verifiedDigest: "slot-unloading")
         for id in ["test/hash-known", "test/hash-unknown", "test/hash-unloading"] {
-            await loop.modelLoadingInstallSlot(id, bridge: makeInertStubBridge(modelId: id).bridge)
+            await loop.modelLoadingSetLiveHash(id, "registered-\(id)")
         }
-        await loop.modelLoadingSetLiveHash("test/hash-known", "hash-known")
-        await loop.modelLoadingSetLiveHash("test/hash-unloading", "hash-unloading")
-        await loop.modelLoadingMarkUnloading("test/hash-unloading")
+        await loop.modelLoadingSetRequest("request-known", model: "test/hash-known")
+        await loop.syncWarmModelState()
+        #expect(await loop.challengeModelHashes().active == "slot-known")
 
-        #expect(await loop.loadedModelHashesSnapshot() == [
-            "test/hash-known": "hash-known",
+        await loop.modelLoadingMarkUnloading("test/hash-unloading")
+        let hashes = await loop.challengeModelHashes()
+        #expect(hashes.active == "slot-known")
+        #expect(hashes.perModel == [
+            "test/hash-known": "slot-known",
             "test/hash-unknown": "",
         ])
         await loop.modelLoadingFinishUnloading("test/hash-unloading")
+
+        // A current model without a verified digest signs none.
+        await loop.modelLoadingSetRequest("request-known", model: nil)
+        await loop.modelLoadingSetRequest("request-unknown", model: "test/hash-unknown")
+        await loop.syncWarmModelState()
+        #expect(await loop.challengeModelHashes().active == nil)
+    }
+
+    @Test("a signed challenge answer carries the slot's verified digest, and unload drops it")
+    func signedChallengeCarriesSlotDigest() async throws {
+        let sandbox = try ModelLoadingSandbox()
+        defer { sandbox.remove() }
+        let signer = ServeLoopTestSigner()
+        let loop = try await ModelLoadingFixtures.makeLoop(sandbox: sandbox, attestationSigner: signer)
+        let id = "test/signed-digest"
+        await loop.modelLoadingInstallSlot(
+            id, bridge: makeInertStubBridge(modelId: id).bridge, verifiedDigest: "slot-digest")
+        await loop.modelLoadingSetLiveHash(id, "registered-digest")
+        await loop.modelLoadingSetRequest("request", model: id)
+        await loop.syncWarmModelState()
+
+        let loaded = try await answerSignedChallenge(loop, signer: signer, fill: 7)
+        #expect(loaded.activeModelHash == "slot-digest")
+        #expect(loaded.modelHashes == [id: "slot-digest"])
+
+        await loop.modelLoadingSetRequest("request", model: nil)
+        #expect(await loop.unloadModel(id))
+        let unloaded = try await answerSignedChallenge(loop, signer: signer, fill: 8)
+        #expect(unloaded.activeModelHash == nil)
+        #expect(unloaded.modelHashes.isEmpty)
+        #expect(await loop.liveModelHashForTesting(id) == "registered-digest")
     }
 
     // MARK: - Weight hash records
 
-    @Test("publishing a new hash updates the live hash and the fingerprint")
+    @Test("publishing a verified hash updates only the registration value")
     func publishNewHash() async throws {
         let sandbox = try ModelLoadingSandbox()
         defer { sandbox.remove() }
         let id = "test/publish-hash"
         let loop = try await ModelLoadingFixtures.makeLoop(
-            sandbox: sandbox, models: [ModelLoadingFixtures.model(id)],
-            modelHashes: [id: "hash-old"], modelHashFingerprints: [id: "fingerprint-old"])
+            sandbox: sandbox, models: [ModelLoadingFixtures.model(id)], modelHashes: [id: "hash-old"])
 
-        await loop.publishWeightHash(
-            modelId: id,
-            snapshot: ProviderLoop.WeightHashSnapshot(
-                fingerprint: "fingerprint-new", hash: "hash-new", recomputed: true))
+        await loop.publishWeightHash(modelId: id, hash: "hash-new")
 
         #expect(await loop.liveModelHashForTesting(id) == "hash-new")
-        #expect(await loop.modelLoadingFingerprint(id) == "fingerprint-new")
         // The startup record is separate from the live record.
         #expect(await loop.modelHashForTesting(id) == "hash-old")
-    }
-
-    @Test("a failed hash observation never replaces the last known hash")
-    func failedObservationKeepsHash() async throws {
-        let sandbox = try ModelLoadingSandbox()
-        defer { sandbox.remove() }
-        let id = "test/publish-failed"
-        let loop = try await ModelLoadingFixtures.makeLoop(
-            sandbox: sandbox, models: [ModelLoadingFixtures.model(id)],
-            modelHashes: [id: "hash-old"], modelHashFingerprints: [id: "fingerprint-old"])
-
-        for recomputed in [true, false] {
-            await loop.publishWeightHash(
-                modelId: id,
-                snapshot: ProviderLoop.WeightHashSnapshot(
-                    fingerprint: "fingerprint-other", hash: nil, recomputed: recomputed))
-            #expect(await loop.liveModelHashForTesting(id) == "hash-old")
-            #expect(await loop.modelLoadingFingerprint(id) == "fingerprint-old")
-        }
-    }
-
-    @Test("publishing the same hash with a new fingerprint updates only the fingerprint")
-    func sameHashUpdatesFingerprintOnly() async throws {
-        let sandbox = try ModelLoadingSandbox()
-        defer { sandbox.remove() }
-        let id = "test/publish-same"
-        let loop = try await ModelLoadingFixtures.makeLoop(
-            sandbox: sandbox, models: [ModelLoadingFixtures.model(id)],
-            modelHashes: [id: "hash-same"], modelHashFingerprints: [id: "fingerprint-old"])
-
-        await loop.publishWeightHash(
-            modelId: id,
-            snapshot: ProviderLoop.WeightHashSnapshot(
-                fingerprint: "fingerprint-new", hash: "hash-same", recomputed: false))
-
-        #expect(await loop.liveModelHashForTesting(id) == "hash-same")
-        #expect(await loop.modelLoadingFingerprint(id) == "fingerprint-new")
     }
 
     @Test("marking a hash unavailable clears every record and stays cleared on repeat")
@@ -248,13 +250,12 @@ struct ModelSlotBookkeepingTests {
         let id = "test/hash-unavailable"
         let loop = try await ModelLoadingFixtures.makeLoop(
             sandbox: sandbox, models: [ModelLoadingFixtures.model(id, weightHash: "hash-old")],
-            modelHashes: [id: "hash-old"], modelHashFingerprints: [id: "fingerprint-old"])
+            modelHashes: [id: "hash-old"])
         #expect(await loop.advertisedModelWeightHashForTesting(id) == "hash-old")
 
         await loop.markWeightHashUnavailable(modelId: id)
         #expect(await loop.liveModelHashForTesting(id) == nil)
         #expect(await loop.modelHashForTesting(id) == nil)
-        #expect(await loop.modelLoadingFingerprint(id) == nil)
         #expect(await loop.advertisedModelWeightHashForTesting(id) == nil)
         #expect(await loop.isModelAdvertised(id))
 
@@ -264,8 +265,8 @@ struct ModelSlotBookkeepingTests {
         #expect(await loop.isModelAdvertised(id))
     }
 
-    @Test("a hash capture that ends during shutdown throws CancellationError", arguments: [false, true])
-    func hashCaptureDuringShutdownCancels(fresh: Bool) async throws {
+    @Test("a hash capture that ends during shutdown throws CancellationError")
+    func hashCaptureDuringShutdownCancels() async throws {
         let sandbox = try ModelLoadingSandbox()
         defer { sandbox.remove() }
         let id = "test/hash-shutdown"
@@ -275,25 +276,57 @@ struct ModelSlotBookkeepingTests {
         await loop.beginShutdownForTesting()
 
         await #expect(throws: CancellationError.self) {
-            _ = try await loop.captureWeightHashForTesting(
-                modelId: id, modelPath: directory, requireFreshCryptographicHash: fresh)
+            _ = try await loop.readVerifiedWeights(modelId: id, modelPath: directory)
         }
         #expect(await loop.liveModelHashForTesting(id) == nil)
     }
 
-    @Test("reusable SSD hash decision: equal, different and missing observations")
-    func reusableSSDHashDecision() {
-        #expect(ProviderLoop.reusableSSDWeightHashDecision(
-            preLoadHash: "abc", postLoadHash: "abc") == .eligible("abc"))
-        #expect(ProviderLoop.reusableSSDWeightHashDecision(
-            preLoadHash: " abc\n", postLoadHash: "abc") == .eligible("abc"))
-        #expect(ProviderLoop.reusableSSDWeightHashDecision(
+    @Test("load hash decision: equal, different and missing reads")
+    func loadHashDecision() {
+        #expect(ProviderLoop.loadWeightHashDecision(
+            preLoadHash: "abc", postLoadHash: "abc") == .matched("abc"))
+        #expect(ProviderLoop.loadWeightHashDecision(
+            preLoadHash: " abc\n", postLoadHash: "abc") == .matched("abc"))
+        #expect(ProviderLoop.loadWeightHashDecision(
             preLoadHash: "abc", postLoadHash: "def") == .changed)
-        #expect(ProviderLoop.reusableSSDWeightHashDecision(
+        #expect(ProviderLoop.loadWeightHashDecision(
             preLoadHash: nil, postLoadHash: "abc") == .unavailable)
-        #expect(ProviderLoop.reusableSSDWeightHashDecision(
+        #expect(ProviderLoop.loadWeightHashDecision(
             preLoadHash: "abc", postLoadHash: nil) == .unavailable)
-        #expect(ProviderLoop.reusableSSDWeightHashDecision(
+        #expect(ProviderLoop.loadWeightHashDecision(
             preLoadHash: "abc", postLoadHash: "   ") == .unavailable)
+    }
+}
+
+/// Answer one current challenge and return what was sent, after checking
+/// that its status signature covers the reported model hashes.
+private func answerSignedChallenge(
+    _ loop: ProviderLoop, signer: ServeLoopTestSigner, fill: UInt8
+) async throws -> AttestationResponsePayload {
+    let sent = SentChallengeResponses()
+    let nonce = MockCoordinator.challengeNonce(fill)
+    let timestamp = MockCoordinator.challengeTimestamp()
+    await loop.handleAttestationChallenge(
+        nonce: nonce, timestamp: timestamp, signingProtocol: 1, send: SendHandle { sent.record($0) })
+    let response = try #require(sent.responses.first)
+    let status = try StatusCanonical.build(StatusCanonicalInput(
+        nonce: nonce, timestamp: timestamp, rdmaDisabled: response.rdmaDisabled,
+        sipEnabled: response.sipEnabled, secureBootEnabled: response.secureBootEnabled,
+        binaryHash: response.binaryHash, activeModelHash: response.activeModelHash,
+        templateHashes: response.templateHashes, modelHashes: response.modelHashes))
+    let signature = try #require(response.statusSignature.flatMap { Data(base64Encoded: $0) })
+    let key = try #require(Data(base64Encoded: signer.publicKeyBase64))
+    #expect(SecureEnclaveIdentity.verify(
+        signature: signature, for: Data("darkbloom-attestation-status-v1\0".utf8) + status, publicKey: key))
+    return response
+}
+
+private final class SentChallengeResponses: @unchecked Sendable {
+    private let lock = NSLock()
+    private var sent: [AttestationResponsePayload] = []
+    var responses: [AttestationResponsePayload] { lock.withLock { sent } }
+    func record(_ message: OutboundMessage) {
+        guard case .attestationResponse(let response) = message else { return }
+        lock.withLock { sent.append(response) }
     }
 }

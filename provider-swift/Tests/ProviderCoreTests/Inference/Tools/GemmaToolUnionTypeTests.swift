@@ -186,4 +186,48 @@ struct GemmaToolUnionTypeTests {
             Self.planned, for: try Self.request(["type": ["string", "integer"]]), modelType: "qwen3_5")
         #expect(!otherFamily.servedCold && otherFamily.context == Self.planned)
     }
+
+    @Test("tool_choice none or a clean named tool keeps the prompt cache even beside an untyped or union sibling")
+    func toolChoiceNarrowsColdBypassToRenderedTools() throws {
+        func body(toolChoice: Any) throws -> Data {
+            try JSONSerialization.data(withJSONObject: [
+                "model": "gemma-4-26b-qat-4bit",
+                "messages": [["role": "user", "content": "Go."]],
+                "tool_choice": toolChoice,
+                "tools": [
+                    ["type": "function", "function": [
+                        "name": "clean", "description": "typed",
+                        "parameters": ["type": "object", "properties": ["id": ["type": "string"]]],
+                    ]],
+                    ["type": "function", "function": [
+                        "name": "untyped", "description": "any value",
+                        "parameters": ["type": "object", "properties": [
+                            "meta": [:] as [String: Any],
+                            "count": ["type": ["string", "integer"]],
+                        ]],
+                    ]],
+                ],
+            ] as [String: Any])
+        }
+        // `tool_choice: "none"` renders no tools at all -> keeps cache.
+        let noneBody = try body(toolChoice: "none")
+        let noneServed = GemmaToolUnionTypeCache.servingContext(
+            Self.planned, for: try ProviderLoop.decodeOpenAIRequest(noneBody), modelType: "gemma4",
+            declared: ProviderLoop.extractChatTemplateControls(from: noneBody).declaredTools)
+        #expect(!noneServed.servedCold && noneServed.context == Self.planned)
+        // Named choice selecting only `clean` never renders `untyped` -> keeps cache.
+        let cleanBody = try body(toolChoice: ["type": "function", "function": ["name": "clean"]])
+        let cleanServed = GemmaToolUnionTypeCache.servingContext(
+            Self.planned, for: try ProviderLoop.decodeOpenAIRequest(cleanBody), modelType: "gemma4",
+            declared: ProviderLoop.extractChatTemplateControls(from: cleanBody).declaredTools)
+        #expect(!cleanServed.servedCold && cleanServed.context == Self.planned)
+        // Named choice selecting `untyped` or `required` renders `untyped` -> served cold.
+        for choice: Any in [["type": "function", "function": ["name": "untyped"]], "required", "auto"] {
+            let data = try body(toolChoice: choice)
+            let served = GemmaToolUnionTypeCache.servingContext(
+                Self.planned, for: try ProviderLoop.decodeOpenAIRequest(data), modelType: "gemma4",
+                declared: ProviderLoop.extractChatTemplateControls(from: data).declaredTools)
+            #expect(served.servedCold && served.context.scope == nil && served.context.receiptNonce == nil)
+        }
+    }
 }

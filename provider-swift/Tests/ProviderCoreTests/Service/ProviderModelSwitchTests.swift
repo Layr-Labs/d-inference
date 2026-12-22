@@ -174,21 +174,16 @@ struct ProviderModelSwitchTests {
         #expect(await !loop.state.refusingNewWork)
         #expect(try ConfigManager.load(from: root.appendingPathComponent("provider.toml")).backend.enabledModels == ["new-model"])
 
+        // The switch registers the validated digest; a later load reads the
+        // bytes again rather than trusting it.
         let verifiedHash = try #require(WeightHasher.computeHash(snapshotDir: snapshot, modelID: "new-model"))
-        let reused = try await loop.captureWeightHashForTesting(modelId: "new-model", modelPath: snapshot)
-        #expect(reused.hash == verifiedHash)
-        #expect(!reused.recomputed)
-        let fresh = try await loop.captureWeightHashForTesting(
-            modelId: "new-model", modelPath: snapshot, requireFreshCryptographicHash: true)
-        #expect(fresh.hash == verifiedHash)
-        #expect(fresh.recomputed)
+        #expect(await loop.liveModelHashForTesting("new-model") == verifiedHash)
+        #expect(VerifiedWeightFiles.read(snapshotDir: snapshot)?.digest == verifiedHash)
 
         try Data(repeating: 0x62, count: 2048).write(to: snapshot.appendingPathComponent("model.safetensors"))
         let updatedHash = try #require(WeightHasher.computeHash(snapshotDir: snapshot, modelID: "new-model"))
-        let changed = try await loop.captureWeightHashForTesting(modelId: "new-model", modelPath: snapshot)
         #expect(updatedHash != verifiedHash)
-        #expect(changed.hash == updatedHash)
-        #expect(changed.recomputed)
+        #expect(VerifiedWeightFiles.read(snapshotDir: snapshot)?.digest == updatedHash)
     }
 
     /// A committed switch saves `enabled_models` and applies it, so the daemon
@@ -230,6 +225,40 @@ struct ProviderModelSwitchTests {
         #expect(state["enabled_models_at_last_switch"] as? [String] == (accepted ? ["new-model"] : nil))
         #expect(try ConfigManager.load(from: root.appendingPathComponent("provider.toml")).backend.enabledModels
             == [accepted ? "new-model" : "old-model"])
+    }
+
+    /// A process that applied a shipping profile at start for one model refuses a `darkbloom switch` to any other
+    /// selection before it hashes, drains or tells the coordinator: the profile's settings are process-wide. The old
+    /// selection keeps serving, and the saved selection is unchanged, so a relaunch serves what it served.
+    @Test func aProfiledProcessRefusesASwitchToAnotherModelBeforeDraining() async throws {
+        let mock = MockCoordinator()
+        let url = try await mock.start()
+        defer { Task { await mock.shutdown() } }
+        let (loop, root) = try await switchLoop(url: url.mockProviderWebSocketURL())
+        defer { try? FileManager.default.removeItem(at: root) }
+        let hashed = SwitchHashGate()
+        hashed.release()
+        await loop.useSwitchSnapshot(try switchSnapshot(in: root), hashSnapshot: { hashed.hash(snapshot: $0, modelID: $1) })
+        let (client, reader) = await connectSwitchLoop(loop, to: mock, url: url.mockProviderWebSocketURL())
+        defer { reader.cancel(); Task { await client.shutdown() } }
+        let profile = SDKFeatureDefaults.AppliedShippingProfile(
+            name: "Qwen4-35B-A3B, Apple M5 Ultra", model: "old-model", settings: ["MLX_ENABLE_TF32": "0"])
+        await loop.setAppliedShippingProfileForTesting(profile)
+        for models in [["new-model"], ["old-model", "new-model"]] {
+            let result = await loop.switchModels(request: .init(
+                target: try #require(ProcessIdentity.current()), models: models, timeoutSeconds: 0))
+            #expect(result.outcome == .failed, "\(models)")
+            #expect(result.message == SDKFeatureDefaults.shippingProfileRefusal(loading: models, applied: profile))
+            #expect(result.message?.contains("'new-model' does not load in this process") == true)
+        }
+        #expect(!hashed.isEntered, "the refused selection was hashed")
+        #expect(mock.snapshot().drainBarriers.isEmpty)
+        #expect(mock.snapshot().modelsReplacements.isEmpty)
+        #expect(await loop.servingDrain.owner == nil)
+        #expect(await !loop.state.refusingNewWork)
+        #expect(await loop.advertisedLocalModelIds() == ["old-model"])
+        #expect(try ConfigManager.load(from: root.appendingPathComponent("provider.toml")).backend.enabledModels
+            == ["old-model"])
     }
 
     @Test func explicitSelectionDiscardsPendingWeightRevision() async throws {
@@ -433,10 +462,33 @@ struct ProviderModelSwitchTests {
         await loop.beginServingDrain(owner: .modelSwitch)
         await loop.failSwitchModel(candidate)
         await #expect(throws: (any Error).self) {
-            try await loop.applyModelSelection(.init(models: [candidate], fingerprints: [:]))
+            try await loop.applyModelSelection(.init(models: [candidate]))
         }
         #expect(await loop.advertisedLocalModelIds() == ["old-model"])
         #expect(await !loop.isModelAdvertised("new-model"))
+    }
+
+    private struct UnloadNotProven: Error {}
+
+    /// A retiring model whose unload failed refuses the switch instead of
+    /// parking it with the load gate held.
+    @Test(.timeLimit(.minutes(1)))
+    func failedUnloadRefusesTheSwitchAndReleasesTheLoadGate() async throws {
+        let (loop, root) = try await switchLoop()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let candidate = switchModel("new-model")
+        try await loop.validateModelSwitchSelfTests([candidate])
+        await loop.modelLoadingInstallSlot("old-model", bridge: makeInertStubBridge(modelId: "old-model").bridge)
+        await loop.modelLoadingMarkUnloading("old-model")
+        await loop.failUnload("old-model", with: UnloadNotProven())
+        await loop.beginServingDrain(owner: .modelSwitch)
+
+        await #expect(throws: ModelSelectionFailure.self) {
+            try await loop.applyModelSelection(.init(models: [candidate], fingerprints: [:]))
+        }
+        #expect(await loop.modelLoadingIsLoadingAny() == false)
+        #expect(await loop.advertisedLocalModelIds() == ["old-model"])
+        #expect(await loop.modelLoadingResidentIDs() == ["old-model"])
     }
 
     @Test(arguments: [false, true])
@@ -478,10 +530,10 @@ struct ProviderModelSwitchTests {
         let barrier = try await loop.drainForModelSwitch(deadline: .now.advanced(by: .seconds(3)))
         if reject {
             await #expect(throws: (any Error).self) {
-                try await loop.commitModelSelection(.init(models: [switchModel("new-model")], fingerprints: [:]), drainID: barrier)
+                try await loop.commitModelSelection(.init(models: [switchModel("new-model")]), drainID: barrier)
             }
         } else {
-            let replacementID = try await loop.commitModelSelection(.init(models: [switchModel("new-model")], fingerprints: [:]), drainID: barrier)
+            let replacementID = try await loop.commitModelSelection(.init(models: [switchModel("new-model")]), drainID: barrier)
             #expect(mock.snapshot().modelsReplacementReadiness.isEmpty)
             await loop.resumeAfterModelSwitch(requestID: replacementID, drainID: barrier)
             let ready = try #require(try await mock.waitForSnapshot { snapshot in
@@ -512,7 +564,7 @@ struct ProviderModelSwitchTests {
         }
     }
 
-    @Test func changedArtifactsDuringValidationCannotReuseTheEarlierHash() async throws {
+    @Test func changedArtifactsDuringValidationAreReadAgain() async throws {
         let mock = MockCoordinator()
         let url = try await mock.start()
         defer { Task { await mock.shutdown() } }
@@ -522,8 +574,8 @@ struct ProviderModelSwitchTests {
         let originalHash = try #require(WeightHasher.computeHash(snapshotDir: snapshot, modelID: "new-model"))
         await loop.useSwitchSnapshot(snapshot, hashSnapshot: { path, id in
             let hash = WeightHasher.computeHash(snapshotDir: path, modelID: id)
-            // A writer changes bytes before the validation hash returns. Taking
-            // the fingerprint after this callback would bless the earlier hash.
+            // A writer changes bytes before the validation hash returns; the
+            // registered digest is the one validated, and later reads see the change.
             do {
                 try Data(repeating: 0x62, count: 2048).write(to: path.appendingPathComponent("model.safetensors"))
             } catch {
@@ -539,10 +591,8 @@ struct ProviderModelSwitchTests {
         #expect(result.outcome == .switched)
         #expect(await loop.liveModelHashForTesting("new-model") == originalHash)
         let updatedHash = try #require(WeightHasher.computeHash(snapshotDir: snapshot, modelID: "new-model"))
-        let captured = try await loop.captureWeightHashForTesting(modelId: "new-model", modelPath: snapshot)
         #expect(updatedHash != originalHash)
-        #expect(captured.hash == updatedHash)
-        #expect(captured.recomputed)
+        #expect(VerifiedWeightFiles.read(snapshotDir: snapshot)?.digest == updatedHash)
     }
 
     @Test(arguments: ["during-ack", "after-ack", "disconnected"])
@@ -562,8 +612,8 @@ struct ProviderModelSwitchTests {
         let barrier = try await loop.drainForModelSwitch(deadline: .now.advanced(by: .seconds(3)))
         let committing = Task { () -> Bool in
             do {
-                try await loop.commitModelSelection(.init(models: [switchModel("old-model"), switchModel("new-model")],
-                    fingerprints: [:]), drainID: barrier)
+                try await loop.commitModelSelection(.init(models: [switchModel("old-model"), switchModel("new-model")]),
+                    drainID: barrier)
                 return true
             } catch {
                 return false
@@ -677,7 +727,7 @@ struct ProviderModelSwitchTests {
     }
 
     @Test(arguments: [false, true])
-    func failedCommitPreservesMatchingHashAndFingerprint(dropConnection: Bool) async throws {
+    func failedCommitPreservesMatchingHash(dropConnection: Bool) async throws {
         let mock = MockCoordinator(acknowledgeModelReplacements: false)
         let url = try await mock.start()
         defer { Task { await mock.shutdown() } }
@@ -709,9 +759,7 @@ struct ProviderModelSwitchTests {
             validateOnly: true, accepted: true))
         let commitMessages = try #require(try await mock.waitForSnapshot { $0.modelsReplacements.count == 2 })
         let commit = try #require(commitMessages.modelsReplacements.last)
-        let applied = try await loop.captureWeightHashForTesting(modelId: "old-model", modelPath: newSnapshot)
-        #expect(applied.hash == newHash)
-        #expect(!applied.recomputed)
+        #expect(await loop.liveModelHashForTesting("old-model") == newHash)
         if dropConnection {
             await mock.dropActiveWebSocket()
         } else {
@@ -732,9 +780,7 @@ struct ProviderModelSwitchTests {
         #expect(busy.contains(.draining) == dropConnection)
         let expectedHash = dropConnection ? newHash : oldHash
         let expectedSnapshot = dropConnection ? newSnapshot : oldSnapshot
-        let kept = try await loop.captureWeightHashForTesting(modelId: "old-model", modelPath: expectedSnapshot)
-        #expect(kept.hash == expectedHash)
-        #expect(!kept.recomputed)
+        #expect(VerifiedWeightFiles.read(snapshotDir: expectedSnapshot)?.digest == expectedHash)
         #expect(await loop.liveModelHashForTesting("old-model") == expectedHash)
         #expect(await client.currentAdvertisedModels().first?.weightHash == expectedHash)
     }

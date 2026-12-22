@@ -1,6 +1,15 @@
 import Foundation
 
 extension EngineV2Bridge {
+    /// Excluded warmup cells need a token shape, not a calibrated chat response.
+    /// Encode a short passage once; long cells repeat its ordinary vocabulary IDs.
+    func shapeWarmupPrompt(targetTokens: Int, variant: Int) -> [Int] {
+        let text = "Example \(variant). A team measures response times and the number of completed requests. "
+            + "Explain how the measurements change when several requests run together."
+        let seed = tokenizer.inner.encode(text: text, addSpecialTokens: false)
+        return Inkling2DepthWarmup.prompt(from: seed, tokens: targetTokens, row: 0)
+    }
+
     /// Built-in realistic prose/code, never a retained customer's prompt. Full
     /// templates are rendered at every size; token arrays are not truncated.
     func modelCalibrationPrompt(targetTokens: Int, variant: Int) throws -> [Int] {

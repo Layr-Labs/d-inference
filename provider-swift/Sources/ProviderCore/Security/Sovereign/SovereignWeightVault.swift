@@ -445,19 +445,15 @@ public final class SovereignWeightManifestCache: @unchecked Sendable {
 }
 
 public enum SovereignWeightAdmissionPolicy {
-    public static let disableEnvironmentKey = "DARKBLOOM_DISABLE_SOVEREIGN"
+    /// The operator bypass (`DeveloperSwitch.disableSovereign`). Only a debug
+    /// build honours it; a release binary does not contain the read.
+    public static let disableEnvironmentKey = DeveloperSwitch.disableSovereign.environmentKey
 
-    public static var isDisableBypassAllowed: Bool {
-        #if DEBUG
-        true
-        #else
-        false
-        #endif
-    }
+    public static var isDisableBypassAllowed: Bool { DeveloperSwitch.disableSovereign.isHonoured() }
 
     public static func isDisabledByOperator(in environment: [String: String]) -> Bool {
         #if DEBUG
-        environment[disableEnvironmentKey] == "1"
+        DeveloperSwitch.disableSovereign.value(environment: environment) == "1"
         #else
         false
         #endif

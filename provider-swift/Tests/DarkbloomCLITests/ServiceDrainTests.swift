@@ -44,6 +44,61 @@ struct ServiceDrainTests {
         #expect(result.requestID == request.id)
         #expect(result.coordinatorAcknowledged)
     }
+
+    @Test func reusedLivePIDInProviderPIDFileIsStaleNotUnconfirmed() {
+        let reused = ProcessIdentity(pid: 744, startTimeMicros: 2_000)
+        let recorded = ProcessIdentity(pid: 744, startTimeMicros: 1_000)
+        #expect(ServiceDrain.foregroundOwner(pidFilePID: 744, liveIdentity: reused,
+                                             recordedIdentity: recorded, currentPID: 900) == .deferToInstanceLock)
+    }
+
+    @Test func unreadableOrZeroBirthTimeNeverAuthorizesReplacement() {
+        let valid = ProcessIdentity(pid: 744, startTimeMicros: 2_000)
+        let invalid = ProcessIdentity(pid: 744, startTimeMicros: 0)
+        for identity in [nil, invalid] {
+            #expect(ServiceDrain.foregroundOwner(pidFilePID: 744, liveIdentity: identity,
+                recordedIdentity: valid, currentPID: 900, isGone: { _ in false }) == .unconfirmed)
+            #expect(ServiceDrain.foregroundOwner(pidFilePID: 744, liveIdentity: valid,
+                recordedIdentity: identity, currentPID: 900) == .unconfirmed)
+        }
+    }
+
+    @Test func olderKernelTimestampStillDefersToARealProvidersLock() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pid")
+        let live = try #require(ProcessIdentity.current())
+        let newer = ProcessIdentity(pid: live.pid, startTimeMicros: live.startTimeMicros + 1)
+        let lock = try UpdateProcessLock.acquire(at: url.appendingPathExtension("lock"), operation: "provider-instance")
+        defer { lock.release(); ProcessLifecycle.releaseSingleInstanceLock(at: url) }
+        #expect(ServiceDrain.foregroundOwner(pidFilePID: live.pid, liveIdentity: live,
+            recordedIdentity: newer, currentPID: -1) == .deferToInstanceLock)
+        #expect(throws: UpdateProcessLock.LockError.self) { try ProcessLifecycle.acquireSingleInstanceLock(at: url) }
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+    }
+
+    @Test func confirmedForegroundProviderIsDrained() {
+        let live = ProcessIdentity(pid: 744, startTimeMicros: 2_000)
+        #expect(ServiceDrain.foregroundOwner(pidFilePID: 744, liveIdentity: live,
+                                             recordedIdentity: live, currentPID: 900) == .drain(live))
+    }
+
+    @Test func unconfirmedLivePIDFileOwnerIsRefused() {
+        let live = ProcessIdentity(pid: 744, startTimeMicros: 2_000)
+        #expect(ServiceDrain.foregroundOwner(pidFilePID: 744, liveIdentity: live,
+                                             recordedIdentity: nil, currentPID: 900) == .unconfirmed)
+        let otherRecorded = ProcessIdentity(pid: 800, startTimeMicros: 1_000)
+        #expect(ServiceDrain.foregroundOwner(pidFilePID: 744, liveIdentity: live,
+                                             recordedIdentity: otherRecorded, currentPID: 900) == .unconfirmed)
+    }
+
+    @Test func absentCurrentOrDeadPIDFileNeedsNoReplacementDrain() {
+        let live = ProcessIdentity(pid: 744, startTimeMicros: 2_000)
+        #expect(ServiceDrain.foregroundOwner(pidFilePID: nil, liveIdentity: nil,
+                                             recordedIdentity: live, currentPID: 900) == .none)
+        #expect(ServiceDrain.foregroundOwner(pidFilePID: 900, liveIdentity: live,
+                                             recordedIdentity: live, currentPID: 900) == .none)
+        #expect(ServiceDrain.foregroundOwner(pidFilePID: 744, liveIdentity: nil,
+                                             recordedIdentity: live, currentPID: 900, isGone: { _ in true }) == .none)
+    }
 }
 
 

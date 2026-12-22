@@ -374,4 +374,39 @@ final class NemotronSuperPromptContractTests: XCTestCase {
         XCTAssertEqual(NemotronSuperTemplateFilters.bind(template: "{{ x | string }}{{ y|string|trim }}{% if x is string %}"),
             "{{ x | __nemotron_super_string }}{{ y|__nemotron_super_string|trim }}{% if x is string %}")
     }
+    /// The plan strips Claude Code's budget marker before its ordered message
+    /// projection, including the preformatted service request path and parts.
+    func testClientBudgetMarkersStripBeforeSuperPromptPlan() throws {
+        let template = try Self.templateBytes()
+        func prompt(_ messages: String, formatted: Bool = false) throws -> String {
+            let body = Data(("{\"model\":\"" + NemotronSuperLocalBinding.modelID
+                + "\",\"messages\":[" + messages + "]}").utf8)
+            let plan: NemotronSuperRequestPlan
+            if formatted {
+                let decoded = try JSONDecoder().decode(OpenAIChatCompletionRequest.self, from: body)
+                plan = try NemotronSuperRequestPlan(body: body,
+                    formatted: try OpenAIResponseFormatSupport.preparedRequest(decoded))
+            } else {
+                plan = try NemotronSuperRequestPlan(body: body)
+            }
+            return SuperVideoTextTokenizer.text(try plan.textPromptTokens(body: body,
+                templateBytes: template, tokenizer: SuperVideoTextTokenizer()))
+        }
+        let user = #"{"role":"user","content":"hi"}"#
+        let plain = try prompt(user)
+        let markerOnly = #"{"role":"system","content":"\n\n<total_tokens>7 tokens left</total_tokens>"},"# + user
+        XCTAssertEqual(try prompt(markerOnly), plain)
+        XCTAssertEqual(try prompt(markerOnly, formatted: true), plain)
+        let marked = try prompt(
+            #"{"role":"system","content":"Policy.\n\n<total_tokens>42 tokens left</total_tokens>"},"# + user)
+        let clean = try prompt(#"{"role":"system","content":"Policy."},"# + user)
+        XCTAssertEqual(marked, clean)
+        XCTAssertFalse(marked.contains("<total_tokens>"))
+        let markedParts = try prompt(
+            #"{"role":"system","content":[{"type":"text","text":"Policy."},{"type":"text","text":"<total_tokens>5 tokens left</total_tokens>"}]},"# + user)
+        let cleanParts = try prompt(
+            #"{"role":"system","content":[{"type":"text","text":"Policy."},{"type":"text","text":""}]},"# + user)
+        XCTAssertEqual(markedParts, cleanParts)
+        XCTAssertFalse(markedParts.contains("<total_tokens>"))
+    }
 }

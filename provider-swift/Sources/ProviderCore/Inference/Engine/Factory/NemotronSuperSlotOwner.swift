@@ -141,7 +141,7 @@ struct NemotronSuperSlotLoader: Sendable {
     static let pinnedCheckpoint = NemotronSuperSlotLoader(kvBytesPerToken: { directory in
         try NemotronSuperCheckpoint.Inputs(directory: directory).fp16KVBytesPerToken
     }) { request in
-        let vaultedArtifacts = try VerifiedModelArtifacts.capture(from: request.directory)
+        let vaultedArtifacts = try VerifiedModelArtifacts.captureVerified(from: request.directory)
         let requireVerifiedArtifacts = ServiceLaunchCheck.enforcedInThisBuild
         let checkpoint = try await NemotronSuperCheckpoint.open(directory: request.directory)
         try Task.checkCancellation()
@@ -154,7 +154,7 @@ struct NemotronSuperSlotLoader: Sendable {
             defaultMaxTokens: request.defaultMaxTokens)
         let tokenizer = TokenizerHandle(try await LocalTokenizerLoader(
             verifiedArtifacts: vaultedArtifacts, requireVerifiedArtifacts: requireVerifiedArtifacts
-        ).load(from: request.directory))
+        ).load(from: request.directory), artifactHashes: vaultedArtifacts.fileDigests)
         if requireVerifiedArtifacts { try vaultedArtifacts.verifyMatchesDirectory(request.directory) }
         let transaction = NemotronSuperLocalLoad(budget: request.budget)
         do {

@@ -80,21 +80,28 @@ final class RouterTransportFactory: @unchecked Sendable {
 /// won't hand the key over does.
 final class CountingAccountKeyStore: LocalRouterAccountKeyStore, @unchecked Sendable {
     private let lock = NSLock()
-    private var key: String?
+    private var key: LocalRouterAccountKey?
     private var reads = 0
     private var failure: OSStatus?
-    init(_ key: String?) { self.key = key }
+    /// `issuer`: the coordinator the key was saved for, `RouterFixture.upstreamBase` unless a test says otherwise.
+    init(_ key: String?, issuer: AuthTokenStore.Origin? = RouterFixture.upstreamIssuer) {
+        self.key = key.map { LocalRouterAccountKey(secret: $0, issuer: issuer) }
+    }
     var loads: Int { lock.withLock { reads } }
     /// Every read from now on fails with `status`; nil: reads succeed again.
     func failReads(with status: OSStatus?) { lock.withLock { failure = status } }
-    func load() throws -> String? {
+    func load() throws -> LocalRouterAccountKey? {
         try lock.withLock {
             reads += 1
             if let failure { throw LocalRouterAccountKeyError.keychain(operation: "read", status: failure) }
             return key
         }
     }
-    func save(_ key: String) throws { lock.withLock { self.key = key } }
+    func save(_ key: String, issuer: AuthTokenStore.Origin) throws {
+        lock.withLock { self.key = LocalRouterAccountKey(secret: key, issuer: issuer) }
+    }
+    /// Puts `key` in place as it is, as an older build's save leaves a key with no coordinator.
+    func replace(with key: LocalRouterAccountKey?) { lock.withLock { self.key = key } }
     func remove() throws { lock.withLock { key = nil } }
 }
 
@@ -182,6 +189,13 @@ struct RouterFixture {
     static let localKey = "dk-local-SyntheticRouterFixtureKeyAAAAAAAAAAAAAAAAAAAAAAAA"
     static let accountKey = "sk-synthetic-account-key-7f3a9c1e5b2d4086"
     static let upstreamBase = URL(string: "http://coordinator.invalid:8080")!
+    /// The origin `route key` records for a key it checked with `upstreamBase`.
+    static let upstreamIssuer = issuer(upstreamBase.absoluteString)
+
+    /// The origin recorded for a key saved for the coordinator at `url`.
+    static func issuer(_ url: String) -> AuthTokenStore.Origin {
+        AuthTokenStore.normalizedOrigin(of: url)!
+    }
 
     let engine: RouterStubEngine
     let upstream: RouterStubUpstream

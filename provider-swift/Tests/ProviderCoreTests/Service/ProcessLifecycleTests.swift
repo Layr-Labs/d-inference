@@ -5,6 +5,24 @@ import Testing
 
 @Suite("ProcessLifecycle PID lock")
 struct ProcessLifecycleTests {
+    @Test func terminationRefusesChangedOrUnreadableIdentityDuringTokenLookup() throws {
+        let owner = ProcessIdentity(pid: 741, startTimeMicros: 21)
+        let reused = ProcessIdentity(pid: 741, startTimeMicros: 22)
+        var token = audit_token_t()
+        token.val.5 = 741
+        token.val.7 = 42
+        for after in [reused, nil] as [ProcessIdentity?] {
+            var live: ProcessIdentity? = owner
+            let result = ProcessLifecycle.terminationToken(for: owner, read: { _ in live },
+                tokenForPID: { _ in live = after; return token })
+            #expect(result == nil)
+        }
+        #expect(ProcessLifecycle.terminationToken(for: owner, read: { _ in owner }, tokenForPID: { _ in nil }) == nil)
+        let confirmed = try #require(ProcessLifecycle.terminationToken(for: owner, read: { _ in owner },
+                                                                       tokenForPID: { _ in token }))
+        #expect(confirmed.val.7 == 42)
+    }
+
 
     private func tempPIDFile() -> URL {
         URL(fileURLWithPath: NSTemporaryDirectory())

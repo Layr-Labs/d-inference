@@ -40,6 +40,7 @@ export function PoolRow({
   working,
   pinBlocked,
   onDownload,
+  onDownloadLocal,
   onJoin,
   onPin,
   onUnpin,
@@ -54,6 +55,7 @@ export function PoolRow({
   working?: string;
   pinBlocked?: string;
   onDownload: () => void;
+  onDownloadLocal?: () => void;
   onJoin: () => void;
   onPin: () => void;
   onUnpin: () => void;
@@ -61,6 +63,18 @@ export function PoolRow({
 }) {
   const pinned = state === 'pinned';
   const pinnable = state !== 'ineligible' && state !== 'downloading';
+  const localOnlyDownloadable =
+    state === 'ineligible' && model.eligible && model.network === false && !model.downloaded;
+  const downloading = state === 'downloading' || !!download;
+  const badgeLabel = pinned
+    ? model.loaded
+      ? 'In memory · kept'
+      : 'Kept · waiting to load'
+    : state === 'ineligible' && model.eligible && model.network === false
+      ? download
+        ? 'Downloading'
+        : 'Local only'
+      : poolLabels[state];
   return (
     <article className={`model-row ${styles.row}`} data-state={state}>
       <ModelGlyph name={model.display_name} />
@@ -69,14 +83,10 @@ export function PoolRow({
           <h3>{model.display_name}</h3>
           <span className={styles.badge} data-state={state}>
             {state === 'pinned' && <Pin size={11} />}
-            {pinned
-              ? model.loaded
-                ? 'In memory · kept'
-                : 'Kept · waiting to load'
-              : poolLabels[state]}
+            {badgeLabel}
           </span>
         </div>
-        <small className={state === 'ineligible' ? 'warning-text' : 'muted'}>
+        <small className={state === 'ineligible' && !model.eligible ? 'warning-text' : 'muted'}>
           {modelFacts(model, true)}
         </small>
         <ModelRegistration
@@ -98,16 +108,24 @@ export function PoolRow({
         <ModelEarningsAmount model={model.id} earnings={earnings} />
       )}
       <fieldset className={`model-actions ${styles.actions}`} disabled={busy}>
-        {working && state !== 'downloading' ? (
+        {working && !downloading ? (
           <span className={styles.working} role="status">
             <LoaderCircle className="spin" size={14} /> {working}
           </span>
-        ) : state === 'downloading' ? (
+        ) : downloading ? (
           <Progress operation={download} />
         ) : (
           <>
             {state === 'available' && (
               <Button onClick={onDownload} title="Downloads the model and adds it to the pool">
+                <Download size={15} /> Download
+              </Button>
+            )}
+            {localOnlyDownloadable && onDownloadLocal && (
+              <Button
+                onClick={onDownloadLocal}
+                title="Downloads this model for Local only use without joining the pool"
+              >
                 <Download size={15} /> Download
               </Button>
             )}

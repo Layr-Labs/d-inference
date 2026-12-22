@@ -1014,6 +1014,30 @@
         "check": 1
       },
       "v1_statement_hex": "0000002a6461726b626c6f6f6d2d636f6f7264696e61746f722d696e666572656e63652d726571756573742d763100000010323166653331646661313534613236310000000d313739343939393939393030300000001861316232633364342d6d696e696d616c2d7265717565737400000000000000200102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f200000001d6d6c782d636f6d6d756e6974792f5177656e332d302e36422d38626974000000206db106445723e3c628445acafe1f63432e1b3fca410446ee411f58fce81cdee10000000000000000000000000000000000000000000000013100000000"
+    },
+    {
+      "name": "noncanonical_signature_base64url",
+      "description": "The signature segment's unused trailing base64url bits set (RFC 4648 section 3.5): it decodes to the valid 64-byte signature, and must be refused as malformed_jws by a strict verifier.",
+      "source": "hand",
+      "signing_key": "pinned",
+      "protected_header": "{\"alg\":\"Ed25519\",\"kid\":\"kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k\",\"typ\":\"darkbloom-inference-request+jws\"}",
+      "signature_mutation": "s_noncanonical_trailing_bits",
+      "payload": "{\"issued_at_ms\":1794999999000,\"request_id\":\"a1b2c3d4-minimal-request\",\"model\":\"mlx-community/Qwen3-0.6B-8bit\",\"recipient_public_key\":\"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=\",\"sealed_body_sha256\":\"bbEGRFcj48YoRFrK/h9jQy4bP8pBBEbuQR9Y/Ogc3uE=\",\"tool_schema_metadata_protocol\":1}",
+      "frame": {
+        "type": "inference_request",
+        "request_id": "a1b2c3d4-minimal-request",
+        "encrypted_body": {
+          "ephemeral_public_key": "oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8=",
+          "ciphertext": "MjQtYnl0ZS1ub25jZS1mb3ItdmVjdG9yc2VhbGVkIGJveCBieXRlcyBvZiB0aGUgcmVxdWVzdCBib2R5"
+        },
+        "tool_schema_metadata_protocol": 1,
+        "signed_request": "eyJhbGciOiJFZDI1NTE5Iiwia2lkIjoia1ByS19xbXhWV2FZVkE5d3dCRjZJdW8zdlZ6ejdUeEhDVHdYQnlnclM0ayIsInR5cCI6ImRhcmtibG9vbS1pbmZlcmVuY2UtcmVxdWVzdCtqd3MifQ.eyJpc3N1ZWRfYXRfbXMiOjE3OTQ5OTk5OTkwMDAsInJlcXVlc3RfaWQiOiJhMWIyYzNkNC1taW5pbWFsLXJlcXVlc3QiLCJtb2RlbCI6Im1seC1jb21tdW5pdHkvUXdlbjMtMC42Qi04Yml0IiwicmVjaXBpZW50X3B1YmxpY19rZXkiOiJBUUlEQkFVR0J3Z0pDZ3NNRFE0UEVCRVNFeFFWRmhjWUdSb2JIQjBlSHlBPSIsInNlYWxlZF9ib2R5X3NoYTI1NiI6ImJiRUdSRmNqNDhZb1JGcksvaDlqUXk0YlA4cEJCRWJ1UVI5WS9PZ2MzdUU9IiwidG9vbF9zY2hlbWFfbWV0YWRhdGFfcHJvdG9jb2wiOjF9.e8fiOaPFabeVz50PVAZvz0Xh8LTqJWsmUP3D8XHeMwL9-ew9BgaYe68GKNwrkBfw5fwzxP0uBsRlSfC4sNOYCx"
+      },
+      "expect": {
+        "result": "refuse",
+        "reason": "malformed_jws",
+        "check": 1
+      }
     }
   ]
 }

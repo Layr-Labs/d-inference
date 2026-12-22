@@ -30,11 +30,12 @@ enum ServiceDrain {
     }
 
     static func prepare(options: DrainOptions, state: DaemonState? = DaemonStateFile.read(),
+                        accepts: (ProcessIdentity) -> Bool = { _ in true },
                         withConfigurationChange: (_ setup: () throws -> Void) throws -> Void = { try $0() }) async throws -> SelfUpdater.UpdateSession {
         let updater = SelfUpdater(coordinatorBaseURL: state?.coordinatorUrl ?? BuildEnvironment.current.coordinatorHTTPURL)
         let session = try updater.beginUpdateSession(operation: "provider-lifecycle", timeout: 0)
         do {
-            try await drain(options: options, state: state, withConfigurationChange: withConfigurationChange)
+            try await drain(options: options, state: state, accepts: accepts, withConfigurationChange: withConfigurationChange)
             return session
         } catch {
             session.release()
@@ -129,18 +130,46 @@ enum ServiceDrain {
         throw ValidationError("Provider process \(identity.pid) is not the provider service's process; it was not drained or signalled.")
     }
 
+    enum ForegroundOwner: Equatable {
+        case none
+        case deferToInstanceLock
+        case drain(ProcessIdentity)
+        case unconfirmed
+    }
+
+    /// Compare kernel birth timestamps exactly, never against the wall clock.
+    /// A mismatch can also be old daemon state during a new provider's startup.
+    /// Never signal it or assume the instance is free: the caller must still take
+    /// the kernel lock before publishing its PID or doing any housekeeping.
+    static func foregroundOwner(pidFilePID: Int32?, liveIdentity: ProcessIdentity?,
+                                recordedIdentity: ProcessIdentity?, currentPID: Int32,
+                                isGone: (Int32) -> Bool = { kill($0, 0) == -1 && errno == ESRCH }) -> ForegroundOwner {
+        guard let pid = pidFilePID, pid > 0, pid != currentPID else { return .none }
+        guard let liveIdentity else { return isGone(pid) ? .none : .unconfirmed }
+        guard liveIdentity.pid == pid, liveIdentity.startTimeMicros > 0,
+              let recordedIdentity, recordedIdentity.pid == pid, recordedIdentity.startTimeMicros > 0
+        else { return .unconfirmed }
+        return recordedIdentity == liveIdentity ? .drain(liveIdentity) : .deferToInstanceLock
+    }
+
     static func prepareForegroundReplacement(options: DrainOptions) async throws {
-        guard let pid = ProcessLifecycle.existingPID(), pid != ProcessInfo.processInfo.processIdentifier,
-              ProcessIdentity.read(pid: pid) != nil else { return }
-        guard DaemonStateFile.read()?.processIdentity == ProcessIdentity.read(pid: pid) else {
+        let currentPID = ProcessInfo.processInfo.processIdentifier
+        let pid = ProcessLifecycle.existingPID()
+        let owner = foregroundOwner(pidFilePID: pid, liveIdentity: pid.flatMap { ProcessIdentity.read(pid: $0) },
+                                    recordedIdentity: DaemonStateFile.read()?.processIdentity, currentPID: currentPID)
+        switch owner {
+        case .none, .deferToInstanceLock:
+            return
+        case .unconfirmed:
             throw ValidationError("A live process owns the provider PID file, but its identity cannot be confirmed. No process was stopped.")
+        case .drain(let confirmed):
+            guard LaunchAgent.launchSnapshot()?.process?.pid != currentPID else {
+                throw ValidationError("The previous provider is still exiting. This launch did not replace or signal it; retry after it finishes.")
+            }
+            let session = try await prepare(options: options, accepts: { $0 == confirmed })
+            defer { session.release() }
+            try await stopDrainedProvider(accepts: { $0 == confirmed })
         }
-        guard LaunchAgent.launchSnapshot()?.process?.pid != ProcessInfo.processInfo.processIdentifier else {
-            throw ValidationError("The previous provider is still exiting. This launch did not replace or signal it; retry after it finishes.")
-        }
-        let session = try await prepare(options: options)
-        defer { session.release() }
-        try await stopDrainedProvider()
     }
 
     static func wait(request: ProviderDrainRequest, mailbox: LifecycleMailbox) async throws -> ProviderDrainStatus {
@@ -161,7 +190,7 @@ enum ServiceDrain {
                 switch status.outcome {
                 case .drained, .forced: return status
                 case .timedOut, .busy:
-                    throw ValidationError("Drain did not complete: \(status.remaining) unfinished request(s), coordinator acknowledgement \(status.coordinatorAcknowledged). The service remains draining with automatic restart disabled. Repeat stop/restart to wait again, or explicitly pass --force.")
+                    throw ValidationError(drainFailureMessage(status))
                 case .serving, .draining: break
                 }
             }
@@ -171,6 +200,16 @@ enum ServiceDrain {
             try await Task.sleep(nanoseconds: 250_000_000)
         }
         throw ValidationError("No completed drain acknowledgement before the deadline. Service remains disabled and may still be draining. Repeat stop/restart, or explicitly use --force.")
+    }
+
+    static func drainFailureMessage(_ status: ProviderDrainStatus) -> String {
+        if status.remaining == 0 {
+            return "Drain did not complete: no unfinished requests remain; still waiting for shutdown "
+                + "(check coordinator acknowledgement, App Attest and a sealed or still-retiring native model); coordinator acknowledgement \(status.coordinatorAcknowledged). "
+                + "The service remains draining with automatic restart disabled. Repeat stop/restart to wait again, or explicitly pass --force."
+        }
+        return "Drain did not complete: \(status.remaining) unfinished request(s), coordinator acknowledgement \(status.coordinatorAcknowledged). "
+            + "The service remains draining with automatic restart disabled. Repeat stop/restart to wait again, or explicitly pass --force."
     }
 
     static func waitForRestart(previous: ProcessIdentity?, timeout: Int) async throws {

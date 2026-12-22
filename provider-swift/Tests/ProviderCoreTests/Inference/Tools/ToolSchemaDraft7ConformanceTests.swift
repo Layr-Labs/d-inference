@@ -154,8 +154,12 @@ struct ToolSchemaDraft7ConformanceTests {
         prepared.declaredTools = inbound.extensions.templateControls.declaredTools
         let valid = ToolCall(function: .init(name: "lookup", arguments: ["id": .string("ABC-12")]))
         try ToolConstraintValidation.validate([valid], prepared: prepared)
+        // The Qwen4 argument checks (on by default for this model) assert
+        // whatever the global switches say: off with them, the earlier refusal.
+        var withoutQwenChecks = prepared
+        withoutQwenChecks.assertsArgumentFormats = false
         let offRefuses = ToolConstraintValidation.$schemaTriState.withValue(false) {
-            (try? ToolConstraintValidation.validate([valid], prepared: prepared)) == nil
+            (try? ToolConstraintValidation.validate([valid], prepared: withoutQwenChecks)) == nil
         }
         #expect(offRefuses, "switched off, the earlier refusal")
         let wrongType = ToolCall(function: .init(name: "lookup", arguments: ["id": .int(12)]))
@@ -176,9 +180,12 @@ struct ToolSchemaDraft7ConformanceTests {
         let valid = ToolCall(function: .init(name: "rename", arguments: ["name": .string("Ada")]))
         try ToolConstraintValidation.validate([valid], prepared: prepared, responseStarted: false)
         // Both switches off (the pattern undecided, read as satisfied, so `not` refuses): the earlier refusal.
+        // The Qwen4 argument checks (on by default for this model) assert whatever the switches say: off too.
+        var withoutQwenChecks = prepared
+        withoutQwenChecks.assertsArgumentFormats = false
         let offRefuses = ToolConstraintValidation.$schemaTriState.withValue(false) {
             JSPatternRegex.$override.withValue(false) {
-                (try? ToolConstraintValidation.validate([valid], prepared: prepared, responseStarted: false)) == nil
+                (try? ToolConstraintValidation.validate([valid], prepared: withoutQwenChecks, responseStarted: false)) == nil
             }
         }
         #expect(offRefuses, "switched off, the earlier refusal")
@@ -268,6 +275,12 @@ struct ToolSchemaDraft7ConformanceTests {
             #expect(verdict == testCase.openRouter)
         }
         #expect(try Self.broad(testCase, formats: true) == testCase.openRouter)
+    }
+
+    @Test func compiledPropertyNamesRequireExactSpelling() throws {
+        let testCase = try #require(Self.agreeBroad.first { $0.id == "E12" })
+        let verdict = try #require(try Self.compiled(testCase))
+        #expect(!verdict)
     }
 
     // MARK: - Out of reach under the grammar (defence in depth)
@@ -426,8 +439,6 @@ struct ToolSchemaDraft7ConformanceTests {
              "\"cafe\u{301}\"", openRouter: false), // code-point equality
         Case(#"E02"#, #"{"type": "string", "const": "K"}"#,
              "\"\u{212A}\"", openRouter: false), // Kelvin sign is not K
-        Case(#"E12"#, #"{"type": "object", "properties": {"Key": {"type": "string"}}, "required": ["Key"], "additionalProperties": false}"#,
-             "{\"\u{212A}ey\": \"v\"}", openRouter: false), // Kelvin-sign key
         Case(#"E13"#, #"{"type": "object", "properties": {"unit": {"type": "string", "enum": ["K", "C"]}}, "required": ["unit"], "additionalProperties": false}"#,
              "{\"unit\": \"\u{212A}\"}", openRouter: false), // Kelvin sign in a compiled enum
     ]

@@ -45,10 +45,12 @@ actor PrefixCacheEvidenceSequencer {
     private static let maxStageMs = 600_000.0
 
     private let receiptTier: PrefixCacheTier
+    private let terminalGeneratedEnabled: Bool
     private let capabilityProvider: @Sendable () -> PrefixCacheV2Capability?
     private let sequenceProvider: (@Sendable (String) -> UInt64?)?
     private nonisolated let enqueueGate = PrefixCacheEvidenceEnqueueGate()
     private var activeCapability: PrefixCacheV2Capability?
+    private var sequenceEpoch: String?
     private var nextSequence: UInt64 = 1
     private var nextCommandID: UInt64 = 1
     private var pendingCommands: [UInt64: Command] = [:]
@@ -58,8 +60,12 @@ actor PrefixCacheEvidenceSequencer {
         self.init(source: cache)
     }
 
-    init(source: any DurablePrefixCacheEvidenceSource) {
+    init(
+        source: any DurablePrefixCacheEvidenceSource,
+        terminalGeneratedEnabled: Bool = SSDPrefixCachePolicy.terminalGeneratedCheckpoint()
+    ) {
         self.receiptTier = .ssd
+        self.terminalGeneratedEnabled = terminalGeneratedEnabled
         self.capabilityProvider = { [weak source] in
             source?.prefixCacheV2Capability()
         }
@@ -70,9 +76,11 @@ actor PrefixCacheEvidenceSequencer {
 
     init(
         tier: PrefixCacheTier = .ssd,
+        terminalGeneratedEnabled: Bool = SSDPrefixCachePolicy.terminalGeneratedCheckpoint(),
         capabilityProvider: @escaping @Sendable () -> PrefixCacheV2Capability?
     ) {
         self.receiptTier = tier
+        self.terminalGeneratedEnabled = terminalGeneratedEnabled
         self.capabilityProvider = capabilityProvider
         self.sequenceProvider = nil
     }
@@ -89,6 +97,7 @@ actor PrefixCacheEvidenceSequencer {
         nonce: String,
         send: SendHandle,
         forwardTerminal: Bool = true,
+        terminalSend: SendHandle? = nil,
         readyBoundaryMode: String? = nil
     ) -> PrefixCacheV2EvidenceCallbacks? {
         guard enqueueGate.isOpen, let capability = capabilityProvider() else { return nil }
@@ -115,12 +124,12 @@ actor PrefixCacheEvidenceSequencer {
             terminal: { [weak self] message in
                 guard terminalGate.claim() else { return }
                 if let self {
-                    self.enqueue(.terminal(context, message, send))
+                    self.enqueue(.terminal(context, message, terminalSend ?? send))
                 } else if context.forwardTerminal {
                     // Accepted commands retain the sequencer until they have
                     // drained, so deallocation means there is no queued proof
                     // left for this direct fallback to overtake.
-                    send.send(message)
+                    (terminalSend ?? send).send(message)
                 }
             })
     }
@@ -181,16 +190,29 @@ actor PrefixCacheEvidenceSequencer {
     private func current(_ context: Context) -> Bool {
         guard let live = capabilityProvider() else {
             activeCapability = nil
-            nextSequence = 1
             requests.removeAll(keepingCapacity: false)
             return false
         }
         if live != activeCapability {
             activeCapability = live
-            nextSequence = 1
             requests.removeAll(keepingCapacity: false)
         }
+        // The coordinator watermark is keyed by (provider, model, epoch, tier)
+        // and must strictly increase. Only a new epoch restarts the in-memory
+        // sequence; a same-epoch capability change (or a transient nil blip)
+        // keeps advancing so a late receipt cannot duplicate or regress.
+        if live.cacheEpoch != sequenceEpoch {
+            sequenceEpoch = live.cacheEpoch
+            nextSequence = 1
+        }
         return live == context.capability
+    }
+
+    /// Keep dropping unmeasured (`nil`) or recomputed SSD checkpoint timings
+    /// while flooring measured sub-ms (`0 <= stageMs < 1.0`) values to >= 1 ms.
+    private func checkpointSSDStageMs(requiredRecomputeTokens: Int, stageMs: Double?) -> Double? {
+        guard requiredRecomputeTokens == 0, let rawStageMs = stageMs else { return nil }
+        return max(1.0, rawStageMs)
     }
 
     private func handleLookup(
@@ -207,10 +229,17 @@ actor PrefixCacheEvidenceSequencer {
             valid(anchor: promptAnchor, capability: context.capability)
         else { return }
 
+        let checkpointSSD = receiptTier == .ssd
+            && context.capability.readyBoundaryMode == PrefixCacheV2Capability.checkpointBoundaryMode
+        var emittedStageMs = result.stageMs
         if result.outcome == .hit {
-            if receiptTier == .ssd,
-                context.capability.readyBoundaryMode == PrefixCacheV2Capability.checkpointBoundaryMode,
-                (result.requiredRecomputeTokens != 0 || (result.stageMs ?? 0) <= 0) { return }
+            if checkpointSSD {
+                guard let floored = checkpointSSDStageMs(
+                    requiredRecomputeTokens: result.requiredRecomputeTokens,
+                    stageMs: result.stageMs)
+                else { return }
+                emittedStageMs = floored
+            }
             guard let matched = result.matchedAnchor,
                 valid(anchor: matched, capability: context.capability),
                 matched.tokenCount <= promptAnchor.tokenCount,
@@ -230,6 +259,10 @@ actor PrefixCacheEvidenceSequencer {
         guard let sequence = takeSequence(expectedEpoch: context.capability.cacheEpoch) else {
             return
         }
+        // Allocation can await durable epoch state; revalidate before wire
+        // emission so a rotation/close in that window never sends a stale
+        // receipt under the advertised maker epoch.
+        guard current(context) else { return }
         send.send(.prefixCacheLookupV2(ProviderMessage.PrefixCacheLookupV2(
             requestId: context.requestID,
             cacheReceiptNonce: context.nonce,
@@ -244,7 +277,7 @@ actor PrefixCacheEvidenceSequencer {
             tier: result.tier,
             requiredRecomputeTokens: UInt64(result.requiredRecomputeTokens),
             expectedPrefillTokensSaved: UInt64(result.prefillTokensSaved),
-            stageMs: result.stageMs)))
+            stageMs: emittedStageMs)))
 
         let pending = existing?.pendingReady
         var resolved = RequestState(promptAnchor: promptAnchor)
@@ -297,18 +330,34 @@ actor PrefixCacheEvidenceSequencer {
         }
         let explicitCheckpoints = receiptTier == .memory
             || context.capability.readyBoundaryMode == PrefixCacheV2Capability.checkpointBoundaryMode
+        var emittedStageMs = result.stageMs
+        if receiptTier == .ssd && explicitCheckpoints {
+            guard let floored = checkpointSSDStageMs(
+                requiredRecomputeTokens: result.requiredRecomputeTokens,
+                stageMs: result.stageMs)
+            else { return }
+            emittedStageMs = floored
+        }
         guard (explicitCheckpoints || finalAnchor.tokenCount >= state.promptAnchor.tokenCount),
-            finalAnchor.tokenCount > UInt64(state.highestReadyTokens),
-            receiptTier != .ssd || !explicitCheckpoints
-                || (result.requiredRecomputeTokens == 0 && (result.stageMs ?? 0) > 0)
+            finalAnchor.tokenCount > UInt64(state.highestReadyTokens)
         else { return }
         let anchors: [PrefixCacheAnchor]
+        let advertisedFinal: PrefixCacheAnchor
         if explicitCheckpoints {
-            // More anchors than the wire carries is not a reason to withhold
-            // the receipt: keep the deepest 16, which end at the final anchor.
-            anchors = Array(result.readyAnchors.suffix(16))
-            guard !anchors.isEmpty,
-                anchors.last == finalAnchor,
+            // Generated-terminal anchors sit past the lookup prompt. Until
+            // the coordinator protocol can verify generated-prefix anchors,
+            // advertise only prompt-bounded anchors so one terminal position
+            // cannot discard the prompt receipt. More anchors than the wire
+            // carries keeps the deepest 16, which end at the advertised final.
+            guard result.readyAnchors.last == finalAnchor else { return }
+            let listed =
+                terminalGeneratedEnabled && receiptTier == .ssd
+                ? result.readyAnchors.filter {
+                    $0.tokenCount <= state.promptAnchor.tokenCount
+                }
+                : result.readyAnchors
+            anchors = Array(listed.suffix(16))
+            guard !anchors.isEmpty, let last = anchors.last,
                 anchors.allSatisfy({
                     valid(anchor: $0, capability: context.capability)
                         && $0.tokenCount <= state.promptAnchor.tokenCount
@@ -317,11 +366,19 @@ actor PrefixCacheEvidenceSequencer {
                     pair.0.tokenCount < pair.1.tokenCount
                 })
             else { return }
+            advertisedFinal = last
         } else {
+            if terminalGeneratedEnabled, finalAnchor.tokenCount > state.promptAnchor.tokenCount { return }
             anchors = finalAnchor == state.promptAnchor
                 ? [state.promptAnchor] : [state.promptAnchor, finalAnchor]
+            advertisedFinal = finalAnchor
         }
+        let readyTokens = Int(advertisedFinal.tokenCount)
+        guard readyTokens > state.highestReadyTokens,
+            result.requiredRecomputeTokens <= readyTokens
+        else { return }
         guard let sequence = takeSequence(expectedEpoch: context.capability.cacheEpoch) else { return }
+        guard current(context) else { return }
         send.send(.prefixCacheReadyV2(ProviderMessage.PrefixCacheReadyV2(
             requestId: context.requestID,
             cacheReceiptNonce: context.nonce,
@@ -333,9 +390,9 @@ actor PrefixCacheEvidenceSequencer {
             tier: result.tier,
             readyAnchors: anchors,
             requiredRecomputeTokens: UInt64(result.requiredRecomputeTokens),
-            expectedPrefillTokensSaved: UInt64(result.expectedPrefillTokensSaved),
-            stageMs: result.stageMs)))
-        state.highestReadyTokens = Int(finalAnchor.tokenCount)
+            expectedPrefillTokensSaved: UInt64(readyTokens - result.requiredRecomputeTokens),
+            stageMs: emittedStageMs)))
+        state.highestReadyTokens = readyTokens
         state.pendingReady = nil
         requests[context.nonce] = state
     }

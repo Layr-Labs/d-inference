@@ -67,6 +67,10 @@ public struct CatalogModelPrefetcher: ModelPrefetcher {
         guard let model = catalog.first(where: { $0.id == modelID }) else {
             throw ModelCatalogError.modelNotInCatalog(modelID)
         }
+        guard !ModelRuntimeRequirements.isLocalOnly(modelID: model.id, catalogEntry: model) else {
+            throw ModelCatalogError.ineligible(
+                "Model '\(model.id)' is \(ModelRuntimeIneligibleError.permanentFailureMarker): local-only models are not prefetched for coordinator serving")
+        }
         let eligibility = ModelRuntimeRequirements.evaluate(
             modelID: model.id,
             catalogRequirements: model.requiredProviderCapabilities,

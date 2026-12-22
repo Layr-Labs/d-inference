@@ -31,24 +31,30 @@ extension VisionTowerBudget {
             limits.operatorMaxPatches ?? GLM5NextVisionBudget.maximumFramePatches)
         guard patches <= maximumPatches else {
             throw EngineV2VisionPrefillError.towerBudgetExceeded(
-                "GLM frame exceeds operator patch limit")
+                .operatorLimit, "GLM frame exceeds operator patch limit")
         }
         func bytes(_ dimensions: [Int]) throws -> Int {
             var value = 4  // Conservative FP32 intermediates, including prepared pixels.
             for dimension in dimensions {
                 let next = value.multipliedReportingOverflow(by: dimension)
                 guard dimension > 0, !next.overflow else {
-                    throw EngineV2VisionPrefillError.towerBudgetExceeded("GLM frame byte overflow")
+                    // The artifact's own dimensions: they overflow on every Mac.
+                    throw EngineV2VisionPrefillError.towerBudgetExceeded(
+                        .artifact, "GLM frame byte overflow")
                 }
                 value = next.partialValue
             }
             return value
         }
         let c = configuration
-        let scoreElements = min(32_000_000, limits.maxBufferBytes / 4)
+        let nativeScoreElements = 32_000_000
+        let scoreElements = min(nativeScoreElements, limits.maxBufferBytes / 4)
         guard c.numHeads > 0, scoreElements / c.numHeads / patches > 0 else {
+            // A row the native tile holds is refused only by this GPU's smaller
+            // buffer; one it cannot hold is refused on every Mac.
+            let nativeTileHoldsARow = c.numHeads > 0 && nativeScoreElements / c.numHeads / patches > 0
             throw EngineV2VisionPrefillError.towerBudgetExceeded(
-                "GLM attention query tile cannot fit")
+                nativeTileHoldsARow ? .device : .artifact, "GLM attention query tile cannot fit")
         }
         let query = min(128, min(patches, scoreElements / c.numHeads / patches))
         let buffers = try [
@@ -61,7 +67,7 @@ extension VisionTowerBudget {
         ]
         guard buffers.allSatisfy({ $0 <= limits.maxBufferBytes }) else {
             throw EngineV2VisionPrefillError.towerBudgetExceeded(
-                "GLM tower buffer exceeds Metal limit")
+                .device, "GLM tower buffer exceeds Metal limit")
         }
         return .init(
             maximumPatches: maximumPatches, maximumFramePatches: maximumPatches,
@@ -266,6 +272,33 @@ enum GLM5NextVisionBudget {
         vision: GLM5NextVisionConfiguration, processor: GLM5NextProcessorConfiguration,
         defaultMaxTokens: Int, contextLength: Int
     ) -> Reservation? {
+        guard let host = hostPreparation(shapes: shapes, processor: processor) else { return nil }
+        let items = host.items
+        let mediaTokens = saturating(items.map { UInt64($0.tokens) })
+        let framePatches = min(items.map(\.framePatches).max() ?? 0, maximumFramePatches)
+        let bytes = saturating([
+            host.bytes,
+            towerWorkingSetBytes(configuration: vision, patches: framePatches), fixedWorkingBytes,
+            saturating(mediaTokens, times: UInt64(vision.outHiddenSize) * 4),
+        ])
+        var promptTokens = saturating([textTokens(request), mediaTokens])
+        if contextLength > 0 { promptTokens = min(promptTokens, UInt64(contextLength)) }
+        let output = UInt64(max(0, MediaIngest.resolveMaxOutputTokens(
+            for: request, defaultMaxTokens: defaultMaxTokens)))
+        let tokens = saturating([promptTokens, output])
+        return .init(bytes: bytes, kvTokens: Int(clamping: tokens))
+    }
+
+    /// The host half of `reservation(request:shapes:...)`: everything one
+    /// request's media preparation holds before its tower runs, priced from
+    /// `shapes`. The image decode at the generic decode overhead, every
+    /// encoded byte, the larger video decode and three copies of the prepared
+    /// patches, with each item's quote. `nil` when an item is one the
+    /// processor refuses. The pair's leader charges this alone: its tower
+    /// runs on rank 0 (`DistributedGLMMediaHostMemory`).
+    static func hostPreparation(
+        shapes: GLM5NextMediaShapes, processor: GLM5NextProcessorConfiguration
+    ) -> (bytes: UInt64, items: [GLM5NextMediaQuote])? {
         var items: [GLM5NextMediaQuote] = []
         var encoded: UInt64 = 0
         for image in shapes.images {
@@ -289,20 +322,11 @@ enum GLM5NextVisionBudget {
             UInt64(max(0, MediaIngest.maxRequestImagePixels)))
         let prepared = min(
             saturating(items.map { UInt64($0.preparedBytes) }), UInt64(processor.maximumPreparedBytes))
-        let mediaTokens = saturating(items.map { UInt64($0.tokens) })
-        let framePatches = min(items.map(\.framePatches).max() ?? 0, maximumFramePatches)
         let bytes = saturating([
             saturating(imagePixels, times: UInt64(4 * MediaIngest.decodeOverheadFactor)),
             encoded, videoDecode, saturating(prepared, times: 3),
-            towerWorkingSetBytes(configuration: vision, patches: framePatches), fixedWorkingBytes,
-            saturating(mediaTokens, times: UInt64(vision.outHiddenSize) * 4),
         ])
-        var promptTokens = saturating([textTokens(request), mediaTokens])
-        if contextLength > 0 { promptTokens = min(promptTokens, UInt64(contextLength)) }
-        let output = UInt64(max(0, MediaIngest.resolveMaxOutputTokens(
-            for: request, defaultMaxTokens: defaultMaxTokens)))
-        let tokens = saturating([promptTokens, output])
-        return .init(bytes: bytes, kvTokens: Int(clamping: tokens))
+        return (bytes, items)
     }
 
     /// The prompt's text tokens: every text content and text part and the
@@ -332,14 +356,14 @@ enum GLM5NextVisionBudget {
     static let templateTokens = 64
     static let templateTokensPerMessage = 16
 
-    private static func saturating(_ values: [UInt64]) -> UInt64 {
+    static func saturating(_ values: [UInt64]) -> UInt64 {
         values.reduce(0) { total, value in
             let (sum, overflow) = total.addingReportingOverflow(value)
             return overflow ? .max : sum
         }
     }
 
-    private static func saturating(_ value: UInt64, times factor: UInt64) -> UInt64 {
+    static func saturating(_ value: UInt64, times factor: UInt64) -> UInt64 {
         let (product, overflow) = value.multipliedReportingOverflow(by: factor)
         return overflow ? .max : product
     }

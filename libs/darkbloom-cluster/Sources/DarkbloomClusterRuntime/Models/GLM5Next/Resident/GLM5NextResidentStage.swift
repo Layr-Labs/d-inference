@@ -170,6 +170,9 @@ final class GLM5NextResidentStage {
             let binding = try contract.loadStage(using: loader, stageIndex: summary.stageIndex,
                 beforeTensorRead: beforeRead)
             stage = binding; loadedModel = binding.model
+            try LayerStageTokenTables.require(embeddings: [binding.model.embedding].compactMap { $0 },
+                heads: [binding.model.head].compactMap { $0 },
+                vocabularySize: loader.configuration.textConfig.vocabularySize, rank: summary.stageIndex)
             if summary.includesMTP && summary.stageIndex == 1 {
                 let head = try loader.loadMTP(stage: binding.model, beforeTensorRead: beforeRead)
                 mtp = head; loadedMTP = head

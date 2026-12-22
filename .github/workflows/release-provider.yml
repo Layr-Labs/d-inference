@@ -46,12 +46,13 @@ name: Provider Release Lane (reusable)
 #   - push to dev      -> dev release X.Y.Z-dev.branch.<run number>, through
 #                         the dev branch's caller (release-dev-branch.yml).
 #                         master's source gate admits it for environment dev
-#                         only.
+#                         only; a dispatch on dev also for pentest.
 #   - workflow_dispatch -> the chosen environment: a staging release or prod
 #                         recovery; or a signed dev validation build that is
-#                         never published; or, on master only, a pen-test
-#                         release X.Y.Z-pentest.<run number>, which goes only
-#                         to the pen-test's bucket (job stage-pentest).
+#                         never published; or, on dev only, a pen-test
+#                         release X.Y.Z-pentest.<run number> of dev source,
+#                         which goes only to the pen-test's bucket (job
+#                         stage-pentest).
 # A dev push build carries -dev.branch.<run number>, a dev validation build
 # -dev.<run number> and a staging build -staging.<run number>: the build stamps
 # it into ProviderCore.version, so
@@ -70,12 +71,13 @@ name: Provider Release Lane (reusable)
 #               validation build (both run from master or a release tag)
 #   staging     a staging release
 #   dev         a dev-branch release
-# A pen-test release signs in prod, like the signed validation build: no
-# environment holds a new copy of the signing secrets. It reads no R2, coordinator
+# A pen-test release is dispatched on dev and signs in dev, as a dev release
+# does: no environment holds a new copy of the signing secrets. It reads no R2, coordinator
 # or release key secret: stage-release and publish-release do not run for it,
 # and its job stage-pentest names no environment and reads no secret. It
-# uploads with a short-lived GitHub OIDC token that Google exchanges for the
-# pen-test upload account (darkbloom-platform deploy/terraform/pentest), which
+# uploads with a short-lived GitHub OIDC token that Google exchanges for a
+# federated token of the pen-test's identity provider (darkbloom-platform
+# deploy/terraform/pentest); no service account is impersonated. That identity
 # may only create objects under releases/ in the pen-test's bucket.
 # No other job names an environment or reads a secret. Source verification
 # still gates every job. The publication secrets carry the environment's
@@ -92,12 +94,28 @@ name: Provider Release Lane (reusable)
 # repository variable is 'true'. Apple signing secrets are shared (same cert for
 # all envs), so each environment that signs holds its own copy of them.
 #
-# Repository variables DEV_CLUSTER_RUNTIME_ENABLED, STAGING_CLUSTER_RUNTIME_ENABLED
-# and PROD_CLUSTER_RUNTIME_ENABLED: 'true' sends the final signed app's cluster
-# runtime facts (cluster_runtime) with that environment's release registration
-# (job build-and-release, CLUSTER_RUNTIME_SEND). Every lane computes, shows and
-# retains them either way. Set one only after that environment's coordinator
-# accepts the block (docs/operations/provider-release.md).
+# Repository variables DEV_RELEASE_OIDC_AUDIENCE, STAGING_RELEASE_OIDC_AUDIENCE
+# and PROD_RELEASE_OIDC_AUDIENCE: the audience with which that lane's
+# publish-release job mints its GitHub Actions OIDC token (permissions:
+# id-token: write) for the registration. The token's audience is
+# `<audience>:<release binding>` (scripts/provider-release-publication.py,
+# release_audience), and the coordinator of the lane qualifies the build only
+# with that token, so each lane's value must equal its coordinator's
+# EIGENINFERENCE_RELEASE_OIDC_AUDIENCE. Unset, the registration carries no
+# token, and the coordinator publishes the release only after an administrator
+# approved its build. These are variables, not secrets: an audience is no
+# credential.
+#
+# Repository variables DEV_CLUSTER_RUNTIME_ENABLED, STAGING_CLUSTER_RUNTIME_ENABLED,
+# PROD_CLUSTER_RUNTIME_ENABLED and PENTEST_CLUSTER_RUNTIME_ENABLED: 'true' sends
+# the final signed app's cluster runtime facts (cluster_runtime) with that
+# environment's release registration (job build-and-release,
+# CLUSTER_RUNTIME_SEND). Every lane computes, shows and retains them either way.
+# Set one only after that environment's coordinator accepts the block
+# (docs/operations/provider-release.md). Keep PENTEST_CLUSTER_RUNTIME_ENABLED
+# unset: the facts reader reads each model's config.json anonymously from the
+# environment's model CDN, and the pen-test CDN is a private bucket, so the
+# reader cannot read it.
 
 on:
   workflow_call:
@@ -177,17 +195,18 @@ jobs:
       # does a job that receives no value.
       deployment: >-
         ${{ (steps.pick.outputs.environment == 'dev' && steps.pick.outputs.publish == 'true' && 'dev') ||
+            (steps.pick.outputs.environment == 'pentest' && steps.pick.outputs.publish == 'true' && 'dev') ||
             (steps.pick.outputs.environment == 'staging' && 'staging') || 'prod' }}
       # The environment of the lane's signing and staging jobs. A production
       # release signs, notarizes and stages in prod-build, which admits master
       # and v* tags, as prod does, and has no reviewers, so a signed tag runs
       # them by itself; publication, which registers the release with every
       # provider, still waits in prod for its one approval. Any other lane uses
-      # its deployment environment, as above. A pen-test release falls to prod
-      # on purpose: it signs there, after that approval, as the signed
-      # validation build does.
+      # its deployment environment, as above. A pen-test release runs on dev
+      # and signs in dev, as a dev release does.
       build_environment: >-
         ${{ (steps.pick.outputs.environment == 'dev' && steps.pick.outputs.publish == 'true' && 'dev') ||
+            (steps.pick.outputs.environment == 'pentest' && steps.pick.outputs.publish == 'true' && 'dev') ||
             (steps.pick.outputs.environment == 'staging' && 'staging') ||
             (steps.pick.outputs.environment == 'prod' && steps.pick.outputs.publish == 'true' && 'prod-build') || 'prod' }}
       version: ${{ steps.pick.outputs.version }}
@@ -210,8 +229,8 @@ jobs:
         id: trust
         env:
           GH_TOKEN: ${{ github.token }}
-          # master's gate admits a dev push (refs/heads/dev) for environment dev
-          # only, so it needs the lane's environment. A tag, a master push and a
+          # master's gate admits refs/heads/dev for environment dev, and a
+          # dispatch on dev also for pentest, so it needs the lane's environment. A tag, a master push and a
           # dispatch get the master checks.
           RELEASE_ENVIRONMENT: ${{ inputs.environment }}
         run: python3 scripts/provider-release-resume.py verify-source
@@ -235,6 +254,7 @@ jobs:
           # The caller always passes the environment (one lane per environment).
           # The script still validates it against GITHUB_EVENT_NAME and
           # GITHUB_REF: a master push accepts only staging, a dev push only dev,
+          # a dispatch on dev only dev or pentest,
           # a dispatched dev lane runs only as a signed validation build, and
           # prod needs a source-matching tag.
           RELEASE_ENVIRONMENT: ${{ inputs.environment }}
@@ -354,10 +374,12 @@ jobs:
       RELEASE_BUILD_RUN_ID: ${{ needs.resolve-env.outputs.build_run_id }}
       RELEASE_BUILD_RUN_ATTEMPT: ${{ needs.resolve-env.outputs.build_run_attempt }}
       # 'true' only when this run registers a release and the environment's
-      # repository variable (DEV_, STAGING_ or PROD_CLUSTER_RUNTIME_ENABLED) is
-      # set to 'true' (== compares case-insensitively, so 'True' counts too).
-      # A pen-test release follows production's variable, so pair serving at
-      # the pen-test matches production.
+      # repository variable (DEV_, STAGING_, PROD_ or
+      # PENTEST_CLUSTER_RUNTIME_ENABLED) is set to 'true' (== compares
+      # case-insensitively, so 'True' counts too). A pen-test release has its
+      # own variable and does not follow production's: the facts reader reads
+      # each model's config.json anonymously from the model CDN, and the
+      # pen-test CDN is a private bucket, so the facts cannot be computed there.
       # Then the payload carries cluster_runtime and a failure
       # to compute it fails the release before registration; otherwise the
       # payload is unchanged and a failure only warns.
@@ -365,8 +387,8 @@ jobs:
         ${{ needs.resolve-env.outputs.publish == 'true' &&
             ((needs.resolve-env.outputs.environment == 'dev' && vars.DEV_CLUSTER_RUNTIME_ENABLED == 'true') ||
              (needs.resolve-env.outputs.environment == 'staging' && vars.STAGING_CLUSTER_RUNTIME_ENABLED == 'true') ||
-             ((needs.resolve-env.outputs.environment == 'prod' || needs.resolve-env.outputs.environment == 'pentest') &&
-              vars.PROD_CLUSTER_RUNTIME_ENABLED == 'true')) }}
+             (needs.resolve-env.outputs.environment == 'prod' && vars.PROD_CLUSTER_RUNTIME_ENABLED == 'true') ||
+             (needs.resolve-env.outputs.environment == 'pentest' && vars.PENTEST_CLUSTER_RUNTIME_ENABLED == 'true')) }}
 
     steps:
       - name: Resolve release metadata URLs
@@ -1102,7 +1124,6 @@ jobs:
           set -euo pipefail
           FACTS="$RUNNER_TEMP/cluster-runtime/facts"
           VARIABLE="$(echo "$ENV_PREFIX" | tr '[:lower:]' '[:upper:]')_CLUSTER_RUNTIME_ENABLED"
-          [ "$ENV_PREFIX" != pentest ] || VARIABLE=PROD_CLUSTER_RUNTIME_ENABLED
           if [ "$CLUSTER_RUNTIME_SEND" = true ]; then
             SENT="$VARIABLE is true: the release registers with these facts (cluster_runtime) or not at all."
             FAILED="::error::The cluster runtime facts could not be computed; with $VARIABLE true the release stops before registration."
@@ -1366,6 +1387,7 @@ jobs:
     permissions:
       contents: write   # gh release create; no other job of this workflow writes
       actions: read
+      id-token: write   # the release OIDC token of the registration (provider-release-publication.py publish)
     concurrency:
       group: provider-publication-${{ needs.resolve-env.outputs.environment }}
       cancel-in-progress: false
@@ -1478,6 +1500,12 @@ jobs:
           R2_PUBLIC_URL: ${{ env.r2_public_url }}
           COORDINATOR_URL: ${{ env.coordinator_url }}
           RELEASE_KEY: ${{ env.release_key }}
+          # The lane's release OIDC audience: a repository variable, not a
+          # secret. Unset, the registration carries no token.
+          RELEASE_OIDC_AUDIENCE: >-
+            ${{ (needs.resolve-env.outputs.environment == 'prod' && vars.PROD_RELEASE_OIDC_AUDIENCE) ||
+                (needs.resolve-env.outputs.environment == 'staging' && vars.STAGING_RELEASE_OIDC_AUDIENCE) ||
+                (needs.resolve-env.outputs.environment == 'dev' && vars.DEV_RELEASE_OIDC_AUDIENCE) || '' }}
         run: python3 scripts/provider-release-publication.py publish --directory "$RUNNER_TEMP/provider-publication"
 
   stage-pentest:
@@ -1486,8 +1514,10 @@ jobs:
     if: ${{ !cancelled() && needs.resolve-env.result == 'success' && needs.build-and-release.result == 'success' && needs.resolve-env.outputs.publish == 'true' && needs.resolve-env.outputs.environment == 'pentest' }}
     runs-on: ubuntu-24.04
     # No environment and no secret. The pen-test's identity provider admits
-    # only a dispatch on master of release-swift.yml calling this workflow
-    # file, and names the principal by this file's job_workflow_ref.
+    # only a dispatch on dev (refs/heads/dev) of release-swift.yml calling
+    # this workflow file, and names the principal by this file's
+    # job_workflow_ref. The bucket grants that principal itself (direct
+    # Workload Identity Federation): no service account is impersonated.
     timeout-minutes: 60
     permissions:
       contents: read
@@ -1500,10 +1530,9 @@ jobs:
       RELEASE_PAYLOAD_SHA256: ${{ needs.build-and-release.outputs.payload_sha256 }}
       RELEASE_PROVENANCE_SHA256: ${{ needs.build-and-release.outputs.provenance_sha256 }}
       RELEASE_SIGNING_RUN_ID: ${{ needs.build-and-release.outputs.signing_run_id }}
-      # darkbloom-platform deploy/terraform/pentest: the identity provider and
-      # the upload account: names only.
+      # darkbloom-platform deploy/terraform/pentest: the identity provider
+      # (a name, not a secret).
       PENTEST_WIF_PROVIDER: projects/907319144169/locations/global/workloadIdentityPools/pentest-github/providers/github-d-inference-pentest
-      PENTEST_UPLOAD_ACCOUNT: pentest-release-upload@darkbloom-dev.iam.gserviceaccount.com
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -1525,8 +1554,11 @@ jobs:
             --run-id "$RELEASE_SIGNING_RUN_ID" --directory "$RUNNER_TEMP/provider-publication"
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
+          # Direct Workload Identity Federation: no service_account, so gcloud
+          # uses the federated token itself. The project only names where
+          # gcloud bills its own calls; the upload is to a named bucket.
           workload_identity_provider: ${{ env.PENTEST_WIF_PROVIDER }}
-          service_account: ${{ env.PENTEST_UPLOAD_ACCOUNT }}
+          project_id: darkbloom-dev
       - name: Check for preinstalled gcloud
         id: gcloud
         run: |

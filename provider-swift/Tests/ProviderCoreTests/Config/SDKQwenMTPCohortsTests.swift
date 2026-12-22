@@ -9,6 +9,7 @@ struct SDKQwenMTPCohortsTests {
     static let keys = [
         "DARKBLOOM_QWEN_MTP_MAX_BATCH", "DARKBLOOM_QWEN_MTP_ROW_WIDTHS",
         "DARKBLOOM_QWEN_MTP_COHORT_DRAFTS", "DARKBLOOM_QWEN_MTP_VERIFY_SORT_MIN",
+        "DARKBLOOM_QWEN_MTP_BATCHED_ATTENTION",
     ]
 
     @Test func eachKeyReachesTheInstalledService() {

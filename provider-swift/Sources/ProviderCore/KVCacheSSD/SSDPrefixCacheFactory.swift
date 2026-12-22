@@ -124,7 +124,8 @@ enum SSDPrefixCacheFactory {
             budgetBytes: {
                 PrefixCachePolicy.ssdDiskBudgetBytes(
                     environment: ProcessInfo.processInfo.environment,
-                    freeBytes: PrefixCachePolicy.volumeFreeBytes(at: root))
+                    freeBytes: PrefixCachePolicy.volumeFreeBytes(at: root),
+                    existingCacheBytes: SSDWholeRootMaintainer.shared.existingBytes(under: root))
             })
     }
 
@@ -133,14 +134,14 @@ enum SSDPrefixCacheFactory {
     }
 
     static func ephemeralAllowed(environment: [String: String]) -> Bool {
-        let raw = environment[allowEphemeralEnvironmentKey]?
+        let raw = DeveloperSwitch.prefixCacheAllowEphemeral.value(environment: environment)?
             .trimmingCharacters(in: .whitespaces).lowercased() ?? ""
         return raw == "1" || raw == "true" || raw == "yes" || raw == "on"
     }
 
     static func isolatedTestRoot(environment: [String: String]) -> URL? {
         guard ephemeralAllowed(environment: environment),
-            let raw = environment[testRootEnvironmentKey]?
+            let raw = DeveloperSwitch.prefixCacheTestRoot.value(environment: environment)?
                 .trimmingCharacters(in: .whitespacesAndNewlines),
             !raw.isEmpty
         else { return nil }
@@ -164,7 +165,7 @@ enum SSDPrefixCacheFactory {
     /// for Secure Enclave access. This flag is not forwarded to LaunchAgents.
     static func forceEphemeralKey(environment: [String: String]) -> Bool {
         guard isolatedTestRoot(environment: environment) != nil else { return false }
-        return environment[testPersistentKeyEnvironmentKey] != "1"
+        return DeveloperSwitch.prefixCacheTestPersistentKey.value(environment: environment) != "1"
     }
 
     /// Build the SSD tier for a supported model slot. Reusable ciphertext is
@@ -180,6 +181,7 @@ enum SSDPrefixCacheFactory {
         kvBudget: GlobalKVCacheBudget?,
         environment: [String: String] = SSDPrefixCacheFactory.sanitizedProcessEnvironment(),
         persistentTestNamespace: SSDPersistentTestKeyNamespace? = nil,
+        build: PrefixCachePolicy.CheckpointBuild = .current(),
         onConstructionFailure:
             (@Sendable (SSDPrefixCacheConstructionFailure) -> Void)? = nil
     ) async -> SSDPrefixCache? {
@@ -270,8 +272,11 @@ enum SSDPrefixCacheFactory {
             #endif
             return nil
         }
-        let layoutEpoch = SSDBlockStore.layoutEpoch(
-            blockSize: blockSize, layerKinds: layerKinds)
+        let layoutEpoch = PrefixCachePolicy.attentionCheckpointEpoch(build: build,
+            layout: SSDBlockStore.layoutEpoch(blockSize: blockSize, layerKinds: layerKinds),
+            environment: environment, processEnvironment: SDKFeatureDefaults.processEnvironment(
+                // Qwen4 models keep complete checkpoints, never attention blocks.
+                modelID: modelId, modelType: SDKFeatureDefaults.otherFamilyType))
         let keyFingerprint = HMAC<SHA256>.authenticationCode(
             for: Data("darkbloom-cache-epoch-key-binding-v1".utf8),
             using: kekKey
@@ -340,17 +345,26 @@ enum SSDPrefixCacheFactory {
             onConstructionFailure?(.writeBudgetUnavailable)
             return nil
         }
+        let sharedAccount = SSDPrefixCachePolicy.sharedWriteBudget(environment: environment)
+            ? SSDWriteSharedBudgetRegistry.shared.account(
+                root: wholeRoot,
+                capBytesPerDay: maxWriteBytesPerDay,
+                repeatReserveFraction: 0,
+                writeBudget: writeBudget)
+            : nil
         let cache = SSDPrefixCache(
             config: config,
             kekKey: kekKey,
             kvBudget: kvBudget,
             maxWriteBytesPerDay: maxWriteBytesPerDay,
             writeBudget: writeBudget,
+            sharedWriteBudgetAccount: sharedAccount,
             strictFsync: SSDPrefixCachePolicy.strictFsync(environment: environment),
-            diskBudgetBytes: { [dir] in
+            diskBudgetBytes: { [wholeRoot, dir] in
                 PrefixCachePolicy.ssdDiskBudgetBytes(
                     environment: ProcessInfo.processInfo.environment,
-                    freeBytes: PrefixCachePolicy.volumeFreeBytes(at: dir))
+                    freeBytes: PrefixCachePolicy.volumeFreeBytes(at: dir),
+                    existingCacheBytes: SSDWholeRootMaintainer.shared.existingBytes(under: wholeRoot))
             },
             maintainWholeRoot: { [wholeRoot, dir] in
                 _ = SSDWholeRootMaintainer.shared.maintain(
@@ -360,13 +374,14 @@ enum SSDPrefixCacheFactory {
                     nowSeconds: Int64(Date().timeIntervalSince1970),
                     budgetBytes: PrefixCachePolicy.ssdDiskBudgetBytes(
                         environment: ProcessInfo.processInfo.environment,
-                        freeBytes: PrefixCachePolicy.volumeFreeBytes(at: dir)))
+                        freeBytes: PrefixCachePolicy.volumeFreeBytes(at: dir),
+                        existingCacheBytes: SSDWholeRootMaintainer.shared.existingBytes(under: wholeRoot)))
             })
         cache.startBackgroundTasks()
         startWholeRootMaintenance(environment: environment)
         #if canImport(os)
         logger.info(
-            "ssd prefix cache active for \(modelId, privacy: .public) at \(dir.path, privacy: .public): strategy \(prefixReuseCapability.strategy?.rawValue ?? "none", privacy: .public), backend \(prefixReuseCapability.backend.rawValue, privacy: .public), ttl \(config.ttlSeconds)s sliding, box-wide disk budget \(PrefixCachePolicy.ssdDiskBudgetBytes(environment: environment, freeBytes: PrefixCachePolicy.volumeFreeBytes(at: dir))) B, replay bound \(config.adoptionBoundTokens) tok — HMAC-keyed names (T-041 leak #2 closed), no memory carve")
+            "ssd prefix cache active for \(modelId, privacy: .public) at \(dir.path, privacy: .public): strategy \(prefixReuseCapability.strategy?.rawValue ?? "none", privacy: .public), backend \(prefixReuseCapability.backend.rawValue, privacy: .public), ttl \(config.ttlSeconds)s sliding, box-wide disk budget \(PrefixCachePolicy.ssdDiskBudgetBytes(environment: environment, freeBytes: PrefixCachePolicy.volumeFreeBytes(at: dir), existingCacheBytes: SSDWholeRootMaintainer.shared.existingBytes(under: wholeRoot))) B, replay bound \(config.adoptionBoundTokens) tok — HMAC-keyed names (T-041 leak #2 closed), no memory carve")
         #endif
         return cache
     }

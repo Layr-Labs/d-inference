@@ -28,6 +28,10 @@
   build keeps them for diagnosis. The private MiMo image candidate's worker
   refuses to start while either the logit directory or the step evidence is
   set.
+- A release serving start also removes an operator's Qwen4 n-gram residency
+  (`DARKBLOOM_QWEN4_PLE_RESIDENCY`, `DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD`): release
+  network serving keeps the table in memory, and its LaunchAgent forwards
+  neither variable. A debug build keeps and forwards them.
 - `env_scrubbed` is computed: true only when the environment was scrubbed at
   launch, every Core Image and ImageIO setting was held at `0` since, none
   that cannot be held off is stored as a preference and nothing outside the

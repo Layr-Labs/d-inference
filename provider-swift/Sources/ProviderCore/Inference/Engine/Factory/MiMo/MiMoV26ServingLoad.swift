@@ -85,6 +85,9 @@ final class MiMoV26ServingLoad: @unchecked Sendable {
     let plan: MiMoV26FilesystemLoadPlan
     private let manifest: Metadata
     private let manifestFile: String
+    /// The SHA-256 of each metadata file the plan was read from, by name below
+    /// the snapshot directory: what the load's verified read must hash too.
+    let planMetadataSHA256: [String: String]
     private let lock = NSLock()
     private var transactionStorage: MiMoV26NativeLoadTransaction?
     private var loadStarted = false
@@ -125,6 +128,8 @@ final class MiMoV26ServingLoad: @unchecked Sendable {
         let artifact = try MiMoV26ServingArtifact.parse(manifest.bytes, file: manifestFile,
             configuration: config.bytes, index: index.bytes)
         let configHash = Self.hash(config.bytes), indexHash = Self.hash(index.bytes)
+        planMetadataSHA256 = ["config.json": configHash, "model.safetensors.index.json": indexHash,
+                              manifestFile: Self.hash(manifest.bytes)]
         plan = try MiMoV26FilesystemWeights.preflight(root: root, provenance: artifact.provenance,
             limits: .init(maximumShardBytes: 64 << 30, maximumTotalFileBytes: 512 << 30),
             expectations: .init(configurationSHA256: configHash, indexSHA256: indexHash),
@@ -344,7 +349,8 @@ final class MiMoV26ServingLoad: @unchecked Sendable {
                     let upstream = try await bridge.submitTokenized(
                         promptTokens: prepared.request.promptTokens, request: request,
                         requestId: id, cacheEnabled: false,
-                        multimodal: prepared.request.multimodal, firstContentDeadline: firstContentDeadline)
+                        multimodal: prepared.request.multimodal, firstContentDeadline: firstContentDeadline,
+                        loopGuard: GenerationLoopGuardPolicy.exempt(.mimoDecodedMedia))
 
                     // Register BEFORE the preparation task returns. Even close
                     // before registration gets an owned terminal drainer and

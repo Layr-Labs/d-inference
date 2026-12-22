@@ -176,9 +176,9 @@ final class NemotronSuperLocalOutputTests: XCTestCase {
 
     /// An `auto` call that breaks only its schema (a missing required argument,
     /// an undeclared one under `additionalProperties: false`, a value of
-    /// another type) is returned as generated beside a valid call, streamed
-    /// or complete.
-    func testCallsThatBreakOnlyTheirSchemaAreReturned() throws {
+    /// another type) is refused under guard and returned beside a valid call
+    /// on rollback, streamed or complete.
+    func testInvalidCallsAreReturnedOnlyOnRollback() throws {
         let tools = #""tools":[{"type":"function","function":{"name":"get_weather","parameters":{"type":"object","properties":{"city":{"type":"string"},"days":{"type":"integer"}},"required":["city","days"],"additionalProperties":false}}}]"#
         let frame = { (parameters: [(String, String)]) in
             "<tool_call>\n<function=get_weather>\n"
@@ -187,8 +187,21 @@ final class NemotronSuperLocalOutputTests: XCTestCase {
         let output = [frame([("city", "Paris")]), frame([("city", "Rome"), ("days", "2")]),
                       frame([("city", "Oslo"), ("days", "two"), ("unit", "C")])]
         for streaming in [true, false] {
-            var super_ = try self.output(tools + #","enable_thinking":false"#, streaming: streaming)
-            let events = try stream(&super_, output)
+            let request = tools + #","enable_thinking":false"#
+            try ToolCallSchemaGuard.$enabled.withValue(true) {
+                for invalid in [output[0], output[2]] {
+                    var guarded = try self.output(request, streaming: streaming)
+                    XCTAssertThrowsError(try stream(&guarded, [invalid])) { error in
+                        XCTAssertEqual(classifyToolNoncomplianceCheck(error), .schema)
+                    }
+                }
+                var valid = try self.output(request, streaming: streaming)
+                XCTAssertTrue(try stream(&valid, [output[1]]).contains(#"F:get_weather{"city":"Rome","days":2}"#))
+            }
+            let events = try ToolCallSchemaGuard.$enabled.withValue(false) {
+                var rollback = try self.output(request, streaming: streaming)
+                return try stream(&rollback, output)
+            }
             XCTAssertEqual(events.filter { $0.hasPrefix("F:") }, [
                 #"F:get_weather{"city":"Paris"}"#, #"F:get_weather{"city":"Rome","days":2}"#,
                 #"F:get_weather{"city":"Oslo","days":"two","unit":"C"}"#,
@@ -285,11 +298,19 @@ final class NemotronSuperLocalOutputTests: XCTestCase {
         var undeclared = try output(strict)
         _ = try undeclared.append(time)
         XCTAssertThrowsError(try undeclared.finish())
-        // Without it, the calls are returned as generated (OpenAI semantics).
+        // Guarded auto checks non-strict calls too. Rollback returns both.
         for text in [missing, time] {
-            var automatic = try output(Self.weather)
-            _ = try automatic.append(text)
-            XCTAssertEqual(try automatic.finish().result.calls.count, 1, text)
+            for guarded in [true, false] {
+                try ToolCallSchemaGuard.$enabled.withValue(guarded) {
+                    var automatic = try output(Self.weather)
+                    _ = try automatic.append(text)
+                    if guarded {
+                        XCTAssertThrowsError(try automatic.finish(), text)
+                    } else {
+                        XCTAssertEqual(try automatic.finish().result.calls.count, 1, text)
+                    }
+                }
+            }
         }
         let one = "<tool_call>\n<function=get_weather>\n<parameter=city>\nA\n</parameter>\n</function>\n</tool_call>"
         // `none` withholds the declarations, so any frame is undeclared, with

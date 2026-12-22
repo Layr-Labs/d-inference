@@ -331,3 +331,10 @@ traffic to your own machine is always free; see [self-route](./self-route.md).
 - [Attestation](./attestation.md) — App Attest verification, trust levels,
   Secure Enclave, APNs code-identity, removing the old Darkbloom profile.
 - [Troubleshooting](./troubleshooting.md) — common failures and fixes.
+### Reviewing resident models
+
+Before downloading a selection, the interactive `start` picker shows the configured
+`backend.max_model_slots`. Keep the limit, change it, or return to your selection.
+Available memory can reduce how many models stay resident. Changes apply when the
+provider next reads the config. Noninteractive starts skip the review. Set
+`DARKBLOOM_MODEL_SLOT_REVIEW=0` to skip it in a terminal too.

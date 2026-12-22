@@ -57,16 +57,28 @@ extension EngineV2Bridge {
     /// `pump` returns, on every exit path).
     func clearPumpTask(id: String, releaseNativeIdentity: Bool = false) {
         pumpTasks.removeValue(forKey: id)
+        rowsAwaitingRelease.remove(id)
         if releaseNativeIdentity {
-            pendingSubmissionIDs.remove(id)
+            let removed = pendingSubmissionIDs.remove(id) != nil
             pendingCancellationIDs.remove(id)
             pendingProfiles.removeValue(forKey: id)
+            // Native retirement holds `pendingSubmissionIDs` and service/KV
+            // reservations past client terminal delivery. Notify the capacity
+            // refresh monitor as soon as retirement clears so native slots
+            // report idle immediately instead of staying ghost-busy until the
+            // next periodic capacity tick (up to 2,000 ms).
+            if removed || pendingSubmissionIDs.isEmpty {
+                performanceUpdates?.notify()
+            }
         }
         resumeRequestReleaseWaitersIfReleased()
     }
 
     /// No request is admitted, pending or still being released by its pump.
-    var requestsReleased: Bool { active.isEmpty && pendingSubmissionIDs.isEmpty && pumpTasks.isEmpty }
+    var requestsReleased: Bool {
+        active.isEmpty && pendingSubmissionIDs.isEmpty && pumpTasks.isEmpty && schedulingFairnessWaitingIDs.isEmpty
+            && schedulingFairnessPromotedIDs.isEmpty
+    }
 
     /// Waits until no request holds this slot, at most `requestReleaseWaitBound`;
     /// true when it was released. A request's stream can end before its pump
@@ -155,6 +167,7 @@ extension EngineV2Bridge {
                 // otherwise leave the first-token bookkeeping unset.
                 if !sawFirstToken, !tokens.isEmpty {
                     sawFirstToken = true
+                    ImagePromptTurns.process.sawFirstToken(of: id)
                     recordFirstToken(
                         id: id, emissionTokens: tokens.count, profileNow: lastDeltaAt)
                     // A distributed response's first-content budget is met by
@@ -166,7 +179,10 @@ extension EngineV2Bridge {
                 }
                 recordProgress(id: id, newTokens: tokens.count)
                 if reasoningSpan != nil, !tokens.isEmpty {
-                    reasoningSpan?.observe(tokens, stopTokenIds: stopTokenIds)
+                    reasoningSpan?.observe(tokens, stopTokenIds: stopTokenIds) { [inner = tokenizer.inner] token in
+                        ToolChoiceEnforcementPolicy.isFramingWhitespace(
+                            inner.decode(tokenIds: [token], skipSpecialTokens: false))
+                    }
                     if let count = reasoningSpan?.count { usageSignal?.record(reasoningSpanTokens: count) }
                 }
                 if trackStopTokens {
@@ -206,14 +222,22 @@ extension EngineV2Bridge {
                         endsThought: loopGuard?.endsThought == true)
                 }
             case .finished(let engineReason, let usage):
-                // The guard's own stop is a complete answer cut at its length,
+                // The loop guard's own stop is a complete answer cut at its
+                // length, and the repeat-call guard's a complete answer, each
                 // paid as one; any other terminal keeps its reason.
-                let reason: CBv2FinishReason =
-                    loopStop != nil && engineReason == .cancelled ? .length : engineReason
+                let reason = Self.reportedFinish(engineReason, loopStopped: loopStop != nil,
+                                                 stoppedAtRepeat: usageSignal?.stoppedAtRepeat == true)
                 // Only hold the pre-submit identity after active work ends:
                 // marking it pending during decode would divert ordinary cancel
                 // into the pre-admission cancellation path instead of the engine.
-                if nativeRetirement != nil { pendingSubmissionIDs.insert(id) }
+                if nativeRetirement != nil {
+                    pendingSubmissionIDs.insert(id)
+                    // The client may send its next request on this terminal,
+                    // before the retirement below frees the slot. A terminal
+                    // ahead of its checkpoint holds the slot for the whole
+                    // save, too long to wait for.
+                    if !terminalPrecedesPublication { rowsAwaitingRelease.insert(id) }
+                }
                 #if DEBUG
                 if let gate = _testBeforeNativeTerminal {
                     _testBeforeNativeTerminal = nil
@@ -252,9 +276,13 @@ extension EngineV2Bridge {
                 usageSignal?.record(
                     usage: usage,
                     fallbackTier: prefixCacheFallbackTier)
-                ssdPrefixCache?.recordPrefillTokensSaved(
-                    usage.prefixCachePrefillTokensSaved)
-                emitPrefixReuseTelemetry(requestId: id, usage: usage)
+                // A turn continuation serves no client: what it reuses is
+                // counted when the follow-up it prepared arrives.
+                if modelCalibration.requests[id]?.continuation != true {
+                    ssdPrefixCache?.recordPrefillTokensSaved(
+                        usage.prefixCachePrefillTokensSaved)
+                    emitPrefixReuseTelemetry(requestId: id, usage: usage)
+                }
                 finishAndEmit(
                     id: id, reason: reason, usage: usage,
                     sawFirstToken: sawFirstToken, continuation: continuation,
@@ -274,7 +302,15 @@ extension EngineV2Bridge {
             }
             dropRequest(id: id)
         }
+        var holdsPendingPublicationRetirement = false
+        defer {
+            if holdsPendingPublicationRetirement {
+                pendingPublicationRetirements.end()
+            }
+        }
         if let nativeRetirement {
+            pendingPublicationRetirements.begin()
+            holdsPendingPublicationRetirement = true
             // Return the terminal to the client without claiming device cleanup.
             // This uncancellable retirement wait retains KV, staged imports and
             // receipt IDs until actual engine-queue release, even on a wedge.
@@ -294,6 +330,12 @@ extension EngineV2Bridge {
         }
         #endif
         releaseServiceAllowance(requestID: id)
+        #if DEBUG
+        if let hook = _testAfterServiceRelease {
+            _testAfterServiceRelease = nil
+            await hook()
+        }
+        #endif
         // Every exit releases only the resources owned by this submission.
         // Staging completion is an idempotent backstop for lookup misses.
         if holdsSharedReservation {
@@ -315,6 +357,21 @@ extension EngineV2Bridge {
             ssdHybridCheckpointStore?.markReadyReceiptTerminal(requestID: prefixCacheReceiptID)
         }
         continuation.finish()
+    }
+
+    /// The finish a row reports. The engine ends a stopped row as cancelled;
+    /// a stop this bridge's loop guard made is a `length` finish, and one the
+    /// scheduler's repeat-call guard asked for (`EngineV2RequestUsageSignal
+    /// .stoppedAtRepeat`) a `stop`, so neither reaches the client, the
+    /// coordinator or the profile as a cancel. Any other terminal keeps the
+    /// engine's reason.
+    static func reportedFinish(
+        _ engineReason: CBv2FinishReason, loopStopped: Bool, stoppedAtRepeat: Bool
+    ) -> CBv2FinishReason {
+        guard engineReason == .cancelled else { return engineReason }
+        if loopStopped { return .length }
+        if stoppedAtRepeat { return .stop }
+        return .cancelled
     }
 
     /// Preserve finish reasons, billable usage on cancellation, and typed errors.

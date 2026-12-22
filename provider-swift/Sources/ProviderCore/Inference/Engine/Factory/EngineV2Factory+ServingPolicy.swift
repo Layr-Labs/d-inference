@@ -24,7 +24,8 @@ extension EngineV2Factory {
                 modelID: modelID ?? "", artifactSHA256: modelArtifactSHA256,
                 kvBackend: backend.rawValue, contextTokens: maxContextLength,
                 hardware: ServingPerformanceProfiles.reviewed.isEmpty ? nil : Self.profileHardware,
-                environment: environment, mtp: mtpPerformanceConfiguration) : nil
+                environment: environment, mtp: mtpPerformanceConfiguration,
+                modelType: qwen4ModelType(model)) : nil
         let automaticWidth = profile?.maxConcurrency ?? ServingPerformanceProfiles.automaticConcurrency(
             configured: maxConcurrentRequests, modelID: modelID, backend: backend,
             chipIdentity: chipIdentity)

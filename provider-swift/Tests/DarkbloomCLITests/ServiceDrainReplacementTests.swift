@@ -274,7 +274,7 @@ struct LifecycleRecoveryRollbackTests {
         let content = try String(contentsOf: fixture.configPath, encoding: .utf8)
         let table = try TOMLTable(string: content)
         #expect(table["operator_metadata"]?.table?["note"]?.string == "enabled_models = [\"not-a-selection\"]")
-        let pinned = Start.usesPinnedModelSelection(configPath: fixture.configPath, launchManaged: true)
+        let pinned = LaunchAgent.usesPinnedModelSelection(configPath: fixture.configPath, launchManaged: true)
         #expect(pinned == (previous == .pinned))
         let models = ["old-a", "old-b", "legacy-argv", "replacement"].map {
             ModelInfo(id: $0, sizeBytes: 1, estimatedMemoryGb: 1)

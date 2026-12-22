@@ -377,6 +377,8 @@ public enum LaunchAgentForwardingRegistry {
     /// (`0`, `false`, `no` or `off` turns it off); on, a fleet-novel prompt that
     /// declares tools or continues a conversation still writes its complete
     /// checkpoints (`FollowUpCheckpointAdmission`).
+    /// `DARKBLOOM_PREFIX_CACHE_SSD_COVERED_WRITES`: on by default for Gemma 4
+    /// 26B; the rollback (`0`) must reach the job.
     /// `DARKBLOOM_TTFT_GDN_BLOCKED`: the SDK keeps a four-row Qwen GDN prompt
     /// kernel wherever its parity probe finds it bit-exact, which says nothing
     /// about speed; the stock-kernel rollback must reach the job. Spelled out
@@ -782,6 +784,7 @@ public enum LaunchAgentForwardingRegistry {
         SSDPrefixCachePolicy.parallelStageFlag,
         SSDPrefixCachePolicy.terminalBeforePublicationFlag,
         FollowUpCheckpointAdmission.environmentKey,
+        SSDPrefixCachePolicy.coveredWritesFlag,
         SSDPrefixCachePolicy.ttlModeEnvironmentFlag,
         RequestCachePolicy.localServingEnvironmentKey,
         LocalCacheScope.environmentKey,

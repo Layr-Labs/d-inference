@@ -27,7 +27,8 @@ extension SSDHybridCheckpointStore {
         -> (refusal: PrefixCacheDonationOutcome?, repeated: Bool, speculative: Bool) {
         let demand = donationDemandHints.demand(for: requestID)
         let admitted = SSDCheckpointDemand.admitsWrite(
-            demand: demand, localRepeat: localRepeat, minEffectiveTokens: config.minEffectiveTokens)
+            demand: demand, localRepeat: localRepeat, minEffectiveTokens: config.minEffectiveTokens,
+            coveredPosition: config.coveredWritesOnly ? checkpointPosition : 0)
         // A fleet repeat of the preamble admits donation, but only endpoints
         // covered by that repeat may spend the reserved repeat share. A longer
         // unique extension retains novel priority. Missing/retired hints do

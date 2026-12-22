@@ -74,11 +74,17 @@ extension SSDCheckpointDemand {
     /// coordinator, standalone/local serving) the legacy behaviour is kept:
     /// write. Durable duplicates never reach this gate; they revalidate and
     /// settle `already_durable` as before.
+    ///
+    /// `coveredPosition` is the checkpoint's own position where the store
+    /// writes covered checkpoints only (`SSDPrefixCachePolicy.coveredWritesOnly`),
+    /// else 0: the repeat must then reach the checkpoint itself, so a common
+    /// beginning no longer admits the unique rest of every prompt that has it.
     static func admitsWrite(
-        demand: SSDCheckpointDonationDemand?, localRepeat: Bool, minEffectiveTokens: Int
+        demand: SSDCheckpointDonationDemand?, localRepeat: Bool, minEffectiveTokens: Int,
+        coveredPosition: Int = 0
     ) -> Bool {
         guard let demand else { return true }
-        return localRepeat || demand.repeatedPrefixTokens >= max(1, minEffectiveTokens)
+        return localRepeat || demand.repeatedPrefixTokens >= max(1, minEffectiveTokens, coveredPosition)
             || demand.expectsFollowUp
     }
 

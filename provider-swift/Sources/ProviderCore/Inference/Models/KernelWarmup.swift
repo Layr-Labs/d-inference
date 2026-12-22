@@ -63,16 +63,22 @@ final class KernelWarmup: Sendable {
     }
 
     /// The recording for this model and GPU, or nil. A list holds the kernels
-    /// of the GPU it was recorded on (M5 Ultra): another GPU compiles others.
+    /// of the GPU it was recorded on (M5 Ultra, M5 Max): another GPU compiles
+    /// others.
     static func list(
         modelType: String?, architecture: String, environment: [String: String]
     ) -> Data? {
         guard environment[environmentKey] != "0",
-            modelType == "qwen4_moe" || modelType == "qwen4_moe_text",
-            architecture == "applegpu_g17d"
+            modelType == "qwen4_moe" || modelType == "qwen4_moe_text"
         else { return nil }
         var size = 0
-        guard let bytes = darkbloom_qwen4_m5_ultra_kernel_list(&size) else { return nil }
+        let embedded: UnsafePointer<UInt8>?
+        switch architecture {
+        case "applegpu_g17d": embedded = darkbloom_qwen4_m5_ultra_kernel_list(&size)
+        case "applegpu_g17s": embedded = darkbloom_qwen4_m5_max_kernel_list(&size)
+        default: return nil
+        }
+        guard let bytes = embedded else { return nil }
         let packed = NSData(
             bytesNoCopy: UnsafeMutableRawPointer(mutating: bytes), length: size,
             freeWhenDone: false)

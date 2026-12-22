@@ -14,12 +14,14 @@ import Testing
             environment: value.map { ["DARKBLOOM_KERNEL_WARMUP": $0] } ?? [:])
     }
 
-    @Test func onlyQwen4OnAnM5UltraHasAListAndZeroTurnsItOff() {
+    @Test func onlyQwen4OnAnM5UltraOrMaxHasAListAndZeroTurnsItOff() {
         for type in ["qwen4_moe", "qwen4_moe_text"] {
             #expect(list(type) != nil)
-            #expect(list(type, "applegpu_g17d", "1") != nil)
-            #expect(list(type, "applegpu_g17d", "0") == nil)
-            for gpu in ["applegpu_g17s", "applegpu_g17p", "applegpu_g15d", ""] {
+            for gpu in ["applegpu_g17d", "applegpu_g17s"] {
+                #expect(list(type, gpu, "1") != nil)
+                #expect(list(type, gpu, "0") == nil)
+            }
+            for gpu in ["applegpu_g17p", "applegpu_g15d", ""] {
                 #expect(list(type, gpu) == nil)
             }
         }
@@ -28,8 +30,9 @@ import Testing
 
     /// The embedded file is what scripts/kernel_list.py writes: kernels in the order of first use,
     /// with every pipeline after its library.
-    @Test func theEmbeddedListIsARecording() throws {
-        let text = String(decoding: try #require(list("qwen4_moe")), as: UTF8.self)
+    @Test(arguments: ["applegpu_g17d", "applegpu_g17s"])
+    func theEmbeddedListIsARecording(gpu: String) throws {
+        let text = String(decoding: try #require(list("qwen4_moe", gpu)), as: UTF8.self)
         var libraries: Set<Int> = [0]
         var pipelines = 0
         for line in text.split(separator: "\n") {

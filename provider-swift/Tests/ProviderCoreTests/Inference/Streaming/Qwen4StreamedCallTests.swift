@@ -16,7 +16,7 @@ struct Qwen4StreamFixture: Sendable {
     static let model = "qwen4-35b-a3b"
 
     let request: OpenAIChatCompletionRequest
-    let prepared: ToolChoicePromptPolicy.Prepared
+    var prepared: ToolChoicePromptPolicy.Prepared
     let constraint: QwenStrictToolConstraint?
     let thinking: Bool
 
@@ -224,10 +224,25 @@ struct Qwen4StreamedCallTests {
         #expect(served.calls.last?.arguments == #"{"pattern":"abc"}"#)
         #expect(served.toolDeltas.filter { $0.index == 1 }.count == 1)
         #expect(count(counters, .streamed) == 1 && count(counters, .held, .schema) == 1)
-        // Its check still decides: a call that breaks its schema never leaves.
-        let broken = await fixture.serve(F.pieces(Self.call + "\n" + F.frame("search", [("pattern", "a")]), 1),
-                                         fixture.delivery())
-        #expect(broken.error == nil && broken.calls.map(\.name) == ["edit"])
+    }
+
+    /// A held call that breaks its schema never leaves. After a call that has
+    /// left it is dropped, and counted; with streaming off nothing has left, so
+    /// the whole response is refused and can be served again.
+    @Test func aHeldCallThatFailsAfterAStreamedOneIsDroppedAndCounted() async throws {
+        let model = "qwen4-dropped-call-test"
+        var fixture = try F(tools: Self.tools)
+        fixture.prepared.guardModelID = model
+        let dropped = { ToolCallSchemaCounters.shared.snapshot.filter { $0.key.model == model && $0.key.action == .dropped }
+            .values.reduce(0, +) }
+        let text = F.pieces(Self.call + "\n" + F.frame("search", [("pattern", "a")]), 1)
+        let streamed = await fixture.serve(text, fixture.delivery())
+        #expect(streamed.error == nil && streamed.finishReason == "tool_calls")
+        #expect(streamed.calls.map(\.name) == ["edit"])
+        #expect(dropped() == 1)
+        let whole = await fixture.serve(text, .holds(.switchedOff))
+        #expect(whole.check == .schema && whole.toolDeltas.isEmpty)
+        #expect(dropped() == 1)
     }
 
     // MARK: - Every way a call can end early

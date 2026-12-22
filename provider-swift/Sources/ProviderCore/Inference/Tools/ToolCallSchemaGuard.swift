@@ -1,6 +1,7 @@
 // Copyright © 2026 Eigen Labs.
 
 import Foundation
+import Logging
 import MLXLMCommon
 import MLXLMServer
 
@@ -61,6 +62,8 @@ enum ToolCallSchemaGuard {
         ProcessInfo.processInfo.environment[environmentKey])
 
     static var isEnabled: Bool { enabled }
+
+    private static let logger = Logger(label: "darkbloom.tool-call-schema-guard")
 
     /// The families whose coordinator forwards their callers' own
     /// declarations by default (`EIGENINFERENCE_FORWARD_ORIGINAL_TOOL_SCHEMAS`):
@@ -235,7 +238,13 @@ enum ToolCallSchemaGuard {
         case .fail(let cause):
             let drops = cutAtLimit || (responseStarted && prepared.mode == .auto)
             ToolCallSchemaCounters.shared.record(model: modelID, cause: cause, action: drops ? .dropped : .refused)
-            if drops { return nil }
+            if drops {
+                // The model and the cause alone, never the call.
+                logger.notice("Tool call left out: it broke its declared schema", metadata: [
+                    "model": .string(modelID ?? "unknown"), "cause": .string(cause.rawValue),
+                    "cut_at_limit": .stringConvertible(cutAtLimit)])
+                return nil
+            }
             throw MultiModelBatchSchedulerEngineError.toolChoiceViolation(
                 cause == .undeclaredName ? ToolNoncomplianceCheck.undeclaredNameViolation
                     : ToolNoncomplianceCheck.schemaViolation)

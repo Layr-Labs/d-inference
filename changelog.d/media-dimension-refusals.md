@@ -12,5 +12,5 @@
 - Inkling 2 reads NaN pixels of a float image as 0.
 - A Nemotron Super request its chat template refuses is a `400` instead of a `500`.
 - A decoder out of memory, or one that cannot be created or started, is this Mac's fault and stays retryable. So are a full disk, too many open files and a media extension that is off.
-- A MiMo V2.6 audio clip over this Mac's memory ceiling is the retryable `media_memory_unavailable`; a larger Mac may take it.
+- A MiMo V2.6 audio clip over this Mac's memory ceiling is the retryable `media_memory_unavailable`; a larger Mac may take it. One over the memory of the largest Mac (512 GiB) is a `400`.
 - The provider pins the MLX-Swift-LM commit that reports these as input errors.

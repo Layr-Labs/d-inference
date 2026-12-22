@@ -40,12 +40,6 @@ private struct FixedPromptTokenizer: MLXLMCommon.Tokenizer {
 enum LongSideImageFamily: String, CaseIterable, Sendable {
     case qwen4, qwen35, prism, gemma4, diffusionGemma, glm, inkling2, museGlimmer, mimo, nemotronSuper
 
-    /// The brightest value in the first and in the last patch.
-    struct Ends: Sendable {
-        let first: Float
-        let last: Float
-    }
-
     private static let qwenImages = Data(#"""
         {"size":{"shortest_edge":65536,"longest_edge":4194304},
          "patch_size":16,"temporal_patch_size":2,"merge_size":2,
@@ -53,11 +47,12 @@ enum LongSideImageFamily: String, CaseIterable, Sendable {
          "processor_class":"Qwen3VLProcessor","image_processor_type":"Qwen2VLImageProcessorFast"}
         """#.utf8)
 
-    func ends(_ png: Data) async throws -> Ends {
-        try await Device.withDefaultDevice(.cpu) { try await preparedEnds(png) }
+    /// How bright each patch is, in raster order.
+    func levels(_ png: Data) async throws -> [Float] {
+        try await Device.withDefaultDevice(.cpu) { try await preparedLevels(png) }
     }
 
-    private func preparedEnds(_ png: Data) async throws -> Ends {
+    private func preparedLevels(_ png: Data) async throws -> [Float] {
         switch self {
         case .mimo:
             let frame = try MiMoV26EncodedVisualDecoder.image(
@@ -75,14 +70,14 @@ enum LongSideImageFamily: String, CaseIterable, Sendable {
                     maximumInputElements: 1 << 30, maximumOutputElements: 1 << 30,
                     maximumWorkingBytes: 4 << 30))
             let geometry = prepared.geometry
-            return Self.ends(
+            return try levels(
                 of: MLXArray(prepared.patchValues, [geometry.patchCount, geometry.patchVectorSize]))
         case .nemotronSuper:
             let prepared = try NemotronSuperImageDecode.prepare(png, orientation: .applyEXIF)
-            return Self.ends(
+            return try levels(
                 of: MLXArray(prepared.normalizedCHW, [1, 3, prepared.grid.height, prepared.grid.width]))
         default:
-            return Self.ends(of: try await corePixels(png))
+            return try levels(of: await corePixels(png))
         }
     }
 
@@ -153,41 +148,21 @@ enum LongSideImageFamily: String, CaseIterable, Sendable {
         try #require(prepared.image?.pixels)
     }
 
-    /// `pixels` is `[1, 3, height, width]` or one patch a row, in raster order.
-    private static func ends(of pixels: MLXArray) -> Ends {
-        let first: MLXArray
-        let last: MLXArray
-        if pixels.ndim == 4, pixels.dim(1) == 3 {
-            let (height, width) = (pixels.dim(2), pixels.dim(3))
-            first = pixels[0, 0..., 0 ..< 16, 0 ..< 16]
-            last = pixels[0, 0..., (height - 16) ..< height, (width - 16) ..< width]
+    /// The mean of each patch. Inkling 2 fills up the last patches of a row or
+    /// column, so there it is the brightest value. `pixels` is
+    /// `[1, 3, height, width]` or one patch a row.
+    private func levels(of pixels: MLXArray) throws -> [Float] {
+        var patches = pixels.asType(.float32)
+        if pixels.ndim == 4, pixels.dim(0) == 1 {
+            let (rows, columns) = (pixels.dim(2) / 16, pixels.dim(3) / 16)
+            try #require(pixels.dim(2) == rows * 16 && pixels.dim(3) == columns * 16)
+            patches = patches.reshaped(3, rows, 16, columns, 16).transposed(1, 3, 0, 2, 4)
+                .reshaped(rows * columns, -1)
         } else {
-            first = pixels[0]
-            last = pixels[pixels.dim(0) - 1]
+            patches = patches.reshaped(pixels.dim(0), -1)
         }
-        return Ends(
-            first: first.asType(.float32).max().item(Float.self),
-            last: last.asType(.float32).max().item(Float.self))
-    }
-
-    /// What the caller is told, by the family's own route.
-    func failure(for error: any Error) -> InferenceFailure {
-        let outward: any Error
-        switch self {
-        case .mimo:
-            outward = MiMoV26EncodedMediaIngress.outwardFailure(error)
-        case .nemotronSuper:
-            outward = SuperHTTPErrors.map(error, media: true)
-        case .glm:
-            let input = (error as? GLM5NextVisionError).map(EngineV2VisionPrefill.glm5NextInputError)
-            outward = MediaFailure.outward(
-                input ?? error, route: .singleMac, modelId: rawValue, mediaKind: .image,
-                emitTelemetry: { _ in })
-        default:
-            outward = MediaFailure.outward(
-                error, route: .singleMac, modelId: rawValue, mediaKind: .image, emitTelemetry: { _ in })
-        }
-        return ProviderLoop.sanitizedInferenceFailure(from: outward, phase: .streamStart)
+        let levels = self == .inkling2 ? patches.max(axis: 1) : patches.mean(axis: 1)
+        return levels.asArray(Float.self)
     }
 }
 
@@ -222,39 +197,53 @@ struct LongSideImageTests {
         return out as Data
     }
 
-    /// The ends of a long image read as the ends of a square one do.
-    private static func expectBothEnds(_ family: LongSideImageFamily, width: Int, height: Int) async throws {
-        let square = try await family.ends(png(width: 256, height: 256, start: gray, end: white))
-        #expect(square.last - square.first > 0.2, "\(square)")
-        let long = try await family.ends(png(width: width, height: height, start: gray, end: white))
-        #expect(abs(long.first - square.first) < 0.03, "\(family): \(long), square \(square)")
-        #expect(abs(long.last - square.last) < 0.03, "\(family): \(long), square \(square)")
+    /// A long image is prepared whole: its first patch is gray and its last one
+    /// white, as in a square image, and no patch is darker than the gray.
+    private static func expectWhole(_ family: LongSideImageFamily, width: Int, height: Int) async throws {
+        // 280 pixels are a whole number of patches in every family that pads.
+        let square = try await family.levels(png(width: 280, height: 280, start: gray, end: white)).sorted()
+        let (dark, light) = (square[square.count / 4], square[square.count * 3 / 4])
+        #expect(light - dark > 0.2)
+        // The resize blends the border of an image; measured, up to 0.07 of the gap.
+        let tolerance = (light - dark) / 5
+
+        let long = try await family.levels(png(width: width, height: height, start: gray, end: white))
+        let first = try #require(long.first)
+        let last = try #require(long.last)
+        let darkest = try #require(long.min())
+        #expect(abs(first - dark) < tolerance, "\(family) starts at \(first), not \(dark)")
+        #expect(abs(last - light) < tolerance, "\(family) ends at \(last), not \(light)")
+        #expect(darkest > dark - tolerance, "\(family) has a patch of \(darkest), under \(dark)")
     }
 
-    @Test("20,000 pixels on one side", arguments: LongSideImageFamily.allCases, [true, false])
+    /// Whole patches for the families that pad: 20,020 x 140 pixels.
+    @Test("20,020 pixels on one side", arguments: LongSideImageFamily.allCases, [true, false])
     func twentyThousandPixels(family: LongSideImageFamily, wide: Bool) async throws {
-        try await Self.expectBothEnds(family, width: wide ? 20_000 : 128, height: wide ? 128 : 20_000)
+        try await Self.expectWhole(family, width: wide ? 20_020 : 140, height: wide ? 140 : 20_020)
     }
 
-    /// The short side keeps the Qwen families within their 200:1 limit. The two
-    /// families without one resize on the CPU and get a smaller image.
+    /// The Qwen families and MiMo take at most 200:1, so their images are less thin.
     @Test("more than 65,536 pixels on one side",
-          arguments: LongSideImageFamily.allCases.filter { ![.glm, .mimo].contains($0) }, [true, false])
+          arguments: LongSideImageFamily.allCases.filter { $0 != .glm }, [true, false])
     func moreThan65536Pixels(family: LongSideImageFamily, wide: Bool) async throws {
-        let short = [.diffusionGemma, .nemotronSuper].contains(family) ? 40 : 330
-        try await Self.expectBothEnds(family, width: wide ? 65_600 : short, height: wide ? short : 65_600)
+        let short = [.qwen4, .qwen35, .prism, .mimo].contains(family) ? 330 : 40
+        try await Self.expectWhole(family, width: wide ? 65_600 : short, height: wide ? short : 65_600)
     }
 
-    @Test("past a family's own limit the image is the request's fault",
-          arguments: [LongSideImageFamily.glm, .mimo], [true, false])
-    func pastTheFamilysLimit(family: LongSideImageFamily, wide: Bool) async throws {
+    @Test("GLM's own limit of 65,536 pixels is the request's fault", arguments: [true, false])
+    func pastTheLimitOfGLM(wide: Bool) async throws {
         let png = try Self.png(
             width: wide ? 65_600 : 40, height: wide ? 40 : 65_600, start: Self.gray, end: Self.white)
         do {
-            _ = try await family.ends(png)
-            Issue.record("\(family) took the image")
+            _ = try await LongSideImageFamily.glm.levels(png)
+            Issue.record("GLM took the image")
         } catch {
-            let failure = family.failure(for: error)
+            let input = (error as? GLM5NextVisionError).map(EngineV2VisionPrefill.glm5NextInputError)
+            let failure = ProviderLoop.sanitizedInferenceFailure(
+                from: MediaFailure.outward(
+                    input ?? error, route: .singleMac, modelId: "glm", mediaKind: .image,
+                    emitTelemetry: { _ in }),
+                phase: .streamStart)
             #expect(failure.code == .invalidMedia && failure.statusCode == 400, "\(error)")
             #expect(failure.errorReason == .clientError)
         }

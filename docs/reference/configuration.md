@@ -1084,7 +1084,7 @@ The process decides from its own arguments, config, environment and GPU, for the
 | A serving start that may serve the model beside others: several models that include it, every model (`--all`, or an empty list), or a network start whose config records Autopilot consent (`[backend.model_autopilot]`, `ModelAutopilotSettings.hasConsent`) | The [shared form](#shared-form-beside-other-models): the settings that reach the A3B alone |
 | `start` that installs the service | Applied in that process for its only `--model`, recorded as built in and therefore never written into the plist; the service decides its own |
 | A start that picks its models later (the picker), several models without the A3B, `--model=<id>`, another model, a serving start whose config is unreadable or named as `--config=<path>`, a cluster member (`--cluster-member`) or session (`--distributed`), any other command | None |
-| The A3B and a Flash-Next this release refuses to load (`FlashNextLoadRefusal`) | The shared form |
+| The A3B and Flash-Next, whether this Mac [offers](#flash-next) or refuses it (`FlashNextLoadRefusal`) | The shared form |
 | Any other GPU (M5 Max has no profile yet), `DARKBLOOM_QWEN4_KERNEL_PROFILE` set, or `DARKBLOOM_QWEN4_SHIPPING_PROFILE=0` | None |
 
 #### Shared form beside other models
@@ -1099,7 +1099,7 @@ A process that may serve other models gives the A3B the profile without changing
 | `MLX_ENABLE_TF32`, `DARKBLOOM_QWEN4_WIRED_LIMIT` | Left at their defaults: they reach every model |
 | `DARKBLOOM_CBV2_MTP_COLD_REFRESH`, `DARKBLOOM_CBV2_MTP_FIXED_DEPTH_GATE` | Left at their defaults: they change nothing for the A3B at the profile's fixed draft depth |
 
-Such a process refuses no model, and Autopilot may place any. So a start takes no profile where a Qwen4 model the settings are not proven for could load: where this release loads Flash-Next and it is not listed in `shippingProfileCompanions`, or where the models it serves include a Qwen4 checkpoint under another name, or one whose type cannot be read (`servesOtherQwen4`). Another checkpoint of the A3B's own architecture that is added while such a process runs loads under the settings read on Qwen4 paths. `darkbloom start` prints `Shipping profile (Qwen4-35B-A3B beside other models, Apple M5 Ultra): …`, and the A3B's load logs the settings given to its slot and engine. `DARKBLOOM_QWEN4_SHIPPING_PROFILE=0` turns the shared form off too, and an operator's value for any key wins.
+Such a process refuses no model, and Autopilot may place any. So a start takes no profile where a Qwen4 model the settings are not proven for could load: where Flash-Next loads and is not listed in `shippingProfileCompanions` (it is listed), or where the models it serves include a Qwen4 checkpoint under another name, or one whose type cannot be read (`servesOtherQwen4`). Another checkpoint of the A3B's own architecture that is added while such a process runs loads under the settings read on Qwen4 paths. `darkbloom start` prints `Shipping profile (Qwen4-35B-A3B beside other models, Apple M5 Ultra): …`, and the A3B's load logs the settings given to its slot and engine. `DARKBLOOM_QWEN4_SHIPPING_PROFILE=0` turns the shared form off too, and an operator's value for any key wins.
 
 #### Served alone
 

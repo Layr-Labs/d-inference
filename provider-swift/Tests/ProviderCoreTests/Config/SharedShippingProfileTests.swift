@@ -104,12 +104,21 @@ struct SharedShippingProfileTests {
         #expect(asked(Self.start + ["--model", Self.a3b]) == nil)
         // Where a Flash-Next that is not proven under the settings could load, now or later, none is applied: a
         // shared process never refuses a model.
-        #expect(Defaults.shippingProfileCompanions.isEmpty)
         for arguments in [Self.both, Self.start, Self.both + ["--model", Self.flashNext]] {
             #expect(Self.profile(arguments, flashNextLoads: true) == nil, "\(arguments)")
         }
-        #expect(Defaults.unprovenFlashNextLoads != FlashNextLoadRefusal.enforced)
-        FlashNextLoadRefusal.$simulateRelease.withValue(true) { #expect(!Defaults.unprovenFlashNextLoads) }
+        // Flash-Next is a companion, so neither its switch nor a debug build, which always loads it, costs the A3B
+        // its settings.
+        #expect(Defaults.shippingProfileCompanions == [.flashNext])
+        #expect(!Defaults.unprovenFlashNextLoads)
+        FlashNextLoadRefusal.$simulateRelease.withValue(true) {
+            for offered in [false, true] {
+                FlashNextLoadRefusal.$simulatedUltra.withValue(.init(memoryGb: 512, offered: offered)) {
+                    #expect(FlashNextLoadRefusal.blocks(Self.flashNext) == !offered)
+                    #expect(!Defaults.unprovenFlashNextLoads, "offered \(offered)")
+                }
+            }
+        }
         // Neither question is asked of the A3B served alone.
         #expect(Self.profile(Self.start + ["--model", Self.a3b], flashNextLoads: true, otherQwen4: true)?.settings
             == Self.installed)

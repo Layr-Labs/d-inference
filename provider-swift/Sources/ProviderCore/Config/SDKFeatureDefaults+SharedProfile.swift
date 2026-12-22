@@ -56,7 +56,9 @@ extension SDKFeatureDefaults {
     /// profile's `.process` settings, which they share. Where one that is not
     /// listed could load, no start takes the shared form: a shared process
     /// refuses no model, so nothing is displaced for one it would refuse.
-    static let shippingProfileCompanions: Set<Qwen4ModelIdentity.Build> = []
+    /// Flash-Next loads only where its own switch is on (`FlashNextLoadRefusal`),
+    /// so its entry changes nothing while this release refuses it.
+    static let shippingProfileCompanions: Set<Qwen4ModelIdentity.Build> = [.flashNext]
 
     /// Whether this process could load a Flash-Next that is not a proven companion.
     static var unprovenFlashNextLoads: Bool {

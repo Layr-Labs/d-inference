@@ -336,6 +336,25 @@ struct ServingProcessEnvironmentTests {
         #expect(Self.disallowed(["DARKBLOOM_QWEN4_CHIP_TIERS": "every-chip"]) == ["DARKBLOOM_QWEN4_CHIP_TIERS"])
     }
 
+    /// Every reviewed Qwen4 kill switch still works in a serving process: its
+    /// restoring value survives the launch scrub. The value that would only ask
+    /// for a default doesn't, so it can't turn a path on for another chip.
+    @Test func everyQwen4RestoringValueSurvivesTheLaunchScrub() {
+        for entry in Qwen4KillSwitches.all {
+            for value in entry.restoringValues {
+                #expect(Self.disallowed([entry.key: value]) == [], "\(entry.key)=\(value)")
+            }
+        }
+        for (key, restoring, other) in [
+            ("DARKBLOOM_QWEN4_MTP_IMAGE_REQUESTS", "0", "1"),
+            ("DARKBLOOM_QWEN4_MULTIROW_POSITIONS", "0", "1"),
+            ("DARKBLOOM_QWEN4_MTP_IMAGE_ALONE", "1", "0"),
+        ] {
+            #expect(Qwen4KillSwitches.byKey[key]?.restoringValues == [restoring], "\(key)")
+            #expect(Self.disallowed([key: other]) == [key], "\(key)=\(other)")
+        }
+    }
+
     /// Values this process set itself are kept, with the markers that say so;
     /// an operator's value of the same key follows the service's rules instead.
     @Test func valuesTheProviderSetAreKept() {

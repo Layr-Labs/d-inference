@@ -7,4 +7,5 @@
   model still checks every draft.
 - `DARKBLOOM_QWEN4_MTP_IMAGE_REQUESTS=0` restores the earlier behaviour,
   `DARKBLOOM_QWEN4_MTP_IMAGE_ALONE=1` drafts only for a request that runs alone,
-  and `DARKBLOOM_QWEN4_MULTIROW_POSITIONS=0` restores the earlier shared step.
+  and `DARKBLOOM_QWEN4_MULTIROW_POSITIONS=0` restores the earlier shared step,
+  with which groups with images don't draft.

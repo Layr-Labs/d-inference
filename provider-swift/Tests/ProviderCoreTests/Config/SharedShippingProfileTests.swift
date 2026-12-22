@@ -254,7 +254,7 @@ struct SharedShippingProfileTests {
         let kept = Self.started(parent, shared: true, onByDefault: [])
         #expect(kept.environment["DARKBLOOM_CBV2_STEP_TOKENS"] == "2048")
         #expect(kept.applied?.slotSettings["DARKBLOOM_CBV2_STEP_TOKENS"] == nil)
-        #expect(kept.applied?.slotSettings.count == 5)
+        #expect(kept.applied?.slotSettings.count == 6)
     }
 
     @Test func onlyTheA3BsSlotAndEngineTakeItsSettings() throws {

@@ -37,13 +37,15 @@ struct SDKChipScopedDefaultsTests {
         let settings = SDKFeatureDefaults.qwen4A3BUltraSettings
         let installed = Dictionary(uniqueKeysWithValues: settings.map { ($0.key, $0.value) })
         let rollbacks = Dictionary(uniqueKeysWithValues: settings.map { ($0.key, $0.rollback) })
-        #expect(settings.count == 88)
+        #expect(settings.count == 89)
         #expect(Set(settings.map(\.key)).count == settings.count)
         #expect(SDKFeatureDefaults.shippingProfiles["applegpu_g17d"] == installed)
         #expect(SDKFeatureDefaults.shippingProfiles["applegpu_g17s"]?.isEmpty == true)
         // The measurement's cache-off arm does not become a serving default.
         #expect(installed["DARKBLOOM_PREFIX_CACHE"] == nil)
         #expect(installed["DARKBLOOM_PREFIX_CACHE_MEMORY"] == nil)
+        #expect(installed["DARKBLOOM_CBV2_ARRIVAL_ORDER_PREFILL"] == "1")
+        #expect(rollbacks["DARKBLOOM_CBV2_ARRIVAL_ORDER_PREFILL"] == "0")
         #expect(installed["DARKBLOOM_CBV2_MAX_PARTIAL_PREFILLS"] == "3")
         #expect(installed["DARKBLOOM_CBV2_STEP_TOKENS"] == "6208")
         #expect(installed[EngineV2Factory.qwen4A3BStripeKey] == "2048")

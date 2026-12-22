@@ -334,6 +334,9 @@ public enum SDKFeatureDefaults {
     /// residency map still decide it. Union arms join after their own
     /// measurement.
     static let qwen4A3BUltraSettings: [ShippingSetting] = [
+        // Long prompts one at a time in arrival order, short ones first; `0`
+        // reads up to three side by side.
+        ShippingSetting(key: "DARKBLOOM_CBV2_ARRIVAL_ORDER_PREFILL", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_CBV2_MAX_PARTIAL_PREFILLS", value: "3", rollback: "1"),
         ShippingSetting(key: "DARKBLOOM_CBV2_MTP_ACCOUNTING", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_CBV2_MTP_COLD_REFRESH", value: "1", rollback: "0"),

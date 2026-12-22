@@ -1094,7 +1094,7 @@ A process that may serve other models gives the A3B the profile without changing
 | Settings | In a shared process |
 |---|---|
 | Read on Qwen4 model paths only (`DARKBLOOM_QWEN4_*`, `MLXFAST_QWEN4_*`, `DARKBLOOM_CBV2_SHARED_INDEX_RAMP`), less the rows below | Set when the process starts. Another family's slot is built without them (`slotEnvironment`), so its saved prefix cache stays valid |
-| `DARKBLOOM_CBV2_STEP_TOKENS`, `DARKBLOOM_CBV2_MAX_PARTIAL_PREFILLS`, `DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE`, `DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS` | Given to the A3B's slot, never set in the process |
+| `DARKBLOOM_CBV2_STEP_TOKENS`, `DARKBLOOM_CBV2_MAX_PARTIAL_PREFILLS`, `DARKBLOOM_CBV2_ARRIVAL_ORDER_PREFILL`, `DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE`, `DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS` | Given to the A3B's slot, never set in the process |
 | `DARKBLOOM_CBV2_MTP_ACCOUNTING`, `DARKBLOOM_MTP_DEFER_RECURRENT_COMMIT` | Set on the A3B's engine (`CBv2MTPConfig.countsPlainEmissions`, `defersRecurrentCommits`) |
 | `MLX_ENABLE_TF32`, `DARKBLOOM_QWEN4_WIRED_LIMIT` | Left at their defaults: they reach every model |
 | `DARKBLOOM_CBV2_MTP_COLD_REFRESH`, `DARKBLOOM_CBV2_MTP_FIXED_DEPTH_GATE` | Left at their defaults: they change nothing for the A3B at the profile's fixed draft depth |
@@ -1137,6 +1137,7 @@ A profile value is not operator input: a Qwen4 kill switch forwards only its res
 
 | Key | Profile value | Rollback |
 |---|---|---|
+| `DARKBLOOM_CBV2_ARRIVAL_ORDER_PREFILL` | `1` | `0` |
 | `DARKBLOOM_CBV2_MAX_PARTIAL_PREFILLS` | `3` | `1` |
 | `DARKBLOOM_CBV2_MTP_ACCOUNTING` | `1` | `0` |
 | `DARKBLOOM_CBV2_MTP_COLD_REFRESH` | `1` | `0` |

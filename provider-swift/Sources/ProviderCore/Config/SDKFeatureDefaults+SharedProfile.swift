@@ -26,6 +26,7 @@ extension SDKFeatureDefaults {
     static let slotShippingKeys: Set<String> = [
         EngineV2Factory.maxPartialPrefillsKey, EngineV2Factory.stepTokenBudgetKey,
         EngineV2Factory.qwen4A3BStripeKey, EngineV2Factory.qwen4DecodeStepsKey,
+        "DARKBLOOM_CBV2_ARRIVAL_ORDER_PREFILL",
     ]
 
     static let plainAccountingKey = "DARKBLOOM_CBV2_MTP_ACCOUNTING"

@@ -437,6 +437,7 @@ extension ProviderLoop {
             // engine build the coordinator's cold-load routing pays for.
             let loadStartedAt = ContinuousClock.now
             let kernelWarmup = KernelWarmup.start(modelID: modelId, modelType: modelInfo.modelType)
+            ImageResizeWarmup.start(modelID: modelId, directory: modelPath)
             defer {
                 kernelWarmup.finish()
                 PagedKernelPreflight.dropEarly()

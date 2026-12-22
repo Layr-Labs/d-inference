@@ -2173,6 +2173,7 @@ public actor StandaloneServer {
 
             try await v2TestHooks?.beforeWeightLoad?(modelId)
             let kernelWarmup = KernelWarmup.start(modelID: modelId, modelType: modelInfo.modelType)
+            ImageResizeWarmup.start(modelID: modelId, directory: modelPath)
             defer {
                 kernelWarmup.finish()
                 PagedKernelPreflight.dropEarly()

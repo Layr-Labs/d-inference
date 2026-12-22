@@ -147,6 +147,7 @@ struct LaunchAgentForwardingRegistryTests {
         "DARKBLOOM_EARLY_ENGINE_PREPARATION", "DARKBLOOM_FAST_IMAGE_PREPARATION",
         "DARKBLOOM_FAST_BASE64_MEDIA",
         "DARKBLOOM_GEMMA_IMAGE_BY_IMAGE",
+        "DARKBLOOM_IMAGE_RESIZE_WARMUP",
         "DARKBLOOM_QWEN4_GDN_PREFILL_SLIDE",
         "DARKBLOOM_QWEN4_M5_MAX_PROFILE",
         "DARKBLOOM_QWEN4_PREFILL_ROW_OWNED_ROUTE",
@@ -534,6 +535,7 @@ struct LaunchAgentForwardingRegistryTests {
         "DARKBLOOM_EARLY_ENGINE_PREPARATION", "DARKBLOOM_FAST_IMAGE_PREPARATION",
         "DARKBLOOM_FAST_BASE64_MEDIA",
         "DARKBLOOM_GEMMA_IMAGE_BY_IMAGE",
+        "DARKBLOOM_IMAGE_RESIZE_WARMUP",
     ])
     func loadRollbacksReachTheServingProcess(key: String) throws {
         // On by default; exactly `0` is the rollback.

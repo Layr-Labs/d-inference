@@ -210,6 +210,9 @@ public enum LaunchAgentForwardingRegistry {
             // `1` evaluates the images of a Gemma 4 request one at a time, `0`
             // in one run; unset, the GPU decides (on for an M5 Ultra only).
             GemmaImageByImage.environmentKey: binary,
+            // On unless exactly `0`, which leaves Core Image's GPU code to be
+            // compiled on the first request with an image.
+            ImageResizeWarmup.environmentKey: binary,
             "DARKBLOOM_CBV2_FAIR_SHARE_DECODE": .exactValues(["0", "1", "true", "false", "yes", "no", "on", "off"]),
             "DARKBLOOM_CBV2_FAIR_SHARE_MIN_TOKENS": .boundedInteger(1...8),
             "DARKBLOOM_CBV2_FAIR_SHARE_TARGET_ROUND_US": .boundedInteger(1000...1_000_000),

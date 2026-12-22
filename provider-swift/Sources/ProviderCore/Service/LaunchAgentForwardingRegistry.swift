@@ -176,6 +176,9 @@ public enum LaunchAgentForwardingRegistry {
             // Read by the provider at process start: `0` applies no shipping
             // profile (`SDKFeatureDefaults.shippingProfileKey`).
             SDKFeatureDefaults.shippingProfileKey: binary,
+            // Prompt tokens between Qwen4-35B-A3B's decode-only steps beside
+            // other models.
+            SDKFeatureDefaults.sharedHoldSpanKey: .exactValues(SDKFeatureDefaults.sharedHoldSpanValues),
             // On in the SDK unless exactly `0`, which checks GLM-5.3-Flash
             // weights in 1 MiB chunks on one core. Every byte is checked
             // either way.

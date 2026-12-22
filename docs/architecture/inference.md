@@ -3289,6 +3289,10 @@ charges every held step.
 Qwen4-35B-A3B holds one (`EngineV2Factory.qwen4DefaultDecodeStepsBetweenChunks`,
 read from the text configuration's `model_type`, `qwen4_moe_text`, as the SDK's
 own Qwen4-35B-A3B defaults are); it held two before this change.
+Beside other models on an M5 Ultra it holds one after each 4,096 tokens of a
+prompt instead (`CBv2SchedulerConfig.decodeHoldSpanTokens`,
+`DARKBLOOM_QWEN4_SHARED_HOLD_SPAN`), so a prompt of up to 4,096 tokens is read
+without a held step.
 On a bench Mac, beside three decoding requests, one held step brought about 7K- and 15K-token prompts their first token 4.2 % and 5.3 % sooner; modeled from measured rates, a reply streamed in 500 pieces ran 1.7 % slower beside the about 7K-token prompt and at least as fast beside the about 15K-token one. With one held step, beside a very long prompt: untested (tested prompts were about 7K-15K tokens).
 With two held steps, measured with the SDK keeping a prefilling
 row's prompt mirror across decode steps (`DARKBLOOM_QWEN4_PREFILL_MIRROR_KEEP`,

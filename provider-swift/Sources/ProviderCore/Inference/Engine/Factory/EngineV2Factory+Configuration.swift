@@ -372,6 +372,19 @@ extension EngineV2Factory {
         return steps
     }
 
+    /// Prompt tokens between those steps: the value of
+    /// `SDKFeatureDefaults.sharedHoldSpanKey` in Qwen4-35B-A3B's slot, which
+    /// only a process that may serve other models on an M5 Ultra puts there.
+    /// Nil holds the steps after every chunk.
+    static func qwen4DecodeHoldSpan(modelType: String?, environment: [String: String]) -> Int? {
+        guard let type = modelType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            qwen4DecodeStepsDefaultModelTypes.contains(type),
+            let value = environment[SDKFeatureDefaults.sharedHoldSpanKey],
+            SDKFeatureDefaults.sharedHoldSpanValues.contains(value)
+        else { return nil }
+        return Int(value)
+    }
+
     /// Opt-in decode-only steps after each GPT-OSS prompt chunk while other
     /// requests decode (`CBv2SchedulerConfig.decodeStepsBetweenPrefillChunks`).
     /// GPT-OSS keeps the SDK's 512-token chunk beside decode rows; a chunk step
@@ -501,6 +514,7 @@ extension EngineV2Factory {
                 modelType: qwen4Type, chipIdentity: chipIdentity, environment: environment)
             config.decodeStepsBetweenPrefillChunks = qwen4DecodeStepsBetweenChunks(
                 modelType: qwen4Type, environment: environment)
+            config.decodeHoldSpanTokens = qwen4DecodeHoldSpan(modelType: qwen4Type, environment: environment)
         } else if model is Qwen35Model, environment["DARKBLOOM_QWEN35_DECODE_INTERLEAVE"] != "0" {
             // The SDK owns both the decode hold and its deadline projection.
             config.decodeStepsBetweenPrefillChunks = 4

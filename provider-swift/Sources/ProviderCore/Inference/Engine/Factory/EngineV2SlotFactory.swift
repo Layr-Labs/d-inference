@@ -369,7 +369,7 @@ enum EngineV2SlotFactory {
             SDKFeatureDefaults.logSlotLine(line)
         }
         if let line = SDKFeatureDefaults.applySharedProfile(
-            to: &mtpConfig, modelID: modelId, modelType: modelType) {
+            to: &mtpConfig, modelID: modelId, modelType: modelType, environment: environment) {
             logInfo(line)
             SDKFeatureDefaults.logSlotLine(line)
         }

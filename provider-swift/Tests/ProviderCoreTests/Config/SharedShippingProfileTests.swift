@@ -277,6 +277,10 @@ struct SharedShippingProfileTests {
                 to: &config, modelID: id, modelType: "qwen4_moe", applied: shared.applied))
             #expect(config.countsPlainEmissions == true && config.defersRecurrentCommits == true)
             #expect(line.contains("DARKBLOOM_CBV2_STEP_TOKENS=") && line.contains("DARKBLOOM_CBV2_MTP_ACCOUNTING=1"))
+            #expect(!line.contains(Defaults.sharedHoldSpanKey))
+            let withSpan = Defaults.applySharedProfile(
+                to: &config, modelID: id, modelType: "qwen4_moe", environment: slot, applied: shared.applied)
+            #expect(withSpan?.contains(Defaults.sharedHoldSpanKey + "=4096") == true)
         }
         // A companion shares the process settings and takes none of the A3B's own.
         #expect(Defaults.slotEnvironment(shared.environment, modelID: Self.flashNext, modelType: "qwen4_exp",
@@ -301,6 +305,48 @@ struct SharedShippingProfileTests {
         var config = CBv2MTPConfig()
         _ = Defaults.applySharedProfile(to: &config, modelID: Self.a3b, modelType: "qwen4_moe", applied: shared.applied)
         #expect(config.defersRecurrentCommits == nil, "the SDK reads the operator's process switch")
+    }
+
+    /// `DARKBLOOM_QWEN4_SHARED_HOLD_SPAN` sets the A3B's decode-only steps beside other models and nothing else.
+    @Test func theHoldSpanReachesTheA3BAloneAndOnlyBesideOtherModels() {
+        let key = Defaults.sharedHoldSpanKey
+        func slots(_ environment: [String: String]) -> (a3b: [String: String], gemma: [String: String]) {
+            let process = Self.started(environment, shared: true, onByDefault: [])
+            func slot(_ id: String, _ type: String) -> [String: String] {
+                Defaults.slotEnvironment(
+                    process.environment, modelID: id, modelType: type, applied: process.applied, onByDefault: [])
+            }
+            return (slot(Self.a3b, "qwen4_moe"), slot(Self.gemma, "gemma4"))
+        }
+        let unset = slots([:])
+        for value in ["2048", "4096", "", "0", "1", "8192", " 2048", "x"] {
+            let set = slots([key: value]), expected = value == "2048" ? 2_048 : 4_096
+            #expect(EngineV2Factory.qwen4DecodeHoldSpan(modelType: "qwen4_moe_text", environment: set.a3b) == expected, "\(value)")
+            #expect(set.a3b.filter { $0.key != key } == unset.a3b.filter { $0.key != key }, "\(value)")
+            // The slot Gemma's scheduler, saved prompts and reviewed profile are decided from is the same.
+            #expect(set.gemma == unset.gemma && set.gemma[key] == nil, "\(value)")
+            for slot in [set.a3b, set.gemma] {
+                #expect(ServingPerformanceProfiles.runtimeOverridesAreAbsent(slot, modelType: nil, injected: []))
+            }
+            // Building a slot's parts from its own environment keeps the value.
+            let process = Self.started([key: value], shared: true, onByDefault: [])
+            #expect(Defaults.slotEnvironment(
+                set.a3b, modelID: Self.a3b, modelType: "qwen4_moe", applied: process.applied, onByDefault: []) == set.a3b)
+            let forwarded = LaunchAgent.passthroughEnvironment(from: [key: value], qwen4ResidencyProjected: false)
+            #expect(forwarded[key] == (Defaults.sharedHoldSpanValues.contains(value) ? value : nil), "\(value)")
+        }
+        // Served alone, without a profile, or on an M5 Max, no slot sees it: a step follows every chunk.
+        let alone = Defaults.AppliedShippingProfile(name: "", model: Self.a3b, settings: Self.installed)
+        let max = Defaults.AppliedShippingProfile(name: "", model: Self.a3b, settings: [:], isShared: true)
+        for applied in [alone, max, nil] {
+            for (id, type) in [(Self.a3b, "qwen4_moe"), (Self.gemma, "gemma4")] {
+                let slot = Defaults.slotEnvironment(
+                    [key: "4096"], modelID: id, modelType: type, applied: applied, onByDefault: [])
+                #expect(slot.isEmpty, "\(id)")
+                #expect(EngineV2Factory.qwen4DecodeHoldSpan(modelType: type, environment: slot) == nil)
+            }
+        }
+        #expect(EngineV2Factory.qwen4DecodeHoldSpan(modelType: "qwen4_exp", environment: [key: "4096"]) == nil)
     }
 
     // MARK: - Loading

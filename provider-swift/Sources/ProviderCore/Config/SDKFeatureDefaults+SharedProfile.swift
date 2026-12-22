@@ -42,6 +42,16 @@ extension SDKFeatureDefaults {
         "DARKBLOOM_CBV2_MTP_FIXED_DEPTH_GATE",
     ]
 
+    /// How many tokens of one prompt the A3B reads between the steps its
+    /// writing requests get to themselves, in a shared process on an M5 Ultra
+    /// (`CBv2SchedulerConfig.decodeHoldSpanTokens`): `4096`, the default, or
+    /// `2048`, after every prompt chunk as where it is served alone. Read from
+    /// the process and carried to the A3B's slot only (`slotEnvironment`), so
+    /// setting it changes no other model.
+    public static let sharedHoldSpanKey = "DARKBLOOM_QWEN4_SHARED_HOLD_SPAN"
+    static let sharedHoldSpanValues: Set<String> = ["2048", "4096"]
+    static let sharedHoldSpanDefault = "4096"
+
     /// Where a profile setting is applied in a shared process. A key that is
     /// neither listed nor named for Qwen4 stays out of shared processes.
     static func shippingScope(_ key: String) -> ShippingScope {
@@ -118,18 +128,24 @@ extension SDKFeatureDefaults {
 
     /// The environment a slot is built from. In a shared process the A3B's adds
     /// its `.slot` settings, marked as built in, and another family's leaves out
-    /// every `.process` setting; otherwise it is `environment` unchanged.
+    /// every `.process` setting; otherwise it is `environment` unchanged. Only
+    /// that A3B's slot sees `sharedHoldSpanKey`.
     static func slotEnvironment(
         _ environment: [String: String], modelID: String, modelType: String?,
         applied: AppliedShippingProfile? = appliedProfile, onByDefault: @autoclosure () -> [String] = resolvedOnByDefault
     ) -> [String: String] {
-        guard let applied, applied.isShared else { return environment }
         var slot = environment
+        let holdSpan = slot.removeValue(forKey: sharedHoldSpanKey) ?? ""
+        guard let applied, applied.isShared else { return slot }
         var marked = Set((environment[injectedMarkerKey] ?? "").split(separator: ",").map(String.init))
         if isA3B(modelID, modelType: modelType) {
             for (key, value) in applied.slotSettings where shippingScope(key) == .slot {
                 slot[key] = value
                 marked.insert(key)
+            }
+            if !applied.slotSettings.isEmpty {
+                slot[sharedHoldSpanKey] = sharedHoldSpanValues.contains(holdSpan) ? holdSpan : sharedHoldSpanDefault
+                marked.insert(sharedHoldSpanKey)
             }
         } else if !Qwen4SupportPolicy.isQwen4ModelType(modelType) {
             // As without the profile: a chip default for the same key stays.
@@ -153,16 +169,18 @@ extension SDKFeatureDefaults {
     }
 
     /// The A3B engine's `.engine` settings in a shared process, and its load
-    /// line; nil, changing nothing, for every other engine and process.
+    /// line, with the hold span of its slot's `environment`; nil, changing
+    /// nothing, for every other engine and process.
     static func applySharedProfile(
-        to config: inout CBv2MTPConfig, modelID: String, modelType: String?,
+        to config: inout CBv2MTPConfig, modelID: String, modelType: String?, environment: [String: String] = [:],
         applied: AppliedShippingProfile? = appliedProfile
     ) -> String? {
         guard let applied, applied.isShared, !applied.slotSettings.isEmpty,
               isA3B(modelID, modelType: modelType) else { return nil }
         if let value = applied.slotSettings[plainAccountingKey] { config.countsPlainEmissions = value == "1" }
         if let value = applied.slotSettings[deferredCommitKey] { config.defersRecurrentCommits = value == "1" }
+        let shown = applied.slotSettings.merging(environment.filter { $0.key == sharedHoldSpanKey }) { $1 }
         return "engine_v2: \(modelID) shipping profile settings for this model: "
-            + applied.slotSettings.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ", ")
+            + shown.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ", ")
     }
 }

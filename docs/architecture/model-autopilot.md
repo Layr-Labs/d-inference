@@ -1,6 +1,6 @@
 # Provider Autopilot
 
-> Last updated: 2026-12-21
+> Last updated: 2026-12-22
 
 Provider Autopilot offers an external controller the models of a Mac whose
 operator saved Autopilot consent: the saved selection plus every verified
@@ -70,6 +70,12 @@ lease or command that arrives anyway. The coordinator does not send one either;
 that guard is in `Layr-Labs/darkbloom-platform`.
 
 ## The Autopilot model set
+
+Release providers exclude Flash-Next from inventory and pending verification
+unless [its switch](../reference/configuration.md#flash-next) is on, the Mac is
+an Ultra with at least 192 GB and the full resident quote
+fits its [load budget](../provider/hardware-requirements.md#qwen4-learned-table-offload).
+A quote with SSD-offloaded bytes is ineligible even on a qualifying Ultra.
 
 With saved consent, every Autopilot gate uses one set, reported as
 `selected_models`: the persisted selection plus every verified catalog build in

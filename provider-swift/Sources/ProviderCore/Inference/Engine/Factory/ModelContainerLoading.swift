@@ -112,7 +112,7 @@ enum ModelContainerLoading {
         let data = try configurationBytes(
             at: directory, verifiedArtifacts: verifiedArtifacts, required: requireVerifiedArtifacts)
         let base = try JSONDecoder().decode(BaseConfiguration.self, from: data)
-        try FlashNextLoadRefusal.check(modelID, type: base.modelType)
+        try FlashNextLoadRefusal.checkLoad(modelID, type: base.modelType, directory: directory)
         guard !GLM5NextPromptPolicy.applies(modelType: base.modelType) else {
             throw GLM5NextManagedLoadError.managedLoadRequired
         }

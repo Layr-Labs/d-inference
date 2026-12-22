@@ -10,6 +10,49 @@ import Darwin
 #endif
 
 extension Start {
+    /// Apply the same model gates before replacing a service and in its foreground child.
+    static func foregroundSelection(
+        _ models: [ModelInfo], config: ProviderConfig, overrides: [String], all: Bool,
+        hardware: HardwareInfo?, capabilities: Set<ProviderRuntimeCapability>,
+        local: Bool, localOnlyModelIDs: Set<String> = []
+    ) -> (servable: [ModelInfo], skipped: [String]) {
+        let selected = advertisedModels(from: models, config: config, modelOverrides: overrides,
+            includeDisabled: all, runtimeCapabilities: capabilities, hardware: hardware,
+            networkOnly: !local, localOnlyModelIDs: localOnlyModelIDs)
+        if local { return locallyServable(selected, mtpMode: config.backend.mtpMode) }
+        return (offeredOnNetwork(selected), [])
+    }
+
+    struct ReplacementRuntime: Sendable {
+        let hardware: HardwareInfo
+        let capabilities: Set<ProviderRuntimeCapability>
+    }
+
+    @TaskLocal static var testReplacementRuntime: ReplacementRuntime?
+
+    static func replacementBlocked(_ ids: [String], config: ProviderConfig, path: URL, local: Bool) -> Bool {
+        FlashNextLoadRefusal.onlyRefused(ids, config: config, path: path) { models in
+            let runtime: ReplacementRuntime? = {
+                #if DEBUG
+                if let testReplacementRuntime { return testReplacementRuntime }
+                #endif
+                guard let hardware = try? HardwareDetector.detect() else { return nil }
+                // Avoid binding MLX on watchdog ticks for ordinary ungated models.
+                let gated = models.contains { !ModelRuntimeRequirements.requiredCapabilities(
+                    for: $0.id, modelType: $0.modelType).isEmpty }
+                return ReplacementRuntime(hardware: hardware, capabilities: gated
+                    ? ProviderRuntimeCapabilityDetector.detectLive(hardware: hardware) : [])
+            }()
+            guard let runtime else { return false }
+            let caps = GLM5NextLocalServing.gatingCapabilities(runtime.capabilities, mode: config.backend.mtpMode)
+            // Recovery is synchronous and offline; use the last persisted catalog exclusions.
+            let excluded: Set<String> = local ? [] : LocalOnlyCatalogStore.read(from: path.deletingLastPathComponent())
+            let fitting = models.filter { $0.estimatedMemoryGb <= Double(runtime.hardware.memoryAvailableGb) }
+            return !foregroundSelection(fitting, config: config, overrides: [], all: true,
+                hardware: runtime.hardware, capabilities: caps, local: local, localOnlyModelIDs: excluded).servable.isEmpty
+        }
+    }
+
     // MARK: - Standalone (--local)
 
     internal func runLocalStandalone(
@@ -27,18 +70,10 @@ extension Start {
         }
         warnBootSecurity(snapshot: bootSecuritySnapshot, coordinatorEnforced: false)
 
-        let selected = advertisedModels(
-            from: snapshot.models,
-            config: config,
-            modelOverrides: model,
-            includeDisabled: all,
-            runtimeCapabilities: runtimeCapabilities,
-            hardware: snapshot.hardware
-        )
-
         // v0.7.5 ONE ENGINE, fail loud: say why each model this server can't serve is skipped, and refuse to start
         // when nothing serveable remains — a silent empty catalog would 404 every request with no explanation.
-        let (advertised, skipped) = Self.locallyServable(selected, mtpMode: config.backend.mtpMode)
+        let (advertised, skipped) = Self.foregroundSelection(snapshot.models, config: config,
+            overrides: model, all: all, hardware: snapshot.hardware, capabilities: runtimeCapabilities, local: true)
         for line in skipped { printError(line) }
         guard !advertised.isEmpty else {
             printError(Self.noModelToServe)
@@ -160,14 +195,14 @@ extension Start {
     /// The models this Mac's own server serves (every one through engine v2), and a line for each other one: why it
     /// is skipped.
     static func locallyServable(_ selected: [ModelInfo], mtpMode: MTPMode) -> (servable: [ModelInfo], skipped: [String]) {
-        let available = selected.filter { !FlashNextLoadRefusal.blocks($0.id, type: $0.modelType) }
+        let available = selected.filter { !FlashNextLoadRefusal.blocks($0) }
         let (adapted, unsupported) = GLM5NextLocalQualification.partition(available)
         var skipped = unsupported.map { dropped in
             "Skipping \(dropped.id): " + (GLM5NextLocalQualification.localSelectionRefusal(model: dropped)
                 ?? "model_type '\(dropped.modelType ?? "unknown")' has no engine-v2 adapter (v0.7.5 serves everything "
                 + "through engine v2)")
         }
-        for model in selected where FlashNextLoadRefusal.blocks(model.id, type: model.modelType) {
+        for model in selected where FlashNextLoadRefusal.blocks(model) {
             skipped.append("Skipping \(model.id): \(FlashNextLoadRefusal.code): \(FlashNextLoadRefusal.message)")
         }
         let (servable, withoutNativeMTP) = GLM5NextLocalServing.partition(adapted, mode: mtpMode)
@@ -239,14 +274,9 @@ extension Start {
         // profile: change one, change the other.
         let usePinnedSelection = LaunchAgent.usesPinnedModelSelection(
             configPath: snapshot.configPath, launchManaged: LaunchAgent.isCurrentProcessJobOnce)
-        let selectedModels = Self.offeredOnNetwork(advertisedModels(
-            from: snapshot.models,
-            config: config,
-            modelOverrides: usePinnedSelection ? [] : model,
-            includeDisabled: usePinnedSelection ? false : all,
-            runtimeCapabilities: runtimeCapabilities,
-            networkOnly: true,
-            localOnlyModelIDs: localOnlyModelIDs))
+        let selectedModels = Self.foregroundSelection(snapshot.models, config: config,
+            overrides: usePinnedSelection ? [] : model, all: usePinnedSelection ? false : all,
+            hardware: hardware, capabilities: runtimeCapabilities, local: false, localOnlyModelIDs: localOnlyModelIDs).servable
 
         guard !selectedModels.isEmpty else {
             let localEligible = advertisedModels(
@@ -446,7 +476,7 @@ extension Start {
 
     /// `models` less each Flash-Next row this network start does not offer, each
     /// reported with its reason (`Qwen4NetworkPolicy.flashNextWithheldReason`:
-    /// this release withholds Flash-Next on every Mac).
+    /// a release build offers Flash-Next only where its memory-resident quote fits).
     static func offeredOnNetwork(
         _ models: [ModelInfo],
         withheldReason: (ModelInfo) -> String? = Qwen4NetworkPolicy.flashNextWithheldReason,

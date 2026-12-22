@@ -1,6 +1,6 @@
 # The local API: an OpenAI-compatible server on your Mac
 
-> Last updated: 2026-12-21
+> Last updated: 2026-12-22
 
 Your Mac's models as an OpenAI-compatible HTTP server for your own tools,
 served two ways: **Both**, the default (`darkbloom start`: beside the Darkbloom
@@ -34,6 +34,11 @@ Keychain access group. A build without the entitlement can still read an
 existing legacy login-keychain item.
 
 ## Prerequisites
+
+Release builds refuse Flash-Next unless [`DARKBLOOM_FLASH_NEXT=1`](../reference/configuration.md#flash-next)
+is set. It then requires an Ultra with at least 192 GB and room for the [full resident model](hardware-requirements.md#qwen4-learned-table-offload).
+If the Mac cannot load it, local startup skips Flash-Next and keeps other
+eligible selections. Choosing local mode does not enable SSD offload.
 
 - Provider installed ([installation](./installation.md)); no account or
   `darkbloom login` is needed for **Only me**.

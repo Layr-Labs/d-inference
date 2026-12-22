@@ -138,6 +138,8 @@ struct LaunchAgentForwardingRegistryTests {
         "DARKBLOOM_CBV2_PREP_HOLD_MAX_MS",
         "DARKBLOOM_CBV2_PREP_HOLD_DEFER_TO_TAIL_ALIGN",
         "DARKBLOOM_QWEN4_SHIPPING_PROFILE",
+        "DARKBLOOM_FLASH_NEXT",
+        "DARKBLOOM_QWEN4_EXP_SHARED_PREPARE",
         "DARKBLOOM_QWEN4_PLANE_HEAD_PAIR8",
         "DARKBLOOM_QWEN4_MTP_LIST_IDS",
         "DARKBLOOM_GLM5NEXT_PARALLEL_LOAD_CHECKS", "DARKBLOOM_GLM_SINGLE_READ_LOAD",
@@ -431,6 +433,7 @@ struct LaunchAgentForwardingRegistryTests {
     ]
     static let expectedWatchdogKeys = [
         "DARKBLOOM_NO_UPDATE_CHECK", "DARKBLOOM_STATE_FILE", "DARKBLOOM_WATCHDOG_STATE", "DARKBLOOM_KV_BACKEND_GUARD",
+        "DARKBLOOM_FLASH_NEXT",
     ]
 
     @Test func reinstallClearsMarkedPromotionsAndKeepsOperatorZeros() throws {
@@ -772,7 +775,7 @@ struct LaunchAgentForwardingRegistryTests {
             == LaunchAgentForwardingRegistry.watchdogEntries.count)
         #expect(WatchdogAgent.passthroughEnvKeys == LaunchAgentForwardingRegistry.watchdogKeys)
         #expect(Set(providerKeys).intersection(LaunchAgentForwardingRegistry.watchdogKeys)
-            == ["DARKBLOOM_KV_BACKEND_GUARD"])
+            == ["DARKBLOOM_KV_BACKEND_GUARD", "DARKBLOOM_FLASH_NEXT"])
 
         for key in Qwen4KillSwitches.all.map(\.key) {
             #expect(LaunchAgentForwardingRegistry.entry(for: key)?.rule == .restoringQwen4, "\(key)")

@@ -113,7 +113,7 @@ struct Desktop: AsyncParsableCommand {
     /// saves nothing. A port another start saved meanwhile stands. Returns the line that says which port was saved, if
     /// one was.
     static func serve(_ api: LocalAPI, models: [String] = [], starting start: () async throws -> Void) async throws -> String? {
-      if !models.isEmpty, FlashNextLoadRefusal.onlyRefused(models, config: api.fallbackConfig, path: api.configPath) {
+      if !models.isEmpty, Start.replacementBlocked(models, config: api.fallbackConfig, path: api.configPath, local: true) {
         throw ValidationError("\(FlashNextLoadRefusal.code): \(FlashNextLoadRefusal.message)")
       }
       try await start()

@@ -481,11 +481,11 @@ public actor StandaloneServer {
         mtpMode: MTPMode
     ) -> [ModelInfo] {
         let eligible = models.filter {
-            ModelRuntimeRequirements.isLocalEligible(
+            !FlashNextLoadRefusal.blocks($0) && ModelRuntimeRequirements.isLocalEligible(
                 modelID: $0.id, modelType: $0.modelType, hardware: hardware, available: runtimeCapabilities)
         }
         let ineligible = models.filter {
-            !ModelRuntimeRequirements.isLocalEligible(
+            FlashNextLoadRefusal.blocks($0) || !ModelRuntimeRequirements.isLocalEligible(
                 modelID: $0.id, modelType: $0.modelType, hardware: hardware, available: runtimeCapabilities)
         }
         if !ineligible.isEmpty {

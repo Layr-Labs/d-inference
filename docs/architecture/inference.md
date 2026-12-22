@@ -7301,8 +7301,9 @@ Release startup pins every native Qwen4 n-gram (PLE) table in RAM before model
 discovery and foreground serving
 (`Qwen4NgramResidency.enforceMemoryResidencyForNetworkServing`), so the scanner
 quotes Flash-Next with its whole table resident: no `ssd_offloaded_weight_bytes`
-and the ordinary padded estimate. Release network serving withholds Flash-Next
-by model ID or native `qwen4_exp` / `qwen4_exp_text` type on every Mac,
+and the ordinary padded estimate. Release network serving offers Flash-Next,
+by model ID or native `qwen4_exp` / `qwen4_exp_text` type, only where that
+quote fits the Mac's load budget (`AutopilotBuildEligibility.fitsLoadBudget`),
 at startup and on every outbound model list
 (`provider-swift/Sources/ProviderCore/Coordinator/Qwen4NetworkPolicy.swift`,
 `flashNextWithheldReason`, `advertisable`). A start that withholds it prints

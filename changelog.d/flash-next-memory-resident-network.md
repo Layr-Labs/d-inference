@@ -1,4 +1,6 @@
-### Flash-Next is unavailable on the network from 0.11.0 providers
+### Flash-Next can be switched on again
 
-- This is an availability regression from 0.10.28, which served Flash-Next using SSD offload. Release security rules prohibit SSD offload, and the memory-resident path remains unqualified after a proxy checkpoint failed to load. Release providers therefore withhold Flash-Next on every Mac, including Ultras.
-- Any SSD exception in a point release requires a separate security decision by the release owner. Debug residency controls are unchanged.
+- Release builds still refuse Flash-Next (`qwen3.8-flash-next`) by default. `DARKBLOOM_FLASH_NEXT=1` offers it on Ultra Macs with at least 192 GB, on the network, in local serving and in benchmarks. `0` refuses it.
+- The model no longer crashes while loading. Prompt processing skips the fast path built for Qwen4-35B-A3B's layer sizes when a model's sizes differ.
+- Its n-gram (PLE) table stays in memory, so the Mac needs room for about 119 GB. Release builds never move that table to SSD, and still ignore `DARKBLOOM_QWEN4_PLE_RESIDENCY` and `DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD`. Compared with 0.10.28, Macs with 128 GB or less can't offer Flash-Next on the release network.
+- Other Macs skip it at startup and refuse loads with `model_load_refused_unsupported`. Models selected beside it keep serving.

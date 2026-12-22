@@ -1,6 +1,6 @@
 # Provider CLI reference
 
-> Last updated: 2026-12-21
+> Last updated: 2026-12-22
 
 Reference for the `darkbloom` command-line tool: every subcommand and flag, the
 files and identifiers it creates, the `provider.toml` keys it reads with their
@@ -5013,7 +5013,8 @@ recovery reuse that saved choice; stop/start without the flag restores the defau
 Native diagnostic/fault-injection flags are never forwarded to the daemon.
 
 The watchdog plist carries its own list: `DARKBLOOM_NO_UPDATE_CHECK`,
-`DARKBLOOM_STATE_FILE`, `DARKBLOOM_WATCHDOG_STATE`, `DARKBLOOM_KV_BACKEND_GUARD`
+`DARKBLOOM_STATE_FILE`, `DARKBLOOM_WATCHDOG_STATE`, `DARKBLOOM_KV_BACKEND_GUARD`,
+[`DARKBLOOM_FLASH_NEXT`](../reference/configuration.md#flash-next)
 (`provider-swift/Sources/ProviderCore/Service/WatchdogAgent.swift`). A release
 build reads none of the three path variables, nor `DARKBLOOM_R2_CDN_URL`
 (`LocationOverride`).

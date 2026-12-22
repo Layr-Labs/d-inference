@@ -9,6 +9,7 @@
 
 import Foundation
 import MLX
+import struct MLXLLM.Qwen4ExpConfiguration
 @testable import MLXLMCommon
 import MLXLMServer
 import MLXNN

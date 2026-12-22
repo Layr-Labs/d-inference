@@ -794,7 +794,11 @@ request boundary:
   OpenRouter's validator reads it (`@cfworker/json-schema`, Draft 7: no
   `nullable`, formats and patterns asserted) before it leaves: repaired where
   that keeps its meaning, else refused before the response starts and dropped
-  after. Under it the call grammars spell what the check asserts (Gemma 4's,
+  after.
+  A refusal before the response starts tells the request's row whether `format`
+  or `pattern` alone caused it and which one function it chose, so Gemma 4's
+  opt-in resample and chosen-tool retry can start (`ToolCallSchemaGuard.settle`).
+  Under it the call grammars spell what the check asserts (Gemma 4's,
   `auto` and forced; the Qwen strict grammar): every cfworker format but
   `regex` as a byte automaton within cfworker's reading
   (`provider-swift/Sources/ProviderCore/Inference/Tools/ToolStringFormat.swift`)

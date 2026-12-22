@@ -2,6 +2,7 @@
 
 import Foundation
 import Logging
+import MLXLMCommon
 import MLXLMServer
 
 /// One more try on the same Mac, with the call framed in the sampler, for an
@@ -92,11 +93,26 @@ enum InklingAutoCallRetry {
             lock.withLock { resamples = true }
         }
 
-        /// A call of the first attempt was refused, for `format` or `pattern`
-        /// alone or not (`ToolConstraintValidation.validate`); the latest
-        /// refusal decides.
-        func noteRefusal(formatAlone: Bool) {
-            lock.withLock { refusedOnFormatAlone = formatAlone }
+        /// Forgets an earlier check's refusal: each check decides afresh, so a
+        /// refusal another check swallowed (a probe) never leaves its note for
+        /// a later one.
+        func clearRefusal() {
+            lock.withLock {
+                refusedOnFormatAlone = false
+                refusedFunction = nil
+            }
+        }
+
+        /// `calls` of the first attempt were refused: for `format` or `pattern`
+        /// alone or not, and by which one function of `allowed` when it was a
+        /// single call (`ToolCallSchemaGuard.settle`,
+        /// `ToolConstraintValidation.validate`); the latest refusal decides.
+        func noteRefusal(of calls: [ToolCall], allowed: Set<String>, formatAlone: Bool) {
+            let chosen = calls.count == 1 ? calls[0].function.name : nil
+            lock.withLock {
+                refusedOnFormatAlone = formatAlone
+                refusedFunction = chosen.flatMap { allowed.contains($0) ? $0 : nil }
+            }
         }
 
         /// Whether the refusal is served by the resample: admitted for one,
@@ -122,13 +138,6 @@ enum InklingAutoCallRetry {
         /// Whether this row was admitted for the chosen-tool retry.
         var admittedForChosenToolRetry: Bool {
             lock.withLock { retriesChosenTool }
-        }
-
-        /// The function the refused call chose: its name when exactly one
-        /// declared function's call was refused, else nil
-        /// (`ToolConstraintValidation.validate`); the latest refusal decides.
-        func noteRefusedFunction(_ name: String?) {
-            lock.withLock { refusedFunction = name }
         }
 
         /// The function the chosen-tool retry serves: admitted for it, one

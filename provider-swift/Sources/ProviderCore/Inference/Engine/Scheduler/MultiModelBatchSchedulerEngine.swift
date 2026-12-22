@@ -3076,7 +3076,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                     let guarded = try ToolCallSchemaGuard.settle(toolCalls, prepared: prepared,
                         modelID: prepared.guardModelID, modelType: prepared.guardModelType,
                         responseStarted: router.responseStarted,
-                        cutAtLimit: cutAtLimit && !router.settledGemmaCallsAtLimit)
+                        cutAtLimit: cutAtLimit && !router.settledGemmaCallsAtLimit,
+                        truncated: stopReason == "length" && !router.settledGemmaCallsAtLimit)
                     let guardDropped = toolCalls.count - guarded.count
                     toolCalls = guarded
                     droppedCalls = try ToolConstraintValidation.validateWithheld(&toolCalls, prepared: prepared,

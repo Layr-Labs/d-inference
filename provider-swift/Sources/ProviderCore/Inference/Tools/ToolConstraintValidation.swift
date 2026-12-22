@@ -67,13 +67,8 @@ enum ToolConstraintValidation {
         truncated: Bool = false,
         responseStarted: Bool = false
     ) throws {
-        // Each check decides afresh: a refusal another check swallowed (a
-        // probe) never leaves its note for a later refusal.
-        let row = prepared.autoCallRow.flatMap { $0.admittedForResample || $0.admittedForChosenToolRetry ? $0 : nil }
-        if let row {
-            row.noteRefusal(formatAlone: false)
-            row.noteRefusedFunction(nil)
-        }
+        let row = prepared.refusalRow
+        row?.clearRefusal()
         do {
             try withArgumentChecks(of: prepared) {
                 try validateCalls(calls, prepared: prepared, truncated: truncated, responseStarted: responseStarted)
@@ -85,16 +80,12 @@ enum ToolConstraintValidation {
             // pass with neither asserted), and which one declared function
             // the refused call chose.
             if let row {
-                if prepared.assertsArgumentFormats {
-                    let formatAlone = (try? $checksFormats.withValue(false) {
-                        try JSPatternRegex.$override.withValue(false) {
-                            try validateCalls(calls, prepared: prepared, truncated: truncated, responseStarted: responseStarted)
-                        }
-                    }) != nil
-                    row.noteRefusal(formatAlone: formatAlone)
-                }
-                let chosen = calls.count == 1 ? calls[0].function.name : nil
-                row.noteRefusedFunction(chosen.flatMap { prepared.allowedToolNames.contains($0) ? $0 : nil })
+                let formatAlone = prepared.assertsArgumentFormats && (try? $checksFormats.withValue(false) {
+                    try JSPatternRegex.$override.withValue(false) {
+                        try validateCalls(calls, prepared: prepared, truncated: truncated, responseStarted: responseStarted)
+                    }
+                }) != nil
+                row.noteRefusal(of: calls, allowed: prepared.allowedToolNames, formatAlone: formatAlone)
             }
             throw failure
         }

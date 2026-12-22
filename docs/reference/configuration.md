@@ -1417,6 +1417,7 @@ them.
 | `DARKBLOOM_QWEN4_MULTIROW_QMV_MULTI_TOKEN` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_HEAD_MULTIROW` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_GDN_ROW_STATES` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_GDN_STATES_IN_PLACE` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_CBV2_PAGED_ROWS_SDPA` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_MTP_COHORTS` | `0`, `false`, `no` or `off` | changes capacity: drops reviewed serving profiles |
 | `DARKBLOOM_QWEN4_MTP_ROW_WIDTHS` | `0`, `false`, `no` or `off` | Commits a common width and skips cohort prefolds; solo prefolds remain available. Changes capacity: drops reviewed serving profiles. |

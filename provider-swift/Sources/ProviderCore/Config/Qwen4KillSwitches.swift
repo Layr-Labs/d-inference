@@ -135,6 +135,8 @@ public enum Qwen4KillSwitches {
         Switch("DARKBLOOM_QWEN4_MULTIROW_QMV_MULTI_TOKEN", .offWord),
         Switch("DARKBLOOM_QWEN4_HEAD_MULTIROW", .offWord),
         Switch("DARKBLOOM_QWEN4_GDN_ROW_STATES", .offWord),
+        // Two to four rows read their recurrent states in place; `0` copies each before every step.
+        Switch("DARKBLOOM_QWEN4_GDN_STATES_IN_PLACE", .offWord),
         Switch("DARKBLOOM_CBV2_PAGED_ROWS_SDPA", .offWord),
         // MTP.
         Switch("DARKBLOOM_QWEN4_MTP_COHORTS", .offWord, capacity: true),

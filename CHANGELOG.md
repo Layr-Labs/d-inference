@@ -8,6 +8,14 @@ or console deployment, feature activation, model promotion or hardware
 qualification. Sections marked historical retain the original candidate's
 qualification, opt-in and deployment limits rather than claiming activation.
 
+## v0.11.2 — candidate (unpublished)
+
+Prepared on 2026-12-21; tagging and publication are separate steps.
+
+### Upgrade and rollout notes
+
+- Builds on `v0.11.1`, which is `v0.11.0` plus the Gemma 4 `#` fix.
+
 ## v0.11.1 — candidate (unpublished)
 
 Prepared on 2026-12-21; tagging and publication are separate steps.

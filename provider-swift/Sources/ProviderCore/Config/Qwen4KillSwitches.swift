@@ -222,6 +222,8 @@ public enum Qwen4KillSwitches {
         // Prefill.
         Switch("DARKBLOOM_QWEN4_HC_PREFILL", .offWord),
         Switch("DARKBLOOM_QWEN4_HC_PREFILL_NAX", .offWord),
+        // The last layer reads the prompt rows the drafter keeps; off runs every row.
+        Switch("DARKBLOOM_QWEN4_LAST_LAYER_HISTORY_TAIL", .offWord),
         Switch("DARKBLOOM_QWEN4_QSA_NAX", .offWord),
         Switch("DARKBLOOM_QWEN4_QSA_INDEXER_NAX", .offWord),
         Switch("DARKBLOOM_QWEN4_GDN_PIPELINED", .offWord),

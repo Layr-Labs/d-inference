@@ -1503,6 +1503,7 @@ them.
 | `DARKBLOOM_QWEN_GDN_FROZEN_TREE_WALK` | `1`, `true`, `yes` or `on` | restores a rule the new path removed, for every target |
 | `DARKBLOOM_QWEN4_HC_PREFILL` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_HC_PREFILL_NAX` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_LAST_LAYER_HISTORY_TAIL` | `0`, `false`, `no` or `off` | A3B prefill on M5 with drafting on; off runs the last layer for every prompt row, not only those the drafter keeps (same tokens and drafts) |
 | `DARKBLOOM_QWEN4_QSA_NAX` | `0`, `false`, `no` or `off` | A3B prefill on M5; off restores Steel QSA (decode/verify unchanged) |
 | `DARKBLOOM_QWEN4_QSA_INDEXER_NAX` | `0`, `false`, `no` or `off` | A3B prefill on M5; off restores the 8x8 MMA indexer (decode/verify unchanged) |
 | `DARKBLOOM_QWEN4_GDN_PIPELINED` | `0`, `false`, `no` or `off` | A3B prefill on M5; off restores the Kahan recurrence (decode/verify unchanged) |

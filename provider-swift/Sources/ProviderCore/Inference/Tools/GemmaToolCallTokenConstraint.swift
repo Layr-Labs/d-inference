@@ -5,9 +5,10 @@ import MLXLMCommon
 
 /// `DARKBLOOM_GEMMA_FORCED_CALL_SCAN`: on unless `0`. A forced Gemma call's
 /// grammar reads the vocabulary once per state, sharing byte transitions
-/// (`GemmaToolCallTokenConstraint.scanTargets`), instead of walking every token
-/// by itself. The allowed tokens are the same. With some tools the walk held one
-/// engine step past the 30 s watchdog, which ends every request of the model.
+/// (`GemmaToolCallTokenConstraint.scannedEnvelopeUnlocked`), instead of walking
+/// every token by itself. The allowed tokens are the same. The first `<` in a
+/// text field, which could open the closing mark, held the walk past the 30 s
+/// step watchdog, which ends every request of the model.
 enum GemmaForcedCallScan {
     static let environmentKey = "DARKBLOOM_GEMMA_FORCED_CALL_SCAN"
     static let isEnabled = ProcessInfo.processInfo.environment[environmentKey] != "0"

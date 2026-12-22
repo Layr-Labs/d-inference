@@ -538,7 +538,13 @@ enum ToolCallSchemaGuard {
     // MARK: - Telemetry
 
     static func emitTelemetry(model: String?, cause: Cause, action: Action) {
-        let event = TelemetryEvent(
+        TelemetryClient.shared.emit(telemetryEvent(model: model, cause: cause, action: action))
+    }
+
+    /// Every field is on `ProviderTelemetryBatch.allowedLabelKeys`, so a count
+    /// keeps its cause and action in the batch file.
+    static func telemetryEvent(model: String?, cause: Cause, action: Action) -> TelemetryEvent {
+        TelemetryEvent(
             source: .provider, severity: action == .repaired ? .info : .warn, kind: .engineHealth,
             message: "engine_v2: tool call schema guard"
         ).withFields([
@@ -548,7 +554,6 @@ enum ToolCallSchemaGuard {
             "cause": .string(cause.rawValue),
             "action": .string(action.rawValue),
         ])
-        TelemetryClient.shared.emit(event)
     }
 }
 

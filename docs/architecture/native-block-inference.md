@@ -1,6 +1,6 @@
 # Native block-generation adapter
 
-> Last updated: 2026-12-21
+> Last updated: 2026-12-22
 
 This page explains the native block engine and its provider bridge boundary.
 DiffusionGemma uses explicit native-container ownership through ordinary slot
@@ -794,7 +794,8 @@ request boundary:
   OpenRouter's validator reads it (`@cfworker/json-schema`, Draft 7: no
   `nullable`, formats and patterns asserted) before it leaves: repaired where
   that keeps its meaning, else refused before the response starts and dropped
-  after.
+  after. Each is counted by model, cause and action on `/metrics` and in the
+  local [telemetry file](telemetry.md).
   A refusal before the response starts tells the request's row whether `format`
   or `pattern` alone caused it and which one function it chose, so Gemma 4's
   opt-in resample and chosen-tool retry can start (`ToolCallSchemaGuard.settle`).

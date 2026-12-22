@@ -20,7 +20,7 @@ Prepared on 2026-12-22; tagging and publication are separate steps.
 
 ### Pins
 
-- MLX Swift LM SDK `35679388`, MLX Swift `b44b8989`, MLX `62b02d87`.
+- MLX Swift LM SDK `44a9929b`, MLX Swift `b44b8989`, MLX `62b02d87`.
 
 ### Read long Qwen4 prompts one after another
 
@@ -355,6 +355,33 @@ every step. Answers are unchanged.
 ### Keep the cause and action of tool-call schema counts
 
 - The Mac's local telemetry file now keeps why a tool call failed its schema check and whether it was repaired, refused or dropped. Only the total was kept before. Still counts only, never a call's content.
+
+### Fewer GPU launches for long Gemma 4 prompts on M5 Ultra
+
+- Equal attention blocks of a prompt go to the GPU in groups of four. Answers
+  stay the same. `DARKBLOOM_GEMMA4_PREFILL_BLOCK_GROUP=0` sends each on its own,
+  `4` groups them on other M5 chips too.
+
+### Fewer GPU launches for Gemma 4's experts on M5 Ultra
+
+- Gemma 4 puts its expert rows back in order, weights and sums them in one GPU
+  launch instead of three while it reads a prompt. Answers stay the same.
+  `DARKBLOOM_GEMMA4_FUSED_EXPERT_REDUCTION=0` restores the previous steps, `1`
+  turns it on for other M5 chips, where its speed isn't measured.
+
+### Several images at once: answers start sooner on M5 Ultra
+
+- When Qwen4-35B-A3B requests with images arrive together, the next one is
+  prepared once the image prompt before it has been read, so that its
+  preparation takes no GPU time from that prompt's first word or from answers
+  being written. It waits one second at most, without holding memory, and not for
+  prompts of more than 6,144 tokens. Answers are unchanged.
+  `DARKBLOOM_IMAGE_PROMPTS_IN_TURN=0` turns it off.
+
+### Qwen4 answers sooner after a pause on Macs that serve several models
+
+- On an M5 Ultra with 256 GB or more that may serve other models beside Qwen4-35B-A3B, the models' memory stays ready for the GPU. Until now macOS let go of it about 1 second after a model's last work, and the next short request waited about 0.17 seconds longer for its first word, also when only another model had worked in between. Measured with Gemma beside it, 500-token prompts: 80 instead of 250 ms for Qwen4, 88 instead of 140 ms for Gemma.
+- The memory Darkbloom uses anyway can no longer be swapped out while Qwen4-35B-A3B is loaded: about 51 GiB with these two models at rest, more with long conversations. At least 16 GiB or 10% of the Mac's memory, whichever is more, always stays outside this. On an M5 Ultra with less memory nothing changes, so that other programs keep their room; `DARKBLOOM_QWEN4_WIRED_RESIDENCY=1` turns it on there. `0` brings the old behavior back, also in the installed service; saved prompts stay valid either way.
 
 ## v0.11.1 — candidate (unpublished)
 

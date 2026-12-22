@@ -65,6 +65,10 @@ An M5 Max now uses the fast settings that pay off on it, whatever else the Mac s
 
 Gemma 4 reads prompts faster. With a single prompt of 800 to 12,000 tokens, the answer starts 7 to 9% sooner, and the whole request takes up to 5% less time.
 
+### Qwen4 answers sooner after a pause
+
+On an M5 Ultra with 256 GB or more that serves several models, a short Qwen4 request that arrives after a second without work now gets its first word after about 0.08 seconds instead of 0.25. Your Mac keeps the models' memory ready for the GPU; see "Good to know".
+
 ## Fixes
 
 - **Responses close on time.** A request with a `seed` stayed open for 7 to 13 seconds after its last word when its prompt was very long. It now ends right away.
@@ -82,6 +86,8 @@ Gemma 4 reads prompts faster. With a single prompt of 800 to 12,000 tokens, the 
 ## Good to know
 
 Flash-Next is still unavailable in this version.
+
+On an M5 Ultra with 256 GB or more that serves Qwen4 and other models, macOS can't move the models' memory to the disk anymore while Qwen4 is loaded. With Gemma 4 beside it, that's about 55 GB, and more during long conversations. If other programs need that memory, turn it off with the setting below.
 
 After every update, your Mac saves its prompts anew. The first long prompts then take as long to read as if they had never been saved.
 
@@ -119,6 +125,10 @@ Set these in the shell that runs `darkbloom start`. They also reach the installe
 | Drafting for Qwen4 requests with images | `DARKBLOOM_QWEN4_MTP_IMAGE_REQUESTS=0` |
 | The same, but only while such a request runs alone | `DARKBLOOM_QWEN4_MTP_IMAGE_ALONE=1` |
 | Gemma 4's faster prompt reading on M5 Ultra | `DARKBLOOM_GEMMA4_NAX_GROUP32=0` |
+| Fewer GPU launches for Gemma 4's experts in prompts | `DARKBLOOM_GEMMA4_FUSED_EXPERT_REDUCTION=0` |
+| Fewer GPU launches for Gemma 4's long prompts | `DARKBLOOM_GEMMA4_PREFILL_BLOCK_GROUP=0` |
+| Images prepared one after another | `DARKBLOOM_IMAGE_PROMPTS_IN_TURN=0` |
+| Qwen4's memory kept ready for the GPU | `DARKBLOOM_QWEN4_WIRED_RESIDENCY=0` |
 | Seeded responses that close right away | `DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION=0` |
 | Speed settings for Qwen4 on M5 Ultra, alone or beside other models | `DARKBLOOM_QWEN4_SHIPPING_PROFILE=0` |
 | Speed settings for Qwen4 on M5 Max | `DARKBLOOM_QWEN4_M5_MAX_PROFILE=0` |

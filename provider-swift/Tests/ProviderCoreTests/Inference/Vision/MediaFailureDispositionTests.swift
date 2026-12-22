@@ -233,8 +233,8 @@ private enum Table {
     }
 
     /// AVFoundation errors from outside a reader pass, such as a track property
-    /// that does not load: the reader's rule, except for a cancelled operation
-    /// and an unknown error without a cause.
+    /// that does not load: the reader's rule. An unknown error without a cause
+    /// may pass on another provider; a cancelled operation says nothing.
     static let frameworkRows: [Row] = {
         func error(_ code: AVError.Code) -> NSError {
             NSError(domain: AVFoundationErrorDomain, code: code.rawValue)
@@ -245,7 +245,7 @@ private enum Table {
             .decodeUnavailable(error(.decoderTemporarilyUnavailable)),
             .decodeUnavailable(error(.outOfMemory)),
             .refused(error(.operationCancelled)),
-            .refused(error(.unknown)),
+            .decodeUnavailable(error(.unknown)),
             .refused(NSError(domain: NSOSStatusErrorDomain, code: -1)),
         ]
     }()

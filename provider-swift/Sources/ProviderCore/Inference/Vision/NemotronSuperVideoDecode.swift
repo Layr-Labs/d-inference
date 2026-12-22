@@ -190,8 +190,9 @@ enum NemotronSuperVideoDecode {
         }
     }
 
-    /// AVFoundation errors may describe the media; they leave as `invalidVideo`.
-    /// A `VideoReaderFailure` holds the reader's status and error codes only.
+    /// AVFoundation errors may describe the media; they leave as `invalidVideo`,
+    /// or as a `VideoReaderFailure`, which holds the reader's status and error
+    /// codes only, when this Mac's decoder is at fault (`refusal`).
     fileprivate static func reading<Result>(_ body: () async throws -> Result) async throws -> Result {
         do {
             return try await body()
@@ -206,8 +207,14 @@ enum NemotronSuperVideoDecode {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            throw Failure.invalidVideo
+            throw refusal(error)
         }
+    }
+
+    /// What AVFoundation's error on loading a track or making a reader says.
+    fileprivate static func refusal(_ error: Error) -> Error {
+        if let failure = MediaFailure.readerFailure(in: error), failure.isTransient { return failure }
+        return Failure.invalidVideo
     }
 
     fileprivate static func videoTrack(_ movie: AVAsset) async throws -> AVAssetTrack {
@@ -229,7 +236,7 @@ enum NemotronSuperVideoDecode {
     fileprivate static func decodedReader(_ movie: AVAsset, track: AVAssetTrack) throws
         -> (AVAssetReader, AVAssetReaderOutput) {
         let reader: AVAssetReader
-        do { reader = try AVAssetReader(asset: movie) } catch { throw Failure.invalidVideo }
+        do { reader = try AVAssetReader(asset: movie) } catch { throw refusal(error) }
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
         ])

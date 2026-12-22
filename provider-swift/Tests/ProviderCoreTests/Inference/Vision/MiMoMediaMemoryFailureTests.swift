@@ -62,6 +62,15 @@ import Testing
     #expect(wire(native(.decoderTemporarilyUnavailable)).errorReason == .mediaMemoryUnavailable)
 }
 
+/// AVFoundation failing without a cause may pass on another provider.
+@Test func mimoUnexplainedReaderErrorStaysRetryable() {
+    let failure = ProviderLoop.sanitizedInferenceFailure(
+        from: MiMoV26EncodedMediaIngress.outwardFailure(
+            NSError(domain: AVFoundationErrorDomain, code: AVError.Code.unknown.rawValue)),
+        phase: .streamStart)
+    #expect(failure.statusCode == 503 && failure.errorReason == .mediaMemoryUnavailable)
+}
+
 /// Media with an output budget this Mac's cache can never hold is the capacity
 /// refusal the text path gives, not an engine fault.
 @Test func mimoMediaPastTheCacheIsACapacityRefusal() {

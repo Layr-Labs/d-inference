@@ -16,6 +16,7 @@
 // status, failure code and error reason are the coordinator's contract, so an
 // answer here changes only with platform review.
 
+import AVFoundation
 import Foundation
 import MLXLMCommon
 import MLXVLM
@@ -96,6 +97,7 @@ enum MediaFailure {
                 : .clientFault(
                     message: "multimodal_rejected: the \(readerFailure.medium.rawValue) could not be decoded")
         }
+        if isUnexplainedReaderError(error) { return .decodeUnavailable }
         if let visionError = error as? EngineV2VisionPrefillError { return visionError.disposition }
         if error is Inkling2ImageLimitError { return .clientFault(message: mediaCountMessage) }
         guard let processorError = error as? VLMError else { return .constructionRefusal }
@@ -122,6 +124,14 @@ enum MediaFailure {
     /// rule answers.
     static func readerFailure(in error: Error) -> VideoReaderFailure? {
         error as? VideoReaderFailure ?? VideoReaderFailure(explaining: error)
+    }
+
+    /// AVFoundation failing without a cause. It blames neither the media nor the
+    /// decoder, so another provider may take the request.
+    static func isUnexplainedReaderError(_ error: Error) -> Bool {
+        let native = error as NSError
+        return native.domain == AVFoundationErrorDomain && native.code == AVError.Code.unknown.rawValue
+            && readerFailure(in: error) == nil
     }
 
     /// The error that leaves `route` for a throw of its media preparation.

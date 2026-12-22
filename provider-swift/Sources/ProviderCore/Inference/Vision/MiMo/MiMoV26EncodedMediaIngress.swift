@@ -101,6 +101,9 @@ enum MiMoV26EncodedMediaIngress {
             guard !failure.isTransient else { return MultiModelBatchSchedulerEngineError.mediaMemoryUnavailable }
             return failure.medium == .audio ? audiovisualRefusal() : refusal()
         }
+        if MediaFailure.isUnexplainedReaderError(error) {
+            return MultiModelBatchSchedulerEngineError.mediaMemoryUnavailable
+        }
         if let failure = error as? MiMoV26EncodedVisualDecoder.Failure {
             switch failure {
             case .limit,.arithmeticOverflow:

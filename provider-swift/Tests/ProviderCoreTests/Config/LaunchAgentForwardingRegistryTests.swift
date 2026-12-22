@@ -140,7 +140,7 @@ struct LaunchAgentForwardingRegistryTests {
         "DARKBLOOM_QWEN4_SHIPPING_PROFILE",
         "DARKBLOOM_QWEN4_PLANE_HEAD_PAIR8",
         "DARKBLOOM_QWEN4_MTP_LIST_IDS",
-        "DARKBLOOM_GLM5NEXT_PARALLEL_LOAD_CHECKS",
+        "DARKBLOOM_GLM5NEXT_PARALLEL_LOAD_CHECKS", "DARKBLOOM_GLM_SINGLE_READ_LOAD",
         "DARKBLOOM_QWEN4_GDN_PREFILL_SLIDE",
         "DARKBLOOM_QWEN4_PREFILL_ROW_OWNED_ROUTE",
         "MLXFAST_QWEN4_HC_PAIRS",
@@ -514,14 +514,14 @@ struct LaunchAgentForwardingRegistryTests {
         }
     }
 
-    @Test func glmLoadCheckRollbackReachesTheServingProcess() throws {
-        // On by default in the SDK, which reads exactly `0` as the rollback.
-        let key = "DARKBLOOM_GLM5NEXT_PARALLEL_LOAD_CHECKS"
+    @Test(arguments: ["DARKBLOOM_GLM5NEXT_PARALLEL_LOAD_CHECKS", "DARKBLOOM_GLM_SINGLE_READ_LOAD"])
+    func glmLoadRollbacksReachTheServingProcess(key: String) throws {
+        // On by default; exactly `0` is the rollback.
         func removedAtLaunch(_ environment: [String: String]) -> [String] {
             ServingProcessEnvironment.disallowedKeys(
                 in: environment, injected: [], qwen4ResidencyProjected: false)
         }
-        for value in ["0", "1"] {
+        for value in ["0", "1"] + (key.hasSuffix("SINGLE_READ_LOAD") ? ["keep-cache"] : []) {
             let installed = try Self.plistEnvironment(environment: [key: value])
             #expect(installed == [key: value], "\(value)")
             #expect(try Self.plistEnvironment(environment: installed) == installed)

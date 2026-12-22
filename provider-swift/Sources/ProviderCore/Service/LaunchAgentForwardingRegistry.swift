@@ -171,6 +171,10 @@ public enum LaunchAgentForwardingRegistry {
             // weights in 1 MiB chunks on one core. Every byte is checked
             // either way.
             "DARKBLOOM_GLM5NEXT_PARALLEL_LOAD_CHECKS": binary,
+            // On unless exactly `0`, which reads GLM-5.3-Flash's files once to
+            // verify them and again to load them; `keep-cache` also leaves the
+            // files in the file cache.
+            GLM5NextManagedLoad.ReadMode.environmentKey: .exactValues(GLM5NextManagedLoad.ReadMode.values),
             "DARKBLOOM_CBV2_FAIR_SHARE_DECODE": .exactValues(["0", "1", "true", "false", "yes", "no", "on", "off"]),
             "DARKBLOOM_CBV2_FAIR_SHARE_MIN_TOKENS": .boundedInteger(1...8),
             "DARKBLOOM_CBV2_FAIR_SHARE_TARGET_ROUND_US": .boundedInteger(1000...1_000_000),

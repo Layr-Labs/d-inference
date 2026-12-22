@@ -77,6 +77,7 @@ enum ToolStreamPreparation {
         parser: ToolCallFormat,
         forcedStrategy: ToolChoiceEnforcementPolicy.Strategy,
         gemmaGrammarCoversAuto: Bool,
+        callGrammarCoversTool: Bool = false,
         switches: ToolCallExposure.Switches
     ) -> ToolCallExposure {
         ToolCallExposure.resolve(
@@ -90,7 +91,8 @@ enum ToolStreamPreparation {
                 forcedStrategy: forcedStrategy,
                 validatesAutoCallsBeforeStart: prepared.validatesAutoCallsBeforeStart,
                 gemmaGrammarCoversAuto: gemmaGrammarCoversAuto,
-                checksForcedCallsBeforeStart: prepared.checksForcedCallsBeforeStart),
+                checksForcedCallsBeforeStart: prepared.checksForcedCallsBeforeStart,
+                callGrammarCoversTool: callGrammarCoversTool),
             switches: switches)
     }
 
@@ -184,8 +186,9 @@ enum ToolStreamPreparation {
     /// only parser its frames stream through: MiMo V2.6 (`.mimoV2`), the
     /// Nemotron 3.5 builds the scheduler serves (Lightning, `.nemotron`) and
     /// the admitted Bonsai builds (`.qwen35`). Nemotron 3.5 Super streams
-    /// through its own owner (`NemotronSuperLocalOutput`). Qwen 4 and
-    /// diffusion Gemma, not served, keep their withheld framing.
+    /// through its own owner (`NemotronSuperLocalOutput`). Qwen4 streams under
+    /// its call grammar (`Qwen4StreamedCalls`); diffusion Gemma, not served,
+    /// keeps its withheld framing.
     static func streamsNativeFamilyCalls(_ context: ChatTemplateFixContext, format: ToolCallFormat) -> Bool {
         switch format {
         case .mimoV2: context.modelType == "mimo_v2"
@@ -204,7 +207,8 @@ enum ToolStreamPreparation {
         streamToolCalls: Bool = streamsToolCallsByDefault,
         streamForcedToolCalls: ForcedCalls = streamsForcedToolCallsByDefault,
         streamNativeToolCalls: Bool = streamsNativeToolCallsByDefault,
-        gemmaAutoToolGrammar: Bool = false
+        gemmaAutoToolGrammar: Bool = false,
+        qwen4Calls: Qwen4StreamedCalls? = nil
     ) throws -> BatchedToolStreamHandler? {
         let isMiMo = modelType == "mimo_v2"
         if Inkling2PromptContract.applies(modelType: modelType) {
@@ -240,6 +244,7 @@ enum ToolStreamPreparation {
                 prepared: prepared, request: request, context: context, enabled: true)
         let resolved = exposure(request: request, prepared: prepared, modelType: modelType, parser: format,
             forcedStrategy: strategy, gemmaGrammarCoversAuto: gemmaGrammarCoversAuto,
+            callGrammarCoversTool: qwen4Calls != nil,
             switches: .init(toolCalls: streamToolCalls, forced: streamForcedToolCalls,
                 native: streamNativeToolCalls, glm: streamsGLMToolCallsByDefault,
                 schemaGuard: ToolCallSchemaGuard.isEnabled))
@@ -248,13 +253,16 @@ enum ToolStreamPreparation {
                 isMiMo && prepared.mode == .none ? request.tools : prepared.argumentTools ?? prepared.tools,
                 nulls: ToolArgumentNulls.isOn(forModel: request.model)),
             strictGemma: modelType == "diffusion_gemma",
-            streaming: resolved == .streamed(.parserFrames) ? streamingOptions(prepared) : nil)
+            streaming: resolved == .streamed(.parserFrames) ? streamingOptions(prepared, qwen4Calls: qwen4Calls) : nil)
     }
 
     /// A call is exposed only once its resolved name is declared. Any other
     /// call completes in one piece and is validated before it is shown,
     /// unless the parser rejects the frame and returns it as text.
-    private static func streamingOptions(_ prepared: ToolChoicePromptPolicy.Prepared) -> ToolCallStreamingOptions {
+    private static func streamingOptions(
+        _ prepared: ToolChoicePromptPolicy.Prepared, qwen4Calls: Qwen4StreamedCalls?
+    ) -> ToolCallStreamingOptions {
+        if let qwen4Calls { return ToolCallStreamingOptions(exposesName: { qwen4Calls.admits(name: $0) }) }
         let allowed = prepared.allowedToolNames
         return ToolCallStreamingOptions(exposesName: { allowed.contains($0) })
     }

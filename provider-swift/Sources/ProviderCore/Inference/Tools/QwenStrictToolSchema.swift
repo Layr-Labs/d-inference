@@ -48,6 +48,9 @@ struct QwenStrictToolSchema: Sendable {
         /// Declared parameters, by name. A call never names another.
         let parameters: [Parameter]
         let required: FlintJSONPropertySet
+        /// The declaration compiled as sent, not parameter by parameter
+        /// (`lenient`), and the parser keeps every text parameter as text.
+        let heldAsDeclared: Bool
     }
 
     /// Closes a choice or JSON value: the template's line break before the
@@ -55,6 +58,11 @@ struct QwenStrictToolSchema: Sendable {
     static let valueClose = Array("\n</parameter>\n".utf8)
 
     let tools: [Tool]
+
+    /// The tools held to their whole declaration (`Tool.heldAsDeclared`).
+    var toolsHeldAsDeclared: Set<String> {
+        Set(tools.lazy.filter(\.heldAsDeclared).map { String(decoding: $0.name, as: UTF8.self) })
+    }
 
     /// `declared`: the caller's declarations as sent, which `strict` calls are
     /// validated against. `rendered`: the same tools as the call parser reads
@@ -96,6 +104,7 @@ struct QwenStrictToolSchema: Sendable {
             }
             var parameters: [Parameter] = []
             var required = FlintJSONPropertySet()
+            var heldAsDeclared = true
             do {
                 let root = try Self.compileRoot(tool.function.parameters, budget: &budget)
                 guard case .object(let properties, _, _) = root else {
@@ -115,12 +124,15 @@ struct QwenStrictToolSchema: Sendable {
                     })
                     parameters.append(Parameter(name: Array(property.name.utf8), value: value))
                     if property.required { required.insert(index) }
+                    if conversion.literalSchema != nil { heldAsDeclared = false }
                 }
             } catch where lenient {
                 (parameters, required) = try Self.lenientParameters(tool.function.parameters, parsed: parsedProperties,
                     forbidding: markers, family: family, budget: &budget)
+                heldAsDeclared = false
             }
-            tools.append(Tool(name: Array(name.utf8), parameters: parameters, required: required))
+            tools.append(Tool(name: Array(name.utf8), parameters: parameters, required: required,
+                              heldAsDeclared: heldAsDeclared))
         }
         self.tools = tools
     }
@@ -288,6 +300,14 @@ struct QwenStrictToolSchema: Sendable {
         return try ToolConstraintSchemaCompiler.compileResponseSchema(.object(root), propertyNames: .identifiers)
     }
 
+    static func containsFramingMarker(_ bytes: [UInt8], forbidding markers: [[UInt8]]) -> Bool {
+        (markers + [QwenStrictToolBoundary.parameterClose]).contains { marker in
+            bytes.count >= marker.count && (0...(bytes.count - marker.count)).contains { start in
+                bytes[start..<(start + marker.count)].elementsEqual(marker)
+            }
+        }
+    }
+
     /// What the grammar admits for one parameter. The caller's schema and the
     /// parser's reading must name the same type; nullability the parser cannot
     /// read back is dropped, as are choices whose text would not survive its
@@ -303,11 +323,7 @@ struct QwenStrictToolSchema: Sendable {
                 let bytes = Array(value.utf8)
                 // The parser drops one framing line break on each side; a value
                 // ending in CR would lose it as part of CRLF.
-                guard bytes.last != 13, !(markers + [Array("</parameter>".utf8)]).contains(where: { marker in
-                    bytes.count >= marker.count && (0...(bytes.count - marker.count)).contains { start in
-                        bytes[start..<(start + marker.count)].elementsEqual(marker)
-                    }
-                }) else { return nil }
+                guard bytes.last != 13, !containsFramingMarker(bytes, forbidding: markers) else { return nil }
                 return bytes + valueClose
             })
             // The compiler carries JSON null separately from the finite strings.

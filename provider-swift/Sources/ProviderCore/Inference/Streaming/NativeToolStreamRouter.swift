@@ -66,6 +66,9 @@ struct NativeToolStreamRouter {
     private let glmCalls: GLM5ToolCallStream?
     /// Strict Qwen text calls keep the parser's consistency check but wait to publish the validated call.
     private let buffersCallDeltas: Bool
+    /// Qwen4's streamed calls: each is one its grammar held, and is checked
+    /// whole before its end leaves.
+    private let qwen4Calls: Qwen4StreamedCalls?
     private var exposedCallCount = 0
     private var openCallIndex: Int?
     private var openCallName: String?
@@ -159,7 +162,9 @@ struct NativeToolStreamRouter {
          withheldReasoningHeartbeat: Bool = false,
          nativeGlimmerChannels: Bool = false,
          glimmerReferenceCalls: Bool = MuseGlimmerToolCallReading.current,
-         glimmerDeclaredTools: [[String: any Sendable]]? = nil) {
+         glimmerDeclaredTools: [[String: any Sendable]]? = nil,
+         qwen4Calls: Qwen4StreamedCalls? = nil) {
+        self.qwen4Calls = qwen4Calls
         buffersCallDeltas = handler?.format == .qwen35 && streamedCalls?.buffersStrictQwen36Calls == true
         self.handler = handler
         self.declaredToolNames = nativeGlimmerChannels
@@ -269,6 +274,15 @@ struct NativeToolStreamRouter {
     }
 
     mutating func process(_ text: String) throws -> [MLXServerGenerationEvent] {
+        guard let qwen4Calls else { return try classify(text) }
+        // The grammar reads each piece before the parser does, one call at a time.
+        var events: [MLXServerGenerationEvent] = []
+        var rest = text[...]
+        while !rest.isEmpty { events += try classify(qwen4Calls.read(&rest)) }
+        return events
+    }
+
+    private mutating func classify(_ text: String) throws -> [MLXServerGenerationEvent] {
         try refuseUndeclaredHarmonyHeader(text)
         if inklingParser != nil {
             guard !stoppedAtRepeat else { return [] }
@@ -1002,19 +1016,28 @@ struct NativeToolStreamRouter {
             let index = try admitCall(prepared)
             openCallIndex = index
             openCallName = name
+            qwen4Calls?.start()
             return [.toolCallDelta(.init(index: index, name: name))]
         case .callArguments(let fragment):
             guard let index = openCallIndex, !fragment.isEmpty else { return [] }
+            try qwen4Calls?.append(fragment)
             return [.toolCallDelta(.init(index: index, arguments: fragment))]
         case .callCompleted(let call, let remainder):
             if buffersCallDeltas { return try publishWhole(call, prepared: prepared, truncated: truncated) }
             guard let index = openCallIndex else { return [] }
             openCallIndex = nil
-            try validate(call, prepared: prepared, truncated: truncated)
+            do {
+                try validate(call, prepared: prepared, truncated: truncated)
+            } catch {
+                guard let qwen4Calls else { throw error }
+                throw qwen4Calls.failure(.schema)
+            }
+            try qwen4Calls?.finish(call, remainder: remainder, prepared: prepared)
             completedToolCalls.append(call)
             return [.toolCallDelta(.init(index: index, arguments: remainder, completed: call))]
         case .callFailed(let failure):
             defer { openCallIndex = nil }
+            if let qwen4Calls, openCallIndex != nil { throw qwen4Calls.parseFailure(failure) }
             // Only the part already sent left, so this is never a finished
             // call (`FailedStreamedCallPolicy`): refused with its check.
             guard !refusesFailedStreamedCalls,
@@ -1035,7 +1058,9 @@ struct NativeToolStreamRouter {
                 completed: ToolCall(function: .init(name: name, arguments: [String: MLXLMCommon.JSONValue]()))))]
         case .call(let call):
             // Never exposed (e.g. an undeclared name): validate before showing.
-            return try publishWhole(call, prepared: prepared, truncated: truncated)
+            let events = try publishWhole(call, prepared: prepared, truncated: truncated)
+            if !events.isEmpty { qwen4Calls?.holdWhole() }
+            return events
         }
     }
 

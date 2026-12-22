@@ -1445,7 +1445,9 @@ them.
 | `DARKBLOOM_QWEN4_MTP_ROW_WIDTHS` | `0`, `false`, `no` or `off` | Commits a common width and skips cohort prefolds; solo prefolds remain available. Changes capacity: drops reviewed serving profiles. |
 | `DARKBLOOM_QWEN4_MTP_COHORT_DRAFTS` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_MTP_ORDINARY_HISTORY` | `0`, `false`, `no` or `off` | - |
-| `DARKBLOOM_QWEN4_MTP_IMAGE_REQUESTS` | `0`, `false`, `no` or `off` | already off; a serving provider removes every other value when it starts, so it can't be turned on |
+| `DARKBLOOM_QWEN4_MTP_IMAGE_REQUESTS` | `0`, `false`, `no` or `off` | on for an M5 Ultra, off for every other chip; a serving provider removes every other value when it starts, so it can't be turned on elsewhere |
+| `DARKBLOOM_QWEN4_MULTIROW_POSITIONS` | `0`, `false`, `no` or `off` | on for an M5 Ultra, off for every other chip; rows with their own positions (requests with images) then share the multirow path of text rows |
+| `DARKBLOOM_QWEN4_MTP_IMAGE_ALONE` | `1`, `true`, `yes` or `on` | keeps a request with images from drafting while another request runs |
 | `DARKBLOOM_QWEN4_MTP_CB_OPS` | `0` | - |
 | `DARKBLOOM_QWEN4_MTP_DRAFT_VOCAB_CAP` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_MTP_GRAMMAR` | `0`, `false`, `no` or `off` | read by the provider (`SDKFeatureDefaults`), not the SDK: Qwen4-35B-A3B's constrained rows decode target-only; unset and `1` are both on for A3B and reach no other model |

@@ -577,19 +577,29 @@ struct KillSwitchForwardingTests {
         }
     }
 
-    /// Requests with images don't draft. A value that would turn it on is never
-    /// forwarded, nor kept by a serving provider.
-    @Test func imageRequestDraftsAreForwardedOffOnly() {
-        let key = "DARKBLOOM_QWEN4_MTP_IMAGE_REQUESTS"
-        let entry = Qwen4KillSwitches.byKey[key]
-        #expect(entry?.restoringValue == "0")
-        #expect(entry?.changesCapacity == false)
-        #expect(entry?.onByDefault == false)
-        for value in ["0", "false", "no", " OFF "] {
-            #expect(Self.forwarded(key, value) == value, "\(value)")
+    /// Requests with images draft on an M5 Ultra. An installed service can go
+    /// back to answering them without drafts, or to drafting only for one alone.
+    @Test func imageRequestDraftsAreForwardedAtRestoringValuesOnly() {
+        for key in ["DARKBLOOM_QWEN4_MTP_IMAGE_REQUESTS", "DARKBLOOM_QWEN4_MULTIROW_POSITIONS"] {
+            let entry = Qwen4KillSwitches.byKey[key]
+            #expect(entry?.restoringValue == "0")
+            #expect(entry?.changesCapacity == false)
+            #expect(entry?.onByDefault == false)
+            for value in ["0", "false", "no", " OFF "] {
+                #expect(Self.forwarded(key, value) == value, "\(key)=\(value)")
+            }
+            for value in ["", "1", "on", "invalid"] {
+                #expect(Self.forwarded(key, value) == nil, "\(key)=\(value)")
+            }
         }
-        for value in ["", "1", "on", "invalid"] {
-            #expect(Self.forwarded(key, value) == nil, "\(value)")
+        let alone = "DARKBLOOM_QWEN4_MTP_IMAGE_ALONE"
+        #expect(Qwen4KillSwitches.byKey[alone]?.restoringValue == "1")
+        #expect(Qwen4KillSwitches.byKey[alone]?.changesCapacity == false)
+        for value in ["1", "true", "yes", " ON "] {
+            #expect(Self.forwarded(alone, value) == value, "\(value)")
+        }
+        for value in ["", "0", "off", "invalid"] {
+            #expect(Self.forwarded(alone, value) == nil, "\(value)")
         }
     }
 

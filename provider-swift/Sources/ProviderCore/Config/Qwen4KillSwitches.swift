@@ -143,8 +143,13 @@ public enum Qwen4KillSwitches {
         Switch("DARKBLOOM_QWEN4_MTP_ROW_WIDTHS", .offWord, capacity: true),
         Switch("DARKBLOOM_QWEN4_MTP_COHORT_DRAFTS", .offWord),
         Switch("DARKBLOOM_QWEN4_MTP_ORDINARY_HISTORY", .offWord),
-        // Off unless `1`: requests with images draft from their first answer token. `0` keeps them, and any beside one, plain.
+        // On for an M5 Ultra only: requests with images draft from their first answer token, in groups
+        // too. `0` keeps them, and any beside one, plain.
         Switch("DARKBLOOM_QWEN4_MTP_IMAGE_REQUESTS", .offWord, onByDefault: false),
+        // On for an M5 Ultra only: rows with their own positions share the multirow path of text rows.
+        Switch("DARKBLOOM_QWEN4_MULTIROW_POSITIONS", .offWord, onByDefault: false),
+        // `1` keeps a request with images from drafting while another request runs.
+        Switch("DARKBLOOM_QWEN4_MTP_IMAGE_ALONE", .onWord, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_MTP_CB_OPS", .zero),
         Switch("DARKBLOOM_QWEN4_MTP_DRAFT_VOCAB_CAP", .offWord),
         // Read by the provider (`SDKFeatureDefaults.applyMTPDefaults`), not the

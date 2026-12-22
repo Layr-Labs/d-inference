@@ -121,6 +121,12 @@ enum MiMoV26EncodedMediaIngress {
             default: return error // preserve real lifecycle/native failure, not client success
             }
         }
+        // Media whose prompt and output budget this Mac cannot hold: the capacity
+        // refusal the text path gives the same budget.
+        if error is CBv2KVError {
+            return MultiModelBatchSchedulerEngineError.fromSchedulerMessage(
+                EngineV2Translation.admissionErrorMessage(for: error))
+        }
         if error as? MiMoV26NativeTransactionError == .unsupportedExecutionContract
             || error as? MiMoV26ServingLoadError == .managedLoadRequired {
             return MultiModelBatchSchedulerEngineError.multimodalRejected(

@@ -217,7 +217,15 @@ enum NemotronSuperVideoDecode {
         return track
     }
 
-    /// A started BGRA reader of `track`; AVFoundation's refusal leaves as `invalidVideo`.
+    /// Why `reader` did not start: this Mac's decoder failing just now leaves as
+    /// the reader's failure, anything else as `invalidVideo`.
+    fileprivate static func startFailure(_ reader: AVAssetReader) -> Error {
+        let failure = VideoReaderFailure(reader: reader)
+        return failure.isTransient ? failure : Failure.invalidVideo
+    }
+
+    /// A started BGRA reader of `track`; AVFoundation's refusal leaves as
+    /// `invalidVideo`, unless its decoder is busy (`startFailure`).
     fileprivate static func decodedReader(_ movie: AVAsset, track: AVAssetTrack) throws
         -> (AVAssetReader, AVAssetReaderOutput) {
         let reader: AVAssetReader
@@ -228,7 +236,7 @@ enum NemotronSuperVideoDecode {
         output.alwaysCopiesSampleData = false
         guard reader.canAdd(output) else { throw Failure.invalidVideo }
         reader.add(output)
-        guard reader.startReading() else { throw Failure.invalidVideo }
+        guard reader.startReading() else { throw startFailure(reader) }
         return (reader, output)
     }
 
@@ -246,7 +254,7 @@ enum NemotronSuperVideoDecode {
         output.alwaysCopiesSampleData = false
         guard reader.canAdd(output) else { throw Failure.invalidVideo }
         reader.add(output)
-        guard reader.startReading() else { throw Failure.invalidVideo }
+        guard reader.startReading() else { throw startFailure(reader) }
         let samples = SerialReader(reader, output: output, source: source)
         var frames = 0
         var markers = 0

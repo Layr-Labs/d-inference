@@ -1,4 +1,5 @@
 import AVFoundation
+import MLXLMCommon
 import MLXVLM
 import Testing
 @testable import ProviderCore
@@ -59,6 +60,16 @@ import Testing
     }
     #expect(wire(native(.fileFailedToParse)).code == .invalidMedia)
     #expect(wire(native(.decoderTemporarilyUnavailable)).errorReason == .mediaMemoryUnavailable)
+}
+
+/// Media with an output budget this Mac's cache can never hold is the capacity
+/// refusal the text path gives, not an engine fault.
+@Test func mimoMediaPastTheCacheIsACapacityRefusal() {
+    let failure = ProviderLoop.sanitizedInferenceFailure(
+        from: MiMoV26EncodedMediaIngress.outwardFailure(
+            CBv2KVError.capacityExhausted(needed: 200_000, available: 1_000)),
+        phase: .streamStart)
+    #expect(failure.code == .capacity && failure.statusCode == 503)
 }
 
 @Test func mimoMediaMemoryRefusalDoesNotPublishAFalseTextBudgetVerdict() {

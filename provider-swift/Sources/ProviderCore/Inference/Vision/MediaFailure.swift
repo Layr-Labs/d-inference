@@ -16,7 +16,6 @@
 // status, failure code and error reason are the coordinator's contract, so an
 // answer here changes only with platform review.
 
-import AVFoundation
 import Foundation
 import MLXLMCommon
 import MLXVLM
@@ -118,16 +117,11 @@ enum MediaFailure {
     }
 
     /// The reader failure behind `error`: one a reader pass threw, or an
-    /// AVFoundation error from before the pass (a track property that does not
-    /// load, a reader that cannot be made), which the same rule answers. A
-    /// cancelled operation says nothing about the media or this Mac's decoder.
+    /// AVFoundation error from outside the pass that explains it (a track
+    /// property that does not load, a reader that cannot be made), which the same
+    /// rule answers.
     static func readerFailure(in error: Error) -> VideoReaderFailure? {
-        if let failure = error as? VideoReaderFailure { return failure }
-        let native = error as NSError
-        guard native.domain == AVFoundationErrorDomain,
-            native.code != AVError.Code.operationCancelled.rawValue
-        else { return nil }
-        return VideoReaderFailure(status: AVAssetReader.Status.failed.rawValue, error: native)
+        error as? VideoReaderFailure ?? VideoReaderFailure(explaining: error)
     }
 
     /// The error that leaves `route` for a throw of its media preparation.

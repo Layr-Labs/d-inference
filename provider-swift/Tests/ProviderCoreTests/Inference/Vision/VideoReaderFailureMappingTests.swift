@@ -2,6 +2,7 @@
 
 @preconcurrency import AVFoundation
 import Foundation
+import Jinja
 import MLXLMCommon
 import MLXVLM
 import Testing
@@ -91,6 +92,19 @@ struct VideoReaderFailureMappingTests {
             == .multimodalRejected("the inline video could not be read"))
         #expect(wire(superVideo) == (.invalidMedia, 400))
         #expect(isMediaDecodeRefusal(SuperHTTPErrors.map(transient, media: true)))
+    }
+
+    /// The chat template's own refusal of the request is a client fault on Super,
+    /// as a template error of the renderer is.
+    @Test func superTemplateRefusalIsTheRequests() throws {
+        for template in ["{{ raise_exception('roles') }}", "{{ 1 | no_such_filter }}"] {
+            do {
+                _ = try Template(template).render([:])
+                Issue.record("\(template) rendered")
+            } catch {
+                #expect(wire(SuperHTTPErrors.map(error, media: true)) == (.invalidRequest, 400), "\(error)")
+            }
+        }
     }
 
     /// A MiMo audio pass that failed twice keeps the audiovisual decoder's refusal

@@ -2461,16 +2461,22 @@ submission, as before. Atomic
 deadline admission passes its retirement acknowledgement to the event pump;
 an early terminal returns to the caller while the service and KV reservations
 remain owned until that acknowledgement completes. With
-`DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION` (default on; `0`/`false`/`no`/`off` disables), an unseeded request on
+`DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION` (default on; `0`/`false`/`no`/`off` disables), a request on
 the ordinary path also submits through `EngineV2.submitWithRetirement` and sets
 `CBv2Request.terminalPrecedesCheckpointPublication`:
 its client terminal does not wait for its complete-checkpoint write, while the
 service and KV reservations, staging and the ready receipt are released at
-retirement, after that write settles (`EngineV2Bridge+Submission.swift`). Seeded
-requests, every request on a native-tracked engine (GLM-5.3-Flash, MiMo V2.6),
-whose loop ignores the flag (`EngineLoopV2.finishRequest`), every Nemotron
-Super request, and, when the variable is not affirmative, every request keep
-the terminal after publication. Seeded sampling reuses a stable engine ID; Super's
+retirement, after that write settles (`EngineV2Bridge+Submission.swift`). An
+engine ID stays fenced until then, so a seeded request sent this way has an ID
+of its own and names its random stream (`CBv2SamplingParams.randomStream`): the
+same value, computed from seed and prompt, that is its engine ID otherwise
+(`EngineV2Bridge.stableSeededRawId`). The sampler keys its draws with it, so the
+output is the same either way, and an identical request sent before the write
+settles repeats it. Every request on a native-tracked engine (GLM-5.3-Flash,
+MiMo V2.6), whose loop ignores the flag (`EngineLoopV2.finishRequest`), every
+Nemotron Super request, a seeded request on a Mac pair, whose workers draw from
+the engine ID, and, when the variable is off, every request keep the terminal
+after publication. Super's
 binding answers only after the request's cleanup, so its bridge never sets the
 flag (`NemotronSuperLocalBridgeBuilder`, `NemotronSuperLocalBinding`). The pump times each request that carries the
 flag from its terminal to its retirement; one that retires at least
@@ -2912,7 +2918,7 @@ thread
 A donor's stream retires only after its complete checkpoint is published
 (`EngineLoopV2.finishAfterCompletePrefixPublication`), so export time holds the
 donor's rows and reservations. It is added to the response's end only where the
-terminal follows publication: seeded donors, Nemotron Super, native-tracked engines, and every
+terminal follows publication: Nemotron Super, native-tracked engines, and every
 donor when `DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION` is disabled (`0`/`false`/`no`/`off`)
 ([early terminal](#prompt-completion-measurements-and-qualified-profiles)).
 At a quantized checkpoint precision, export encodes each older attention row
@@ -2976,8 +2982,8 @@ requests filled those holes across many segments, which took about one pass per
 partition once a busy engine had retired its first requests
 (`libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/Paged/PagedKVFreePages.swift`).
 
-Resident publication uses a submission-unique `prefixCacheReceiptID`; the
-sampling engine ID can repeat after a seeded request completes. The bridge
+Resident publication uses a submission-unique `prefixCacheReceiptID`; a
+seeded request's engine ID can repeat after it completes. The bridge
 correlates checkpoint callbacks to that receipt so delayed donor callbacks
 cannot advertise a successor's prompt. Ready anchors describe actual input
 checkpoints, and billing retains the engine's actual matched/saved token counts
@@ -4115,7 +4121,7 @@ production assembly and encrypted store.
 | `top_k` | `topK` | artifact default, else `0` |
 | `repetition_penalty` | `repetitionPenalty` | artifact default, else `1.0` |
 | `frequency_penalty` / `presence_penalty` | `frequencyPenalty` / `presencePenalty` | `0`; `presence_penalty` takes the model card's 1.5 on the catalog Qwen 3.5/3.6 builds (`DARKBLOOM_QWEN35_9B_PRESENCE_PENALTY=0` drops it on `Qwen3.5-9B`) |
-| `seed` | `seed`; also keys a stable engine request id | nil |
+| `seed` | `seed`; with the prompt it also gives the request's random stream (`randomStream`, or a stable engine request id where the response ends after its checkpoint is saved) | nil |
 | `logit_bias` | `logitBias` — string keys parsed to non-negative `Int`; invalid keys dropped and counted | `[:]` |
 | `logprobs` + `top_logprobs` | `topLogprobs = logprobs ? min(20, max(1, top_logprobs ?? 0)) : 0` | `0` |
 | `max_tokens` | `maxTokens = max_tokens ?? 4096` | 4096 |

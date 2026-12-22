@@ -389,9 +389,9 @@ public actor EngineV2Bridge {
     var pendingEngineIDs: Set<CBv2RequestID> = []
     /// Provider request-id → engine request-id, for `cancel`.
     var idMap: [String: CBv2RequestID] = [:]
-    /// Monotonic engine-id counter for UNSEEDED requests. Lives in the low
-    /// half of the id space (seeded requests derive TAGGED ids with bit 63
-    /// set — see `stableSeededRawId`), so the two families cannot collide:
+    /// Monotonic engine-id counter for every request without a seed-derived
+    /// id. Lives in the low half of the id space (derived ids are TAGGED with
+    /// bit 63 set — see `stableSeededRawId`), so the two families cannot collide:
     /// reaching 2^63 monotonic ids is unattainable at any real submit rate.
     var nextRawId: UInt64 = 1
     /// Receipt correlation is submission-unique even when the seeded sampler

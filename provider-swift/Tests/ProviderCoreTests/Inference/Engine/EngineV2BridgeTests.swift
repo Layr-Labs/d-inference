@@ -2967,9 +2967,10 @@ struct EngineV2HardeningTests {
 // MARK: - Seeded sampling reproducibility (stable engine ids)
 
 /// STOCHASTIC sampler stub: emitted tokens are a pure function of
-/// (sampling.seed, request.id.raw, stepIndex) — the exact key shape the real
+/// (sampling.seed, random stream, stepIndex), where the stream is
+/// `sampling.randomStream` or else request.id.raw — the exact key shape the real
 /// v2 sampler uses (`SamplerV2.mix`) — so these tests prove end-to-end that
-/// seeded outputs reproduce iff the bridge hands the engine a stable id.
+/// seeded outputs reproduce iff the bridge hands the engine a stable stream.
 private final class StochasticScriptedEngine: CBv2Engine, @unchecked Sendable {
     private let lock = NSLock()
     private var _submitted: [CBv2Request] = []
@@ -2980,7 +2981,8 @@ private final class StochasticScriptedEngine: CBv2Engine, @unchecked Sendable {
         let (stream, continuation) = AsyncStream<CBv2Event>.makeStream()
         for step in 0..<4 {
             let key = Self.mix(
-                seed: request.sampling.seed ?? 0, id: request.id.raw, step: UInt64(step))
+                seed: request.sampling.seed ?? 0,
+                id: request.sampling.randomStream ?? request.id.raw, step: UInt64(step))
             let token = Int(key % 50_000)
             continuation.yield(.delta(text: "t\(token) ", tokens: [token], logprobs: nil))
         }
@@ -3171,6 +3173,36 @@ struct EngineV2SeededSamplingTests {
             cacheSalt: "scope-b")
         #expect(await callbackBox.waitForCount(2))
         #expect(callbackBox.snapshot == ["nonce-a:64", "nonce-b:64"])
+    }
+
+    /// Where the answer ends before its checkpoint is saved, an engine ID can
+    /// outlive it: each seeded request then has its own ID and names the
+    /// random stream the stable ID was, so the output is the same either way,
+    /// overlapping duplicates included.
+    @Test("a seeded request that ends before its save keeps its output under its own engine id")
+    func seededStreamIsIndependentOfTheEngineID() async throws {
+        let prompt = [11, 22, 33]
+        let stable = EngineV2Bridge.stableSeededRawId(seed: 42, promptTokens: prompt)
+        var outputs: [[String]] = []
+        for early in [false, true] {
+            let engine = StochasticScriptedEngine()
+            let bridge = makeBridge(engine: engine, terminalBeforeCheckpointPublication: early)
+            var streams: [AsyncStream<GenerationEvent>] = []
+            for index in 0..<(early ? 2 : 1) {
+                streams.append(await bridge.submitTokenized(
+                    promptTokens: prompt, request: makeRequest(maxTokens: 8, seed: 42),
+                    requestId: "req-own-id-\(index)"))
+            }
+            for stream in streams { outputs.append(chunks(await record(stream).events)) }
+            let sent = engine.submitted
+            #expect(sent.count == streams.count)
+            #expect(sent.allSatisfy { $0.terminalPrecedesCheckpointPublication == early })
+            #expect(sent.allSatisfy { $0.sampling.randomStream == (early ? stable : nil) })
+            #expect(sent.map(\.id.raw) == (early ? [1, 2] : [stable]))
+        }
+        #expect(!outputs[0].isEmpty)
+        #expect(outputs[1] == outputs[0])
+        #expect(outputs[2] == outputs[0])
     }
 
     @Test("different seed or different prompt produce different ids (and RNG streams)")

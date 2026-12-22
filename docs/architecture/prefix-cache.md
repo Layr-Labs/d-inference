@@ -385,7 +385,7 @@ and continues it bit for bit (`NemotronSuperLocalPrefixCache`, see
 resumes at the restored boundary under ordinary chunking, out of packed
 prefill, exactly as a complete-checkpoint adopter does
 (`EngineV2.hybridPrefixLookup`). Completed `stop`/`length` donors publish after the
-checkpoint and KV have materialized. By default an unseeded non-native-tracked
+checkpoint and KV have materialized. By default a non-native-tracked
 donor's terminal precedes that publication (`DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION`,
 default on; `0`/`false`/`no`/`off` disables so every donor's terminal follows publication)
 ([early terminal](inference.md#prompt-completion-measurements-and-qualified-profiles)). The bank

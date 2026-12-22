@@ -383,10 +383,10 @@ enum SSDPrefixCachePolicy {
         isOptedIn(duplicateIdentityCacheFlag, environment: environment)
     }
 
-    /// Deliver an unseeded non-native-tracked donor's response before its
-    /// complete checkpoint is durable (default on; `0`/`false`/`no`/`off`
-    /// disables). Rows, the service allowance and the KV reservation are still
-    /// held until the write finishes; only the client stops waiting.
+    /// Deliver a non-native-tracked donor's response before its complete
+    /// checkpoint is durable (default on; `0`/`false`/`no`/`off` disables). Rows,
+    /// the service allowance and the KV reservation are still held until the
+    /// write finishes; only the client stops waiting.
     static let terminalBeforePublicationFlag = "DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION"
 
     static func terminalBeforePublication(

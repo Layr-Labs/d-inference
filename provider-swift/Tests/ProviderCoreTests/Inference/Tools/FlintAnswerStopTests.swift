@@ -564,6 +564,27 @@ struct FlintAnswerStopServingTests {
         #expect(usage.matchedStopSequence == nil)
     }
 
+    /// A client stop inside a JSON answer ends it where the caller asked, and
+    /// what preceded the stop has already left: the answer stays as generated,
+    /// not a 422 after its content. A stop that never matches leaves the whole
+    /// answer the grammar completed.
+    @Test func aStopInsideAJSONAnswerEndsItAsGenerated() async throws {
+        let format = #""response_format":{"type":"json_object"}"#
+        let cut = FlintScriptedStopEngine(script: #"{"a":1,"b":2}"#)
+        let (outcome, usage) = try await serve(cut, modelType: "flint", fields: #""stop":[","],"# + format)
+        #expect(cut.submitted.first?.tokenConstraint is FlintAnswerStopConstraint)
+        #expect(outcome.content == #"{"a":1"#)
+        #expect(outcome.info?.stopReason == "stop")
+        #expect(usage.matchedStopSequence == ",")
+
+        let whole = FlintScriptedStopEngine(script: #"{"a":1,"b":2}"#)
+        let (complete, wholeUsage) = try await serve(whole, modelType: "flint",
+            fields: #""stop":["END"],"# + format)
+        #expect(complete.content == #"{"a":1,"b":2}"#)
+        #expect(complete.info?.stopReason == "stop")
+        #expect(wholeUsage.matchedStopSequence == nil)
+    }
+
     @Test func otherFamiliesStillHandStopsToTheEngine() async throws {
         let engine = FlintScriptedStopEngine(script: "plain")
         _ = try await serve(engine, modelType: "other", fields: #""stop":["END"]"#)

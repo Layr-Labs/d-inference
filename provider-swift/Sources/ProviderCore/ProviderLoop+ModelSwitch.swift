@@ -55,8 +55,11 @@ extension ProviderLoop {
 
     private func performModelSwitch(request: ProviderModelSwitchRequest) async -> ProviderModelSwitchStatus {
         do {
+            // Before any hash or drain: a selection the load guard would refuse fails here, the old one serving on.
+            if let refusal = shippingProfileRefusal(loading: request.models) { throw ModelSelectionFailure(refusal) }
             let selection = try await ProviderModelSwitchValidation.scanCancellable(
                 request.models, capabilities: loopConfig.runtimeCapabilities,
+                localOnlyModelIDs: loopConfig.localOnlyModelIDs,
                 resolveSnapshot: modelSwitchSnapshotResolver, hashSnapshot: modelSwitchWeightHasher)
             let models = selection.models
             try Task.checkCancellation()
@@ -122,8 +125,12 @@ extension ProviderLoop {
             modelSwitchStatus.remaining = lifecycleRemaining
             publishModelSwitchStatus()
             if lifecycleRemaining == 0, modelSwitchMutationsSettled {
+                let notice = pressureDrainNoticeArguments()
                 guard let client = coordinatorClient,
-                      let id = await client.prepareModelSwitch(timeout: deadline.map { ContinuousClock.now.duration(to: $0) } ?? .seconds(30)) else {
+                      let id = await client.prepareModelSwitch(
+                          timeout: deadline.map { ContinuousClock.now.duration(to: $0) } ?? .seconds(30),
+                          reason: notice?.reason,
+                          deadlineMs: notice?.deadlineMs) else {
                     throw ModelSelectionFailure("Coordinator did not acknowledge the model-switch drain.")
                 }
                 try Task.checkCancellation()
@@ -166,6 +173,7 @@ extension ProviderLoop {
         guard servingDrain.owner == .modelSwitch, !isShuttingDown, !Task.isCancelled else { return false }
         if requestID != nil && (drainID == nil || outboundSend == nil || coordinatorClient == nil) { return false }
         servingDrain.resumeModelSwitch()
+        clearPressureDrainState()
         lifecycleStatus = .init()
         localResponseTracker.setAccepting(true)
         state.refusingNewWork = false

@@ -191,6 +191,11 @@ public enum Qwen4NgramResidency: String, Sendable, Equatable, CaseIterable {
         return projection
     }
 
+    /// Pins every native Qwen4 n-gram table in memory for network serving in a
+    /// build that enforces the serving gate (`enforced`): the named residency
+    /// `memory`, the switch `0` and its marker, replacing any operator value,
+    /// so the SDK, the scanner's quote and the serving scrub agree. A debug
+    /// build leaves the environment as it is.
     public static func enforceMemoryResidencyForNetworkServing(enforced: Bool = ServiceLaunchCheck.enforcedInThisBuild) {
         guard enforced else { return }
         setenv(residencyEnvironmentKey, Self.memory.rawValue, 1)

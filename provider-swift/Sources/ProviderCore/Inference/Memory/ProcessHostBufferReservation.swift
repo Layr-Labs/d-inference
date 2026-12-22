@@ -14,7 +14,7 @@ final class ProcessHostBufferReservation: @unchecked Sendable {
         guard bytes > 0 else { return nil }
         self.ledger = ledger
         self.bytes = bytes
-        let empty = ledger.createOwner()
+        let empty = ledger.createOwner(category: .hostBuffer)
         do {
             func claim() throws -> ProcessMemoryLedger.OwnerState {
                 try ledger.replaceCharge(

@@ -25,8 +25,9 @@ extension EngineV2VisionPrefill {
     /// bytes enter the prompt; media in other roles is placed by the template
     /// (`MediaIngest.placesNonUserMedia`), or rejected rather than lost when
     /// the switch is off.
-    static func glm5NextUserInput(request: OpenAIChatCompletionRequest,
+    static func glm5NextUserInput(request rawRequest: OpenAIChatCompletionRequest,
                                   controls: ChatTemplateControls) async throws -> UserInput {
+        let request = ChatTemplateFixes.droppingClientBudgetMarkers(rawRequest)
         var textRequest = request
         // Media in a system, assistant or tool message is placed by the template
         // too (it renders media in every role); without such media only user
@@ -195,7 +196,7 @@ extension EngineV2VisionPrefill {
             for (item, grid) in grids.enumerated() {
                 guard grid.t > 0, modality != .image || grid.t == 1,
                     let count = VisionTowerBudget.patchCount(grid), count <= 960_000 - aggregatePatches else {
-                    throw EngineV2VisionPrefillError.towerBudgetExceeded("GLM aggregate patch limit")
+                    throw EngineV2VisionPrefillError.towerBudgetExceeded(.artifact, "GLM aggregate patch limit")
                 }
                 aggregatePatches += count
                 let one = THW(1, grid.h, grid.w)

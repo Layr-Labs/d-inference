@@ -37,6 +37,7 @@ enum SpecDecArtifactFunnel {
 }
 
 enum SpecDecStore {
+    static func publishedDirectory(aggregateSHA256: String) -> URL? { nil }
     struct InlineDeclarationProbe { let mayDeclareEmbeddedArtifact: Bool }
     struct InlineArtifactRejection: Error {}
 

@@ -21,6 +21,7 @@ private final class SnapshotDuringSweepStore: SSDEvictableStore, @unchecked Send
     }
     var ownsEvictionRoot: Bool { true }
     var diskBytesOnDisk: Int { 0 }
+    func finishEvictionPass() {}
     func oldestEntryAccess() -> Int64? { nil }
     func evictOldestEntry() -> Int { 0 }
     func reconcileExternalRemovals() {}

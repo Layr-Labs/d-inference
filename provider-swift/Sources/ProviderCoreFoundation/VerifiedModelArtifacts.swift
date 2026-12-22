@@ -32,11 +32,15 @@ public struct VerifiedModelArtifacts: Sendable {
         }
     }
 
-    private static let names = [
+    /// The files a load captures, which `WeightHasher.snapshotFingerprint`
+    /// observes by content.
+    static let names = [
         "config.json", "tokenizer.json", "tokenizer_config.json",
         "chat_template.jinja", "chat_template.json",
-        "preprocessor_config.json",
+        "preprocessor_config.json", "generation_config.json",
     ]
+    /// The files `capture(from:)` reads, when present.
+    public static var artifactNames: [String] { names }
     private static let defaultMaximumFileBytes = 64 * 1024 * 1024
     private let files: [String: Data]
     private let maximumFileBytes: Int
@@ -107,6 +111,14 @@ public struct VerifiedModelArtifacts: Sendable {
     public func verifyDigests() throws {
         for name in files.keys { _ = try bytes(for: name) }
         guard Self.manifestDigest(fileDigests) == manifestSHA256 else { throw Failure.manifestDigestMismatch }
+    }
+
+    /// Requires each artifact to be the file `manifest` lists under its name,
+    /// and to be absent exactly when `manifest` does not list it.
+    public func requireListed(in manifest: ModelManifest) throws {
+        var listed: [String: String] = [:]
+        for file in manifest.files { listed[file.path] = file.sha256.lowercased() }
+        for name in Self.names where fileDigests[name] != listed[name] { throw Failure.digestMismatch(name) }
     }
 
     public func verifyMatchesDirectory(_ directory: URL) throws {

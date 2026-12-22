@@ -8,8 +8,8 @@ final class SSDHybridCheckpointTestFixture: @unchecked Sendable {
     let root: URL
     let modelRoot: URL
     let key = SymmetricKey(size: .bits256)
-    let identity = CBv2CompleteCheckpointIdentity(modelAggregateHash: "fixture-weights", promptContractID: "fixture-template", buildID: "fixture-build", numericsFingerprint: "fixture-numerics")
-    let tokens: [Int]
+    let identity: CBv2CompleteCheckpointIdentity
+    var tokens: [Int]
     let codec: CBv2CompleteCheckpointCodec
     let budget: GlobalKVCacheBudget
     let backend: PagedKVBackend?
@@ -19,7 +19,10 @@ final class SSDHybridCheckpointTestFixture: @unchecked Sendable {
     }
 
     init(sharedPaged: Bool = false, paged: Bool = false, budget: GlobalKVCacheBudget? = nil,
-         tokenCount: Int = 513) throws {
+         tokenCount: Int = 513, identity: CBv2CompleteCheckpointIdentity? = nil) throws {
+        self.identity = identity ?? CBv2CompleteCheckpointIdentity(
+            modelAggregateHash: "fixture-weights", promptContractID: "fixture-template",
+            buildID: "fixture-build", numericsFingerprint: "fixture-numerics")
         _ = LiveInferenceFixtures.ensureMetallibColocated()
         tokens = (0..<tokenCount).map { $0 % 31 }
         self.sharedPaged = sharedPaged
@@ -56,34 +59,49 @@ final class SSDHybridCheckpointTestFixture: @unchecked Sendable {
         } else {
             backend = nil
         }
-        codec = CBv2CompleteCheckpointCodec(identity: identity, layerKinds: kinds,
+        codec = CBv2CompleteCheckpointCodec(identity: self.identity, layerKinds: kinds,
             recurrentSpec: spec,
             kvDTypes: [.float32], assistant: nil,
             admission: admission, pagedConfig: pagedConfig)
     }
 
     func makeStore(readCap: Int = 16 << 20, epoch: Bool = true, useGlobalBudget: Bool = true, diskBudget: SSDDiskBudget = SSDDiskBudget(),
+                   losslessCompression: Bool = false,
                    maxWriteBytesPerDay: Int = 1 << 30,
                    writeBudget: SSDWriteBudget? = nil,
                    diskBudgetBytes: @escaping @Sendable () -> Int = { 1 << 30 },
                    donationRecorder: any PrefixCacheDonationRecording = PrefixCacheDonationTelemetry.shared,
-                   keyFingerprint: String = "fixture-key", incrementalCheckpoints: Bool = false,
+                   utilityRetentionEnabled: Bool = false, keyFingerprint: String = "fixture-key", incrementalCheckpoints: Bool = false,
                    parallelStage: Bool = true, ttlMode: SSDPrefixCachePolicy.TTLMode = .sliding,
                    memoryOnlyTier: MemoryOnlyCheckpointTier? = nil,
-                   writeNowSeconds: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 }) throws -> SSDHybridCheckpointStore {
+                   duplicateIdentityCache: Bool = false,
+                   terminalGeneratedCheckpoint: Bool = false,
+                   identity overrideIdentity: CBv2CompleteCheckpointIdentity? = nil,
+                   exactBudgetAdmission: Bool = false,
+                   fullReadyAnchors: Bool = false,
+                   fastCheckpointCodec: Bool = false,
+                   coveredWritesOnly: Bool = false,
+                   writeNowSeconds: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 },
+                   maintainWholeRoot: @escaping @Sendable () -> Void = {}) throws -> SSDHybridCheckpointStore {
+        let storeIdentity = overrideIdentity ?? identity
         let epochStore: SSDCacheEpochStore? = epoch ? try .init(root: modelRoot, binding: .init(
-            modelId: "fixture-model", modelAggregateHash: identity.modelAggregateHash,
-            promptContractId: identity.promptContractID, blockHashVersion: CBv2BlockHasher.version,
+            modelId: "fixture-model", modelAggregateHash: storeIdentity.modelAggregateHash,
+            promptContractId: storeIdentity.promptContractID, blockHashVersion: CBv2BlockHasher.version,
             blockSize: PrefixCachePolicy.blockSize, layoutEpoch: SSDHybridCheckpointEnvelope.layoutEpoch(
-                identity: identity, backendLayout: backendLayout),
+                identity: storeIdentity, backendLayout: backendLayout),
             keyFingerprint: keyFingerprint)) : nil
-        let store = SSDHybridCheckpointStore(config: .init(modelId: "fixture-model", identity: identity,
+        let store = SSDHybridCheckpointStore(config: .init(modelId: "fixture-model", identity: storeIdentity,
             backendLayout: backendLayout,
+            losslessCompression: losslessCompression,
             root: modelRoot, dedicatedRoot: root, epochStore: epochStore, maxReadBytes: readCap,
             maxStageMillis: 1000, minEffectiveTokens: 256, ttlSeconds: 3600, ttlMode: ttlMode, strictFsync: false,
-            nowSeconds: { Int64(Date().timeIntervalSince1970) }, diskBudgetBytes: diskBudgetBytes, maintainWholeRoot: {},
+            nowSeconds: { Int64(Date().timeIntervalSince1970) }, diskBudgetBytes: diskBudgetBytes, maintainWholeRoot: maintainWholeRoot,
             incrementalCheckpoints: incrementalCheckpoints, parallelStage: parallelStage,
-            memoryOnlyTier: memoryOnlyTier),
+            fastCheckpointCodec: fastCheckpointCodec,
+            memoryOnlyTier: memoryOnlyTier, duplicateIdentityCache: duplicateIdentityCache,
+            terminalGeneratedCheckpoint: terminalGeneratedCheckpoint,
+            exactBudgetAdmission: exactBudgetAdmission, fullReadyAnchors: fullReadyAnchors,
+            utilityRetentionEnabled: utilityRetentionEnabled, coveredWritesOnly: coveredWritesOnly),
             kekKey: key, kvBudget: useGlobalBudget ? budget : nil, diskBudget: diskBudget,
             maxWriteBytesPerDay: maxWriteBytesPerDay, writeBudget: writeBudget,
             donationRecorder: donationRecorder, writeNowSeconds: writeNowSeconds)

@@ -24,15 +24,13 @@ enum MemoryOnlyPrefixCachePolicy {
         return raw == "auto"
     }
 
-    /// Whether a slot's complete-checkpoint store gets the tier. A slot with
-    /// an engine-resident tier (`DARKBLOOM_PREFIX_CACHE_MEMORY=1`) serves
-    /// `memory_only` requests with their cache off, so it gets none, nor does
-    /// an excluded model (GLM 5 Next, Nemotron Super).
+    /// Only an actual shared read/write path excludes the isolated tier.
+    /// An operator request alone cannot establish that the backend hosts it.
     static func attachesTier(
-        excludedModel: Bool, environment: [String: String] = ProcessInfo.processInfo.environment
+        excludedModel: Bool, sharedResident: Bool,
+        environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
-        !excludedModel && isEnabled(environment: environment)
-            && !PrefixCachePolicy.isMemoryEnabled(environment: environment)
+        !excludedModel && !sharedResident && isEnabled(environment: environment)
     }
 
     /// A positive whole number of MiB replaces the default cap; anything else

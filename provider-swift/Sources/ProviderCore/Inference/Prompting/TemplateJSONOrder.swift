@@ -155,6 +155,7 @@ enum TemplateJSONOrder {
         messages: [[String: any Sendable]], tools: [[String: any Sendable]]?,
         additionalContext: [String: any Sendable]?, request: OpenAIChatCompletionRequest,
         evidence: Evidence, modelType: String?,
+        dropToolNulls: Bool = false,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> (messages: [[String: any Sendable]], tools: [[String: any Sendable]]?,
           additionalContext: [String: any Sendable]?) {
@@ -181,13 +182,15 @@ enum TemplateJSONOrder {
         if transformersFilters {
             context.merge(HFTemplateFilters.requestContext()) { _, filter in filter }
         }
-        if let tools { context["tools"] = Value.array(orderedTools(tools, evidence: evidence)) }
-        return (orderingToolCalls(in: messages, request: request), nil, context)
+        if let tools {
+            context["tools"] = Value.array(orderedTools(tools, evidence: evidence, dropToolNulls: dropToolNulls))
+        }
+        return (orderingToolCalls(in: messages, request: request, dropToolNulls: dropToolNulls), nil, context)
     }
 
     // MARK: - Tools
 
-    static func orderedTools(_ tools: [[String: any Sendable]], evidence: Evidence) -> [Value] {
+    static func orderedTools(_ tools: [[String: any Sendable]], evidence: Evidence, dropToolNulls: Bool = false) -> [Value] {
         var byName: [String: Value] = [:]
         var repeated: Set<String> = []
         for tool in evidence.tools ?? [] {
@@ -200,7 +203,7 @@ enum TemplateJSONOrder {
             // The declaration's and its function's own members as sent: the
             // typed decode keeps only OpenAI's fields and the generic path
             // drops `strict`, which Transformers renders.
-            return overlay(tool, order: order.map(wrappedDeclaration), restoringLevels: 2)
+            return overlay(tool, order: order.map(wrappedDeclaration), restoringLevels: 2, dropToolNulls: dropToolNulls)
         }
     }
 
@@ -259,7 +262,7 @@ enum TemplateJSONOrder {
     /// found by call ID, or by position among calls of the same name when IDs
     /// repeat or are missing.
     static func orderingToolCalls(
-        in messages: [[String: any Sendable]], request: OpenAIChatCompletionRequest
+        in messages: [[String: any Sendable]], request: OpenAIChatCompletionRequest, dropToolNulls: Bool = false
     ) -> [[String: any Sendable]] {
         let sent = request.messages.flatMap { $0.toolCalls ?? [] }
         guard !sent.isEmpty else { return messages }
@@ -294,7 +297,7 @@ enum TemplateJSONOrder {
                     "id": .undefined, "type": .undefined,
                     "function": .object(["name": .undefined, "arguments": argumentOrder ?? .undefined]),
                 ])
-                return overlay(call, order: order)
+                return overlay(call, order: order, dropToolNulls: dropToolNulls)
             })
             return ordered
         }
@@ -302,11 +305,26 @@ enum TemplateJSONOrder {
 
     // MARK: - Overlay
 
+    /// Apply the shared coordinator policy to the ordering evidence once,
+    /// including members restored wholesale. Compact arrays before zipping
+    /// so each remaining value still gets its own original member order.
+    private static func withoutNulls(_ value: Value) -> Value {
+        switch value {
+        case .object(let members):
+            var result = OrderedDictionary<String, Value>()
+            for (key, child) in members where child != .null { result[key] = withoutNulls(child) }
+            return .object(result)
+        case .array(let items): return .array(items.filter { $0 != .null }.map(withoutNulls))
+        default: return value
+        }
+    }
+
     /// `value` (the normalized content) as a `Jinja.Value`, ordered and
     /// typed by `order` (the request's JSON) where the two agree. In the
     /// outermost `restoringLevels` objects a member only the request has is
     /// restored as sent.
-    static func overlay(_ value: Any, order: Value?, restoringLevels: Int = 0) -> Value {
+    static func overlay(_ value: Any, order: Value?, restoringLevels: Int = 0, dropToolNulls: Bool = false) -> Value {
+        let order = dropToolNulls ? order.map(withoutNulls) : order
         if let members = objectMembers(value) {
             guard case .object(let sent)? = order else { return sortedObject(members) }
             var result = OrderedDictionary<String, Value>()

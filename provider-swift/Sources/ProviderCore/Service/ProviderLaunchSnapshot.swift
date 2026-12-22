@@ -25,6 +25,21 @@ public struct ProviderLaunchSnapshot: Codable, Sendable, Equatable {
     }
 }
 
+/// A yes-or-no answer computed by its first reader and kept for the process.
+final class OnceDecision: @unchecked Sendable {
+    private let lock = NSLock()
+    private var decided: Bool?
+
+    func value(_ decide: () -> Bool) -> Bool {
+        lock.withLock {
+            if let decided { return decided }
+            let value = decide()
+            decided = value
+            return value
+        }
+    }
+}
+
 extension LaunchAgent {
     /// launchd's record of the loaded provider job names this exact process.
     /// An in-place exec keeps the process identity, so it still matches.
@@ -33,6 +48,14 @@ extension LaunchAgent {
     public static func isCurrentProcessJob() -> Bool {
         isJob(launchSnapshot()?.process, current: ProcessIdentity.current())
     }
+
+    /// `isCurrentProcessJob`, asked once per process: the shipping-profile
+    /// decision at process start (`SDKFeatureDefaults.launchShippingProfile`)
+    /// and the start path's model selection read the same answer, so a
+    /// transient `launchctl` failure cannot make them disagree.
+    public static var isCurrentProcessJobOnce: Bool { currentProcessJob.value(isCurrentProcessJob) }
+
+    static let currentProcessJob = OnceDecision()
 
     static func isJob(_ jobProcess: ProcessIdentity?, current: ProcessIdentity?) -> Bool {
         guard let jobProcess, let current else { return false }

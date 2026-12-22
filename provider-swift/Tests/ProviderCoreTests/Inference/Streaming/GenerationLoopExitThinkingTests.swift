@@ -380,6 +380,41 @@ struct GenerationLoopExitThinkingTests {
         #expect(!split.endsThought)
     }
 
+    /// As the native channel splitter reads it (`ThinkMarkerInAnswerTests`): a
+    /// `<think>` after answer text, with no thought opened, is the answer's, so
+    /// a loop after it ends the row as `length` instead of injecting a close
+    /// into the answer. A `<think>` before the answer, or after a thought that
+    /// opened, still opens one.
+    @Test("a `<think>` the answer writes opens no thought; one before the answer or after a thought does")
+    func qwenThinkTagInAnswer() throws {
+        let closedPrompt = QwenByteTestTokenizer.tokens(QwenByteTestTokenizer.prompt(thinking: false))
+        let closed = try #require(GenerationLoopExitThinkingPolicy.resolve(
+            modelType: "qwen3_5_moe", tokenizer: Self.qwen, promptTokens: closedPrompt, logprobs: false,
+            setting: Self.qwenOn))
+        let opened = try #require(qwenExit())
+        #expect(closed.opensOnlyBeforeAnswer && opened.opensOnlyBeforeAnswer)
+        func ends(_ deltas: [(String, [Int])], exit: GenerationLoopExitThinking) -> Bool {
+            var loopGuard = GenerationLoopGuard(
+                modelType: "qwen3_5_moe", toolCallMarkers: GenerationLoopGuardPolicy.genericToolCallMarkers,
+                exitThinking: exit)
+            let (stop, _) = run(deltas + clause(8_000), into: &loopGuard)
+            #expect(stop != nil)
+            return loopGuard.endsThought
+        }
+        let open: (String, [Int]) = ("<think>", [248068]), close: (String, [Int]) = ("</think>", [248069])
+        let answer: (String, [Int]) = ("Use", [85, 115, 101])
+        let split: [(String, [Int])] = [(" `", [32, 96]), ("<", [60]), ("th", [116, 104]), ("ink>", [105, 110, 107, 62])]
+        let sampled: [(String, [Int])] = [(" `<", [32, 96, 60]), ("think>", [116, 104, 105, 110, 107, 62])]
+        for tag in [[(" `", [32, 96]), open], split, sampled] {
+            #expect(!ends([answer] + tag + [("`", [96])], exit: closed), "\(tag)")
+            #expect(!ends([answer] + tag + [close, ("\n", [10])], exit: closed), "\(tag) then a close")
+        }
+        #expect(ends([("\n\n", [10, 10]), open, ("\n", [10])], exit: closed), "framing whitespace, then the tag")
+        #expect(ends([close, ("\n", [10]), open, ("\n", [10])], exit: closed), "a stray close, then the tag")
+        #expect(ends([open, ("ok", [111, 107]), close, answer, open], exit: closed), "after the output's thought")
+        #expect(ends([("ok", [111, 107]), close, answer, open], exit: opened), "after the prompt's thought")
+    }
+
     @Test("a `</think>` whose text has not arrived yet keeps the stop a length: in the stopping delta or after it")
     func qwenCloseTheTextHasNotShown() throws {
         // The stopping delta carries the close token, but the detokenizer has

@@ -332,7 +332,9 @@ The pause is event-driven:
   switch` exits with the error "Model selection applied locally, but
   coordinator routing readiness is unconfirmed". The new selection is already
   serving locally, and the heartbeat that ends the pause reopens Darkbloom
-  routing to it: nothing needs redoing.
+  routing to it: nothing needs redoing. The same can happen while memory
+  protection refuses new work, whose heartbeats also say `draining`
+  (`DARKBLOOM_OOM_CONTAINMENT_HEARTBEAT`).
 - **Model revision activations and MTP idle upgrades** don't wait for the
   pause. They wait for an idle model, so one can start in a gap between the
   owner's requests.

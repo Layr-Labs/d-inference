@@ -8,13 +8,33 @@ import Foundation
 import MLXLMCommon
 import MLXLMServer
 
+enum CoordinatorToolNulls {
+    static let environmentKey = "DARKBLOOM_COORDINATOR_TOOL_NULL_COMPAT"
+    static let enabled = isEnabled(ProcessInfo.processInfo.environment)
+
+    static func isEnabled(_ environment: [String: String]) -> Bool {
+        let raw = environment[environmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return !["0", "false", "no", "off"].contains(raw ?? "")
+    }
+}
+
+extension ChatTemplateControls {
+    func dropsSharedToolNulls(modelType: String?) -> Bool {
+        dropToolNulls && ToolCallHistoryNullCache.rendersThroughSharedSanitizer(
+            modelType: modelType, managedSuper: false)
+    }
+}
+
 struct ChatTemplateFixContext: Sendable {
     let modelId: String?
     let modelType: String?
 
-    init(modelId: String? = nil, modelType: String? = nil) {
+    let dropToolNulls: Bool
+
+    init(modelId: String? = nil, modelType: String? = nil, dropToolNulls: Bool = false) {
         self.modelId = modelId
         self.modelType = modelType
+        self.dropToolNulls = dropToolNulls
     }
 }
 
@@ -29,6 +49,7 @@ enum ChatTemplateFixes {
         _ messages: [[String: any Sendable]],
         context: ChatTemplateFixContext
     ) throws -> [[String: any Sendable]] {
+        let messages = droppingClientBudgetMarkers(messages)
         if MiMoV26TemplateFix.applies(to: context) {
             return try MiMoV26TemplateFix.normalizeMessages(messages)
         }
@@ -36,7 +57,11 @@ enum ChatTemplateFixes {
             try validateGenericToolHistory(messages)
             return messages.map(FlintTemplateNormalization.object)
         }
-        let sanitized = sanitizeJinjaMessages(messages)
+        if MuseGlimmerTemplateFix.applies(to: context) {
+            try validateGenericToolHistory(messages)
+            return MuseGlimmerTemplateFix.normalizeMessages(messages)
+        }
+        let sanitized = sanitizeJinjaMessages(messages, dropToolNulls: context.dropToolNulls)
         var normalized = Qwen35TemplateFix.applies(to: context)
             ? Qwen35TemplateFix.normalizeMessages(sanitized)
             : sanitized
@@ -63,11 +88,86 @@ enum ChatTemplateFixes {
         _ messages: [OpenAIChatMessage],
         context: ChatTemplateFixContext
     ) -> [OpenAIChatMessage] {
+        let messages = droppingClientBudgetMarkers(messages)
         if Inkling2PromptContract.applies(modelType: context.modelType) {
             return Inkling2PromptContract.normalizeSystemMessages(messages)
         }
         guard Qwen35TemplateFix.applies(to: context) else { return messages }
         return Qwen35TemplateFix.normalizeMessages(messages)
+    }
+
+    /// Claude Code appends a `<total_tokens>N tokens left</total_tokens>` note
+    /// to a system message with a new N on every request. Nothing consumes it
+    /// and it shifts every later prompt token, so it is stripped before family
+    /// normalization. Messages without a matched marker are untouched; only a
+    /// system message left whitespace-only by a removed marker is dropped.
+    private static func droppingClientBudgetMarkers(
+        _ messages: [[String: any Sendable]]
+    ) -> [[String: any Sendable]] {
+        messages.compactMap { message in
+            guard let role = message["role"] as? String,
+                  role == "system" || role == "developer"
+            else { return message }
+            var message = message
+            if let text = message["content"] as? String {
+                if ClientBudgetMarkers.dropsMarkerOnlyMessage(role: role, content: text) { return nil }
+                let stripped = ClientBudgetMarkers.strip(text)
+                guard stripped != text else { return message }
+                message["content"] = stripped
+            } else if let parts = message["content"] as? [any Sendable] {
+                var changed = false
+                let stripped = parts.map { part -> any Sendable in
+                    guard var object = part as? [String: any Sendable],
+                          let type = object["type"] as? String,
+                          type == "text" || type == "input_text" || type == "output_text",
+                          let text = object["text"] as? String
+                    else { return part }
+                    let next = ClientBudgetMarkers.strip(text)
+                    guard next != text else { return part }
+                    object["text"] = next
+                    changed = true
+                    return object
+                }
+                if changed { message["content"] = stripped }
+            }
+            return message
+        }
+    }
+
+    static func droppingClientBudgetMarkers(
+        _ messages: [OpenAIChatMessage]
+    ) -> [OpenAIChatMessage] {
+        messages.compactMap { message in
+            guard message.role == .system else { return message }
+            var message = message
+            switch message.content {
+            case .text(let text):
+                if ClientBudgetMarkers.dropsMarkerOnlyMessage(role: "system", content: text) { return nil }
+                let stripped = ClientBudgetMarkers.strip(text)
+                guard stripped != text else { return message }
+                message.content = .text(stripped)
+            case .parts(let parts):
+                message.content = .parts(parts.map { part in
+                    if case .text(let text) = part {
+                        return .text(ClientBudgetMarkers.strip(text))
+                    }
+                    return part
+                })
+            case .null:
+                break
+            }
+            return message
+        }
+    }
+
+    /// Strip the marker from a decoded request before family preparation and
+    /// before tool-choice or response-format instructions are assembled.
+    static func droppingClientBudgetMarkers(
+        _ request: OpenAIChatCompletionRequest
+    ) -> OpenAIChatCompletionRequest {
+        var request = request
+        request.messages = droppingClientBudgetMarkers(request.messages)
+        return request
     }
 
     /// `declared` are the caller's tool declarations as sent, before ingress
@@ -82,10 +182,13 @@ enum ChatTemplateFixes {
         if MiMoV26TemplateFix.applies(to: context) {
             return MiMoV26TemplateFix.normalizeTools(metadataScoped)
         }
-        if context.modelType == "flint" {
+        if context.modelType == "flint" || MuseGlimmerTemplateFix.applies(to: context) {
+            // Both templates write a schema's `null` as a value.
             return metadataScoped?.map(FlintTemplateNormalization.object)
         }
-        guard let sanitized = sanitizeTools(metadataScoped) else { return nil }
+        // Only sanitize the render copy. Schema validation still sees the caller's declaration.
+        guard let sanitized = context.dropToolNulls ? metadataScoped?.map(sanitizeJinjaObject) : sanitizeTools(metadataScoped)
+        else { return nil }
         if GPTOSSHarmonyTemplateFix.applies(to: context) {
             return GPTOSSHarmonyTemplateFix.normalizeTools(sanitized)
         }
@@ -122,13 +225,13 @@ enum ChatTemplateFixes {
     }
 
     /// Sanitize a chat-template `tools` array (or `nil`), dropping null /
-    /// `Optional` leaves from each tool spec. `nil` in => `nil` out, so the
+    /// `Optional` leaves from each tool spec outside its parameter schema. `nil` in => `nil` out, so the
     /// render context still omits `tools` entirely for tool-less requests.
     static func sanitizeTools(
         _ tools: [[String: any Sendable]]?
     ) -> [[String: any Sendable]]? {
         guard let tools else { return nil }
-        return tools.map(sanitizeJinjaObject)
+        return tools.map(sanitizeJinjaTool)
     }
 
     private static func droppingNemotronOnlyMetadata(
@@ -158,6 +261,9 @@ enum ChatTemplateFixes {
         if Inkling2PromptContract.applies(modelType: context.modelType) {
             ids.formUnion(Inkling2PromptContract.extraEOSTokenIds(tokenToId: tokenToId))
         }
+        if MuseGlimmerTemplateFix.applies(to: context) {
+            ids = MuseGlimmerTemplateFix.stopTokenIds(base: ids, tokenToId: tokenToId)
+        }
         return ids
     }
 
@@ -165,6 +271,7 @@ enum ChatTemplateFixes {
         if Inkling2PromptContract.applies(modelType: context.modelType) {
             return Inkling2PromptContract.answerStopScope
         }
+        if MuseGlimmerTemplateFix.applies(to: context) { return MuseGlimmerTemplateFix.answerStopScope }
         return GPTOSSHarmonyTemplateFix.applies(to: context)
             ? GPTOSSHarmonyTemplateFix.finalChannelStopScope : nil
     }

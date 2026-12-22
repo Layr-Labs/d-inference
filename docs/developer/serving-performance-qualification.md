@@ -1,6 +1,6 @@
 # Qualify a serving performance profile
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-20
 
 This procedure prepares an exact model/runtime/hardware profile for code review.
 It never installs a profile or changes a running provider. The deadline catalog
@@ -22,6 +22,17 @@ separates exactly two conversions. The idle age of the heartbeat's decode rate
 [deadlines](../architecture/inference.md#deadlines)) needs none either: it
 changes only the `observed_decode_tps` an idle slot advertises to routing, not
 admission, measurements or any profile.
+The deadline decision's `prefill_rate_source` (since 0.10.25) needs none either:
+it records which rule priced the prefill rate and changes no rate, admission or
+measurement.
+The contended fallback's floor (`DARKBLOOM_TTFT_RATE_FLOOR`, since 0.10.25)
+needs none either: it applies only before a slot has an isolated rate of its own
+and never with a reviewed calibration, and it changes no measurement. Its
+shipped per-chip references come from a named fleet read of isolated rates
+(per-Mac median, then the 10th percentile across at least 5 Macs per chip).
+The Mac's own reference file is never read through or written over a symbolic
+link or another non-file, checked afresh at each read and write; that changes
+no measurement either.
 The rate's age on the heartbeat (`observed_decode_tps_age_ms`) needs none
 either: it is informational and changes no rate, admission or profile. Nor does
 the decode rate a slot uses before its first completed request (the slowest
@@ -38,6 +49,11 @@ Profile qualification is separate work required to introduce a measured
 prediction-error envelope.
 
 ## Verify local evidence
+
+For a startup-warmup comparison, match the initial shader cache, model and
+serving width. Record listener-ready time, completed warmup cells and the first
+long request's TTFT. The excluded shape cells use repeated IDs from a short
+encoding; any measured calibration rate still uses complete templated prompts.
 
 Keep [automatic startup calibration](../architecture/inference.md#model-startup-calibration)
 separate from profile qualification. `ModelCalibrationPolicy.startup` collects
@@ -82,6 +98,21 @@ collects new GPU measurements or changes runtime behavior.
   [configuration reference](../reference/configuration.md#native-qwen4-kill-switches-in-the-service)):
   they restore launches that produce the same tokens at the same widths. The
   switches that change how many rows batch or speculate stay ineligible.
+  Leave `DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE` unset when qualifying A3B.
+  `ServingPerformanceProfiles.runtimeOverridesAreAbsent` rejects a reviewed
+  stripe value even if it matches the default, but only for a loaded
+  `qwen4_moe` or `qwen4_moe_text` target. The global foreground stripe and
+  `DARKBLOOM_QWEN4_PAGED_SEGMENT_MIB` change scheduler or allocation geometry
+  and invalidate reviewed profiles process-wide. Gemma 4 switches follow the
+  same rule as `Qwen4KillSwitches` through `Gemma4KillSwitches`: kernel,
+  fusion, scheduling and default-off switches at their restoring or default
+  value keep a profile, while on values, geometry/capacity overrides and
+  unknown `DARKBLOOM_GEMMA4_*` / `DARKBLOOM_GEMMA_*` keys drop it. Release
+  defaults injected by `SDKFeatureDefaults` are ignored rather than treated as
+  operator overrides, as are provider-config projections such as
+  `DARKBLOOM_GEMMA4_PREFILL_CHUNK_EVAL`. `DARKBLOOM_CERTIFIED_TOKENS=0`
+  changes the decode path and drops a profile; `DARKBLOOM_CBV2_*` and
+  `DARKBLOOM_QWEN4_*` keep their existing classification.
 - Include SSD prefix staging in any future cooled-profile qualification. A
   request's own staging advances the whole-Mac activity epoch and invalidates
   its earlier quiescence proof; current admission then uses ordinary rates.
@@ -233,7 +264,7 @@ are **not hardware evidence**.
 |---|---|
 | Root | `schema_version: 1`, `identity`, `serving_sets` (includes `[]` and explicit competing model IDs distinct from `identity.model_id`), `qualification_cells`, candidate `build` identity; optional `mixed_prefill_token_cap`. Deadline calibration uses the separate deadline-only qualifier below |
 | Identity | `id`, `model_id`, `artifact_sha256`, `provider_version`, `runtime_revision`, `kv_backend`, `chip_name`, `gpu_cores`, `memory_gb`, `context_tokens_max`; optional exact `mtp` configuration |
-| MTP identity | `enabled: true`, verified `artifact_sha256`, `max_draft_tokens`, optional `fixed_draft_tokens`, `max_speculative_batch`, `verification_mode`, `max_automatic_rectangular_tokens`; omitted for plain-target execution |
+| MTP identity | `enabled: true`, verified `artifact_sha256`, `max_draft_tokens`, optional `fixed_draft_tokens`, `max_speculative_batch`, `verification_mode`, `max_automatic_rectangular_tokens`; omitted for plain-target execution. `artifact_sha256` is the catalog manifest digest, the inline index digest, or for a local assistant (local server only) the digest of its config and every weight file, whose prefix is also its `local-…` label (`SpecDecStore.localIdentityDigest`, `ServingMTPConfiguration.artifactDigest`) |
 | Cell | `width`, `prompt_tokens`, `output_tokens`, `arrival_pattern` (`fixed`/`staggered`), `cache_state` (`cold`/`reused`), `competing_models`, `failures`, `raw_measurements_sha256`, `absolute_first_content_budget_ms`, `resolved_activation_floor_bytes`, `checks`, `samples` |
 | Checks | Each of `correctness`, `constraints`, `isolation`, `cancellation`, `accounting`, `retirement` references actual `receipt_path` and `receipt_sha256`; live checks also require `provenance_path` and `provenance_sha256` |
 | Sample | Unique `run_id`, `decode_p10_tps`, `aggregate_decode_tps`, `prefill_tps`, `first_content_p95_ms`, `token_gap_p95_ms`, actual `forward_widths`, `competing_model_active_requests` (positive measured count for every competing model), `power_mode: "automatic"`, `thermal_state: "nominal"`, `mtp_active` matching the identity, matching `mtp` and positive `mtp_rounds`/`mtp_proposed_tokens` when active, `effective_mixed_prefill_token_cap` (explicit integer engine cap; `null` selects the existing runtime/model default), `runtime_policy_overrides` (empty, or only the exact candidate global override), `activation_peak_bytes`, `kv_peak_bytes`, `resident_bytes`, `activation_reserve_bytes`, `memory_budget_bytes` |
@@ -461,6 +492,23 @@ The evaluator validates receipts' shape and claims, not their authenticity.
 Reviewers must inspect the referenced source artifacts and rerun measurements
 before adding release data. A passing report is a review candidate, never an
 automatic runtime promotion.
+
+## Injected defaults and model-type scope
+
+Reviewed-profile admission checks switches through
+`ServingPerformanceProfiles.runtimeOverridesAreAbsent`, whose production call
+passes `SDKFeatureDefaults.injectedKeys` so release defaults applied by
+`SDKFeatureDefaults.apply()` are not treated as operator overrides. The gate
+also accepts an explicit injected set for read-only diagnostics: the
+`darkbloom switch-matrix` matrix probes with an empty set so operator values
+are evaluated independently of the calling process's applied defaults. Reviewed
+`DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE` widths (`0`, `2048`, `4096`, `8192`)
+keep a reviewed profile for non-Qwen4 model types but drop it for the
+Qwen4-35B-A3B model types (`qwen4_moe`, `qwen4_moe_text`), because
+`EngineV2Factory.qwen4A3BStripeOverride` returns the reviewed width for those
+types. See the
+[activation matrix reference](../reference/provider-switch-activation-matrix.md)
+for the per-switch result.
 
 ## Related
 

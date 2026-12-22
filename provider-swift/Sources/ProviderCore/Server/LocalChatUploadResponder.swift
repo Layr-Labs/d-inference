@@ -23,17 +23,17 @@ let localInferenceMaxBatchRequests = 64
 
 /// Responder that serves the chat-completions POSTs itself (with the
 /// raised body ceiling) and forwards everything else to the wrapped
-/// upstream router, the SDK's other JSON routes once their bodies pass the
-/// same nesting checks. Sits INSIDE `CORSResponder` so its responses get the
-/// CORS header and its thrown errors get the OpenAI error-envelope
-/// mapping, exactly like upstream-raised ones.
+/// upstream router. Nothing reaches either before `LocalIngress.admit` has
+/// held its body to its route's limits, so a route with none of its own, and
+/// any spelling of a path the router resolves, is bounded too. Sits INSIDE
+/// `CORSResponder` so its responses get the CORS header and its thrown errors
+/// get the OpenAI error-envelope mapping, exactly like upstream-raised ones.
 public struct LocalChatUploadResponder<Inner: HTTPResponder>: HTTPResponder
 where Inner.Context == BasicRequestContext {
     public typealias Context = BasicRequestContext
 
     public let inner: Inner
     let serviceForTemplateControls: @Sendable (ChatTemplateControls) -> MLXOpenAIService
-    let maxUploadBytes: Int
     let distributedResponses: (any DistributedHTTPResponseProviding)?
     /// The reasoning parser a request that names none is served with, by its model's type (see
     /// `makeLocalInferenceApplication`); nil: the request's own. Without it the local API returned Gemma's thought
@@ -69,7 +69,6 @@ where Inner.Context == BasicRequestContext {
     init(
         inner: Inner,
         service: MLXOpenAIService,
-        maxUploadBytes: Int = localInferenceMaxUploadBytes,
         serviceForTemplateControls: (@Sendable (ChatTemplateControls) -> MLXOpenAIService)? = nil,
         distributedResponses: (any DistributedHTTPResponseProviding)? = nil,
         reasoningParserFor: (@Sendable (String) async -> ReasoningParserFormat?)? = nil,
@@ -91,29 +90,8 @@ where Inner.Context == BasicRequestContext {
         self.responseConversations = responseConversations
         self.inner = inner
         self.serviceForTemplateControls = serviceForTemplateControls ?? { _ in service }
-        self.maxUploadBytes = maxUploadBytes
         self.distributedResponses = distributedResponses
         self.serviceForRawChat = serviceForRawChat
-    }
-
-    /// The POST paths that carry inline media and need the raised ceiling.
-    static func isChatCompletionsPath(_ path: String) -> Bool {
-        path == "/v1/chat/completions" || path == "/chat/completions"
-    }
-
-    static func isChatCompletionsBatchPath(_ path: String) -> Bool {
-        path == "/v1/chat/completions/batch"
-    }
-
-    static func isResponsesCreationPath(_ path: String) -> Bool {
-        path == "/v1/responses" || path == "/responses"
-    }
-
-    /// The SDK's other JSON routes, which decode their bodies with the same
-    /// recursive parsers and keep BasicRequestContext's 2 MiB ceiling.
-    static func isSDKJSONBodyPath(_ path: String) -> Bool {
-        ["/v1/completions", "/completions", "/completion", "/tokenize", "/detokenize", "/apply-template",
-         "/v1/embeddings", "/embeddings", "/embedding"].contains(path)
     }
 
     /// Tool-call `arguments` hold JSON in a string, which the body scan skips
@@ -129,57 +107,16 @@ where Inner.Context == BasicRequestContext {
         CORSResponder<Inner>.openAIErrorResponse(status: .badRequest, message: JSONNestingLimit.argumentsRefusalMessage)
     }
 
-    static func batchTooLargeRefusal() -> Response {
-        CORSResponder<Inner>.openAIErrorResponse(
-            status: .badRequest,
-            message: "batch exceeds the \(localInferenceMaxBatchRequests)-request local endpoint limit",
-            code: "batch_too_large")
+    /// A body `LocalIngress` refused, in the envelope every other 4xx of these routes has.
+    static func refusalResponse(_ refusal: LocalIngress.Refusal) -> Response {
+        CORSResponder<Inner>.openAIErrorResponse(status: refusal.status, message: refusal.message, code: refusal.code)
     }
 
-    /// The items of a batch body's top-level JSON array, counted without
-    /// decoding them: the array's own commas, skipping strings and nested
-    /// values. A body that is not an array counts 0 and is left to the decoder.
-    static func batchItemCount(_ buffer: ByteBuffer) -> Int {
-        buffer.withUnsafeReadableBytes { (bytes: UnsafeRawBufferPointer) -> Int in
-            var depth = 0
-            var commas = 0
-            var hasItem = false
-            var inString = false
-            var escaped = false
-            for byte in bytes {
-                if inString {
-                    if escaped {
-                        escaped = false
-                    } else if byte == UInt8(ascii: "\\") {
-                        escaped = true
-                    } else if byte == UInt8(ascii: "\"") {
-                        inString = false
-                    }
-                    continue
-                }
-                switch byte {
-                case UInt8(ascii: " "), UInt8(ascii: "\t"), UInt8(ascii: "\n"), UInt8(ascii: "\r"):
-                    break
-                case UInt8(ascii: "["), UInt8(ascii: "{"):
-                    if depth == 0, byte != UInt8(ascii: "[") { return 0 }
-                    if depth == 1 { hasItem = true }
-                    depth += 1
-                case UInt8(ascii: "]"), UInt8(ascii: "}"):
-                    depth -= 1
-                    if depth == 0 { return hasItem ? commas + 1 : 0 }
-                case UInt8(ascii: ","):
-                    if depth == 1 { commas += 1 }
-                case UInt8(ascii: "\""):
-                    if depth == 0 { return 0 }
-                    if depth == 1 { hasItem = true }
-                    inString = true
-                default:
-                    if depth == 0 { return 0 }
-                    if depth == 1 { hasItem = true }
-                }
-            }
-            return hasItem ? commas + 1 : 0
-        }
+    /// A request for more than one choice, answered as the coordinator answers
+    /// it (`refuseMultipleChoices`) before any engine work: the generic engine
+    /// returns one choice whatever `n` asks.
+    static func multipleChoicesRefusal() -> Response {
+        CORSResponder<Inner>.openAIErrorResponse(status: .badRequest, message: "n > 1 is not supported", param: "n")
     }
 
     func resolveReasoningParser(_ item: inout LocalChatRequest) async {
@@ -198,66 +135,30 @@ where Inner.Context == BasicRequestContext {
     private static var maxWaitHeader: HTTPField.Name { HTTPField.Name(OwnerMemoryWait.requestLimitHeaderName)! }
 
     private func respondWithinItsWait(to request: Request, context: Context) async throws -> Response {
-        guard request.method == .post else {
-            return try await inner.respond(to: request, context: context)
+        var request = request
+        let route = LocalRoute(method: request.method, path: request.uri.path)
+        let trace = route == .chatCompletions ? LocalTTFTTrace.begin() : nil
+        var buffer: ByteBuffer
+        switch try await LocalIngress.admit(&request, as: route) {
+        case .admitted(let body): buffer = body
+        case .refused(let refusal): return Self.refusalResponse(refusal)
         }
-        let path = request.uri.path
-        if Self.isSDKJSONBodyPath(path) {
-            var request = request
-            let limit = 2 * 1024 * 1024
-            let body: ByteBuffer
-            do {
-                body = try await request.collectBody(upTo: limit)
-            } catch is NIOTooManyBytesError {
-                return CORSResponder<Inner>.openAIErrorResponse(
-                    status: .contentTooLarge,
-                    message: "request body exceeds the \(limit / (1024 * 1024)) MiB local endpoint limit")
-            }
-            guard !JSONNestingLimit.refuses(body) else {
-                return CORSResponder<Inner>.openAIErrorResponse(
-                    status: .badRequest, message: JSONNestingLimit.refusalMessage)
-            }
+        switch route {
+        case .chatCompletions, .chatCompletionsBatch, .responses:
+            break
+        case .applyTemplate:
             // `/apply-template` renders its messages' tool calls, decoding each one's `arguments` as the chat path
             // does (`templateMessageDict`). A body its route can't decode is left to the route's own 400.
-            if path == "/apply-template",
-               let template = try? JSONDecoder().decode(ApplyTemplateRequest.self, from: Data(buffer: body)),
+            if let template = try? JSONDecoder().decode(ApplyTemplateRequest.self, from: Data(buffer: buffer)),
                JSONNestingLimit.refusesToolCallArguments(in: template.messages) {
                 return Self.toolCallArgumentsRefusal()
             }
             return try await inner.respond(to: request, context: context)
-        }
-        let isBatch = Self.isChatCompletionsBatchPath(path)
-        let isResponses = Self.isResponsesCreationPath(path)
-        guard isBatch || Self.isChatCompletionsPath(path) || isResponses else {
+        case .models, .completions, .other:
             return try await inner.respond(to: request, context: context)
         }
-        // `DARKBLOOM_TTFT_TRACE`: a streamed chat completion's first-token path, anchored at its arrival here and
-        // logged when its body ends. Nil when off.
-        let trace = isBatch || isResponses ? nil : LocalTTFTTrace.begin()
-
-        var request = request
-        // Responses previously used BasicRequestContext's 2 MiB ceiling.
-        let bodyLimit = isResponses ? min(maxUploadBytes, 2 * 1024 * 1024) : maxUploadBytes
-        var buffer: ByteBuffer
-        do {
-            buffer = try await request.collectBody(upTo: bodyLimit)
-        } catch is NIOTooManyBytesError {
-            // Same 413 status the stock path produces, but with an
-            // OpenAI-shaped envelope that names the REAL limit.
-            return CORSResponder<Inner>.openAIErrorResponse(
-                status: .contentTooLarge,
-                message: "request body exceeds the \(bodyLimit / (1024 * 1024)) MiB local endpoint limit"
-            )
-        }
-        // Every parse below recurses per JSON level on this task's stack.
-        guard !JSONNestingLimit.refuses(buffer) else {
-            return CORSResponder<Inner>.openAIErrorResponse(
-                status: .badRequest, message: JSONNestingLimit.refusalMessage)
-        }
-        // A batch's items are counted before any parse reads them.
-        if isBatch, Self.batchItemCount(buffer) > localInferenceMaxBatchRequests {
-            return Self.batchTooLargeRefusal()
-        }
+        let isBatch = route == .chatCompletionsBatch
+        let isResponses = route == .responses
 
         // Tool schemas reach this engine without the coordinator's `$ref`
         // resolution, so the local API applies the same per-model rule.
@@ -272,7 +173,8 @@ where Inner.Context == BasicRequestContext {
             var body = buffer
             var inputItems: Data?
             switch LocalResponseConversation.prepare(
-                body: Data(buffer: buffer), conversation: responseConversations.conversation(for:)) {
+                body: Data(buffer: buffer), maxBytes: localInferenceMaxUploadBytes,
+                conversation: responseConversations.conversation(for:)) {
             case .opaque:
                 break
             case .prepared(let rewritten, let items):
@@ -282,6 +184,12 @@ where Inner.Context == BasicRequestContext {
                 return CORSResponder<Inner>.openAIErrorResponse(
                     status: .badRequest, message: "previous_response_id not found",
                     code: "previous_response_not_found")
+            case .continuationTooLarge(let limit):
+                return CORSResponder<Inner>.openAIErrorResponse(
+                    status: .contentTooLarge,
+                    message: "previous_response_id history plus this request exceeds the "
+                        + "\(limit / (1024 * 1024)) MiB local endpoint limit",
+                    code: "continuation_too_large")
             }
             var item: LocalResponseRequest
             switch decodeBody(LocalResponseRequest.self, from: body) {
@@ -325,12 +233,15 @@ where Inner.Context == BasicRequestContext {
             case .success(let decoded): requests = decoded
             case .failure(let badRequest): return badRequest
             }
-            // The decoded count is the authority; the scan above refuses
+            // The decoded count is the authority; `LocalIngress.admit` refuses
             // first without decoding.
-            guard requests.count <= localInferenceMaxBatchRequests else { return Self.batchTooLargeRefusal() }
+            guard requests.count <= localInferenceMaxBatchRequests else {
+                return Self.refusalResponse(.tooManyItems(limit: localInferenceMaxBatchRequests))
+            }
             if requests.contains(where: { JSONNestingLimit.refusesToolCallArguments(in: $0.request.messages) }) {
                 return Self.toolCallArgumentsRefusal()
             }
+            if requests.contains(where: \.requestsMultipleChoices) { return Self.multipleChoicesRefusal() }
             // Mirror of the upstream batch handler: sequential
             // createChatCompletion calls, one JSON array response.
             var responses: [OpenAIChatCompletionResponse] = []
@@ -353,8 +264,13 @@ where Inner.Context == BasicRequestContext {
             // hosted tools) and retries, as `ProviderLoop.decodeOpenAIRequest`
             // does; the original error stands when that cannot help.
             guard let repaired = try? InboundChatNormalization.normalize(Data(buffer: buffer)),
-                  case .success(let decoded) = decodeBody(LocalChatRequest.self, from: ByteBuffer(data: repaired))
+                  case .success(var decoded) = decodeBody(LocalChatRequest.self, from: ByteBuffer(data: repaired))
             else { return badRequest }
+            // The template extensions come from the body as sent, as on the
+            // coordinator path (`LocalChatTemplateControls`).
+            if case .success(let sent) = decodeBody(LocalChatTemplateControls.self, from: buffer) {
+                decoded.templateControls = sent.controls
+            }
             item = decoded
         }
         guard !JSONNestingLimit.refusesToolCallArguments(in: item.request.messages) else {
@@ -379,9 +295,17 @@ where Inner.Context == BasicRequestContext {
         let requestService: MLXOpenAIService
         let logprobs: EngineV2LogprobsChannel?
         if let rawService = serviceForRawChat?(raw, item.request, channel) {
+            // The raw-body owner refuses `n` > 1 itself, with its own words.
             requestService = rawService
-            logprobs = ProviderLoop.extractLogprobsSpec(from: raw) != nil ? channel : nil
-        } else if let serviceForLogprobs, let spec = ProviderLoop.extractLogprobsSpec(from: raw) {
+            logprobs =
+                (item.templateControls.logprobsRequested
+                    && ProviderLoop.extractLogprobsSpec(from: raw) != nil)
+                ? channel : nil
+        } else if item.requestsMultipleChoices {
+            return Self.multipleChoicesRefusal()
+        } else if item.templateControls.logprobsRequested, let serviceForLogprobs,
+            let spec = ProviderLoop.extractLogprobsSpec(from: raw)
+        {
             await resolveReasoningParser(&item)
             let plumbing = EngineV2LogprobsPlumbing(topLogprobs: spec.topLogprobs)
             requestService = serviceForLogprobs(item.templateControls, plumbing)
@@ -480,10 +404,15 @@ where Inner.Context == BasicRequestContext {
                         var frame = frame
                         if let parsed = ProviderLoop.parseStreamChunk(frame) {
                             reasoning += parsed.reasoningDelta ?? ""
-                            if let usage = parsed.usage,
-                               let count = reasoningTokens(reasoning, withheldIn: signal, countTokens: countTokens) {
-                                frame = ProviderLoop.injectReasoningTokens(into: frame,
-                                    reasoningTokens: min(count, max(0, usage.completionTokens)))
+                            if let usage = parsed.usage {
+                                if let count = reasoningTokens(reasoning, withheldIn: signal, countTokens: countTokens) {
+                                    frame = ProviderLoop.injectReasoningTokens(into: frame,
+                                        reasoningTokens: min(count, max(0, usage.completionTokens)))
+                                }
+                                if let hits = signal?.prefixCacheHitTokens, hits > 0 {
+                                    frame = ProviderLoop.injectCachedTokens(into: frame,
+                                        cachedTokens: min(hits, max(0, usage.promptTokens)))
+                                }
                             }
                         }
                         continuation.yield(frame)
@@ -514,14 +443,26 @@ where Inner.Context == BasicRequestContext {
         guard var object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let choices = object["choices"] as? [[String: Any]], !choices.isEmpty else { return nil }
         let reasoning = completion.choices.first?.message.reasoningContent ?? ""
-        if let count = reasoningTokens(reasoning, withheldIn: signal, countTokens: countTokens),
-           var usage = object["usage"] as? [String: Any] {
-            var details = usage["completion_tokens_details"] as? [String: Any] ?? [:]
-            details["reasoning_tokens"] = min(count, max(0, completion.usage.completionTokens))
-            usage["completion_tokens_details"] = details
-            object["usage"] = usage
+        if var usage = object["usage"] as? [String: Any] {
+            var modified = false
+            if let count = reasoningTokens(reasoning, withheldIn: signal, countTokens: countTokens) {
+                var details = usage["completion_tokens_details"] as? [String: Any] ?? [:]
+                details["reasoning_tokens"] = min(count, max(0, completion.usage.completionTokens))
+                usage["completion_tokens_details"] = details
+                modified = true
+            }
+            if let hits = signal?.prefixCacheHitTokens, hits > 0 {
+                let cached = min(hits, max(0, completion.usage.promptTokens))
+                if cached > 0 {
+                    var details = usage["prompt_tokens_details"] as? [String: Any] ?? [:]
+                    details["cached_tokens"] = cached
+                    usage["prompt_tokens_details"] = details
+                    modified = true
+                }
+            }
+            if modified { object["usage"] = usage }
         }
-        return try JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes])
+        return try WritableJSON.data(withJSONObject: object, options: [.withoutEscapingSlashes])
     }
 
     /// The reasoning tokens of a response: `sent` and what `signal` recorded
@@ -582,8 +523,8 @@ where Inner.Context == BasicRequestContext {
         choice["logprobs"] = ["content": entries.map(\.jsonObject)]
         choices[0] = choice
         object["choices"] = choices
-        let spliced = try JSONSerialization.data(withJSONObject: object,
-                                                 options: [.sortedKeys, .withoutEscapingSlashes])
+        let spliced = try WritableJSON.data(withJSONObject: object,
+                                            options: [.sortedKeys, .withoutEscapingSlashes])
         return Response(status: .ok, headers: [.contentType: "application/json"],
                         body: .init(byteBuffer: ByteBuffer(bytes: spliced)))
     }

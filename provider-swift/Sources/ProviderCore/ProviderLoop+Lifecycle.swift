@@ -1,7 +1,7 @@
 import Foundation
 
 extension ProviderLoop {
-    internal func beginServingDrain(owner: ProviderDrain.Owner) {
+    internal func beginServingDrain(owner: ProviderDrain.Owner, deadlineMs: Int64? = nil) {
         servingDrain.begin(owner)
         // Before registration there is no event reader to wake the startup
         // gate. Stop its driver and release the wait as soon as draining owns
@@ -16,6 +16,7 @@ extension ProviderLoop {
         state.refusingNewWork = true
         // A pair leader's waiting local requests hear the drain now.
         wakeClusterPairLocalWaiters()
+        publishPressureDrainState(deadlineMs: deadlineMs)
     }
 
     internal var lifecycleRemaining: Int {
@@ -60,7 +61,8 @@ extension ProviderLoop {
     }
 
     private func performLifecycleDrain(request: ProviderDrainRequest) async -> ProviderDrainStatus {
-        beginServingDrain(owner: .lifecycle)
+        let drainDeadlineMs = Int64((Date().timeIntervalSince1970 + Double(request.timeoutSeconds)) * 1000)
+        beginServingDrain(owner: .lifecycle, deadlineMs: drainDeadlineMs)
         pendingRetirementReconnect?.cancel()
         pendingRetirementReconnect = nil
         // Stop/signal preempts read-only validation, but inventory transactions
@@ -77,10 +79,17 @@ extension ProviderLoop {
         let update = autoUpdateTask
         autoUpdateTask = nil
         update?.cancel()
+        let runtimeOutdatedUpdate = runtimeOutdatedUpdateTask
+        runtimeOutdatedUpdateTask = nil
+        runtimeOutdatedUpdate?.cancel()
         if let client = coordinatorClient {
             await client.sendEventHeartbeat()
             if !request.force && request.timeoutSeconds > 0 {
-                _ = await client.acknowledgeDrain(timeout: .seconds(min(10, request.timeoutSeconds)))
+                let notice = pressureDrainNoticeArguments()
+                _ = await client.acknowledgeDrain(
+                    timeout: .seconds(min(10, request.timeoutSeconds)),
+                    reason: notice?.reason,
+                    deadlineMs: notice?.deadlineMs)
             }
         }
 
@@ -99,21 +108,27 @@ extension ProviderLoop {
         // A non-forced timeout must not truncate accepted native requests.
         var nativeOwnersDrained = request.force || lifecycleRemaining == 0
             ? await drainNativeMiMoOwners() : false
+        var nativeFaultEndsProcess = !request.force && !nativeOwnersDrained && nativeMiMoRetainedFaultAlone()
         // After served requests, the first attempt to retire an idle owner only
         // starts joining their finished consumers; a later attempt completes
         // it. With nothing left in flight, retry within the graceful deadline
         // rather than reporting a timeout.
-        while !request.force, !nativeOwnersDrained, lifecycleRemaining == 0,
+        while !request.force, !nativeOwnersDrained, !nativeFaultEndsProcess, lifecycleRemaining == 0,
               !Task.isCancelled, ContinuousClock.now < finishDeadline {
             try? await Task.sleep(nanoseconds: 250_000_000)
             nativeOwnersDrained = await drainNativeMiMoOwners()
+            nativeFaultEndsProcess = !nativeOwnersDrained && nativeMiMoRetainedFaultAlone()
         }
 
         // Do not claim success just because the engine finished: the FIFO
         // coordinator acknowledgement follows all terminal/usage messages.
         var acknowledged = false
         if !Task.isCancelled, lifecycleRemaining == 0, let client = coordinatorClient, ContinuousClock.now < finishDeadline {
-            acknowledged = await client.acknowledgeDrain(timeout: ContinuousClock.now.duration(to: finishDeadline))
+            let notice = pressureDrainNoticeArguments()
+            acknowledged = await client.acknowledgeDrain(
+                timeout: ContinuousClock.now.duration(to: finishDeadline),
+                reason: notice?.reason,
+                deadlineMs: notice?.deadlineMs)
         }
         // Without a registered session there is no coordinator to acknowledge:
         // a disconnect already cancelled accepted work and outbound messages
@@ -131,7 +146,8 @@ extension ProviderLoop {
         } else if request.force {
             lifecycleStatus.outcome = .forced
             servingDrain.drained()
-        } else if nativeOwnersDrained, lifecycleRemaining == 0, coordinatorSettled {
+        } else if (nativeOwnersDrained || (nativeFaultEndsProcess && nativeMiMoRetainedFaultAlone())),
+                  lifecycleRemaining == 0, coordinatorSettled {
             lifecycleStatus.outcome = .drained
             servingDrain.drained()
         } else {
@@ -210,15 +226,17 @@ extension ProviderLoop {
         beforeAwaitingExistingControllerForTesting: (@Sendable (String?) -> Void)?
     ) async -> Bool {
         if servingDrain.phase == .drained {
-            guard await drainNativeMiMoOwners() else { return false }
+            let nativeOwnersDrained = await drainNativeMiMoOwners()
+            let retainedFaultExitAllowed = lifecycleStatus.outcome == .drained && !nativeOwnersDrained && nativeMiMoRetainedFaultAlone()
+            guard nativeOwnersDrained || retainedFaultExitAllowed else { return false }
             guard await stopAppAttestWorkerAndWait() else { return false }
             if coordinatorEventLoopStarted {
                 await releaseClusterMemberSessionBeforeClose()
                 await coordinatorClient?.shutdown()
             }
-            else if !(await shutdownBeforeRegistration()) { return false }
+            else if !(await shutdownBeforeRegistration(allowingRetainedNativeFault: retainedFaultExitAllowed)) { return false }
             sepKeyManager?.teardown()
-            return true
+            return nativeOwnersDrained || nativeMiMoRetainedFaultAlone()
         }
         guard let identity = ProcessIdentity.current() else { return false }
         let result: ProviderDrainStatus
@@ -233,14 +251,16 @@ extension ProviderLoop {
         // Forced means truncation was requested, not native completion. Match
         // the already-drained path: retain pending/faulted owners and refuse
         // shutdown success until their actual transaction retirement finishes.
-        guard await drainNativeMiMoOwners() else { return false }
+        let nativeOwnersDrained = await drainNativeMiMoOwners()
+        let retainedFaultExitAllowed = lifecycleStatus.outcome == .drained && !nativeOwnersDrained && nativeMiMoRetainedFaultAlone()
+        guard nativeOwnersDrained || retainedFaultExitAllowed else { return false }
         guard await stopAppAttestWorkerAndWait() else { return false }
         if coordinatorEventLoopStarted {
             await releaseClusterMemberSessionBeforeClose()
             await coordinatorClient?.shutdown()
         }
-        else if !(await shutdownBeforeRegistration()) { return false }
+        else if !(await shutdownBeforeRegistration(allowingRetainedNativeFault: retainedFaultExitAllowed)) { return false }
         sepKeyManager?.teardown()
-        return true
+        return nativeOwnersDrained || nativeMiMoRetainedFaultAlone()
     }
 }

@@ -77,7 +77,9 @@ extension ProviderLoop {
     private func autopilotDownloadRefusal(_ modelId: String) -> AutopilotDownloadRefusal? {
         if autopilotSettings.paused { return .autopilotPaused }
         guard AutopilotModelSet.isReportableID(modelId),
-              ModelRuntimeRequirements.isEligible(modelID: modelId, available: loopConfig.runtimeCapabilities)
+              ModelRuntimeRequirements.isNetworkEligible(
+                  modelID: modelId, localOnlyModelIDs: loopConfig.localOnlyModelIDs,
+                  available: loopConfig.runtimeCapabilities)
         else { return .modelNotSupported }
         // A member re-verifies without counting against a cap.
         if autopilotDownloadPreCheck(modelId: modelId) == .alreadyAvailable { return nil }
@@ -144,7 +146,10 @@ extension ProviderLoop {
             return AutopilotDownloadRefusal.downloadFailed.rawValue
         }
         guard AutopilotModelSet.isReportableID(modelId),
-              ModelRuntimeRequirements.isEligible(modelID: modelId, available: loopConfig.runtimeCapabilities),
+              ModelRuntimeRequirements.isNetworkEligible(
+                  modelID: modelId, modelType: info.modelType,
+                  localOnlyModelIDs: loopConfig.localOnlyModelIDs,
+                  available: loopConfig.runtimeCapabilities),
               AutopilotBuildEligibility.allowsScannedBuild(info, memoryGb: Double(loopConfig.hardware.memoryGb)),
               !retiringModels.contains(modelId), !selfTestRecordRefuses(modelId: modelId, hash: hash),
               // At the reported set's bound: keep the files, not the claim.

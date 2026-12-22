@@ -79,7 +79,7 @@ final class CoordinatorFrameReader: @unchecked Sendable {
             // error: the transport state change that follows the frame can end
             // the session before the stream is read.
             if let metadata, metadata.opcode == .close, let code = metadata.sentCloseCode(content: data) {
-                session.recordCloseCode(code)
+                session.recordClose(code: code, reason: metadata.sentCloseReason(content: data))
             }
             if let error {
                 continuation.finish(throwing: CoordinatorError.connectionClosed(error))

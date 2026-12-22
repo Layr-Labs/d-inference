@@ -555,6 +555,15 @@ private final class GLM5NextEvaluationProbe: @unchecked Sendable {
         }
     }
 
+    @Test func onlyZeroRestoresTheVerifyFirstLoad() {
+        let key = "DARKBLOOM_GLM_SINGLE_READ_LOAD"
+        typealias Mode = GLM5NextManagedLoad.ReadMode
+        #expect(Mode.resolve(environment: [key: "0"]) == .verifyFirst)
+        #expect(Mode.resolve(environment: [key: "keep-cache"]) == .singleReadKeepingCache)
+        for value in ["1", "", "off"] { #expect(Mode.resolve(environment: [key: value]) == .singleRead) }
+        #expect(Mode.resolve(environment: [:]) == .singleRead)
+    }
+
     @Test func unpinnedCatalogAndExtraIntegrityFilesAreRejected() throws {
         let fixture = try GLM5NextManagedFixture()
         let unpinned = CatalogModel(
@@ -1102,7 +1111,7 @@ private final class GLM5NextEvaluationProbe: @unchecked Sendable {
         // rejection before native admission, naming the bound, never a
         // retained engine fault. (An output that would pass it is cut.)
         #expect(mtpBridge.advertisedContextTokens == 32)
-        #expect(mtpBridge.outputTokens(requested: 31, promptTokens: 2) == 30)
+        #expect(mtpBridge.outputTokens(requested: 31, promptTokens: 2, route: .coordinator(nil)) == 30)
         let overBound = await mtpBridge.submitTokenized(
             promptTokens: Array(repeating: 3, count: 32),
             request: .init(model: fixture.catalog.id, messages: [], temperature: 0, max_tokens: 1),

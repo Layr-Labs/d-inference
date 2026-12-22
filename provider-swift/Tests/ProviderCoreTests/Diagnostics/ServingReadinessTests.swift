@@ -271,6 +271,45 @@ import Testing
         #expect(reinstall.fix?.contains("/install.sh | bash`, then `") == true)
     }
 
+    /// A persisted key-generation cooldown answers the coordinator `busy` and
+    /// survives a restart, so the operator must wait instead of restarting.
+    @Test func localKeyGenerationCooldownExplainsBusyWithoutRestart() throws {
+        let cooling = AppAttestLocalStatus(
+            observedAt: now, launchSession: .unknown,
+            key: AppAttestKeyState(recordPresent: false, attested: false, generationBlockedUntil: now + 600))
+        let advice = try #require(blocked(ServingReadiness.verdict(
+            state(trust: trust(path: "none", reason: "app_attest_busy"), appAttest: cooling), now: now)))
+        #expect(advice.message.contains("no usable App Attest key"))
+        #expect(advice.message.contains("key-generation safeguard blocks a new key for 10m"))
+        #expect(advice.fix?.contains("wait for the safeguard to clear") == true)
+        #expect(advice.fix?.contains("coordinator retries automatically") == true)
+
+        let cleared = AppAttestLocalStatus(
+            observedAt: now, launchSession: .unknown,
+            key: AppAttestKeyState(recordPresent: false, attested: false, generationBlockedUntil: now - 1))
+        let generic = try #require(blocked(ServingReadiness.verdict(
+            state(trust: trust(path: "none", reason: "app_attest_busy"), appAttest: cleared), now: now)))
+        #expect(generic.message.contains("did not return in time"))
+    }
+
+    @Test func cooldownDoesNotMaskAStallOrIndependentRefusal() throws {
+        var local = AppAttestLocalStatus(observedAt: now, launchSession: .unknown,
+            key: AppAttestKeyState(recordPresent: false, attested: false, generationBlockedUntil: now + 600))
+        func advice(_ reason: String) throws -> DiagnosticAdvice {
+            try #require(blocked(ServingReadiness.verdict(
+                state(trust: trust(path: "none", reason: reason), appAttest: local), now: now)))
+        }
+        #expect(try advice("serving_volume_off_internal_disk").message.contains("internal disk"))
+        local.operationStalledSeconds = 180
+        #expect(try advice("app_attest_busy").fix?.contains(" restart`") == true)
+        local.operationStalledSeconds = nil
+        local.key?.recordPresent = true
+        #expect(try advice("app_attest_busy").fix?.contains(" restart`") == true)
+        local.key?.recordPresent = false
+        local.key?.generationBlockedUntil = now
+        #expect(try advice("app_attest_busy").fix?.contains(" restart`") == true)
+    }
+
     @Test func untrustedIsNotReceiving() throws {
         let advice = try #require(blocked(ServingReadiness.verdict(state(trust: DaemonState.Trust(
             trustLevel: "self_signed", status: "untrusted", reason: "SIP disabled", receivedAt: now)), now: now)))
@@ -300,26 +339,30 @@ import Testing
 @Suite struct UnauthorizedConnectionRecoveryTests {
     private typealias Policy = UnauthorizedConnectionRecovery
 
+    /// The `legacy` timing (`DARKBLOOM_UNAUTHORIZED_RECOVERY=legacy`): 15 min,
+    /// then 30 min doubling to 4 h. The standard timing has its own suite
+    /// (`UnauthorizedConnectionRecoveryTimingTests`).
     @Test func reconnectsOnlyAfterTheThresholdWhileIdleWithBackoff() {
         let now = 100_000.0
+        let legacy = Policy.Timing.legacy
         func due(since: Double?, last: Double? = nil, attempts: Int = 0, busy: Bool = false, jitter: Double = 0) -> Bool {
             Policy.shouldReconnect(unauthorizedSince: since, lastReconnectAt: last, attempts: attempts,
-                                   busy: busy, jitter: jitter, now: now)
+                                   busy: busy, jitter: jitter, now: now, timing: legacy)
         }
         #expect(!due(since: nil))
-        #expect(!due(since: now - Policy.unauthorizedThreshold + 1))
-        #expect(due(since: now - Policy.unauthorizedThreshold))
-        #expect(!due(since: now - Policy.unauthorizedThreshold, busy: true))
+        #expect(!due(since: now - legacy.unauthorizedThreshold + 1))
+        #expect(due(since: now - legacy.unauthorizedThreshold))
+        #expect(!due(since: now - legacy.unauthorizedThreshold, busy: true))
         // The per-process jitter only delays the first attempt.
-        #expect(!due(since: now - Policy.unauthorizedThreshold, jitter: 60))
-        #expect(due(since: now - Policy.unauthorizedThreshold - 60, jitter: 60))
+        #expect(!due(since: now - legacy.unauthorizedThreshold, jitter: 60))
+        #expect(due(since: now - legacy.unauthorizedThreshold - 60, jitter: 60))
         // Later attempts wait 30 min, then 1 h, 2 h, capped at 4 h.
-        #expect(!due(since: now - 7_200, last: now - Policy.firstRetryInterval + 1, attempts: 1))
-        #expect(due(since: now - 7_200, last: now - Policy.firstRetryInterval, attempts: 1))
+        #expect(!due(since: now - 7_200, last: now - legacy.firstRetryInterval + 1, attempts: 1))
+        #expect(due(since: now - 7_200, last: now - legacy.firstRetryInterval, attempts: 1))
         #expect(!due(since: now - 7_200, last: now - 3_599, attempts: 2))
         #expect(due(since: now - 7_200, last: now - 3_600, attempts: 2))
-        #expect(Policy.retryInterval(afterAttempts: 3) == 7_200)
-        #expect(Policy.retryInterval(afterAttempts: 10) == Policy.maximumRetryInterval)
+        #expect(Policy.retryInterval(afterAttempts: 3, timing: legacy) == 7_200)
+        #expect(Policy.retryInterval(afterAttempts: 10, timing: legacy) == legacy.maximumRetryInterval)
     }
 
     /// Re-registration counts only the blocked `ServingReadiness` verdict

@@ -4,7 +4,7 @@ import MLXLMServer
 
 enum ToolChoicePromptPolicy {
     struct Prepared: Sendable {
-        let messages: [OpenAIChatMessage]
+        var messages: [OpenAIChatMessage]
         let tools: [OpenAITool]?
         let mode: ToolConstraintMode
         let compiledTools: [CompiledToolSchema]?
@@ -27,6 +27,11 @@ enum ToolChoicePromptPolicy {
         /// (`ToolSchemaNormalization`) filled in render types. Validation of
         /// `auto` calls reads these; nil falls back to `tools`.
         var declaredTools: [OpenAITool]? = nil
+        /// The request's model id and the loaded `model_type`, for the tool
+        /// call guard's Draft 7 reading and its counts (`ToolCallSchemaGuard`).
+        /// Set by the serving path.
+        var guardModelID: String? = nil
+        var guardModelType: String? = nil
         /// A forced call's parameters fall outside the compiled subset and
         /// the family forces a call without a schema grammar
         /// (`ForcedToolWiden`): `compiledTools` is nil, and its arguments are
@@ -45,6 +50,10 @@ enum ToolChoicePromptPolicy {
         /// An answer the engine cut at the token limit ends as a normal
         /// `length` finish, as generated (`TokenLimitCutPolicy`).
         var cutAnswersEndAtLength = TokenLimitCutPolicy.endsAtLength
+        /// A response the token limit ended finishes `length` even after whole
+        /// calls (`LengthFinishWithCallsPolicy`). The forwarder sets it for an
+        /// Inkling 2 or Gemma 4 `auto` request with declared tools (`keepingLength`).
+        var lengthFinishWithCalls = LengthFinishWithCallsPolicy.keepsLength(inklingAutoTools: false)
         /// The client streams and the switch is on: a `strict` call that fails
         /// its check once the response has started leaves as generated
         /// (`StrictToolCallPolicy`). Set by the serving path, which knows the
@@ -56,6 +65,29 @@ enum ToolChoicePromptPolicy {
         /// only to such a client (`ToolStreamPreparation`); one that does not
         /// keeps the complete-call output.
         var clientStreams = false
+        /// A Qwen4-35B-A3B request (`Qwen4ToolArgumentChecks`) or a Gemma 4 one
+        /// (`GemmaToolArgumentChecks`): its tool-call checks assert a string's
+        /// `format` and a non-literal `pattern`, as OpenRouter's tool-call
+        /// validator does, whatever the two global switches say
+        /// (`ToolConstraintValidation.withArgumentChecks`). Set by `prepare`.
+        var assertsArgumentFormats = false
+        /// A Gemma 4 request whose checks assert `format` and `pattern`
+        /// (`GemmaToolArgumentChecks`). Set by `prepare`.
+        var assertsGemmaArgumentFormats = false
+        /// A forced Gemma 4 call outside the compiled subset, served uncompiled
+        /// or under a widened grammar (`ForcedToolWiden`), is held to the
+        /// caller's schema as sent while nothing has left when its checks
+        /// assert formats: it does not stream (`ToolStreamPreparation`), and a
+        /// call that is not `strict` is checked too
+        /// (`ToolConstraintValidation`), so a `format`, `pattern` or bound the
+        /// grammar dropped is refused before the response starts.
+        var checksForcedCallsBeforeStart: Bool {
+            guard assertsGemmaArgumentFormats, forcedSchemaUncompiled || forcedSchemaWidened else { return false }
+            switch mode {
+            case .required, .named: return true
+            case .auto, .none: return false
+            }
+        }
         /// Keep the incremental parser's consistency checks, but publish each call
         /// whole when the caller requested strict validation and started-call leniency is off.
         private(set) var buffersStrictQwen36Calls = false
@@ -63,7 +95,8 @@ enum ToolChoicePromptPolicy {
         mutating func configureClientStream(_ streams: Bool, request: OpenAIChatCompletionRequest, modelType: String?,
                                            returnsStrictAsGenerated: Bool = StrictToolCallPolicy.returnsAsGenerated) {
             clientStreams = streams
-            strictCallsAsGenerated = streams && returnsStrictAsGenerated
+            // Under `ToolCallSchemaGuard` a failing call never leaves, strict or not.
+            strictCallsAsGenerated = streams && returnsStrictAsGenerated && !ToolCallSchemaGuard.isEnabled
             buffersStrictQwen36Calls = streams && !returnsStrictAsGenerated && mode == .auto
                 && request.model == "qwen3.6-35b-a3b-vl-mtp-mxfp8" && modelType == "qwen3_5_moe"
                 && !MediaIngest.hasMedia(request)
@@ -75,11 +108,35 @@ enum ToolChoicePromptPolicy {
         /// the request can still go to another Mac (`InklingAutoCallCheck`).
         /// Set by the serving path.
         var validatesAutoCallsBeforeStart = false
+        /// Native Inkling auto only. A local retry inherits this flag even
+        /// though the sampler frames its second attempt as required.
+        var checksEveryInklingCall = false
         var settlesGemmaFrameAtLimit = GemmaAutoCallCheck.frameAtLimitEnabled
+        /// A first attempt's same-Mac retry row (`InklingAutoCallRetry.Row`),
+        /// told when a call is refused for `format` or `pattern` alone, so
+        /// Gemma 4's resample can serve it (`GemmaFormatResample`). Set by the
+        /// serving path.
+        var autoCallRow: InklingAutoCallRetry.Row?
+
+        /// `autoCallRow` when Gemma 4's resample or chosen-tool retry admitted
+        /// it: a check that refuses this attempt's calls tells it why.
+        var refusalRow: InklingAutoCallRetry.Row? {
+            autoCallRow.flatMap { $0.admittedForResample || $0.admittedForChosenToolRetry ? $0 : nil }
+        }
 
         /// The engine cut the answer at the token limit (`finishReason`
         /// `length`) and it ends as a normal `length` finish.
         func cutAtLimit(finishReason: String) -> Bool { cutAnswersEndAtLength && finishReason == "length" }
+
+        /// This request with `lengthFinishWithCalls` set by whether it is an
+        /// Inkling 2 or Gemma 4 `auto` request with declared tools
+        /// (`LengthFinishWithCallsPolicy.appliesByDefault`, `.keepsLength`).
+        func keepingLength(inklingAutoTools: Bool, setting: Bool? = LengthFinishWithCallsPolicy.processSetting) -> Self {
+            var copy = self
+            copy.lengthFinishWithCalls = LengthFinishWithCallsPolicy.keepsLength(
+                inklingAutoTools: inklingAutoTools, setting: setting)
+            return copy
+        }
 
         var requiresToolCall: Bool {
             switch mode {
@@ -106,20 +163,47 @@ enum ToolChoicePromptPolicy {
         /// of the request validated.
         func returnsAutoCallsAsGenerated(afterResponseStarted started: Bool) -> Bool {
             guard mode == .auto, let tools, !tools.isEmpty else { return false }
-            if validatesAutoCallsBeforeStart, !started { return false }
+            // Every call is checked before it leaves (`ToolCallSchemaGuard`).
+            if ToolCallSchemaGuard.isEnabled { return false }
+            if checksEveryInklingCall || (validatesAutoCallsBeforeStart && !started) { return false }
             return !tools.contains { $0.function.strict == true } || (started && strictCallsAsGenerated)
+        }
+
+        /// The choice as a serving path checks its output: with what only
+        /// the client's own body says, which the typed request (normalized,
+        /// and on the coordinator path always a stream) no longer holds. No
+        /// argument has a default, so every owner that validates calls (the
+        /// scheduler, Nemotron 3.5 Super's plan) states all three and none
+        /// can leave one out.
+        ///
+        /// - Parameters:
+        ///   - declaredTools: the body's declarations as sent (`declaredTools`).
+        ///   - clientStreams: the body's own `stream` (`clientStreams`).
+        ///   - returnsStrictCallsAsGenerated: this owner lets a `strict` call
+        ///     that fails its check leave as generated once a streaming
+        ///     client's response has started (`StrictToolCallPolicy`).
+        func serving(declaredTools: [OpenAITool]?, clientStreams: Bool, returnsStrictCallsAsGenerated: Bool) -> Self {
+            var prepared = self
+            prepared.declaredTools = declaredTools
+            prepared.clientStreams = clientStreams
+            prepared.strictCallsAsGenerated = returnsStrictCallsAsGenerated && clientStreams
+            return prepared
         }
     }
 
     static func prepare(
-        _ request: OpenAIChatCompletionRequest,
+        _ rawRequest: OpenAIChatCompletionRequest,
         modelType: String? = nil,
         allowInternalSchemaMetadata: Bool = true,
-        glm5PairPostValidation: Bool = false
+        glm5PairPostValidation: Bool = false,
+        museReferencePrompt: Bool = MuseGlimmerReferencePrompt.current
     ) throws -> Prepared {
+        let request = ChatTemplateFixes.droppingClientBudgetMarkers(rawRequest)
         let responseFormat = try FlintResponseFormat.resolve(request, modelType: modelType)
         var choice = try prepareToolChoice(
-            request, modelType: modelType, allowInternalSchemaMetadata: allowInternalSchemaMetadata)
+            request, modelType: modelType, allowInternalSchemaMetadata: allowInternalSchemaMetadata,
+            appendsInstructions: MuseGlimmerReferencePrompt.appendsInstructions(
+                modelType: modelType, enabled: museReferencePrompt))
         // GLM on a pair: `parallel_tool_calls: false` with automatic choice
         // asks for at most one call; the response keeps only its first.
         if glm5PairPostValidation, choice.mode == .auto, !choice.allowsParallelCalls,
@@ -131,6 +215,9 @@ enum ToolChoicePromptPolicy {
         choice.glm5PairPostValidation = glm5PairPostValidation
         choice.clientStreams = request.stream == true
         choice.glmResponseFormat = try GLM5NextResponseFormat.resolve(request, modelType: modelType)
+        choice.assertsArgumentFormats = Qwen4ToolArgumentChecks.applies(modelType: modelType)
+            || GemmaToolArgumentChecks.applies(modelType: modelType)
+        choice.assertsGemmaArgumentFormats = GemmaToolArgumentChecks.applies(modelType: modelType)
         guard let responseFormat else { return choice }
         // Recursive's Flint contract: tools plus a response format get only the
         // response format, whatever tool_choice asked for. The prompt renders
@@ -143,6 +230,8 @@ enum ToolChoicePromptPolicy {
                 allowsParallelCalls: false, allowedToolNames: [])
             : choice
         prepared.clientStreams = choice.clientStreams
+        prepared.assertsArgumentFormats = choice.assertsArgumentFormats
+        prepared.assertsGemmaArgumentFormats = choice.assertsGemmaArgumentFormats
         prepared.responseFormat = responseFormat
         return prepared
     }
@@ -153,7 +242,8 @@ enum ToolChoicePromptPolicy {
     private static func prepareToolChoice(
         _ request: OpenAIChatCompletionRequest,
         modelType: String?,
-        allowInternalSchemaMetadata: Bool
+        allowInternalSchemaMetadata: Bool,
+        appendsInstructions: Bool
     ) throws -> Prepared {
         try validateToolNames(request.tools)
         let allowsParallelCalls = request.parallelToolCalls ?? true
@@ -183,10 +273,11 @@ enum ToolChoicePromptPolicy {
                 allowedToolNames: Set(request.tools?.map(\.function.name) ?? []))
 
         case .mode(.none):
+            let instruction = "Do not call any tool. Answer the user directly without emitting a tool call."
             return Prepared(
-                messages: addingInstruction(
-                    "Do not call any tool. Answer the user directly without emitting a tool call.",
-                    to: request.messages),
+                messages: appendsInstructions
+                    ? MuseGlimmerReferencePrompt.appendingInstruction(instruction, to: request.messages)
+                    : addingInstruction(instruction, to: request.messages),
                 tools: nil,
                 mode: .none,
                 compiledTools: nil,
@@ -232,7 +323,7 @@ enum ToolChoicePromptPolicy {
                 tools, mode: .required, modelId: request.model, modelType: modelType)
             var prepared = Prepared(
                 messages: nativeFramingHandlesChoice ? request.messages
-                    : forcingInstruction(instruction, in: request.messages),
+                    : forcingInstruction(instruction, in: request.messages, appends: appendsInstructions),
                 tools: tools,
                 mode: .required,
                 compiledTools: compiled,
@@ -266,7 +357,7 @@ enum ToolChoicePromptPolicy {
                 [selected], mode: .named(name), modelId: request.model, modelType: modelType)
             var prepared = Prepared(
                 messages: nativeFramingHandlesChoice ? request.messages
-                    : forcingInstruction(instruction, in: request.messages),
+                    : forcingInstruction(instruction, in: request.messages, appends: appendsInstructions),
                 tools: [selected],
                 mode: .named(name),
                 compiledTools: compiled,
@@ -340,8 +431,10 @@ enum ToolChoicePromptPolicy {
 
     private static func forcingInstruction(
         _ instruction: String,
-        in messages: [OpenAIChatMessage]
+        in messages: [OpenAIChatMessage],
+        appends: Bool
     ) -> [OpenAIChatMessage] {
+        if appends { return MuseGlimmerReferencePrompt.forcingInstruction(instruction, in: messages) }
         var messages = addingInstruction(instruction, to: messages)
         guard let userIndex = messages.lastIndex(where: { $0.role == .user }) else {
             return messages

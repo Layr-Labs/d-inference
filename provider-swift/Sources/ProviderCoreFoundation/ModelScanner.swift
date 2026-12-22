@@ -272,16 +272,22 @@ public struct ModelScanner: Sendable {
         return false
     }
 
+    /// Recovery needs the architecture of a renamed snapshot without inspecting its weights.
+    public static func declaredModelType(at snapshot: URL) -> String? {
+        // Super's indexed configuration is 8.7 MB. Retain the smaller discovery default.
+        boundedModelConfiguration(at: snapshot.appendingPathComponent("config.json"), limit: 16 << 20)?["model_type"] as? String
+    }
+
     /// Discovery must not block on special files or allocate unbounded config data.
-    private static func boundedModelConfiguration(at url: URL) -> [String: Any]? {
+    private static func boundedModelConfiguration(at url: URL, limit: Int = 1_048_576) -> [String: Any]? {
         let fd = open(url.resolvingSymlinksInPath().path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { return nil }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? handle.close() }
         var state = stat()
         guard fstat(fd, &state) == 0, (state.st_mode & S_IFMT) == S_IFREG,
-              state.st_size > 0, state.st_size <= 1_048_576,
-              let data = try? handle.read(upToCount: 1_048_577), data.count == Int(state.st_size) else { return nil }
+              state.st_size > 0, state.st_size <= limit,
+              let data = try? handle.read(upToCount: limit + 1), data.count == Int(state.st_size) else { return nil }
         return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     }
 

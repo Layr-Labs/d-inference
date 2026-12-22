@@ -88,7 +88,7 @@ struct EngineV2PagedPoolDTypeEnvTests {
         let built = try preparedPagedPool(environment: [:])
         #expect(built.pool.layerDTypes == [.float32, .float32])
         #expect(built.pool.groupKeys.count == 2) // full and window ownership differ
-        #expect(built.pool.config.segmentSizeBytes == 64 << 20)
+        #expect(built.pool.config.segmentSizeBytes == PagedKVBackend.servingSegmentBytes)
         let state = try built.backend.makeSequenceState(
             layerKinds: built.kinds, promptLength: 2, maxLength: 16)
         #expect(built.backend.bytesWired > 0)

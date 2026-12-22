@@ -88,6 +88,18 @@ struct PrefixCacheReceiptTests {
         #expect(signal.prefixCacheHitTokens == 4096)
     }
 
+    @Test func inconsistentAdoptionCannotCreditUsage() {
+        for (matched, saved) in [(256, 0), (256, 257), (512, 512), (1024, 512)] {
+            let signal = EngineV2RequestUsageSignal()
+            signal.record(stageResult: .init(disposition: .staged(matchedTokens: 256,
+                expectedPrefillTokensSaved: 256, shortenedByCorruption: false), stageMs: 2))
+            signal.record(usage: .init(promptTokens: 768, completionTokens: 1, prefixCacheOutcome: .hit,
+                prefixCacheTier: .snapshot, prefixCacheMatchedTokens: matched, prefixCachePrefillTokensSaved: saved))
+            #expect(signal.prefixCacheHitTokens == 0)
+            #expect(signal.lookupResult?.cachedTokens == 0)
+        }
+    }
+
     @Test("a staged match whose adoption failed reports no cached tokens")
     func failedAdoptionReportsNoCachedTokens() throws {
         let signal = EngineV2RequestUsageSignal()
@@ -136,6 +148,16 @@ struct PrefixCacheReceiptTests {
         #expect(result.stageMs == nil)
         #expect(result.promptAnchor == nil)
         #expect(result.matchedAnchor == nil)
+    }
+
+    @Test func snapshotFromMemoryOnlyTierKeepsValidatedAdoption() {
+        let signal = EngineV2RequestUsageSignal()
+        signal.record(stageResult: .init(disposition: .staged(matchedTokens: 256,
+            expectedPrefillTokensSaved: 256, shortenedByCorruption: false), stageMs: 1, tier: .memory))
+        signal.record(usage: .init(promptTokens: 513, completionTokens: 1, prefixCacheOutcome: .hit,
+            prefixCacheTier: .snapshot, prefixCacheMatchedTokens: 256, prefixCachePrefillTokensSaved: 256))
+        #expect(signal.lookupResult?.tier == .memory)
+        #expect(signal.lookupResult?.cachedTokens == 256)
     }
 
     @Test("snapshot L2 wins retain SSD staging evidence")
@@ -295,7 +317,7 @@ struct PrefixCacheReceiptTests {
         #expect(result(nil).stageMs == nil)
         #expect(result(.nan).stageMs == nil)
         #expect(result(.infinity).stageMs == nil)
-        #expect(result(-1).stageMs == 0)
+        #expect(result(-1).stageMs == nil)
         #expect(result(PrefixCacheReadyResult.maxStageMs + 1).stageMs
             == PrefixCacheReadyResult.maxStageMs)
     }

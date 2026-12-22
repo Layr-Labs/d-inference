@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Offline checks of the cluster test plan and the jobs that run it."""
 
+import contextlib
 import importlib.util
 import io
 import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -403,6 +406,21 @@ class ClusterTestPlanTests(unittest.TestCase):
             plan.build_phase(plan.SELECTIONS, Path(self.enterContext(tempfile.TemporaryDirectory())))
         self.assertEqual(order[:len(plan.LONGEST_COMPILES)], list(plan.LONGEST_COMPILES))
 
+    def test_each_focused_runner_runs_on_one_shard_and_in_no_workflow_step(self):
+        # Shard 1 runs its checks one at a time (397 to 457 s); its second
+        # longest runner runs on shard 2, after that shard's runner steps.
+        focused = [selection for selection in plan.SELECTIONS if selection.lane == "focused"]
+        self.assertEqual([selection.name for selection in focused if selection.shard == 2],
+                         ["focused-LinkWorkerChecks"])
+        self.assertEqual(len({selection.runner for selection in focused}), len(focused))
+        workflow_text = plan.WORKFLOW.read_text()
+        for selection in focused:
+            with self.subTest(selection=selection.name):
+                script = Path(plan.command(selection, Path("/output"))[1][1]).relative_to(ROOT)
+                self.assertTrue((ROOT / script).is_file())
+                # The plan step is the one step that runs it.
+                self.assertNotIn(str(script), workflow_text)
+
     def test_the_group_start_gap_defaults_to_15_seconds_and_refuses_text(self):
         with mock.patch.dict(os.environ, {"CLUSTER_TEST_START_GAP": ""}):
             self.assertEqual(plan.start_gap(), 15.0)
@@ -460,12 +478,17 @@ class ClusterTestPlanTests(unittest.TestCase):
                 self.assertEqual(workflow.run_command(run), f'python3 scripts/cluster-test-plan.py run {lane} "$SHARD"')
                 self.assertEqual(workflow.field(run, "SHARD", indent=10), "${{ matrix.shard }}")
                 self.assertEqual(workflow.field(run, "if"), workflow.READY)
-        self.assertEqual(plan.shards("focused"), [1])
-        focused = {workflow.field(step, "name", indent=6): step
-                   for step in workflow.step_blocks(self.jobs["test-cluster-focused"])}
-        self.assertEqual(workflow.run_command(focused["Run cluster focused checks"]),
-                         "python3 scripts/cluster-test-plan.py run focused 1")
-        self.assertIn("matrix.shard == 1 && ", workflow.field(focused["Run cluster focused checks"], "if"))
+        # Every focused shard of the plan is a shard of the focused job, whose
+        # plan step runs on every shard, so each focused runner runs once.
+        job = self.jobs["test-cluster-focused"]
+        matrix = re.search(r"(?m)^        shard: \[([0-9, ]+)\]$", job).group(1)
+        self.assertEqual([int(shard) for shard in matrix.split(",")], plan.shards("focused"))
+        self.assertEqual(plan.shards("focused"), [1, 2])
+        focused = {workflow.field(step, "name", indent=6): step for step in workflow.step_blocks(job)}
+        run = focused["Run cluster focused checks"]
+        self.assertEqual(workflow.run_command(run), 'python3 scripts/cluster-test-plan.py run focused "$SHARD"')
+        self.assertEqual(workflow.field(run, "SHARD", indent=10), "${{ matrix.shard }}")
+        self.assertNotIn("matrix.shard", workflow.field(run, "if"))
         self.assertIn("        test-cluster-focused macos_arm64 ", self.jobs["route"])
 
     def test_only_the_gpu_job_continues_after_a_failure_and_the_gate_requires_the_others(self):
@@ -479,6 +502,104 @@ class ClusterTestPlanTests(unittest.TestCase):
                 self.assertEqual(workflow.continues_on_error(self.jobs[job_id]), [workflow.SAMPLER_STEPS[-1]])
                 self.assertIn(job_id, needs)
         self.assertNotIn("test-cluster-gpu", self.jobs["provider-test-gate"])
+
+
+class HostGPUArchitectureTests(unittest.TestCase):
+    """MLX_METAL_GPU_ARCH for the GPU lane: the host's GPU, only in a VM whose GPU Metal calls `air64_*`."""
+
+    VM = ("air64_v27", "Apple M3 Ultra (Virtual)")
+
+    def architecture(self, lane, metal, brand, caller=None):
+        """(architecture_environment(lane), its log, whether it read Metal) where Metal names the GPU
+        `metal`, the CPU brand string is `brand` and the caller's environment holds `caller`."""
+        with mock.patch.dict(os.environ, caller or {}), \
+                mock.patch.object(plan, "metal_architecture", return_value=metal) as probe, \
+                mock.patch.object(plan, "cpu_brand", return_value=brand), \
+                contextlib.redirect_stdout(io.StringIO()) as log:
+            if caller is None:
+                os.environ.pop("MLX_METAL_GPU_ARCH", None)
+            return plan.architecture_environment(lane), log.getvalue(), probe.called
+
+    def test_each_chip_has_the_name_metal_gives_its_gpu_on_a_mac(self):
+        # As Metal names them on Macs (`MTLDevice.architecture.name`, MLX's `device_info()`).
+        reported = {"M1 Pro": "applegpu_g13s", "M1 Max": "applegpu_g13s", "M3 Pro": "applegpu_g15s",
+                    "M3 Max": "applegpu_g15s", "M3 Ultra": "applegpu_g15d", "M4 Pro": "applegpu_g16s",
+                    "M4 Max": "applegpu_g16s", "M5": "applegpu_g17g", "M5 Max": "applegpu_g17s",
+                    "M5 Ultra": "applegpu_g17d"}
+        for chip, name in reported.items():
+            with self.subTest(chip=chip):
+                self.assertEqual(plan.host_gpu_architecture(f"Apple {chip} (Virtual)"), name)
+        # An MN chip is generation 12 + N, the two digits MLX reads; `g` base, `s` Pro and Max, `d` Ultra.
+        suffixes = {"": "g", "Pro": "s", "Max": "s", "Ultra": "d"}
+        for chip, name in plan.HOST_GPU_ARCHITECTURES.items():
+            with self.subTest(chip=chip):
+                family, _, tier = chip.partition(" ")
+                self.assertEqual(name, f"applegpu_g{12 + int(family[1:])}{suffixes[tier]}")
+
+    def test_only_a_vm_guests_brand_string_for_a_known_chip_names_a_host(self):
+        for brand in ("Apple M3 Ultra", "Apple M6 Max (Virtual)", "Apple M4 Ultra (Virtual)",
+                      "Apple processor (Virtual)", "Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz", ""):
+            with self.subTest(brand=brand):
+                self.assertIsNone(plan.host_gpu_architecture(brand))
+
+    def test_the_gpu_lane_gets_the_hosts_gpu_only_in_a_vm_whose_gpu_metal_calls_air64(self):
+        cases = (
+            # Metal's name, the CPU brand string, the processes' MLX_METAL_GPU_ARCH, the log
+            (*self.VM, "applegpu_g15d", "::notice "),
+            ("air64_v27", "Apple M4 Pro (Virtual)", "applegpu_g16s", "::notice "),
+            ("applegpu_g15d", "Apple M3 Ultra", None, ""),  # a Mac
+            ("applegpu_g16s", "Apple M4 Max (Virtual)", None, ""),  # a VM whose GPU Metal names itself
+            ("air64_v27", "Apple M6 Max (Virtual)", None, "::warning "),  # a chip the table does not name
+            ("", "Apple M3 Ultra (Virtual)", None, "unavailable"),  # no Metal device or no Swift
+        )
+        for metal, brand, host, log in cases:
+            with self.subTest(metal=metal, brand=brand):
+                environment, printed, _ = self.architecture("nonblocking", metal, brand)
+                self.assertEqual(environment, {"MLX_METAL_GPU_ARCH": host} if host else {})
+                if log:
+                    self.assertIn(log, printed)
+                else:
+                    self.assertEqual(printed, "")
+
+    def test_a_vm_on_an_m5_keeps_metals_name_because_the_hosts_would_turn_on_nax(self):
+        for chip, name in plan.HOST_GPU_ARCHITECTURES.items():
+            with self.subTest(chip=chip):
+                environment, printed, _ = self.architecture("nonblocking", "air64_v27", f"Apple {chip} (Virtual)")
+                if chip.startswith("M5"):
+                    self.assertEqual(environment, {})
+                    self.assertIn("NAX kernels", printed)
+                else:
+                    self.assertEqual(environment, {"MLX_METAL_GPU_ARCH": name})
+
+    def test_a_callers_value_and_the_other_lanes_keep_mlxs_own_reading(self):
+        for value in ("applegpu_g17s", ""):
+            with self.subTest(MLX_METAL_GPU_ARCH=value):
+                self.assertEqual(self.architecture("nonblocking", *self.VM, {"MLX_METAL_GPU_ARCH": value}),
+                                 ({}, "", False))
+        for lane in ("blocking", "focused"):
+            with self.subTest(lane=lane):
+                self.assertEqual(self.architecture(lane, *self.VM), ({}, "", False))
+
+    def test_every_gpu_lane_process_in_a_vm_starts_with_the_hosts_gpu(self):
+        with mock.patch.object(plan.subprocess, "Popen") as launch, \
+                mock.patch.object(plan, "mark"), \
+                mock.patch.object(plan, "metal_architecture", return_value=self.VM[0]), \
+                mock.patch.object(plan, "cpu_brand", return_value=self.VM[1]), \
+                mock.patch.dict(os.environ), tempfile.TemporaryDirectory() as output:
+            os.environ.pop("MLX_METAL_GPU_ARCH", None)
+            launch.return_value.__enter__.return_value.wait.return_value = 0
+            for selection in plan.SELECTIONS:
+                with self.subTest(selection=selection.name):
+                    launch.reset_mock()
+                    plan.execute(selection, plan.Path(output))
+                    launch.assert_called_once()
+                    expected = "applegpu_g15d" if selection.lane == "nonblocking" else None
+                    self.assertEqual(launch.call_args.kwargs["env"].get("MLX_METAL_GPU_ARCH"), expected)
+
+    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("swift"), "reads this Mac's GPU and CPU")
+    def test_the_probes_read_metals_name_and_the_cpu_brand_string(self):
+        self.assertRegex(plan.metal_architecture(), r"^(?:applegpu_g\d\d[a-z]|air64_v\d+)$")
+        self.assertRegex(plan.cpu_brand(), r"^Apple M\d")
 
 
 if __name__ == "__main__":

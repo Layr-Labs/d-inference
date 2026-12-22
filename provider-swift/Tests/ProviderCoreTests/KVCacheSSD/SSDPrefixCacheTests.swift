@@ -99,17 +99,20 @@ private func makeCache(
     kvBudget: GlobalKVCacheBudget? = nil,
     diskBudget: SSDDiskBudget = SSDDiskBudget(),
     epochStore: SSDCacheEpochStore? = nil,
+    build: PrefixCachePolicy.CheckpointBuild? = nil,
     maintainWholeRoot: (@Sendable () -> Void)? = nil,
     donationRecorder: any PrefixCacheDonationRecording = PrefixCacheDonationTelemetry.shared
 ) -> SSDPrefixCache {
+    let layout = SSDBlockStore.layoutEpoch(blockSize: blockSize, layerKinds: fixtureLayerKinds)
     let config = SSDPrefixCache.Config(
         modelId: "test-model",
         promptContractID: "test-prompt-contract",
         weightHash: "test-weight-hash",
         blockSize: blockSize,
         adoptionBoundTokens: adoptionBound,
-        layoutEpoch: SSDBlockStore.layoutEpoch(
-            blockSize: blockSize, layerKinds: fixtureLayerKinds),
+        layoutEpoch: build.map {
+            PrefixCachePolicy.attentionCheckpointEpoch(build: $0, layout: layout, environment: [:], processEnvironment: [:])
+        } ?? layout,
         epochStore: epochStore,
         root: dir,
         ttlSeconds: ttlSeconds,
@@ -734,6 +737,20 @@ struct SSDPrefixCacheModeTests {
         #expect(PrefixCachePolicy.ssdDiskBudgetBytes(environment: [:], freeBytes: nil) == 20 * gib)
         #expect(PrefixCachePolicy.ssdDiskBudgetBytes(environment: [:], freeBytes: 0) == 1)
         #expect(PrefixCachePolicy.ssdDiskBudgetBytes(environment: [:], freeBytes: Int.max) == Int.max / 2)
+        // Existing cache bytes restore the volume baseline so the budget does not shrink as it fills.
+        #expect(
+            PrefixCachePolicy.ssdDiskBudgetBytes(
+                environment: [:], freeBytes: 100 * gib, existingCacheBytes: 50 * gib)
+                == 75 * gib)
+        #expect(
+            PrefixCachePolicy.ssdDiskBudgetBytes(
+                environment: ["DARKBLOOM_PREFIX_CACHE_DISK_GB": "5"], freeBytes: 100 * gib,
+                existingCacheBytes: 50 * gib)
+                == 5 * gib)
+        #expect(
+            PrefixCachePolicy.ssdDiskBudgetBytes(
+                environment: [:], freeBytes: 100 * gib, existingCacheBytes: -50 * gib)
+                == 50 * gib)
         // Malformed env degrades to the default (never crashes, never 0).
         #expect(
             PrefixCachePolicy.ssdDiskBudgetBytes(
@@ -940,6 +957,39 @@ struct SSDPrefixCacheLifecycleTests {
         // Backstop after the fact is a no-op.
         reader.completeStaging(requestID: "req-1")
         #expect(reader.stats().hits == 1)
+    }
+
+    @Test("an update between save and reuse starts cold; the same build after a restart does not",
+          arguments: ["none", "program", "metallib", "macOS"])
+    func updateBetweenSaveAndReuse(changed: String) async throws {
+        let dir = try tempDir("update-\(changed)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let kek = SymmetricKey(size: .bits256)
+        let clock = ClockBox(10_000)
+        let tokens = Array(0 ..< tokenCount)
+        // The local API's own scope: the same key at both starts.
+        let key = LocalEndpoint.generateToken()
+        func scope() -> String { LocalCacheScope.scope(authToken: key, environment: [:]) }
+        func build(_ program: Character, _ metallib: Character, _ os: String) -> PrefixCachePolicy.CheckpointBuild {
+            .init(binary: String(repeating: program, count: 64),
+                  metallib: String(repeating: metallib, count: 64), osVersion: os)
+        }
+        let saved = build("a", "b", "27.2")
+        let loaded = build(changed == "program" ? "c" : "a", changed == "metallib" ? "c" : "b",
+                           changed == "macOS" ? "27.3" : "27.2")
+
+        let writer = makeCache(dir: dir, kek: kek, clock: clock, build: saved)
+        writer.donate(tokens: tokens, snapshots: fixtureSnapshots(tokenCount: tokens.count),
+                      layerKinds: fixtureLayerKinds, cacheSalt: scope())
+        #expect(await waitForIndexCount(writer, atLeast: 8))
+        writer.close()
+
+        let reader = makeCache(dir: dir, kek: kek, clock: clock, build: loaded)
+        defer { reader.close() }
+        reader.scanOnDisk()
+        let staged = await reader.stage(requestID: "after", promptTokens: tokens + [999], cacheScope: scope())
+        #expect(staged.staged == (changed == "none"))
+        #expect(reader.index.count == (changed == "none" ? 8 : 0))
     }
 
     @Test("real SSD hit and miss p95 stay inside the configured stage deadline")

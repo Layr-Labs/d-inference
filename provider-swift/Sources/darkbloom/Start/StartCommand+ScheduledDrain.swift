@@ -8,7 +8,7 @@ extension Start {
         disarmRecovery: @escaping @Sendable () throws -> Void = { try WatchdogAgent.stop() }
     ) async {
         await ProviderTermination.shared.install {
-            // Shutdown may finish immediately after this handler returns.
+            // AppKit may terminate immediately after this handler returns.
             defer { ProviderProcessRun.finish() }
             if let identity = ProcessIdentity.current(),
                let request = LifecycleMailbox(identity: identity).readRequest(),

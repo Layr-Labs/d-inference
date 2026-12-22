@@ -22,9 +22,11 @@ extension Status {
     /// How this Mac serves now, from the running provider: a `Serving:` line (and one more while Darkbloom requests
     /// finish under a pause), then, with a local API, where your requests go. A local API the provider couldn't open
     /// says why, never "network only"; `nextFreePort` gives the port its line suggests, and `server` whose API it is.
-    /// `accountKeySaved` is asked only for a local API with a key. No key and no speed.
+    /// `accountKeySaved` (a key saved for this coordinator) is asked only for a local API with a key, and
+    /// `accountKeyForAnotherCoordinator` only when it says none. No key and no speed.
     static func servingLines(state: DaemonState, liveEndpoint: LocalEndpoint.Info?, route: LocalSettings.Route?,
                              accountKeySaved: () -> Bool,
+                             accountKeyForAnotherCoordinator: () -> Bool = { false },
                              nextFreePort: (UInt16) -> UInt16? = { LocalAPIPort.nextFree(besides: $0) },
                              server: LocalFirstWords.LocalAPIServer = .singleMac(paired: false),
                              now: Date = Date()) -> [String] {
@@ -32,7 +34,9 @@ extension Status {
             // Only me's server reports itself from the start of its first load, before its local API listens.
             if state.servesOnlyItsOwner { return [onlyMeStartingLine] }
             guard let failure = state.localAPIFailure else {
-                return ["Serving: Darkbloom network only — this Mac has no local API"]
+                let cli = BuildEnvironment.current.cliName
+                return ["Serving: Darkbloom network only — no local API on this Mac "
+                    + "(`\(cli) local` uses your models only here; `\(cli) start --local-endpoint` adds an API beside the network)"]
             }
             return ["Serving: Darkbloom and you, \(state.meFirst == nil ? "shared" : "me first") — "
                 + "the local API isn't up: "
@@ -47,8 +51,10 @@ extension Status {
             lines = ["Serving: Darkbloom and you, shared — Darkbloom keeps serving while you use this Mac (me first is off)"]
         }
         // Without a local key (`--no-auth`) the router passes nothing on (`LocalRouterConfig.localKeyRequired`).
-        lines.append(liveEndpoint.apiKey.isEmpty ? noLocalKeyRequestsLine
-                     : requestsLine(route: route, accountKeySaved: accountKeySaved()))
+        guard !liveEndpoint.apiKey.isEmpty else { return lines + [noLocalKeyRequestsLine] }
+        let keySaved = accountKeySaved()
+        lines.append(requestsLine(route: route, accountKeySaved: keySaved,
+                                  forAnotherCoordinator: !keySaved && accountKeyForAnotherCoordinator()))
         return lines
     }
 
@@ -61,10 +67,13 @@ extension Status {
         MeFirstWords.lines(snapshot, prefix: "Serving: ", now: now)
     }
 
-    /// Where your requests go when this Mac can't take them, and whether an account key is saved (never the key).
-    static func requestsLine(route: LocalSettings.Route?, accountKeySaved: Bool) -> String {
+    /// Where your requests go when this Mac can't take them, and whether an account key is saved for this coordinator
+    /// (never the key); `forAnotherCoordinator`: the saved one is another coordinator's, so it isn't sent.
+    static func requestsLine(route: LocalSettings.Route?, accountKeySaved: Bool, forAnotherCoordinator: Bool = false)
+        -> String {
         let words = LocalFirstWords.requests(route: route, accountKeySaved: accountKeySaved)
         guard accountKeySaved else {
+            guard !forAnotherCoordinator else { return "Your requests: \(words) · \(AccountKeyState.anotherCoordinatorWords)" }
             return "Your requests: \(words) · no account key (`\(BuildEnvironment.current.cliName) route key` saves one)"
         }
         let pinned = route == .thisMac ? " ([local] route = \"this-mac\")" : ""

@@ -10,6 +10,49 @@ import Darwin
 #endif
 
 extension Start {
+    /// Apply the same model gates before replacing a service and in its foreground child.
+    static func foregroundSelection(
+        _ models: [ModelInfo], config: ProviderConfig, overrides: [String], all: Bool,
+        hardware: HardwareInfo?, capabilities: Set<ProviderRuntimeCapability>,
+        local: Bool, localOnlyModelIDs: Set<String> = []
+    ) -> (servable: [ModelInfo], skipped: [String]) {
+        let selected = advertisedModels(from: models, config: config, modelOverrides: overrides,
+            includeDisabled: all, runtimeCapabilities: capabilities, hardware: hardware,
+            networkOnly: !local, localOnlyModelIDs: localOnlyModelIDs)
+        if local { return locallyServable(selected, mtpMode: config.backend.mtpMode) }
+        return (offeredOnNetwork(selected), [])
+    }
+
+    struct ReplacementRuntime: Sendable {
+        let hardware: HardwareInfo
+        let capabilities: Set<ProviderRuntimeCapability>
+    }
+
+    @TaskLocal static var testReplacementRuntime: ReplacementRuntime?
+
+    static func replacementBlocked(_ ids: [String], config: ProviderConfig, path: URL, local: Bool) -> Bool {
+        FlashNextLoadRefusal.onlyRefused(ids, config: config, path: path) { models in
+            let runtime: ReplacementRuntime? = {
+                #if DEBUG
+                if let testReplacementRuntime { return testReplacementRuntime }
+                #endif
+                guard let hardware = try? HardwareDetector.detect() else { return nil }
+                // Avoid binding MLX on watchdog ticks for ordinary ungated models.
+                let gated = models.contains { !ModelRuntimeRequirements.requiredCapabilities(
+                    for: $0.id, modelType: $0.modelType).isEmpty }
+                return ReplacementRuntime(hardware: hardware, capabilities: gated
+                    ? ProviderRuntimeCapabilityDetector.detectLive(hardware: hardware) : [])
+            }()
+            guard let runtime else { return false }
+            let caps = GLM5NextLocalServing.gatingCapabilities(runtime.capabilities, mode: config.backend.mtpMode)
+            // Recovery is synchronous and offline; use the last persisted catalog exclusions.
+            let excluded: Set<String> = local ? [] : LocalOnlyCatalogStore.read(from: path.deletingLastPathComponent())
+            let fitting = models.filter { $0.estimatedMemoryGb <= Double(runtime.hardware.memoryAvailableGb) }
+            return !foregroundSelection(fitting, config: config, overrides: [], all: true,
+                hardware: runtime.hardware, capabilities: caps, local: local, localOnlyModelIDs: excluded).servable.isEmpty
+        }
+    }
+
     // MARK: - Standalone (--local)
 
     internal func runLocalStandalone(
@@ -27,17 +70,10 @@ extension Start {
         }
         warnBootSecurity(snapshot: bootSecuritySnapshot, coordinatorEnforced: false)
 
-        let selected = advertisedModels(
-            from: snapshot.models,
-            config: config,
-            modelOverrides: model,
-            includeDisabled: all,
-            runtimeCapabilities: runtimeCapabilities
-        )
-
         // v0.7.5 ONE ENGINE, fail loud: say why each model this server can't serve is skipped, and refuse to start
         // when nothing serveable remains — a silent empty catalog would 404 every request with no explanation.
-        let (advertised, skipped) = Self.locallyServable(selected, mtpMode: config.backend.mtpMode)
+        let (advertised, skipped) = Self.foregroundSelection(snapshot.models, config: config,
+            overrides: model, all: all, hardware: snapshot.hardware, capabilities: runtimeCapabilities, local: true)
         for line in skipped { printError(line) }
         guard !advertised.isEmpty else {
             printError(Self.noModelToServe)
@@ -56,7 +92,7 @@ extension Start {
 
         for line in localServerBanner(serving: serving, models: advertised, token: token) { print(line) }
 
-        // A start that serves here runs under the serving host, which turns Ctrl-C into a drain
+        // A start that serves here runs under the AppKit host, which turns Ctrl-C into a drain
         // (`ProviderAppKitHost.shouldHost`); any other caller takes the same signals itself.
         #if os(macOS)
         let signals = ProviderAppKitHost.shouldHost(Darkbloom.commandLineArguments) ? nil
@@ -84,6 +120,7 @@ extension Start {
                 maxCachedModels: Int(clamping: config.backend.maxModelSlots),
                 authToken: token,
                 runtimeCapabilities: runtimeCapabilities,
+                hardware: snapshot.hardware,
                 engineV2MaxConcurrent: config.backend.engineV2MaxConcurrentIsExplicit
                     ? config.backend.engineV2MaxConcurrent : nil,
                 engineV2MaxConcurrentByModel: config.backend.engineV2MaxConcurrentByModel,
@@ -158,11 +195,15 @@ extension Start {
     /// The models this Mac's own server serves (every one through engine v2), and a line for each other one: why it
     /// is skipped.
     static func locallyServable(_ selected: [ModelInfo], mtpMode: MTPMode) -> (servable: [ModelInfo], skipped: [String]) {
-        let (adapted, unsupported) = GLM5NextLocalQualification.partition(selected)
+        let available = selected.filter { !FlashNextLoadRefusal.blocks($0) }
+        let (adapted, unsupported) = GLM5NextLocalQualification.partition(available)
         var skipped = unsupported.map { dropped in
             "Skipping \(dropped.id): " + (GLM5NextLocalQualification.localSelectionRefusal(model: dropped)
                 ?? "model_type '\(dropped.modelType ?? "unknown")' has no engine-v2 adapter (v0.7.5 serves everything "
                 + "through engine v2)")
+        }
+        for model in selected where FlashNextLoadRefusal.blocks(model) {
+            skipped.append("Skipping \(model.id): \(FlashNextLoadRefusal.code): \(FlashNextLoadRefusal.message)")
         }
         let (servable, withoutNativeMTP) = GLM5NextLocalServing.partition(adapted, mode: mtpMode)
         skipped += withoutNativeMTP.map {
@@ -217,7 +258,6 @@ extension Start {
         let serving = resolved ?? servingFromFlags
         Qwen4NgramResidency.enforceMemoryResidencyForNetworkServing()
         let enforced = ServiceLaunchCheck.enforcedInThisBuild
-        try Self.refuseBothModeCoResidencyIfEnforced(serving, enforced: enforced)
         let panicHook = PanicHook.install(suppressCrashReports: enforced)
         if enforced, !panicHook.signalsInstalled {
             printError("Cannot serve the Darkbloom network: fatal crash handlers could not be installed.")
@@ -226,19 +266,40 @@ extension Start {
         try Self.verifyMetalCaptureGuardIfEnforced(enforced: enforced)
         warnBootSecurity(snapshot: bootSecuritySnapshot, coordinatorEnforced: true)
 
-        let launchManaged = LaunchAgent.isCurrentProcessJob()
-        let usePinnedSelection = Self.usesPinnedModelSelection(configPath: snapshot.configPath, launchManaged: launchManaged)
-        let selectedModels = advertisedModels(
-            from: snapshot.models,
-            config: config,
-            modelOverrides: usePinnedSelection ? [] : model,
-            includeDisabled: usePinnedSelection ? false : all,
-            runtimeCapabilities: runtimeCapabilities).filter {
-                !enforced || !Qwen4NetworkPolicy.isFlashNext(modelID: $0.id, modelType: $0.modelType)
-            }
+        let localOnlyModelIDs = await LocalOnlyCatalogStore.resolve(
+            coordinatorURL: coordinatorURL,
+            configDirectory: snapshot.configPath.deletingLastPathComponent())
+
+        // `SDKFeatureDefaults.servedModels` resolves this same selection at process start to decide the shipping
+        // profile: change one, change the other.
+        let usePinnedSelection = LaunchAgent.usesPinnedModelSelection(
+            configPath: snapshot.configPath, launchManaged: LaunchAgent.isCurrentProcessJobOnce)
+        let selectedModels = Self.foregroundSelection(snapshot.models, config: config,
+            overrides: usePinnedSelection ? [] : model, all: usePinnedSelection ? false : all,
+            hardware: hardware, capabilities: runtimeCapabilities, local: false, localOnlyModelIDs: localOnlyModelIDs).servable
 
         guard !selectedModels.isEmpty else {
-            printError("No models selected.")
+            let localEligible = advertisedModels(
+                from: snapshot.models,
+                config: config,
+                modelOverrides: usePinnedSelection ? [] : model,
+                includeDisabled: usePinnedSelection ? false : all,
+                runtimeCapabilities: runtimeCapabilities,
+                hardware: snapshot.hardware,
+                networkOnly: false
+            ).filter {
+                ModelRuntimeRequirements.isLocalOnly(
+                    modelID: $0.id,
+                    modelType: $0.modelType,
+                    localOnlyModelIDs: localOnlyModelIDs)
+            }
+            if !localEligible.isEmpty {
+                let ids = localEligible.map(\.id).joined(separator: ", ")
+                printError("Selected model(s) are local-only and cannot serve on the Darkbloom network: \(ids).")
+                printError("hint: serve local-only models with `\(BuildEnvironment.current.cliName) start --local`")
+            } else {
+                printError("No models selected.")
+            }
             throw ExitCode.failure
         }
 
@@ -247,7 +308,7 @@ extension Start {
         // A Mac whose boot security keeps Darkbloom serving off waits without
         // serving (`ProviderLoop.holdWithoutDarkbloomServing`): let it sleep.
         if bootSecuritySnapshot.servingRefusals.isEmpty { ProcessLifecycle.preventSystemSleep() }
-        defer { ProcessLifecycle.releaseSingleInstanceLock() }
+        defer { ProcessLifecycle.finishConnectedServing() }
         // Only the lock holder is the serving process: record its start
         // (previous_exit / start_reason) before any in-place update exec.
         ProviderProcessRun.begin()
@@ -266,8 +327,10 @@ extension Start {
         let inventory = autopilot.hasConsent
             ? snapshot.models.filter {
                 autopilot.allows($0.id)
-                    && ModelRuntimeRequirements.isEligible(modelID: $0.id, available: runtimeCapabilities)
-                    && (!enforced || !Qwen4NetworkPolicy.isFlashNext(modelID: $0.id, modelType: $0.modelType))
+                    && ModelRuntimeRequirements.isNetworkEligible(
+                        modelID: $0.id, modelType: $0.modelType,
+                        localOnlyModelIDs: localOnlyModelIDs, available: runtimeCapabilities)
+                    && Qwen4NetworkPolicy.flashNextWithheldReason($0) == nil
             } : []
         let combined = selectedModels + inventory.filter { !selectedIDs.contains($0.id) }
         let (verified, modelHashes, modelHashFingerprints) = attachWeightHashes(
@@ -291,7 +354,7 @@ extension Start {
                 + (autopilotStart.catalog == nil ? " (catalog unavailable: recorded downloads only)" : ""))
         }
         let runtimeHashes = (try? RuntimeHashReporter().report().coordinatorRuntimeHashes)
-        let authToken = AuthTokenStore.load()
+        let authToken = Self.providerToken(for: coordinatorURL)
         Self.confirmRunningRelease(coordinatorURL: coordinatorURL)
 
         if config.provider.autoUpdate {
@@ -364,12 +427,6 @@ extension Start {
 
         // A release build serves only over a TLS coordinator connection.
         try CoordinatorTransportPolicy.requireTLS(forServingURL: coordinatorURL)
-        let apnsRelayAvailable: Bool
-        #if os(macOS)
-        apnsRelayAvailable = ProviderAppKitHost.isAPNsRelayAvailable
-        #else
-        apnsRelayAvailable = false
-        #endif
         let loopConfig = ProviderLoopConfig(
             coordinatorURL: coordinatorURL,
             hardware: hardware,
@@ -384,7 +441,8 @@ extension Start {
             configPath: snapshot.configPath,
             autopilotInventory: autopilotInventory,
             autopilotPendingCandidates: autopilotPending,
-            apnsRelayAvailable: apnsRelayAvailable
+            apnsRelayAvailable: Self.servingAPNsAvailable,
+            localOnlyModelIDs: localOnlyModelIDs
         )
 
         do {
@@ -416,6 +474,32 @@ extension Start {
               takesCoordinatorWork: false)
     }
 
+    /// `models` less each Flash-Next row this network start does not offer, each
+    /// reported with its reason (`Qwen4NetworkPolicy.flashNextWithheldReason`:
+    /// a release build offers Flash-Next only where its memory-resident quote fits).
+    static func offeredOnNetwork(
+        _ models: [ModelInfo],
+        withheldReason: (ModelInfo) -> String? = Qwen4NetworkPolicy.flashNextWithheldReason,
+        report: (String) -> Void = { print($0) }
+    ) -> [ModelInfo] {
+        models.filter { model in
+            guard let reason = withheldReason(model) else { return true }
+            report("Not offered on the Darkbloom network: \(reason).")
+            return false
+        }
+    }
+
+    /// Whether the loops this process serves have an APNs producer: a start the AppKit host runs registers for APNs
+    /// itself (`InProcessAPNsRegistration`), so each loop it starts, solo or cluster member, waits for the device token,
+    /// answers code-identity pushes and reconnects for a late token, as 0.10.28's do (`ProviderLoopConfig.apnsRelayAvailable`).
+    static var servingAPNsAvailable: Bool {
+        #if os(macOS)
+        return InProcessAPNsRegistration.shared.isActive
+        #else
+        return false
+        #endif
+    }
+
     static func verifyMetalCaptureGuardIfEnforced(
         enforced: Bool, verify: () throws -> MetalCaptureGuard.VerifiedDevice = MetalCaptureGuard.verifyNativeMetalDevice
     ) throws {
@@ -428,52 +512,14 @@ extension Start {
         }
     }
 
-    static func bothModeCoResidencyRefusal(
-        mode: LocalSettings.Mode,
-        source: ServingModeSource,
-        enforced: Bool = ServiceLaunchCheck.enforcedInThisBuild
-    ) -> String? {
-        guard enforced, mode == .both else { return nil }
-        let cli = BuildEnvironment.current.cliName
-        switch source {
-        case .default:
-            return "Choose how this Mac serves: Both mode is unavailable in release network serving. "
-                + "Run `\(cli) start --local` for Only me (local API only) or `\(cli) start --network` for the Darkbloom network."
-        case .saved:
-            return "Both mode is unavailable in release network serving; your saved [local] mode was left unchanged. "
-                + "Run `\(cli) start --local` for Only me (local API only) or `\(cli) start --network` for the Darkbloom network."
-        case .flag, .today:
-            return "Both mode is unavailable in release network serving. "
-                + "Choose `\(cli) start --local` (Only me) or `\(cli) start --network` (Darkbloom network)."
-        }
-    }
-
-    static func refuseBothModeCoResidencyIfEnforced(
-        _ serving: StartServing, enforced: Bool = ServiceLaunchCheck.enforcedInThisBuild
-    ) throws {
-        try refuseBothModeCoResidencyIfEnforced(mode: serving.mode, source: serving.source, enforced: enforced)
-    }
-
-    static func refuseBothModeCoResidencyIfEnforced(
-        mode: LocalSettings.Mode,
-        source: ServingModeSource,
-        enforced: Bool = ServiceLaunchCheck.enforcedInThisBuild
-    ) throws {
-        guard let message = bothModeCoResidencyRefusal(mode: mode, source: source, enforced: enforced) else { return }
-        printError(message)
-        throw ExitCode.failure
-    }
-
     /// The unified local API of a provider that serves Darkbloom and its owner (Both); nil for the Darkbloom network
     /// only, which then binds nothing and creates no key. Reuses the same persistent bearer token and address as
     /// `--local`; `--no-auth` opts out of the token (trusted/airgapped only). Its router reads `[local] route` again
     /// from `settingsFile`, the provider.toml the start loaded, when it changes.
     static func unifiedLocalEndpoint(
         serving: StartServing, config: ProviderConfig, settingsFile: URL, coordinatorURL: String,
-        enforcedReleaseNetwork: Bool = ServiceLaunchCheck.enforcedInThisBuild,
         loadToken: () throws -> String = { try LocalEndpoint.loadOrCreateToken() }
     ) throws -> LocalInferenceHTTPConfig? {
-        try refuseBothModeCoResidencyIfEnforced(serving, enforced: enforcedReleaseNetwork)
         guard serving.mode == .both else { return nil }
         // FAIL CLOSED: if auth is requested (no --no-auth) but the token
         // can't be created/read, abort rather than silently opening the
@@ -605,7 +651,7 @@ extension Start {
             // Preserve configured login startup for ordinary OS termination;
             // only explicit CLI stop/restart disables it persistently.
             let drained = await loop.drainAndShutdown(timeoutSeconds: ProviderTermination.timeoutSeconds)
-            // Shutdown may finish as soon as this returns true; record the
+            // AppKit may terminate as soon as this returns true; record the
             // clean exit here rather than only after `run()` unwinds.
             if drained {
                 if await loop.lifecycleIsCommandDriven() { ProviderProcessRun.noteLifecycleCommand() }

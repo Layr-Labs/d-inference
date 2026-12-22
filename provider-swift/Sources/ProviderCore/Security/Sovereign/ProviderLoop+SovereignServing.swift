@@ -18,7 +18,7 @@ extension ProviderLoop {
               !SovereignWeightAdmissionPolicy.isDisabledByOperator(in: environment) else { return }
 
         do {
-            let config = try Data(contentsOf: directory.appendingPathComponent("config.json"))
+            let config = try weightFileContents(of: directory.appendingPathComponent("config.json"))
             let modelType = try JSONDecoder().decode(BaseConfiguration.self, from: config).modelType
             let useQwenPLEMMap = Qwen4ExpPLEResidency.qwen4ExpModelTypes.contains(
                 modelType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())

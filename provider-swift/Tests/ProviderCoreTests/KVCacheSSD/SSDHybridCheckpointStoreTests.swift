@@ -59,6 +59,35 @@ struct SSDHybridCheckpointStoreTests {
         #expect(await f.budget.outstandingReservedBytes() == 0)
     }
 
+    /// An entry takes its own name only once it is complete, so what a quit
+    /// leaves of an unfinished one is the writer's temporary file.
+    @Test("a quit while saving leaves no entry, and the next run saves and restores it whole")
+    func quitWhileSaving() async throws {
+        let f = try SSDHybridCheckpointTestFixture()
+        defer { f.remove() }
+        let first = try f.makeStore()
+        #expect(try await f.donate(first) == [256])
+        let file = f.file(first)
+        await first.closeAndWait()
+        let whole = try Data(contentsOf: file)
+        let unfinished = SSDBlockStore.temporaryFileURL(for: file, uuid: UUID())
+        try whole.prefix(whole.count / 2).write(to: unfinished)
+        try FileManager.default.removeItem(at: file)
+
+        let second = try f.makeStore()
+        #expect(second.stats().entries == 0)
+        let cold = await second.stage(requestID: .init(11), request: f.request(), reserveReadScratch: f.reserveReadScratch, makeImportPlan: f.plan)
+        #expect(!cold.staged)
+        #expect(second.stats().filesRead == 0)
+        #expect(try await f.donate(second) == [256])
+        let warm = await second.stage(requestID: .init(12), request: f.request(), reserveReadScratch: f.reserveReadScratch, makeImportPlan: f.plan)
+        #expect(warm.staged)
+        await second.abandonStaging(requestID: .init(12))
+        await second.closeAndWait()
+        #expect(second.stats().stagedBytesInUse == 0)
+        #expect(await f.budget.outstandingReservedBytes() == 0)
+    }
+
     @Test("authenticated repeat avoids another decrypt and never rewrites durable bytes")
     func repeatDeduplicates() async throws {
         let f = try SSDHybridCheckpointTestFixture()

@@ -41,14 +41,21 @@ public struct WeightHasher: Sendable {
     }
 
     /// Compute the integrity hash for a model at a specific snapshot path.
-    public static func computeHash(snapshotDir: URL, modelID: String? = nil) -> String? {
+    /// A file that `known` has a digest for is not read.
+    public static func computeHash(
+        snapshotDir: URL, modelID: String? = nil,
+        known: @escaping @Sendable (URL) -> SHA256Digest? = { _ in nil }
+    ) -> String? {
         let (_, paths) = ModelScanner.collectWeightFiles(in: snapshotDir)
         guard !paths.isEmpty else { return nil }
 
         let label = modelID ?? snapshotDir.lastPathComponent
         logger.info("Computing weight hash for \(label) (\(paths.count) files)...")
 
-        let hash = hashFilesSorted(paths)
+        let hash = hashFilesWithRelativeKey(
+            paths.map { (file: $0, sortKey: $0.path) },
+            workers: resolvedHashWorkers(environment: ProcessInfo.processInfo.environment),
+            known: known)
 
         if let hash {
             let prefix = String(hash.prefix(16))
@@ -61,11 +68,15 @@ public struct WeightHasher: Sendable {
     // MARK: - Change Detection
 
     /// Cheap change-detection fingerprint for a snapshot directory: the sorted
-    /// paths + sizes + mtimes of all integrity files. If the fingerprint is
-    /// unchanged since the last full hash, the weights cannot have drifted
-    /// (threat model: this guards *accidental* drift on honest providers — a
-    /// malicious provider can lie about the reported hash regardless), so the
-    /// expensive full re-read can be skipped on model reload.
+    /// paths + sizes + mtimes of all integrity files, and the SHA-256 of each
+    /// small file a load captures (`VerifiedModelArtifacts`: config, tokenizer
+    /// and chat template). If the fingerprint is unchanged since the last full
+    /// hash, the expensive full re-read can be skipped on model reload. Sizes
+    /// and mtimes can be restored after an edit, so the captured files, which
+    /// decide how a prompt is rendered, are compared by content: an edited
+    /// template forces the re-hash that reports it. Weight shards and other
+    /// files are still compared by size and mtime only: for them this guards
+    /// accidental drift, not a deliberate edit that restores both.
     ///
     /// Returns nil when the directory has no integrity files or a file cannot
     /// be stat'ed — callers must treat nil as "unknown" and re-hash.
@@ -86,7 +97,12 @@ public struct WeightHasher: Sendable {
             else {
                 return nil
             }
-            parts.append("\(url.path)|\(size)|\(mtime.timeIntervalSince1970)")
+            var part = "\(url.path)|\(size)|\(mtime.timeIntervalSince1970)"
+            if VerifiedModelArtifacts.names.contains(url.lastPathComponent) {
+                guard let digest = hashSingleFile(at: resolved) else { return nil }
+                part += "|" + digest.map { String(format: "%02x", $0) }.joined()
+            }
+            parts.append(part)
         }
         return parts.joined(separator: "\n")
     }
@@ -130,7 +146,8 @@ public struct WeightHasher: Sendable {
     }
 
     static func hashFilesWithRelativeKey(
-        _ files: [(file: URL, sortKey: String)], workers: Int
+        _ files: [(file: URL, sortKey: String)], workers: Int,
+        known: @escaping @Sendable (URL) -> SHA256Digest? = { _ in nil }
     ) -> String? {
         let sorted = files.sorted { $0.sortKey < $1.sortKey }
         let count = min(max(1, min(workers, 4)), sorted.count)
@@ -138,7 +155,8 @@ public struct WeightHasher: Sendable {
             let results = OrderedFileDigests(count: sorted.count)
             DispatchQueue.concurrentPerform(iterations: count) { worker in
                 for index in stride(from: worker, to: sorted.count, by: count) {
-                    results.store(hashSingleFile(at: sorted[index].file), at: index)
+                    let file = sorted[index].file
+                    results.store(known(file) ?? hashSingleFile(at: file), at: index)
                 }
             }
             let digests = results.snapshot()
@@ -153,7 +171,7 @@ public struct WeightHasher: Sendable {
         // Combine per-file hashes in sorted order.
         var finalHasher = SHA256()
         for entry in sorted {
-            guard let fileDigest = hashSingleFile(at: entry.file) else {
+            guard let fileDigest = known(entry.file) ?? hashSingleFile(at: entry.file) else {
                 return nil
             }
             // SHA256Digest doesn't conform to DataProtocol; use withUnsafeBytes

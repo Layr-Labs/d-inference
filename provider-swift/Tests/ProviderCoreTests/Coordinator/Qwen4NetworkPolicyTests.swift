@@ -55,20 +55,81 @@ struct Qwen4NetworkPolicyTests {
 
     @Test func aMacThatDoesNotQualifyNeverListsQwen4AndEveryOtherModelIsUnchanged() {
         let models = [Self.qwen4, Self.qwen4Text, Self.qwen36, Self.flashNext]
-        #expect(Qwen4NetworkPolicy.advertisable(models, qualifies: false, excludeFlashNext: false).map(\.id)
+        #expect(Qwen4NetworkPolicy.advertisable(models, qualifies: false, pinsMemoryResidency: false, memoryGb: 128).map(\.id)
             == [Self.qwen36.id, Self.flashNext.id])
-        #expect(Qwen4NetworkPolicy.advertisable(models, qualifies: true, excludeFlashNext: false).map(\.id) == models.map(\.id))
+        #expect(Qwen4NetworkPolicy.advertisable(models, qualifies: true, pinsMemoryResidency: false, memoryGb: 128).map(\.id)
+            == models.map(\.id))
     }
 
-    @Test func networkPolicyCanExcludeFlashNextByIDOrEitherType() {
-        let byID = ModelInfo(id: Qwen4ModelIdentity.registryModelID, sizeBytes: 1, estimatedMemoryGb: 20)
-        let byTextType = ModelInfo(id: "test/flash-next-text", modelType: " QWEN4_EXP_TEXT ", sizeBytes: 1, estimatedMemoryGb: 20)
-        let models = [Self.qwen4, Self.qwen4Text, Self.qwen36, Self.flashNext, byID, byTextType]
-        #expect(Qwen4NetworkPolicy.advertisable(models, qualifies: true, excludeFlashNext: true).map(\.id)
+    // MARK: Flash-Next with its n-gram table in memory
+
+    /// The owned Flash-Next build quoted with its n-gram table resident: about
+    /// 99 GiB of weights (69.2 GiB plus the 29.8 GiB table) at the scanner's
+    /// ordinary 1.2 padding, as a release network start quotes it.
+    static let flashNextInMemory = ModelInfo(
+        id: Qwen4ModelIdentity.registryModelID, modelType: "qwen4_exp", sizeBytes: 99 * gib, estimatedMemoryGb: 118.8)
+
+    /// A release build offers Flash-Next only on a Mac whose load budget (the
+    /// memory cap less the activation floor and minimum KV) holds its
+    /// memory-resident quote: Ultra Macs, not a 128 GB Max.
+    @Test func releaseNetworkServingOffersFlashNextOnlyWhereItsMemoryResidentQuoteFits() {
+        let model = Self.flashNextInMemory
+        for memoryGb in [192.0, 256, 512] {
+            #expect(AutopilotBuildEligibility.fitsLoadBudget(sizeGb: model.estimatedMemoryGb, memoryGb: memoryGb,
+                                                             modelIDs: [model.id]), "\(memoryGb)")
+            #expect(Qwen4NetworkPolicy.flashNextWithheldReason(model, pinsMemoryResidency: true, memoryGb: memoryGb) == nil,
+                    "\(memoryGb)")
+            #expect(Qwen4NetworkPolicy.advertisable([model, Self.qwen36], qualifies: true, pinsMemoryResidency: true,
+                                                    memoryGb: memoryGb).map(\.id) == [model.id, Self.qwen36.id], "\(memoryGb)")
+        }
+        for memoryGb in [128.0, 96, 64] {
+            let reason = Qwen4NetworkPolicy.flashNextWithheldReason(model, pinsMemoryResidency: true, memoryGb: memoryGb)
+            #expect(reason?.contains("needs 118.8 GB with its n-gram table in memory") == true, "\(memoryGb)")
+            #expect(Qwen4NetworkPolicy.advertisable([model, Self.qwen36], qualifies: true, pinsMemoryResidency: true,
+                                                    memoryGb: memoryGb).map(\.id) == [Self.qwen36.id], "\(memoryGb)")
+        }
+        // 128 GB: a 115.2 GB cap less the 5.5 GB activation floor and 1 GB of KV.
+        let reason = Qwen4NetworkPolicy.flashNextWithheldReason(model, pinsMemoryResidency: true, memoryGb: 128)
+        #expect(reason?.hasSuffix("more than this Mac's 108.7 GB load budget") == true, "\(reason ?? "nil")")
+    }
+
+    @Test func releaseNetworkServingChecksFlashNextByIDOrEitherType() {
+        let byID = ModelInfo(id: Qwen4ModelIdentity.registryModelID, sizeBytes: 1, estimatedMemoryGb: 118.8)
+        let byTextType = ModelInfo(id: "test/flash-next-text", modelType: " QWEN4_EXP_TEXT ", sizeBytes: 1,
+                                   estimatedMemoryGb: 118.8)
+        let byLegacyID = ModelInfo(id: Qwen4ModelIdentity.legacyModelID, sizeBytes: 1, estimatedMemoryGb: 118.8)
+        let models = [Self.qwen4, Self.qwen4Text, Self.qwen36, byID, byTextType, byLegacyID]
+        #expect(Qwen4NetworkPolicy.advertisable(models, qualifies: true, pinsMemoryResidency: true, memoryGb: 128).map(\.id)
             == [Self.qwen4.id, Self.qwen4Text.id, Self.qwen36.id])
-        #expect(Qwen4NetworkPolicy.advertisable(models, qualifies: false, excludeFlashNext: true).map(\.id) == [Self.qwen36.id])
+        #expect(Qwen4NetworkPolicy.advertisable(models, qualifies: false, pinsMemoryResidency: true, memoryGb: 128).map(\.id)
+            == [Self.qwen36.id])
+        #expect(Qwen4NetworkPolicy.advertisable(models, qualifies: true, pinsMemoryResidency: true, memoryGb: 256).map(\.id)
+            == models.map(\.id))
         #expect(Qwen4NetworkPolicy.isFlashNext(modelID: Qwen4ModelIdentity.legacyModelID, modelType: nil))
         #expect(!Qwen4NetworkPolicy.isFlashNext(modelID: nil, modelType: nil))
+    }
+
+    /// A row quoted with its table on SSD understates the memory a pinned
+    /// network start loads it into, so a release build never offers it, even
+    /// where the memory-resident quote would fit. A debug build (no pin) and
+    /// every other model are unchanged.
+    @Test func aFlashNextRowQuotedForSSDOffloadIsNotOfferedWhereMemoryIsPinned() {
+        let ssdQuoted = ModelInfo(id: Qwen4ModelIdentity.registryModelID, modelType: "qwen4_exp", sizeBytes: 99 * Self.gib,
+                                  estimatedMemoryGb: 75.026, ssdOffloadedWeightBytes: 32_000_153_600,
+                                  nativeLoadTransientBytes: 6 * Self.gib)
+        let reason = Qwen4NetworkPolicy.flashNextWithheldReason(ssdQuoted, pinsMemoryResidency: true, memoryGb: 512)
+        #expect(reason?.contains("32000153600 bytes of its n-gram table on SSD") == true, "\(reason ?? "nil")")
+        #expect(Qwen4NetworkPolicy.flashNextWithheldReason(ssdQuoted, pinsMemoryResidency: false, memoryGb: 128) == nil)
+        #expect(Qwen4NetworkPolicy.flashNextWithheldReason(Self.flashNextInMemory, pinsMemoryResidency: false, memoryGb: 64)
+            == nil)
+        for other in [Self.qwen4, Self.qwen4Text, Self.qwen36] {
+            #expect(Qwen4NetworkPolicy.flashNextWithheldReason(other, pinsMemoryResidency: true, memoryGb: 16) == nil,
+                    "\(other.id)")
+        }
+        // This process's decision follows the build: a debug build pins nothing.
+        if !ServiceLaunchCheck.enforcedInThisBuild {
+            #expect(Qwen4NetworkPolicy.flashNextWithheldReason(ssdQuoted) == nil)
+        }
     }
 
     /// Every outbound model list goes through the codec's one choke point; the

@@ -6,6 +6,37 @@ import MLXVLM
 import XCTest
 @testable import ProviderCore
 
+/// The prepared public MiMo prompt inputs (docs/developer/mimo-prompt-fixtures.md).
+/// CI and release qualification always prepare both, so a missing input fails
+/// there. A local run with neither variable set skips with the preparation
+/// command; setting only one of them is a configuration error and fails.
+enum MiMoPromptFixtureInputs {
+    static let directoryKey = "MIMO_PROMPT_ARTIFACT_DIRECTORY"
+    static let vectorsKey = "MIMO_PROMPT_REFERENCE_VECTORS"
+
+    struct MissingInput: Error, CustomStringConvertible {
+        let key: String
+        var description: String { "Set \(key); see docs/developer/mimo-prompt-fixtures.md" }
+    }
+
+    static func paths(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) throws -> (directory: URL, vectors: URL) {
+        let directory = environment[directoryKey], vectors = environment[vectorsKey]
+        let continuousIntegration = environment["CI"] != nil || environment["GITHUB_ACTIONS"] != nil
+        if directory == nil, vectors == nil, !continuousIntegration {
+            throw XCTSkip("""
+                MiMo prompt fixtures are not prepared: run `python3 scripts/prepare-mimo-prompt-fixtures.py \
+                --output <fresh directory>` and set \(directoryKey) and \(vectorsKey) to the paths it prints \
+                (docs/developer/mimo-prompt-fixtures.md). CI requires them.
+                """)
+        }
+        guard let directory else { throw MissingInput(key: directoryKey) }
+        guard let vectors else { throw MissingInput(key: vectorsKey) }
+        return (URL(fileURLWithPath: directory), URL(fileURLWithPath: vectors))
+    }
+}
+
 /// Actual pinned tokenizer and production consumer layers. Only the generation
 /// boundary is scripted; no fixture below proves model-generated tool quality.
 enum MiMoConsumerFixture {
@@ -38,9 +69,7 @@ enum MiMoConsumerFixture {
         let original31_sha256: String
     }
     static func load() async throws -> (TokenizerHandle, Corpus) {
-        let env = ProcessInfo.processInfo.environment
-        let directory = URL(fileURLWithPath: try XCTUnwrap(env["MIMO_PROMPT_ARTIFACT_DIRECTORY"]))
-        let vectors = URL(fileURLWithPath: try XCTUnwrap(env["MIMO_PROMPT_REFERENCE_VECTORS"]))
+        let (directory, vectors) = try MiMoPromptFixtureInputs.paths()
         let bytes = try Data(contentsOf: vectors)
         XCTAssertEqual(sha(bytes), "66e6a49a23509fbc99e5389fa4687f2b6175f96d05d7a8be0f323bf4986049bb")
         let corpus = try JSONDecoder().decode(Corpus.self, from: bytes)
@@ -57,8 +86,7 @@ enum MiMoConsumerFixture {
         return result
     }
     static func literalSources() throws -> [String] {
-        let path = try XCTUnwrap(ProcessInfo.processInfo.environment["MIMO_PROMPT_ARTIFACT_DIRECTORY"])
-        let root = URL(fileURLWithPath: path)
+        let root = try MiMoPromptFixtureInputs.paths().directory
         let standalone = try String(contentsOf: root.appendingPathComponent("chat_template.jinja"), encoding: .utf8)
         let config = try XCTUnwrap(JSONSerialization.jsonObject(with:
             Data(contentsOf: root.appendingPathComponent("tokenizer_config.json"))) as? [String: Any])
@@ -66,9 +94,9 @@ enum MiMoConsumerFixture {
     }
     static func nativeProcessor(tokenizer: TokenizerHandle, source: String) throws -> MiMoV26TextProcessor {
         struct Bounds: Decodable { let vocab_size: Int; let max_position_embeddings: Int }
-        let path = try XCTUnwrap(ProcessInfo.processInfo.environment["MIMO_PROMPT_ARTIFACT_DIRECTORY"])
+        let directory = try MiMoPromptFixtureInputs.paths().directory
         let bounds = try JSONDecoder().decode(Bounds.self,
-            from: Data(contentsOf: URL(fileURLWithPath: path).appendingPathComponent("config.json")))
+            from: Data(contentsOf: directory.appendingPathComponent("config.json")))
         return try .init(tokenizer: tokenizer.inner, chatTemplate: source,
             vocabularySize: bounds.vocab_size, maximumSequenceLength: bounds.max_position_embeddings)
     }

@@ -105,11 +105,15 @@ public enum CoordinatorEvent: Sendable {
         senderPublicKey: Data?,
         cacheReceiptNonce: String?,
         cacheScope: String?,
+        visionCacheScope: String? = nil,
         prefixCacheProtocol: Int?,
         cacheReceiptBoundaryMode: String? = nil,
         /// Coordinator-observed fleet-wide repeat demand (token count); nil
         /// from an older coordinator. See `InferenceRequest.cacheRepeatedPrefixTokens`.
         cacheRepeatedPrefixTokens: Int? = nil,
+        /// Speculative first-sight admission (token count); nil when absent.
+        /// See `InferenceRequest.cacheFirstSightTokens`.
+        cacheFirstSightTokens: Int? = nil,
         toolSchemaMetadataProtocol: Int?,
         firstContentDeadline: FirstContentDeadline?,
         receivedAt: ContinuousClock.Instant,
@@ -120,16 +124,27 @@ public enum CoordinatorEvent: Sendable {
         promptWork: PromptWork? = nil,
         /// See `InferenceRequest.gemmaPromptContract`; nil keeps version 1.
         gemmaPromptContract: Int? = nil,
+        /// See `InferenceRequest.responsePadding`; nil asks for no padding.
+        responsePadding: Int? = nil,
         /// See `InferenceRequest.frameCachePolicy`; it can only narrow.
         frameCachePolicy: RequestCachePolicy = .default,
         /// See `InferenceRequest.answerPrefill`.
         answerPrefill: Bool = false,
         /// See `InferenceRequest.blind`; nil for an ordinary request.
-        blind: BlindFrame? = nil
+        blind: BlindFrame? = nil,
+        /// Set when this request arrived on an active wire v2 session; the
+        /// provider seals chunks and usage under its per-request key and emits
+        /// raw boxes through v2 chunk-batch records. Nil keeps the legacy path.
+        wireV2: WireV2ResponseContext? = nil,
+        /// The receive path's verdict on the coordinator signature; request
+        /// resume reads it (`RequestResume.Refusal.unsigned`).
+        coordinatorSignature: CoordinatorSignatureCheck = .notChecked
     )
     /// `reason` is nil from a coordinator that sends none.
     case cancel(requestId: String, reason: CoordinatorCancelReason? = nil)
-    case attestationChallenge(nonce: String, timestamp: String, signingProtocol: Int?)
+    /// `modelArtifactProtocol` is the challenge's `model_artifact_protocol`:
+    /// `ModelArtifactProtocol.v1` asks for the signed model artifact digests.
+    case attestationChallenge(nonce: String, timestamp: String, signingProtocol: Int?, modelArtifactProtocol: Int? = nil)
     case codeAttestationResumeChallenge(EncryptedPayload)
     case appAttestShadow(AppAttestShadowPayload, reply: AppAttestShadowReply)
     case runtimeOutdated(mismatches: [RuntimeMismatch])
@@ -211,6 +226,9 @@ public struct CoordinatorClientConfig: Sendable {
     /// which also recognize a repeated blind frame on arrival. Nil for a
     /// provider that serves none.
     public let blindRequests: BlindRequestRegistration?
+    /// Catalog model IDs marked `metadata["local_only"] == true`, excluded from
+    /// coordinator advertisement, network switch, and Autopilot inventory.
+    public let localOnlyModelIDs: Set<String>
     public let sepEphemeralKeyAgreement: @Sendable () -> SEPEphemeralKeyAdvertisement?
 
     public init(
@@ -239,6 +257,7 @@ public struct CoordinatorClientConfig: Sendable {
         memberNegotiationWindow: Duration? = nil,
         requestVerifier: CoordinatorRequestVerifier? = nil,
         blindRequests: BlindRequestRegistration? = nil,
+        localOnlyModelIDs: Set<String> = [],
         sepEphemeralKeyAgreement: @escaping @Sendable () -> SEPEphemeralKeyAdvertisement? = { nil }
     ) {
         self.url = url
@@ -266,6 +285,7 @@ public struct CoordinatorClientConfig: Sendable {
         self.memberNegotiationWindow = memberNegotiationWindow ?? ClusterMemberNegotiation.window
         self.requestVerifier = requestVerifier ?? .pinned()
         self.blindRequests = blindRequests
+        self.localOnlyModelIDs = localOnlyModelIDs
         self.sepEphemeralKeyAgreement = sepEphemeralKeyAgreement
     }
 }
@@ -285,9 +305,12 @@ public struct RuntimeHashes: Sendable {
 
 public enum OutboundMessage: Sendable {
     case drainBarrier(String)
+    case drainBarrierNotice(ProviderDrainNotice)
     case inferenceAccepted(requestId: String)
     case serviceReservationReleased(serviceReservationID: String)
     case inferenceChunk(requestId: String, data: String, encryptedData: EncryptedPayload?)
+    /// Raw `nonce || box` bytes for a wire v2 encrypted-chunk record (no base64).
+    case inferenceChunkRaw(requestId: String, ciphertext: Data, publicKeyBase64: String)
     /// `profile` rides the terminal as the live BUILDER, not the wire
     /// struct: `SendHandle.send` stamps the flush barrier and the send
     /// instant on it, and `CoordinatorClientCodec.providerMessage(for:)`
@@ -377,6 +400,8 @@ public struct AttestationResponsePayload: Sendable {
     public let activeModelHash: String?
     public let templateHashes: [String: String]
     public let modelHashes: [String: String]
+    /// Signed only when the challenge asked (`ModelArtifactProtocol.v1`).
+    public let modelArtifactHashes: [String: [String: String]]
 
     public init(
         nonce: String,
@@ -389,7 +414,8 @@ public struct AttestationResponsePayload: Sendable {
         binaryHash: String? = nil,
         activeModelHash: String? = nil,
         templateHashes: [String: String] = [:],
-        modelHashes: [String: String] = [:]
+        modelHashes: [String: String] = [:],
+        modelArtifactHashes: [String: [String: String]] = [:]
     ) {
         self.nonce = nonce
         self.signature = signature
@@ -402,6 +428,7 @@ public struct AttestationResponsePayload: Sendable {
         self.activeModelHash = activeModelHash
         self.templateHashes = templateHashes
         self.modelHashes = modelHashes
+        self.modelArtifactHashes = modelArtifactHashes
     }
 }
 
@@ -448,8 +475,10 @@ public enum CoordinatorError: LocalizedError, CustomStringConvertible {
 extension CoordinatorClientConfig {
     /// Whether a registration carries a model: the same rule as
     /// `ProviderLoopConfig.admitsModel` (`ProviderExecutionRole.admitsModel`).
-    func admitsModel(_ modelID: String) -> Bool {
-        executionRole.admitsModel(modelID, pairServingGrantedModelIDs: pairServingGrantedModelIDs,
-            runtimeCapabilities: runtimeCapabilities)
+    func admitsModel(_ modelID: String, modelType: String? = nil) -> Bool {
+        executionRole.admitsModel(modelID, modelType: modelType,
+            pairServingGrantedModelIDs: pairServingGrantedModelIDs,
+            runtimeCapabilities: runtimeCapabilities,
+            localOnlyModelIDs: localOnlyModelIDs)
     }
 }

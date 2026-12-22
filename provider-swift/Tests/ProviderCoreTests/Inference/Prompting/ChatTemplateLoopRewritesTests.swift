@@ -92,10 +92,72 @@ struct ChatTemplateLoopRewritesTests {
         for index in 0..<600 {
             let messages = generator.messages(count: index % 70, wellFormed: index % 3 != 0)
             let expected = Self.render(original, messages: messages)
-            #expect(Self.render(fast, messages: messages) == expected, "\(messages)")
+            #expect(Self.render(fast, messages: messages).map { Data($0.utf8) } == expected.map { Data($0.utf8) }, "\(messages)")
             if case .success = expected { rendered += 1 }
         }
         #expect(rendered > 300)
+    }
+
+    @Test(arguments: Skeleton.allCases)
+    func unscopedMultimodalHistory(skeleton: Skeleton) async throws {
+        let fixture = try SyntheticTokenizer(family: .byteLevel, template: skeleton.source)
+        defer { fixture.remove() }
+        let unchanged = try await LocalTokenizerLoader(environment: [ChatTemplateLoopRewrites.environmentKey: "0"])
+            .load(from: fixture.directory)
+        let key = ChatTemplateLoopRewrites.unscopedKey
+        let candidate = try await LocalTokenizerLoader(environment: [key: "1"]).load(from: fixture.directory)
+        #expect(!ChatTemplateLoopRewrites.unscopedEnabled(environment: [:]))
+        for value in ["0", "off", "", "invalid"] {
+            #expect(!ChatTemplateLoopRewrites.unscopedEnabled(environment: [key: value]))
+        }
+        #expect(ChatTemplateLoopRewrites.unscopedEnabled(environment: [key: "1"]))
+        #expect(!ChatTemplateLoopRewrites.unscopedEnabled(environment: [key: "1", ChatTemplateLoopRewrites.environmentKey: "0"]))
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: "0"])[key] == "0")
+        let original = try Self.template(skeleton.source)
+        let fast = try Self.template(ChatTemplateLoopRewrites.apply(to: skeleton.source).template)
+        let function: [String: any Sendable] = ["name": "weather", "arguments": Value.null]
+        for thinking in ["", "thinking é"] {
+            for content: any Sendable in ["<image> café" as any Sendable, [["type": "image"], ["type": "text", "text": "café"]]] {
+                let history: [[String: any Sendable]] = [
+                    ["role": "user", "content": content],
+                    ["role": "assistant", "content": thinking, "tool_calls": [["function": function]]],
+                    ["role": "tool", "content": "sunny"], ["role": "assistant", "content": "OK"],
+                    ["role": "user", "content": "again?"]]
+                let reference = try Self.render(original, messages: history, tools: [function]).get()
+                let ids = try unchanged.applyChatTemplate(messages: history, tools: [function], additionalContext: nil)
+                for _ in 0..<2 {
+                    let actualIDs = try candidate.applyChatTemplate(messages: history, tools: [function], additionalContext: nil)
+                    #expect(actualIDs == ids)
+                    let actual = try Self.render(fast, messages: history, tools: [function]).get()
+                    #expect(Data(actual.utf8) == Data(reference.utf8))
+                }
+            }
+        }
+    }
+
+    @Test func unscopedDefaultPreservesOutputAfterGemmaToolScan() async throws {
+        let scan = ChatTemplateLoopRewrites.gemma4ToolResponseScan.replacements[0].old
+        let resume = "{%- if loop_messages[k]['role'] == 'user' -%}{{- '<resume>' -}}{%- endif -%}"
+        let source = Skeleton.gemma4.source.replacingOccurrences(of: scan, with: scan + resume)
+        let rewrite = ChatTemplateLoopRewrites.apply(to: source)
+        #expect(rewrite.applied == Skeleton.gemma4.expectedRewrites)
+        let history: [[String: any Sendable]] = [
+            ["role": "user", "content": "hi"],
+            ["role": "assistant", "content": "", "tool_calls": [["function": ["name": "weather"]]]],
+            ["role": "tool", "content": "sunny"], ["role": "user", "content": "next question"]]
+        let original = try Self.render(Self.template(source), messages: history).get()
+        let shortened = try Self.render(Self.template(rewrite.template), messages: history).get()
+        #expect(original.contains("<resume>"))
+        #expect(!shortened.contains("<resume>"))
+
+        let fixture = try SyntheticTokenizer(family: .byteLevel, template: source)
+        defer { fixture.remove() }
+        let reference = try await LocalTokenizerLoader(environment: [ChatTemplateLoopRewrites.environmentKey: "0"])
+            .load(from: fixture.directory)
+        let candidate = try await LocalTokenizerLoader(environment: [:]).load(from: fixture.directory)
+        let expected = try reference.applyChatTemplate(messages: history, tools: nil, additionalContext: nil)
+        #expect(expected.count == 141)
+        #expect(try candidate.applyChatTemplate(messages: history, tools: nil, additionalContext: nil) == expected)
     }
 
     @Test("rewrites decline templates without their exact blocks or using their names")
@@ -112,6 +174,8 @@ struct ChatTemplateLoopRewritesTests {
         #expect(ChatTemplateLoopRewrites.gemma4PreviousTurnRole.apply(to: gemma + "{{ ns_prev_nt }}") == nil)
         #expect(ChatTemplateLoopRewrites.isEnabled(environment: [:]))
         #expect(!ChatTemplateLoopRewrites.isEnabled(environment: ["DARKBLOOM_TTFT_TEMPLATE_LOOPS": "0"]))
+        #expect(ChatTemplateLoopRewrites.rewriteIfEnabled(gemma, environment: [:]) != gemma)
+        #expect(ChatTemplateLoopRewrites.rewriteIfEnabled(gemma, environment: ["DARKBLOOM_TTFT_TEMPLATE_LOOPS": "0"]) == gemma)
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(ChatTemplateLoopRewrites.environmentKey))
     }
 
@@ -137,7 +201,7 @@ struct ChatTemplateLoopRewritesTests {
             for index in 0..<400 {
                 let messages = generator.messages(count: 2 + index % 90, wellFormed: index % 4 != 0)
                 let expected = Self.render(original, messages: messages, tools: generator.tools)
-                #expect(Self.render(fast, messages: messages, tools: generator.tools) == expected, "\(path): \(messages)")
+                #expect(Self.render(fast, messages: messages, tools: generator.tools).map { Data($0.utf8) } == expected.map { Data($0.utf8) }, "\(path): \(messages)")
                 if case .success = expected { rendered += 1 }
             }
             #expect(rendered > 150, "\(path): \(applied)")

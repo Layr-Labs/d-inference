@@ -165,7 +165,17 @@ enum GLM5NextPromptPolicy {
                 // decoder's to refuse, never this capture's.
                 let returned = try? root.decodeIfPresent([ReturnedReasoning].self, forKey: Key("messages"))
                 result.returnedReasoning = returned.flatMap { messages in
-                    messages.contains { $0.text != nil } ? messages.map(\.text) : nil
+                    guard messages.contains(where: { $0.text != nil }) else { return nil }
+                    var aligned: [String?] = []
+                    aligned.reserveCapacity(messages.count)
+                    for message in messages {
+                        if let role = message.role, let content = message.content,
+                            ClientBudgetMarkers.dropsMarkerOnlyMessage(role: role, content: content) {
+                            continue
+                        }
+                        aligned.append(message.text)
+                    }
+                    return aligned
                 }
                 // OpenRouter's own fields (`reasoning`, its members,
                 // `include_reasoning`, `thinking`) and OpenAI's
@@ -375,12 +385,18 @@ enum GLM5NextPromptPolicy {
 
         /// The returned text of one message: its `reasoning` string, else its
         /// `reasoning_details` text entries in order. Summary and encrypted
-        /// entries carry no text the template can replay.
+        /// entries carry no text the template can replay. Role and string
+        /// content let capture drop marker-only system/developer entries with
+        /// the request's strip.
         private struct ReturnedReasoning: Decodable {
             let text: String?
+            let role: String?
+            let content: String?
 
             init(from decoder: any Decoder) {
                 let values = try? decoder.container(keyedBy: Key.self)
+                role = try? values?.decode(String.self, forKey: Key("role"))
+                content = try? values?.decode(String.self, forKey: Key("content"))
                 if let reasoning = try? values?.decode(String.self, forKey: Key("reasoning")), !reasoning.isEmpty {
                     text = reasoning
                     return
@@ -444,10 +460,13 @@ enum GLM5NextPromptPolicy {
     /// normalizes a text-only copy through it, then restores symbolic media
     /// parts in its own owned preparation.
     static func normalizedTextInput(
-        request: OpenAIChatCompletionRequest,
-        prepared: ToolChoicePromptPolicy.Prepared,
+        request rawRequest: OpenAIChatCompletionRequest,
+        prepared input: ToolChoicePromptPolicy.Prepared,
         controls: ChatTemplateControls
     ) throws -> ProviderPromptContractPipeline.NormalizedInput {
+        let request = ChatTemplateFixes.droppingClientBudgetMarkers(rawRequest)
+        var prepared = input
+        prepared.messages = ChatTemplateFixes.droppingClientBudgetMarkers(prepared.messages)
         let context = try additionalContext(request: request, controls: controls)
         // Neither mode is constrained here. Required/named choice renders the
         // forcing instruction already in `prepared.messages`, and a JSON
@@ -527,7 +546,8 @@ enum GLM5NextPromptPolicy {
         return .init(messages: messages, tools: tools, additionalContext: context)
     }
 
-    /// Captured returned reasoning aligned with `prepared.messages`. A JSON
+    /// Captured returned reasoning aligned with `prepared.messages`, after
+    /// marker-only system/developer turns are dropped from both. A JSON
     /// response_format adds the service's instruction turn after the leading
     /// system turns (`OpenAIResponseFormatSupport.preparedRequest`), and tool
     /// choice may prepend its own. A capture that does not align with the

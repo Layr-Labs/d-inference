@@ -113,7 +113,13 @@ public struct NativePairMemberInstallation: Sendable {
             identity: identity, profile: profile, rank: rank, executionPlanSHA256: executionPlanSHA256)
         self.policy = policy; self.rank = rank; self.clusterID = clusterID
         self.identity = identity; self.profile = profile
-        localOwner = try .init(installedDarkbloom: installedOwner, batchLanes: batchLanes); self.ownerSHA256 = ownerSHA256
+        // The owner hands the digests this member verifies (and registers) to
+        // the native worker, which refuses to start unless the metallib bytes it
+        // gave MLX and the paged-attention source built into it have them.
+        localOwner = try .init(installedDarkbloom: installedOwner, batchLanes: batchLanes,
+            workerLaunchDigests: [.metallib: NativePairMemberPolicy.hex(runtime.metallib),
+                                  .resourceLibrary: NativePairMemberPolicy.hex(runtime.resourceLibrary)])
+        self.ownerSHA256 = ownerSHA256
         artifacts = [nativeExecutable, metallib, resourceLibrary]; self.chip = chip; self.leaseDirectory = leaseDirectory
         self.machineLock = machineLock
         self.ownerServesCommittedStart = ownerServesCommittedStart; self.bootstrap = bootstrap
@@ -135,32 +141,55 @@ public struct NativePairMemberInstallation: Sendable {
         try policy.require(start, plan: roster?.planDigest, runtime: runtime.block)
         if roster != nil, policy.cluster == nil { throw NativePairMemberError.binding }
     }
-    func prepare(start: ClusterNativeAuthorizationStart, deadline: UInt64) throws -> [DistributedInstalledFiles.Identity] {
+    /// Verified file identities produced by `prepare` / `verifyInstalledFiles`,
+    /// named by role so callers never rely on positional array indices.
+    struct VerifiedFiles: Sendable {
+        let owner: DistributedInstalledFiles.Identity
+        let worker: DistributedInstalledFiles.Identity
+        let metallib: DistributedInstalledFiles.Identity
+        let resourceLibrary: DistributedInstalledFiles.Identity
+
+        var all: [DistributedInstalledFiles.Identity] { [owner, worker, metallib, resourceLibrary] }
+        var count: Int { 4 }
+
+        func requireUnchanged() throws {
+            for file in all { try file.requireUnchanged() }
+        }
+    }
+
+    func prepare(start: ClusterNativeAuthorizationStart, deadline: UInt64) throws -> VerifiedFiles {
         try requireStart(start)
         guard start.rank == rank else { throw NativePairMemberError.binding }
         let gate = try ClusterDeviceExclusion(directoryURL: leaseDirectory, machineLock: machineLock)
         return try withExtendedLifetime(gate) { try verifyInstalledFiles(deadline: deadline) }
     }
-    /// Hashes the owner (first) against its saved pin, and the native executable,
+    /// Hashes the owner against its saved pin, and the native worker executable,
     /// metallib and resource library against the runtime's digests: the
     /// policy's own, or under a model approval this member's setup's worker
     /// pin and the digests it took when it built its registration.
-    func verifyInstalledFiles(deadline: UInt64) throws -> [DistributedInstalledFiles.Identity] {
-        var files = [try DistributedInstalledFiles.verify(localOwner.installedDarkbloom,
-            expectedSHA256: ownerSHA256, maximumBytes: Self.maximumInstalledFileBytes, executable: true, deadline: deadline)]
-        for (i, digest) in [runtime.nativeRuntime, runtime.metallib, runtime.resourceLibrary].enumerated() {
-            files.append(try DistributedInstalledFiles.verify(artifacts[i], expectedSHA256: NativePairMemberPolicy.hex(digest),
-                maximumBytes: Self.maximumInstalledFileBytes, executable: i == 0, deadline: deadline))
-        }
-        for file in files { try file.requireUnchanged() }
+    func verifyInstalledFiles(deadline: UInt64) throws -> VerifiedFiles {
+        let owner = try DistributedInstalledFiles.verify(localOwner.installedDarkbloom,
+            expectedSHA256: ownerSHA256, maximumBytes: Self.maximumInstalledFileBytes, executable: true, deadline: deadline)
+        let worker = try DistributedInstalledFiles.verify(artifacts[0],
+            expectedSHA256: NativePairMemberPolicy.hex(runtime.nativeRuntime),
+            maximumBytes: Self.maximumInstalledFileBytes, executable: true, deadline: deadline)
+        let metallib = try DistributedInstalledFiles.verify(artifacts[1],
+            expectedSHA256: NativePairMemberPolicy.hex(runtime.metallib),
+            maximumBytes: Self.maximumInstalledFileBytes, executable: false, deadline: deadline)
+        let resourceLibrary = try DistributedInstalledFiles.verify(artifacts[2],
+            expectedSHA256: NativePairMemberPolicy.hex(runtime.resourceLibrary),
+            maximumBytes: Self.maximumInstalledFileBytes, executable: false, deadline: deadline)
+        let files = VerifiedFiles(owner: owner, worker: worker, metallib: metallib, resourceLibrary: resourceLibrary)
+        try files.requireUnchanged()
         return files
     }
     /// Before launch, the files `verifyInstalledFiles` returned, in its order:
     /// the owner and native executable by their metadata, as each runs under a
     /// launch verifier that binds its running image to verified bytes (this
     /// member's for the owner, the owner's for its native worker); then the
-    /// metallib and resource library, which the native worker maps itself,
-    /// hashed again.
+    /// metallib the native worker reads itself and the resource library (the
+    /// shipped copy of the source built into it), hashed again: the worker
+    /// compares what it runs with their digests.
     func requireUnchanged(_ files: [DistributedInstalledFiles.Identity], deadline: UInt64) throws {
         let executables = files.prefix(2), mappedInputs = files.dropFirst(2)
         for file in executables { try file.requireUnchanged() }

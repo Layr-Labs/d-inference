@@ -88,6 +88,10 @@ public struct StatusCanonicalInput: Sendable, Equatable {
     public var activeModelHash: String?
     public var templateHashes: [String: String]
     public var modelHashes: [String: String]
+    /// `model_artifact_hashes` (`ModelArtifactProtocol.v1`): signed only when
+    /// not empty, which a challenge that did not ask for them leaves it, so
+    /// the canonical bytes stay those an older coordinator rebuilds.
+    public var modelArtifactHashes: [String: [String: String]]
 
     public init(
         nonce: String,
@@ -98,7 +102,8 @@ public struct StatusCanonicalInput: Sendable, Equatable {
         binaryHash: String? = nil,
         activeModelHash: String? = nil,
         templateHashes: [String: String] = [:],
-        modelHashes: [String: String] = [:]
+        modelHashes: [String: String] = [:],
+        modelArtifactHashes: [String: [String: String]] = [:]
     ) {
         self.nonce = nonce
         self.timestamp = timestamp
@@ -109,6 +114,7 @@ public struct StatusCanonicalInput: Sendable, Equatable {
         self.activeModelHash = activeModelHash
         self.templateHashes = templateHashes
         self.modelHashes = modelHashes
+        self.modelArtifactHashes = modelArtifactHashes
     }
 }
 
@@ -122,6 +128,7 @@ private struct StatusCanonicalPayload: Encodable {
     let activeModelHash: String?
     let templateHashes: [String: String]?
     let modelHashes: [String: String]?
+    let modelArtifactHashes: [String: [String: String]]?
 
     enum CodingKeys: String, CodingKey {
         case nonce
@@ -133,6 +140,7 @@ private struct StatusCanonicalPayload: Encodable {
         case activeModelHash = "active_model_hash"
         case templateHashes = "template_hashes"
         case modelHashes = "model_hashes"
+        case modelArtifactHashes = "model_artifact_hashes"
     }
 }
 
@@ -147,7 +155,8 @@ public enum StatusCanonical {
             binaryHash: nonEmpty(input.binaryHash),
             activeModelHash: nonEmpty(input.activeModelHash),
             templateHashes: input.templateHashes.isEmpty ? nil : input.templateHashes,
-            modelHashes: input.modelHashes.isEmpty ? nil : input.modelHashes
+            modelHashes: input.modelHashes.isEmpty ? nil : input.modelHashes,
+            modelArtifactHashes: input.modelArtifactHashes.isEmpty ? nil : input.modelArtifactHashes
         )
 
         // JSONEncoder's sortedKeys ordering matches Go's encoding/json bytewise
@@ -348,15 +357,20 @@ extension AttestationBuilder {
         activeModelHash: String? = nil,
         runtimeHashes: RuntimeHashes? = nil,
         modelHashes: [String: String] = [:],
-        now: Date = Date()
+        modelArtifactHashes: [String: [String: String]] = [:],
+        now: Date = Date(),
+        securityCommands: SecurityCommandRunner = BootSecuritySnapshot.liveRunner
     ) throws -> ProviderMessage.AttestationResponse {
         // First: a refused challenge signs nothing, the status below included.
         let signature = try signChallenge(
             nonce: nonce, timestamp: timestamp, signingProtocol: signingProtocol, now: now)
 
-        let rdmaDisabled = checkRDMADisabled()
-        let sipEnabled = checkSIPEnabled()
-        let secureBootEnabled = checkSecureBootEnabled()
+        // Each command is bounded (`securityCommands`, 5 s live), so a hung tool can't hold the reply past the
+        // coordinator's 30 s: at most rdma_ctl, csrutil status (only when the kernel's SIP value can't be read),
+        // csrutil authenticated-root and diskutil, 20 s in all. One that doesn't answer reports not confirmed.
+        let rdmaDisabled = checkRDMADisabled(runner: securityCommands)
+        let sipEnabled = checkSIPEnabled(runner: securityCommands)
+        let secureBootEnabled = checkSecureBootEnabled(runner: securityCommands)
         let statusData = try StatusCanonical.build(StatusCanonicalInput(
             nonce: nonce,
             timestamp: timestamp,
@@ -366,7 +380,8 @@ extension AttestationBuilder {
             binaryHash: binaryHash,
             activeModelHash: activeModelHash,
             templateHashes: runtimeHashes?.templateHashes ?? [:],
-            modelHashes: modelHashes
+            modelHashes: modelHashes,
+            modelArtifactHashes: modelArtifactHashes
         ))
         let statusSignature = try identity.sign(signingProtocol.statusBytes(statusData)).base64EncodedString()
 
@@ -381,7 +396,8 @@ extension AttestationBuilder {
             binaryHash: binaryHash,
             activeModelHash: activeModelHash,
             templateHashes: runtimeHashes?.templateHashes ?? [:],
-            modelHashes: modelHashes
+            modelHashes: modelHashes,
+            modelArtifactHashes: modelArtifactHashes
         )
     }
 }
@@ -439,24 +455,48 @@ private func detectSerialNumberFromIOReg() -> String? {
     return parseSerialNumberFromIOReg(output)
 }
 
+/// The fallback when `ioreg` gives none: `system_profiler`'s JSON report, whose
+/// `serial_number` key is the same in every language (its text report labels the
+/// serial in the Mac's primary language). Bounded like the Secure Boot read.
 private func detectSerialNumberFromSystemProfiler() -> String? {
-    guard let output = try? SecurityCommandRunner.live.run(
-        "/usr/sbin/system_profiler", ["SPHardwareDataType"]).stdout
+    let runner = SecurityCommandRunner.bounded(timeout: SecureBootPolicy.commandTimeout,
+                                               outputLimit: SecureBootPolicy.outputLimit)
+    if let json = try? runner.run("/usr/sbin/system_profiler", ["-json", "SPHardwareDataType"]),
+       json.terminationStatus == 0,
+       let serial = parseSerialNumberFromSystemProfilerJSON(Data(json.stdout.utf8)) {
+        return serial
+    }
+    guard let output = try? runner.run("/usr/sbin/system_profiler", ["SPHardwareDataType"]).stdout
     else { return nil }
-
     return parseSerialNumberFromSystemProfiler(output)
+}
+
+/// `serial_number` of the first `SPHardwareDataType` entry, or nil: a missing,
+/// empty or malformed value (whitespace, control characters, over 64 bytes) is
+/// never reported.
+private func boundedSerialNumber(_ raw: String) -> String? {
+    let serial = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !serial.isEmpty, serial.utf8.count <= 64,
+          serial.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) && $0.isASCII })
+    else { return nil }
+    return serial
+}
+
+func parseSerialNumberFromSystemProfilerJSON(_ data: Data) -> String? {
+    guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+          let items = root["SPHardwareDataType"] as? [Any],
+          let first = items.first as? [String: Any],
+          let value = first["serial_number"] as? String
+    else { return nil }
+    return boundedSerialNumber(value)
 }
 
 func parseSerialNumberFromIOReg(_ output: String) -> String? {
     for line in output.components(separatedBy: "\n") {
         guard line.contains("IOPlatformSerialNumber") else { continue }
         let parts = line.split(separator: "\"", omittingEmptySubsequences: false)
-        if parts.count >= 4 {
-            let candidate = String(parts[3]).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !candidate.isEmpty {
-                return candidate
-            }
-        }
+        guard parts.count >= 4 else { return nil }
+        return boundedSerialNumber(String(parts[3]))
     }
     return nil
 }
@@ -464,8 +504,8 @@ func parseSerialNumberFromIOReg(_ output: String) -> String? {
 func parseSerialNumberFromSystemProfiler(_ output: String) -> String? {
     for line in output.components(separatedBy: "\n") {
         if line.contains("Serial Number") {
-            return line.components(separatedBy: ":").last?
-                .trimmingCharacters(in: .whitespaces)
+            guard let candidate = line.components(separatedBy: ":").last else { return nil }
+            return boundedSerialNumber(candidate)
         }
     }
     return nil

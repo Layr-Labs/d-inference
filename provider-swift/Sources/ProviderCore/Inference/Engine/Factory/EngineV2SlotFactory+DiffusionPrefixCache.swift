@@ -39,7 +39,8 @@ extension EngineV2SlotFactory {
                 binaryHash: PrefixCachePolicy.checkpointBinaryHash, loadedMetallibHash: metallibHash(),
                 osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
                 mtpConfig: .init(enabled: false), assistantCodecID: nil,
-                environment: environment, processEnvironment: ProcessInfo.processInfo.environment,
+                environment: environment, processEnvironment: SDKFeatureDefaults.processEnvironment(
+                    modelID: modelId, modelType: SDKFeatureDefaults.otherFamilyType),
                 additionalNumerics: ["layout": CBv2CompleteCheckpointManifest.diffusionBlockLayout,
                                      "attentionStorage": pageBacked ? "segmented-pages-native-sdpa-v1" : "contiguous-native-sdpa-v1",
                                      "prefillChunkSize": String(diffusionPrefillChunkSize)])

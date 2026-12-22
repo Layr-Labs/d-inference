@@ -28,6 +28,20 @@ struct MiMoResidentAdmission {
         return requested
     }
 
+    /// The image candidate is started with qualification switches permitted
+    /// because that flag is its private opt-in, not because it is a diagnostic
+    /// run. So its process refuses every switch that writes request content:
+    /// step evidence (each step's top token IDs and logits), which it would
+    /// otherwise honour, and the batch logit directory, which it would
+    /// otherwise ignore.
+    static func refuseRequestContentSwitches(runtimeProfile: String?, environment: [String: String]) throws {
+        guard runtimeProfile == ClusterMiMoImageCandidate.profileID else { return }
+        let names = [MiMoResidentRuntime.stepEvidenceEnvironmentName,
+                     QwenResidentQualificationSwitches.batchLogitDirectoryEnvironmentName]
+        guard let name = names.first(where: { environment[$0] != nil }) else { return }
+        throw ProbeError("\(name) writes request content; the MiMo image candidate refuses it")
+    }
+
     init(configuration: QwenResidentLoadConfiguration, configBytes: Data, manifestBytes: Data,
          environment: [String: String], now: UInt64, read: (URL, Int) throws -> Data) throws {
         let identity = configuration.identity

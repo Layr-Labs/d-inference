@@ -171,7 +171,9 @@ enum StrictToolFixture {
     static func arguments(_ call: ToolCall) -> [String: MLXLMCommon.JSONValue] { call.function.arguments }
 }
 
-@Suite("Strict tool grammar: Qwen 3.5-family call arguments")
+// Pins the pre-guard rules (`DARKBLOOM_TOOL_CALL_SCHEMA_GUARD=0`, the rollback);
+// `ToolCallSchemaGuardTests` covers the default (TC).
+@Suite("Strict tool grammar: Qwen 3.5-family call arguments", .toolCallSchemaGuardOff)
 struct QwenStrictToolGrammarTests {
     private typealias F = StrictToolFixture
 
@@ -1109,7 +1111,9 @@ private struct StrictToolOutcome {
     }
 }
 
-@Suite("Strict tool grammar through the scheduler and bridge")
+// Pins the pre-guard rules (`DARKBLOOM_TOOL_CALL_SCHEMA_GUARD=0`, the rollback);
+// `ToolCallSchemaGuardTests` covers the default (TC).
+@Suite("Strict tool grammar through the scheduler and bridge", .toolCallSchemaGuardOff)
 struct QwenStrictToolServingTests {
     private static let tokenizer = TokenizerHandle(QwenByteTestTokenizer())
     private static let tools = #"""

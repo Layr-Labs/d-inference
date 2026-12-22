@@ -24,12 +24,18 @@ public struct ModelCatalogClient: Sendable {
     }
 
     /// Fetch the active catalog from the coordinator. `typeFilter` mirrors
-    /// the coordinator's `?type=` query parameter (e.g. "text").
-    public func fetchCatalog(typeFilter: String? = nil) async throws -> [CatalogModel] {
-        try await fetchCatalogSnapshot(typeFilter: typeFilter, includeAliases: false).models
+    /// the coordinator's `?type=` query parameter (e.g. "text"). Updated
+    /// local-aware clients opt into `metadata.local_only == true` entries via
+    /// `?include_local_only=1` (older clients omit it and fail closed).
+    public func fetchCatalog(typeFilter: String? = nil, includeLocalOnly: Bool = true) async throws -> [CatalogModel] {
+        try await fetchCatalogSnapshot(
+            typeFilter: typeFilter, includeAliases: false, includeLocalOnly: includeLocalOnly
+        ).models
     }
 
-    public func fetchCatalogSnapshot(typeFilter: String? = nil, includeAliases: Bool = false) async throws -> CatalogSnapshot {
+    public func fetchCatalogSnapshot(
+        typeFilter: String? = nil, includeAliases: Bool = false, includeLocalOnly: Bool = true
+    ) async throws -> CatalogSnapshot {
         var components = URLComponents(string: "\(coordinatorURL)/v1/models/catalog")!
         var queryItems: [URLQueryItem] = []
         if let typeFilter, !typeFilter.isEmpty {
@@ -37,6 +43,9 @@ public struct ModelCatalogClient: Sendable {
         }
         if includeAliases {
             queryItems.append(URLQueryItem(name: "include_aliases", value: "1"))
+        }
+        if includeLocalOnly {
+            queryItems.append(URLQueryItem(name: "include_local_only", value: "1"))
         }
         components.queryItems = queryItems.isEmpty ? nil : queryItems
         guard let url = components.url else {

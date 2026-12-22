@@ -17,6 +17,7 @@ public actor GlobalKVCacheBudget {
         public var systemAvailable: UInt64
     }
 
+    nonisolated let visionFeatureCacheBudget: VisionFeatureCacheBudget
     nonisolated let processLedger: ProcessMemoryLedger
     /// The RAM-only prefix tier's entries, charged here and yielding to this
     /// budget's refused charges. `.shared` outside tests.
@@ -101,11 +102,13 @@ public actor GlobalKVCacheBudget {
     /// so a load-time resample sees that memory. Host-zeroed backing returns
     /// to the OS when dropped; device-filled backing reaches the MLX cache.
     /// A cancelled caller stops waiting; the request itself still stands.
+    /// A cached-only candidate can become live again. Its acknowledgement
+    /// is not a byte refund: admission must resample actual memory.
     static func releaseRetainedKVSegments(timeout: Duration = .milliseconds(250)) async {
-        guard CBv2RetainedKVSegments.retainedBytes > 0 else { return }
+        guard CBv2RetainedKVSegments.hasReleaseCandidates else { return }
         CBv2RetainedKVSegments.requestRelease()
         let deadline = ContinuousClock.now + timeout
-        while CBv2RetainedKVSegments.retainedBytes > 0, ContinuousClock.now < deadline {
+        while CBv2RetainedKVSegments.hasReleaseCandidates, ContinuousClock.now < deadline {
             do { try await taskSleep(.milliseconds(2)) } catch { return }
         }
     }
@@ -157,9 +160,10 @@ public actor GlobalKVCacheBudget {
         let ledger = Self.makeLedger(
             total: total, capFraction: capFraction, activationReserveBytes: activationReserveBytes,
             configReserveBytes: configReserveBytes,
-            prepareUsage: { _ = Self.allocatorReady }, snapshot: snapshot)
+            prepareUsage: { _ = Self.allocatorReady }, snapshot: snapshot, environment: environment)
         self.processLedger = ledger
         self.memoryOnlyPool = .shared
+        self.visionFeatureCacheBudget = VisionFeatureCacheBudget(ledger: ledger)
         let idleSweep = Self.idleCacheSweepEnabled(environment: environment)
         self.signalsEngineRefusals = Self.busyEnginesKeepReclaimableMemory(environment: environment)
         self.flushCache = clearCache
@@ -209,7 +213,8 @@ public actor GlobalKVCacheBudget {
         auditMinInterval: Duration = GlobalKVCacheBudget.defaultAuditMinInterval,
         clockNow: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
         emitAuditEvent: @escaping @Sendable (TelemetrySeverity, String, [String: AnyCodableValue]) -> Void = { _, _, _ in },
-        memoryOnlyPool: MemoryOnlyCheckpointPool = .shared
+        memoryOnlyPool: MemoryOnlyCheckpointPool = .shared,
+        environment: [String: String] = [:]
     ) {
         self.memoryOnlyPool = memoryOnlyPool
         let serviceBudget = suppliedServiceBudget ?? WholeMacServiceBudget()
@@ -219,9 +224,11 @@ public actor GlobalKVCacheBudget {
         self.configReserveBytes = configReserveBytes
         self.loadReserveBytes = UnifiedMemoryCap.loadReserveBytes(
             physicalBytes: total, configReserveBytes: configReserveBytes, capFraction: capFraction)
-        self.processLedger = Self.makeLedger(
+        let ledger = Self.makeLedger(
             total: total, capFraction: capFraction, activationReserveBytes: activationReserveBytes,
-            configReserveBytes: configReserveBytes, snapshot: memorySnapshot)
+            configReserveBytes: configReserveBytes, snapshot: memorySnapshot, environment: environment)
+        self.processLedger = ledger
+        self.visionFeatureCacheBudget = VisionFeatureCacheBudget(ledger: ledger)
         self.sustainedRejectionAuditThreshold = sustainedRejectionAuditThreshold
         self.rejectionStreakContinuityWindow = rejectionStreakContinuityWindow
         self.clockNow = clockNow
@@ -374,7 +381,8 @@ public actor GlobalKVCacheBudget {
     }
 
     private func commit(requestID: String, bytes: UInt64) -> Bool {
-        let owner = processLedger.createOwner()
+        if bytes > processLedger.snapshot().remainingBytes { visionFeatureCacheBudget.trim() }
+        let owner = processLedger.createOwner(category: .kvCache)
         func charge() throws -> ProcessMemoryLedger.OwnerState {
             try processLedger.replaceCharge(
                 owner: owner.owner, expectedRevision: owner.revision,
@@ -416,9 +424,10 @@ public actor GlobalKVCacheBudget {
     private func yieldMemoryOnlyTier(for bytes: UInt64) -> Bool {
         let pool = memoryOnlyPool
         let available = processLedger.snapshot().remainingBytes
-        guard bytes > available, bytes - available <= pool.bytesInUse else { return false }
-        pool.release(bytes: bytes - available, reason: .shortfall)
-        return true
+        guard bytes > available else { return false }
+        let shortfall = bytes - available
+        guard shortfall <= pool.bytesInUse else { return false }
+        return pool.release(bytes: shortfall, reason: .shortfall)
     }
 
     func recordReservationRefusal(bytes: UInt64) {
@@ -528,7 +537,7 @@ public actor GlobalKVCacheBudget {
     private static func makeLedger(
         total: UInt64, capFraction: Double?, activationReserveBytes: UInt64?,
         configReserveBytes: UInt64, prepareUsage: @escaping @Sendable () -> Void = {},
-        snapshot: @escaping @Sendable () -> MemorySnapshot
+        snapshot: @escaping @Sendable () -> MemorySnapshot, environment: [String: String]
     ) -> ProcessMemoryLedger {
         let cap = UnifiedMemoryCap.hardCapBytes(physicalBytes: total, capFraction: capFraction)
         let operatorCap = total > configReserveBytes ? total - configReserveBytes : 0
@@ -542,7 +551,7 @@ public actor GlobalKVCacheBudget {
                 return .init(
                     activeBytes: current.active, cacheBytes: current.cache,
                     systemAvailableBytes: current.systemAvailable)
-            })
+            }, environment: environment)
     }
 
     // MARK: - Test support

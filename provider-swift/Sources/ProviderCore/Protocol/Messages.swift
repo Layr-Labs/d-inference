@@ -184,6 +184,10 @@ public struct PrefixCacheAnchor: Codable, Sendable, Equatable {
 
 public enum ProviderMessage: Sendable, Equatable {
     case drainBarrier(String)
+    /// `provider_drain` with optional `drain_reason` / `drain_deadline_ms`.
+    /// Legacy senders keep `.drainBarrier(requestId)`, whose wire bytes are
+    /// unchanged.
+    case drainBarrierNotice(ProviderDrainNotice)
     case register(Register)
     case heartbeat(Heartbeat)
     case inferenceAccepted(InferenceAccepted)
@@ -241,6 +245,18 @@ public enum ProviderMessage: Sendable, Equatable {
         public var apnsDeviceToken: String?
         public var apnsEnvironment: String?
         public var appAttestProtocol: Int?
+        /// The newest App Attest transcript version this provider signs
+        /// (`AppAttestTranscript.v4`): a coordinator that knows it asks
+        /// for version 4, which signs the serving mode and the coordinator
+        /// peer; any other keeps version 3. Mirrors
+        /// RegisterMessage.AppAttestTranscript (Go).
+        public var appAttestTranscript: Int?
+        /// The model artifact protocol this provider signs
+        /// (`ModelArtifactProtocol.v1`): a coordinator that knows it asks, in
+        /// each attestation challenge, for the signed digests of the
+        /// tokenizer, chat template and configuration each loaded model was
+        /// built from. Mirrors RegisterMessage.ModelArtifactProtocol (Go).
+        public var modelArtifactProtocol: Int?
         public var appAttestResumeProtocol: Int?
         public var appAttestResumeNonce: String?
         /// Provider-confirmed prefix-cache protocol version. Omitted by legacy
@@ -264,10 +280,26 @@ public enum ProviderMessage: Sendable, Equatable {
         /// is excluded from routing before its first heartbeat. Omitted
         /// otherwise; older coordinators ignore it.
         public var busy: ProviderBusy?
+        /// Pressure-signal protocol version this provider speaks
+        /// (`ProviderPressureSignal.protocolVersion`); omitted unless the
+        /// feature is on, so legacy registrations stay byte-identical and old
+        /// coordinators ignore it.
+        public var pressureProtocol: Int?
+        /// Latest pressure/drain snapshot published at registration; omitted
+        /// when none is published.
+        public var pressure: ProviderPressureSignal?
         /// This provider seals a response's terminal fields inside its usage
         /// on every connection (`SealedTerminalFields`); omitted by older
         /// providers.
         public var terminalFieldsSealed: Int?
+        /// The response-frame padding this provider applies to a request that
+        /// asks for it (`ResponseFramePadding`); omitted by older providers.
+        public var responsePadding: Int?
+        /// This provider reads an attempt's cache scope from the sealed
+        /// `_darkbloom_cache` copy (`SealedPrefixCacheMetadata`), and a release
+        /// build serves the prefix cache only from it
+        /// (`SealedCacheScopeRequirement`); omitted by older providers.
+        public var sealedCacheScope: Int?
         /// The blind-request protocol this provider serves (`BlindSignedTerms`);
         /// omitted by a provider that serves none.
         public var blindProtocol: Int?
@@ -277,6 +309,26 @@ public enum ProviderMessage: Sendable, Equatable {
         /// The purpose-labelled attestation signing this provider offers
         /// (`AttestationSigningProtocol.advertised`); older providers omit it.
         public var attestationSigningProtocol: Int?
+        /// Compact binary chunk framing protocol this provider offers
+        /// (`chunk_framing_protocol`); present only with
+        /// DARKBLOOM_COMPACT_FRAMING=1, omitted by default.
+        public var chunkFramingProtocol: Int?
+        /// Streaming wire v2 protocol offered (`wire_protocol`); present only
+        /// with DARKBLOOM_WIRE_V2=1 and a fresh session handshake, omitted by
+        /// default. `wire_session_id` and `wire_session_public_key` are the
+        /// provider's per-connection session id and ephemeral X25519 key.
+        public var wireProtocol: Int?
+        public var wireSessionID: String?
+        public var wireSessionPublicKey: String?
+        /// Request resume v1 (`RequestResume`): `1` says this Mac keeps an
+        /// interrupted request's work for a matching dispatch, so a
+        /// coordinator may put a resume id in its sealed bodies. Omitted by
+        /// older providers and by the member role.
+        public var requestResumeProtocol: Int?
+        /// The resume ids of the requests this Mac holds or runs, newest
+        /// first, at most 64 and never more than it runs at once. A routing
+        /// hint only: unsigned, it grants nothing. Omitted when empty.
+        public var resumableRequests: [String]?
         public var sepEphemeralKeyAgreement: SEPEphemeralKeyAdvertisement? = nil
 
         public init(
@@ -304,6 +356,8 @@ public enum ProviderMessage: Sendable, Equatable {
             toolConstraintProtocol: Int? = nil,
             toolConstraintModels: [String]? = nil,
             appAttestProtocol: Int? = nil,
+            appAttestTranscript: Int? = nil,
+            modelArtifactProtocol: Int? = nil,
             appAttestResumeProtocol: Int? = nil,
             appAttestResumeNonce: String? = nil,
             modelAutopilot: ModelAutopilotSnapshot? = nil,
@@ -315,17 +369,37 @@ public enum ProviderMessage: Sendable, Equatable {
             busy: ProviderBusy? = nil,
             gemmaPromptContract: Int? = nil,
             terminalFieldsSealed: Int? = nil,
+            responsePadding: Int? = nil,
+            sealedCacheScope: Int? = nil,
             blindProtocol: Int? = nil,
             requestSigning: ProviderRequestSigning? = nil,
             attestationSigningProtocol: Int? = nil,
+            chunkFramingProtocol: Int? = nil,
+            wireProtocol: Int? = nil,
+            wireSessionID: String? = nil,
+            wireSessionPublicKey: String? = nil,
+            pressureProtocol: Int? = nil,
+            pressure: ProviderPressureSignal? = nil,
+            requestResumeProtocol: Int? = nil,
+            resumableRequests: [String]? = nil,
             sepEphemeralKeyAgreement: SEPEphemeralKeyAdvertisement? = nil
         ) {
             self.sepEphemeralKeyAgreement = sepEphemeralKeyAgreement
             self.attestationSigningProtocol = attestationSigningProtocol
+            self.chunkFramingProtocol = chunkFramingProtocol
+            self.wireProtocol = wireProtocol
+            self.wireSessionID = wireSessionID
+            self.wireSessionPublicKey = wireSessionPublicKey
+            self.pressureProtocol = pressureProtocol
+            self.pressure = pressure
             self.gemmaPromptContract = gemmaPromptContract
             self.terminalFieldsSealed = terminalFieldsSealed
+            self.responsePadding = responsePadding
+            self.sealedCacheScope = sealedCacheScope
             self.blindProtocol = blindProtocol
             self.requestSigning = requestSigning
+            self.requestResumeProtocol = requestResumeProtocol
+            self.resumableRequests = resumableRequests
             self.executionRole = executionRole
             self.memberRegistrationNonce = memberRegistrationNonce
             self.clusterModels = clusterModels
@@ -350,6 +424,8 @@ public enum ProviderMessage: Sendable, Equatable {
             self.apnsDeviceToken = apnsDeviceToken
             self.apnsEnvironment = apnsEnvironment
             self.appAttestProtocol = appAttestProtocol
+            self.appAttestTranscript = appAttestTranscript
+            self.modelArtifactProtocol = modelArtifactProtocol
             self.appAttestResumeProtocol = appAttestResumeProtocol
             self.appAttestResumeNonce = appAttestResumeNonce
             self.prefixCacheProtocol = prefixCacheProtocol
@@ -403,6 +479,12 @@ public enum ProviderMessage: Sendable, Equatable {
         /// Omitted until the comparison ends, and when none runs (a connection
         /// without TLS, or a debug build pinned to a local test coordinator).
         public var coordinatorConnectionCheck: String?
+        /// Pressure-signal protocol version this heartbeat speaks
+        /// (`ProviderPressureSignal.protocolVersion`); omitted unless enabled.
+        public var pressureProtocol: Int?
+        /// Latest pressure/drain snapshot for this heartbeat; omitted when no
+        /// pressure signal is published so legacy heartbeats stay byte-identical.
+        public var pressure: ProviderPressureSignal?
         public var sepEphemeralKeyAgreement: SEPEphemeralKeyAdvertisement? = nil
 
         public init(
@@ -424,8 +506,12 @@ public enum ProviderMessage: Sendable, Equatable {
             clusterSession: ClusterSessionStatus? = nil,
             busy: ProviderBusy? = nil,
             coordinatorConnectionCheck: String? = nil,
+            pressureProtocol: Int? = nil,
+            pressure: ProviderPressureSignal? = nil,
             sepEphemeralKeyAgreement: SEPEphemeralKeyAdvertisement? = nil
         ) {
+            self.pressureProtocol = pressureProtocol
+            self.pressure = pressure
             self.sepEphemeralKeyAgreement = sepEphemeralKeyAgreement
             self.clusterSession = clusterSession
             self.busy = busy
@@ -566,11 +652,20 @@ public enum ProviderMessage: Sendable, Equatable {
         /// The signed refusal of a blind request (`blind_refused`). Omitted on
         /// the wire when nil.
         public let blindRefusal: SignedBlindStatement?
+        /// Advisory delay before retrying a pressure/overload shed. Omitted on
+        /// the wire when nil so legacy frames stay byte-identical.
+        public let retryAfterMs: Int64?
+        /// Why a pressure/overload shed refused the request (closed
+        /// `ProviderDrainReason` vocabulary, e.g. `thermal`, `memory_pressure`).
+        /// Omitted on the wire when nil.
+        public let shedReason: ProviderDrainReason?
 
         public init(
             requestId: String,
             failure: InferenceFailure,
-            profile: InferenceProfile? = nil
+            profile: InferenceProfile? = nil,
+            retryAfterMs: Int64? = nil,
+            shedReason: ProviderDrainReason? = nil
         ) {
             self.requestId = requestId
             self.failureCode = failure.code
@@ -586,6 +681,8 @@ public enum ProviderMessage: Sendable, Equatable {
             self.toolCheck = failure.toolCheck
             self.refusalReason = failure.refusal
             self.blindRefusal = failure.blindRefusal
+            self.retryAfterMs = retryAfterMs
+            self.shedReason = shedReason
         }
 
         /// Decoder-only compatibility path. Discards the legacy free-form
@@ -605,7 +702,9 @@ public enum ProviderMessage: Sendable, Equatable {
             profile: InferenceProfile?,
             toolCheck: ToolNoncomplianceCheck?,
             refusalReason: InferenceRefusalReason?,
-            blindRefusal: SignedBlindStatement?
+            blindRefusal: SignedBlindStatement?,
+            retryAfterMs: Int64?,
+            shedReason: ProviderDrainReason?
         ) {
             self.requestId = decodedRequestId
             self.failureCode = failureCode
@@ -621,6 +720,8 @@ public enum ProviderMessage: Sendable, Equatable {
             self.toolCheck = toolCheck
             self.refusalReason = refusalReason
             self.blindRefusal = blindRefusal
+            self.retryAfterMs = retryAfterMs
+            self.shedReason = shedReason
         }
     }
 
@@ -878,6 +979,10 @@ public enum ProviderMessage: Sendable, Equatable {
         public var activeModelHash: String?
         public var templateHashes: [String: String]
         public var modelHashes: [String: String]
+        /// `model_artifact_hashes`: for each loaded model, the SHA-256 of each
+        /// model artifact its tokenizer was built from, sent only when the
+        /// challenge asked for them (`ModelArtifactProtocol.v1`).
+        public var modelArtifactHashes: [String: [String: String]]
 
         public init(
             nonce: String,
@@ -890,7 +995,8 @@ public enum ProviderMessage: Sendable, Equatable {
             binaryHash: String? = nil,
             activeModelHash: String? = nil,
             templateHashes: [String: String] = [:],
-            modelHashes: [String: String] = [:]
+            modelHashes: [String: String] = [:],
+            modelArtifactHashes: [String: [String: String]] = [:]
         ) {
             self.nonce = nonce
             self.signature = signature
@@ -903,6 +1009,7 @@ public enum ProviderMessage: Sendable, Equatable {
             self.activeModelHash = activeModelHash
             self.templateHashes = templateHashes
             self.modelHashes = modelHashes
+            self.modelArtifactHashes = modelArtifactHashes
         }
     }
 
@@ -1027,6 +1134,8 @@ extension ProviderMessage: Codable {
         case apnsDeviceToken = "apns_device_token"
         case apnsEnvironment = "apns_environment"
         case appAttestProtocol = "app_attest_protocol"
+        case appAttestTranscript = "app_attest_transcript"
+        case modelArtifactProtocol = "model_artifact_protocol"
         case appAttestResumeProtocol = "app_attest_resume_protocol"
         case appAttestResumeNonce = "app_attest_resume_nonce"
         case payload
@@ -1039,9 +1148,17 @@ extension ProviderMessage: Codable {
         case toolConstraintModels = "tool_constraint_models"
         case gemmaPromptContract = "gemma_prompt_contract"
         case terminalFieldsSealed = "terminal_fields_sealed"
+        case responsePadding = "response_padding"
+        case sealedCacheScope = "sealed_cache_scope"
         case blindProtocol = "blind_protocol"
         case attestationSigningProtocol = "attestation_signing_protocol"
         case requestSigning = "request_signing"
+        case chunkFramingProtocol = "chunk_framing_protocol"
+        case wireProtocol = "wire_protocol"
+        case wireSessionID = "wire_session_id"
+        case wireSessionPublicKey = "wire_session_public_key"
+        case requestResumeProtocol = "request_resume_protocol"
+        case resumableRequests = "resumable_requests"
         case modelAutopilot = "model_autopilot"
         case autopilotInventory = "autopilot_inventory"
         // Heartbeat
@@ -1058,6 +1175,12 @@ extension ProviderMessage: Codable {
         case busyReason = "busy_reason"
         case busySinceMs = "busy_since_ms"
         case busyAddon = "busy_addon"
+        // Register + Heartbeat (pressure/drain signals)
+        case pressureProtocol = "pressure_protocol"
+        case pressure
+        // ProviderDrain extras
+        case drainReason = "drain_reason"
+        case drainDeadlineMs = "drain_deadline_ms"
         // Common
         case requestId = "request_id"
         // InferenceResponseChunk
@@ -1077,6 +1200,8 @@ extension ProviderMessage: Codable {
         case errorReason = "error_reason"
         case terminalCause = "terminal_cause"
         case attemptUsage = "attempt_usage"
+        case retryAfterMs = "retry_after_ms"
+        case shedReason = "shed_reason"
         // Enriched capacity rejection (InferenceError) + CapacityQuote
         case rejectionReason = "rejection_reason"
         case availableTokenBudget = "available_token_budget"
@@ -1104,6 +1229,7 @@ extension ProviderMessage: Codable {
         case binaryHash = "binary_hash"
         case activeModelHash = "active_model_hash"
         case modelHashes = "model_hashes"
+        case modelArtifactHashes = "model_artifact_hashes"
         // LoadModelStatus
         case modelId = "model_id"
         // PrefetchModelStatus
@@ -1134,6 +1260,11 @@ extension ProviderMessage: Codable {
         case .drainBarrier(let id):
             try container.encode(TypeValue.drainBarrier, forKey: .type)
             try container.encode(id, forKey: .requestId)
+        case .drainBarrierNotice(let notice):
+            try container.encode(TypeValue.drainBarrier, forKey: .type)
+            try container.encode(notice.requestId, forKey: .requestId)
+            try container.encodeIfPresent(notice.drainReason, forKey: .drainReason)
+            try container.encodeIfPresent(notice.drainDeadlineMs, forKey: .drainDeadlineMs)
         case .modelAutopilotStatus(let status):
             try status.encode(to: encoder)
             try container.encode(TypeValue.modelAutopilotStatus, forKey: .type)
@@ -1173,6 +1304,8 @@ extension ProviderMessage: Codable {
             try container.encodeIfPresent(r.apnsDeviceToken, forKey: .apnsDeviceToken)
             try container.encodeIfPresent(r.apnsEnvironment, forKey: .apnsEnvironment)
             try container.encodeIfPresent(r.appAttestProtocol, forKey: .appAttestProtocol)
+            try container.encodeIfPresent(r.appAttestTranscript, forKey: .appAttestTranscript)
+            try container.encodeIfPresent(r.modelArtifactProtocol, forKey: .modelArtifactProtocol)
             try container.encodeIfPresent(r.appAttestResumeProtocol, forKey: .appAttestResumeProtocol)
             try container.encodeIfPresent(r.appAttestResumeNonce, forKey: .appAttestResumeNonce)
             if let version = r.prefixCacheProtocol, version != 0 {
@@ -1192,11 +1325,27 @@ extension ProviderMessage: Codable {
                 try container.encode(version, forKey: .gemmaPromptContract)
             }
             try container.encodeIfPresent(r.terminalFieldsSealed, forKey: .terminalFieldsSealed)
+            try container.encodeIfPresent(r.responsePadding, forKey: .responsePadding)
+            try container.encodeIfPresent(r.sealedCacheScope, forKey: .sealedCacheScope)
             try container.encodeIfPresent(r.blindProtocol, forKey: .blindProtocol)
             try container.encodeIfPresent(r.attestationSigningProtocol, forKey: .attestationSigningProtocol)
             try container.encodeIfPresent(r.sepEphemeralKeyAgreement, forKey: .sepEphemeralKeyAgreement)
             try container.encodeIfPresent(r.requestSigning, forKey: .requestSigning)
+            if let version = r.chunkFramingProtocol, version != 0 {
+                try container.encode(version, forKey: .chunkFramingProtocol)
+            }
+            if let version = r.wireProtocol, version != 0 {
+                try container.encode(version, forKey: .wireProtocol)
+            }
+            try container.encodeIfPresent(r.wireSessionID, forKey: .wireSessionID)
+            try container.encodeIfPresent(r.wireSessionPublicKey, forKey: .wireSessionPublicKey)
+            try container.encodeIfPresent(r.requestResumeProtocol, forKey: .requestResumeProtocol)
+            if let held = r.resumableRequests, !held.isEmpty {
+                try container.encode(held, forKey: .resumableRequests)
+            }
             try Self.encodeBusy(r.busy, into: &container)
+            try container.encodeIfPresent(r.pressureProtocol, forKey: .pressureProtocol)
+            try Self.encodePressure(r.pressure, into: &container)
 
         case .heartbeat(let h):
             try container.encode(TypeValue.heartbeat, forKey: .type)
@@ -1226,6 +1375,8 @@ extension ProviderMessage: Codable {
             try container.encodeIfPresent(h.clusterSession, forKey: .clusterSession)
             try Self.encodeBusy(h.busy, into: &container)
             try container.encodeIfPresent(h.coordinatorConnectionCheck, forKey: .coordinatorConnectionCheck)
+            try container.encodeIfPresent(h.pressureProtocol, forKey: .pressureProtocol)
+            try Self.encodePressure(h.pressure, into: &container)
             try container.encodeIfPresent(h.sepEphemeralKeyAgreement, forKey: .sepEphemeralKeyAgreement)
 
         case .serviceReservationReleased(let id):
@@ -1290,6 +1441,8 @@ extension ProviderMessage: Codable {
             try container.encodeIfPresent(e.refusalReason?.rawValue, forKey: .refusalReason)
             try container.encodeIfPresent(e.refusalReason?.clientMessage, forKey: .refusalMessage)
             try container.encodeIfPresent(e.blindRefusal, forKey: .blindRefusal)
+            try container.encodeIfPresent(e.retryAfterMs, forKey: .retryAfterMs)
+            try container.encodeIfPresent(e.shedReason?.rawValue, forKey: .shedReason)
 
         case .attestationResponse(let a):
             try container.encode(TypeValue.attestationResponse, forKey: .type)
@@ -1307,6 +1460,9 @@ extension ProviderMessage: Codable {
             }
             if !a.modelHashes.isEmpty {
                 try container.encode(a.modelHashes, forKey: .modelHashes)
+            }
+            if !a.modelArtifactHashes.isEmpty {
+                try container.encode(a.modelArtifactHashes, forKey: .modelArtifactHashes)
             }
 
         case .appAttestShadow(let p):
@@ -1438,7 +1594,18 @@ extension ProviderMessage: Codable {
 
         switch type {
         case .drainBarrier:
-            self = .drainBarrier(try container.decode(String.self, forKey: .requestId))
+            let requestId = try container.decode(String.self, forKey: .requestId)
+            let drainReason = (try container.decodeIfPresent(String.self, forKey: .drainReason))
+                .flatMap(ProviderDrainReason.init(rawValue:))
+            let drainDeadlineMs = try container.decodeIfPresent(Int64.self, forKey: .drainDeadlineMs)
+            if drainReason != nil || drainDeadlineMs != nil {
+                self = .drainBarrierNotice(ProviderDrainNotice(
+                    requestId: requestId,
+                    drainReason: drainReason,
+                    drainDeadlineMs: drainDeadlineMs))
+            } else {
+                self = .drainBarrier(requestId)
+            }
         case .modelAutopilotStatus:
             self = .modelAutopilotStatus(try ModelAutopilotStatus(from: decoder))
 
@@ -1476,6 +1643,8 @@ extension ProviderMessage: Codable {
                 toolConstraintModels: try container.decodeIfPresent(
                     [String].self, forKey: .toolConstraintModels),
                 appAttestProtocol: try container.decodeIfPresent(Int.self, forKey: .appAttestProtocol),
+                appAttestTranscript: try container.decodeIfPresent(Int.self, forKey: .appAttestTranscript),
+                modelArtifactProtocol: try container.decodeIfPresent(Int.self, forKey: .modelArtifactProtocol),
                 appAttestResumeProtocol: try container.decodeIfPresent(Int.self, forKey: .appAttestResumeProtocol),
                 appAttestResumeNonce: try container.decodeIfPresent(String.self, forKey: .appAttestResumeNonce),
                 modelAutopilot: try container.decodeIfPresent(ModelAutopilotSnapshot.self, forKey: .modelAutopilot),
@@ -1487,10 +1656,23 @@ extension ProviderMessage: Codable {
                 busy: try Self.decodeBusy(from: container),
                 gemmaPromptContract: try container.decodeIfPresent(Int.self, forKey: .gemmaPromptContract),
                 terminalFieldsSealed: try container.decodeIfPresent(Int.self, forKey: .terminalFieldsSealed),
+                responsePadding: try container.decodeIfPresent(Int.self, forKey: .responsePadding),
+                sealedCacheScope: try container.decodeIfPresent(Int.self, forKey: .sealedCacheScope),
                 blindProtocol: try container.decodeIfPresent(Int.self, forKey: .blindProtocol),
                 requestSigning: try container.decodeIfPresent(ProviderRequestSigning.self, forKey: .requestSigning),
                 attestationSigningProtocol: try container.decodeIfPresent(
                     Int.self, forKey: .attestationSigningProtocol),
+                chunkFramingProtocol: try container.decodeIfPresent(
+                    Int.self, forKey: .chunkFramingProtocol),
+                wireProtocol: try container.decodeIfPresent(Int.self, forKey: .wireProtocol),
+                wireSessionID: try container.decodeIfPresent(String.self, forKey: .wireSessionID),
+                wireSessionPublicKey: try container.decodeIfPresent(
+                    String.self, forKey: .wireSessionPublicKey),
+                pressureProtocol: try container.decodeIfPresent(
+                    Int.self, forKey: .pressureProtocol),
+                pressure: Self.decodePressure(from: container),
+                requestResumeProtocol: try container.decodeIfPresent(Int.self, forKey: .requestResumeProtocol),
+                resumableRequests: try container.decodeIfPresent([String].self, forKey: .resumableRequests),
                 sepEphemeralKeyAgreement: try container.decodeIfPresent(
                     SEPEphemeralKeyAdvertisement.self, forKey: .sepEphemeralKeyAgreement)
             ))
@@ -1522,6 +1704,9 @@ extension ProviderMessage: Codable {
                 busy: try Self.decodeBusy(from: container),
                 coordinatorConnectionCheck: try container.decodeIfPresent(
                     String.self, forKey: .coordinatorConnectionCheck),
+                pressureProtocol: try container.decodeIfPresent(
+                    Int.self, forKey: .pressureProtocol),
+                pressure: Self.decodePressure(from: container),
                 sepEphemeralKeyAgreement: try container.decodeIfPresent(
                     SEPEphemeralKeyAdvertisement.self, forKey: .sepEphemeralKeyAgreement)
             ))
@@ -1594,7 +1779,11 @@ extension ProviderMessage: Codable {
                 refusalReason: (try container.decodeIfPresent(String.self, forKey: .refusalReason))
                     .flatMap(InferenceRefusalReason.init(rawValue:)),
                 blindRefusal: (try? container.decodeIfPresent(SignedBlindStatement.self, forKey: .blindRefusal))
-                    .flatMap { $0 }
+                    .flatMap { $0 },
+                retryAfterMs: try container.decodeIfPresent(
+                    Int64.self, forKey: .retryAfterMs),
+                shedReason: (try container.decodeIfPresent(String.self, forKey: .shedReason))
+                    .flatMap(ProviderDrainReason.init(rawValue:))
             ))
 
         case .attestationResponse:
@@ -1609,7 +1798,9 @@ extension ProviderMessage: Codable {
                 binaryHash: try container.decodeIfPresent(String.self, forKey: .binaryHash),
                 activeModelHash: try container.decodeIfPresent(String.self, forKey: .activeModelHash),
                 templateHashes: try container.decodeIfPresent([String: String].self, forKey: .templateHashes) ?? [:],
-                modelHashes: try container.decodeIfPresent([String: String].self, forKey: .modelHashes) ?? [:]
+                modelHashes: try container.decodeIfPresent([String: String].self, forKey: .modelHashes) ?? [:],
+                modelArtifactHashes: try container.decodeIfPresent(
+                    [String: [String: String]].self, forKey: .modelArtifactHashes) ?? [:]
             ))
 
         case .appAttestShadow:
@@ -1778,6 +1969,14 @@ public enum CoordinatorMessage: Sendable, Equatable {
     /// proves protocol support and connection binding only, never attestation,
     /// runtime approval, native-owner authorization or serving readiness.
     case clusterMemberAccepted(ClusterMemberAccepted)
+    /// Per-connection grant to switch inference_response_chunk frames to the
+    /// compact binary format (contract B). Sent only to providers that offered
+    /// `chunk_framing_protocol` in register.
+    case compactFraming(CompactFraming)
+    /// Per-connection wire v2 session grant with the coordinator's ephemeral
+    /// session public key, signed by its request-signing key over the handshake
+    /// transcript. Sent only to providers that offered wire_protocol=2.
+    case wireV2(WireV2Grant)
 
     public struct InferenceRequest: Sendable, Equatable {
         public var requestId: String
@@ -1789,6 +1988,8 @@ public enum CoordinatorMessage: Sendable, Equatable {
         public var promptWork: PromptWork?
         public var cacheReceiptNonce: String?
         public var cacheScope: String?
+        /// Authenticated coordinator image-feature namespace, independent of prefix receipts.
+        public var visionCacheScope: String?
         public var prefixCacheProtocol: Int?
         public var cacheReceiptBoundaryMode: String?
         /// Coordinator-observed fleet-wide repeat demand: the deepest boundary
@@ -1797,6 +1998,10 @@ public enum CoordinatorMessage: Sendable, Equatable {
         /// Nil means an older coordinator (or no granted scope); 0 is a real
         /// value, so it is NOT normalised away like `firstContentBudgetMs`.
         public var cacheRepeatedPrefixTokens: Int?
+        /// Coordinator admission for one speculative first-sight checkpoint of
+        /// this prompt (its token count), sent only with a session-narrowed
+        /// `cacheScope`. Nil (absent, or not positive) means no admission.
+        public var cacheFirstSightTokens: Int?
         public var toolSchemaMetadataProtocol: Int?
         /// Opaque coordinator reservation identity, independent of requestId.
         /// Nil preserves compatibility with coordinators without service leases.
@@ -1806,6 +2011,12 @@ public enum CoordinatorMessage: Sendable, Equatable {
         /// template's text-parts render; nil (an older coordinator, or a
         /// coordinator that has not switched the model on) keeps version 1.
         public var gemmaPromptContract: Int?
+        /// `response_padding`: the version of `ResponseFramePadding` the
+        /// coordinator strips from this request's response frames; nil (an
+        /// older coordinator, or a provider that did not register it) asks for
+        /// none. In the `signed_request` payload; outside the version 1
+        /// signature, where dropping it in transit only leaves the frames unpadded.
+        public var responsePadding: Int?
         /// The coordinator's signature over this request; nil from a
         /// coordinator that does not sign (`CoordinatorRequestVerifier`).
         public var coordinatorSignature: CoordinatorRequestSignature?
@@ -1830,13 +2041,16 @@ public enum CoordinatorMessage: Sendable, Equatable {
             firstContentBudgetMs: Int64? = nil,
             cacheReceiptNonce: String? = nil,
             cacheScope: String? = nil,
+            visionCacheScope: String? = nil,
             prefixCacheProtocol: Int? = nil,
             cacheReceiptBoundaryMode: String? = nil,
             cacheRepeatedPrefixTokens: Int? = nil,
+            cacheFirstSightTokens: Int? = nil,
             toolSchemaMetadataProtocol: Int? = nil,
             serviceReservationID: String? = nil,
             promptWork: PromptWork? = nil,
             gemmaPromptContract: Int? = nil,
+            responsePadding: Int? = nil,
             coordinatorSignature: CoordinatorRequestSignature? = nil,
             frameCachePolicy: RequestCachePolicy = .default,
             answerPrefill: Bool = false,
@@ -1845,6 +2059,7 @@ public enum CoordinatorMessage: Sendable, Equatable {
             self.answerPrefill = answerPrefill
             self.blind = blind
             self.gemmaPromptContract = gemmaPromptContract
+            self.responsePadding = responsePadding
             self.coordinatorSignature = coordinatorSignature
             self.frameCachePolicy = frameCachePolicy
             self.requestId = requestId
@@ -1852,12 +2067,23 @@ public enum CoordinatorMessage: Sendable, Equatable {
             self.firstContentBudgetMs = firstContentBudgetMs.flatMap { $0 > 0 ? $0 : nil }
             self.cacheReceiptNonce = cacheReceiptNonce
             self.cacheScope = cacheScope
+            self.visionCacheScope = visionCacheScope
             self.prefixCacheProtocol = prefixCacheProtocol
             self.cacheReceiptBoundaryMode = cacheReceiptBoundaryMode
             self.cacheRepeatedPrefixTokens = cacheRepeatedPrefixTokens.map { max(0, $0) }
+            self.cacheFirstSightTokens = cacheFirstSightTokens.flatMap { $0 > 0 ? $0 : nil }
             self.toolSchemaMetadataProtocol = toolSchemaMetadataProtocol
             self.serviceReservationID = serviceReservationID
             self.promptWork = promptWork
+        }
+    }
+
+    /// Per-connection grant to switch inference_response_chunk frames to the
+    /// compact binary format (contract B).
+    public struct CompactFraming: Sendable, Equatable {
+        public var protocolVersion: Int
+        public init(protocolVersion: Int) {
+            self.protocolVersion = protocolVersion
         }
     }
 
@@ -1923,10 +2149,16 @@ public enum CoordinatorMessage: Sendable, Equatable {
         /// challenge (`AttestationSigningProtocol`); absent from older
         /// coordinators, which verify unlabelled signatures.
         public var signingProtocol: Int?
-        public init(nonce: String, timestamp: String, signingProtocol: Int? = nil) {
+        /// The model artifact protocol the coordinator asks for
+        /// (`ModelArtifactProtocol.v1`); absent from a coordinator that does
+        /// not verify model artifacts, whose status the provider then signs
+        /// without them.
+        public var modelArtifactProtocol: Int?
+        public init(nonce: String, timestamp: String, signingProtocol: Int? = nil, modelArtifactProtocol: Int? = nil) {
             self.nonce = nonce
             self.timestamp = timestamp
             self.signingProtocol = signingProtocol
+            self.modelArtifactProtocol = modelArtifactProtocol
         }
     }
 
@@ -2048,6 +2280,8 @@ extension CoordinatorMessage: Codable {
         case trustStatus = "trust_status"
         case capacityProbe = "capacity_probe"
         case clusterMemberAccepted = "cluster_member_accepted"
+        case compactFraming = "compact_framing"
+        case wireV2 = "wire_v2"
     }
 
     enum CodingKeys: String, CodingKey {
@@ -2059,11 +2293,14 @@ extension CoordinatorMessage: Codable {
         case serviceReservationID = "service_reservation_id"
         case cacheReceiptNonce = "cache_receipt_nonce"
         case cacheScope = "cache_scope"
+        case visionCacheScope = "vision_cache_scope"
         case prefixCacheProtocol = "prefix_cache_protocol"
         case cacheReceiptBoundaryMode = "cache_receipt_boundary_mode"
         case cacheRepeatedPrefixTokens = "cache_repeated_prefix_tokens"
+        case cacheFirstSightTokens = "cache_first_sight_tokens"
         case toolSchemaMetadataProtocol = "tool_schema_metadata_protocol"
         case gemmaPromptContract = "gemma_prompt_contract"
+        case responsePadding = "response_padding"
         case coordinatorSignature = "coordinator_signature"
         case cachePolicy = "cache_policy"
         case answerPrefill = "answer_prefill"
@@ -2071,6 +2308,7 @@ extension CoordinatorMessage: Codable {
         case signedRequest = "signed_request"
         case nonce, timestamp
         case signingProtocol = "signing_protocol"
+        case modelArtifactProtocol = "model_artifact_protocol"
         case codeChallenge = "code_challenge"
         case payload
         case verified, mismatches
@@ -2093,6 +2331,13 @@ extension CoordinatorMessage: Codable {
         case executionRole = "execution_role"
         case memberRegistrationNonce = "member_registration_nonce"
         case providerID = "provider_id"
+        // CompactFraming / WireV2Grant protocol version
+        case grantProtocol = "protocol"
+        case wireSessionID = "session_id"
+        case wireCoordinatorPublicKey = "coordinator_public_key"
+        case wireKeyID = "key_id"
+        case wireIssuedAtMs = "issued_at_ms"
+        case wireSignature = "signature"
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -2117,15 +2362,18 @@ extension CoordinatorMessage: Codable {
             }
             try container.encodeIfPresent(r.cacheReceiptNonce, forKey: .cacheReceiptNonce)
             try container.encodeIfPresent(r.cacheScope, forKey: .cacheScope)
+            try container.encodeIfPresent(r.visionCacheScope, forKey: .visionCacheScope)
             try container.encodeIfPresent(r.prefixCacheProtocol, forKey: .prefixCacheProtocol)
             try container.encodeIfPresent(r.cacheReceiptBoundaryMode, forKey: .cacheReceiptBoundaryMode)
             try container.encodeIfPresent(r.cacheRepeatedPrefixTokens, forKey: .cacheRepeatedPrefixTokens)
+            try container.encodeIfPresent(r.cacheFirstSightTokens, forKey: .cacheFirstSightTokens)
             try container.encodeIfPresent(
                 r.toolSchemaMetadataProtocol,
                 forKey: .toolSchemaMetadataProtocol)
             try container.encodeIfPresent(r.serviceReservationID, forKey: .serviceReservationID)
             try container.encodeIfPresent(r.promptWork, forKey: .promptWork)
             try container.encodeIfPresent(r.gemmaPromptContract, forKey: .gemmaPromptContract)
+            try container.encodeIfPresent(r.responsePadding, forKey: .responsePadding)
             try container.encodeIfPresent(r.coordinatorSignature, forKey: .coordinatorSignature)
             if r.frameCachePolicy != .default {
                 try container.encode(r.frameCachePolicy.rawValue, forKey: .cachePolicy)
@@ -2149,6 +2397,7 @@ extension CoordinatorMessage: Codable {
             try container.encode(a.nonce, forKey: .nonce)
             try container.encode(a.timestamp, forKey: .timestamp)
             try container.encodeIfPresent(a.signingProtocol, forKey: .signingProtocol)
+            try container.encodeIfPresent(a.modelArtifactProtocol, forKey: .modelArtifactProtocol)
 
         case .appAttestShadow(let p):
             try container.encode(TypeValue.appAttestShadow, forKey: .type)
@@ -2223,6 +2472,19 @@ extension CoordinatorMessage: Codable {
             try container.encode(ack.executionRole, forKey: .executionRole)
             try container.encode(ack.memberRegistrationNonce, forKey: .memberRegistrationNonce)
             try container.encode(ack.providerID, forKey: .providerID)
+
+        case .compactFraming(let grant):
+            try container.encode(TypeValue.compactFraming, forKey: .type)
+            try container.encode(grant.protocolVersion, forKey: .grantProtocol)
+
+        case .wireV2(let grant):
+            try container.encode(TypeValue.wireV2, forKey: .type)
+            try container.encode(grant.protocolVersion, forKey: .grantProtocol)
+            try container.encode(grant.sessionID, forKey: .wireSessionID)
+            try container.encode(grant.coordinatorPublicKey, forKey: .wireCoordinatorPublicKey)
+            try container.encode(grant.keyID, forKey: .wireKeyID)
+            try container.encode(grant.issuedAtMs, forKey: .wireIssuedAtMs)
+            try container.encode(grant.signature, forKey: .wireSignature)
         }
     }
 
@@ -2245,12 +2507,15 @@ extension CoordinatorMessage: Codable {
                     Int64.self, forKey: .firstContentBudgetMs),
                 cacheReceiptNonce: try container.decodeIfPresent(String.self, forKey: .cacheReceiptNonce),
                 cacheScope: try container.decodeIfPresent(String.self, forKey: .cacheScope),
+                visionCacheScope: try container.decodeIfPresent(String.self, forKey: .visionCacheScope),
                 prefixCacheProtocol: try container.decodeIfPresent(
                     Int.self, forKey: .prefixCacheProtocol),
                 cacheReceiptBoundaryMode: try container.decodeIfPresent(
                     String.self, forKey: .cacheReceiptBoundaryMode),
                 cacheRepeatedPrefixTokens: try container.decodeIfPresent(
                     Int.self, forKey: .cacheRepeatedPrefixTokens),
+                cacheFirstSightTokens: try container.decodeIfPresent(
+                    Int.self, forKey: .cacheFirstSightTokens),
                 toolSchemaMetadataProtocol: try container.decodeIfPresent(
                     Int.self, forKey: .toolSchemaMetadataProtocol),
                 serviceReservationID: try container.decodeIfPresent(
@@ -2261,6 +2526,8 @@ extension CoordinatorMessage: Codable {
                 promptWork: try? container.decodeIfPresent(PromptWork.self, forKey: .promptWork),
                 // A malformed value renders version 1, never refuses the request.
                 gemmaPromptContract: try? container.decodeIfPresent(Int.self, forKey: .gemmaPromptContract),
+                // A malformed value asks for no padding, never refuses the request.
+                responsePadding: try? container.decodeIfPresent(Int.self, forKey: .responsePadding),
                 // A malformed signature reads as none: the request is then
                 // served or refused like an unsigned one, never dropped unanswered.
                 coordinatorSignature: try? container.decodeIfPresent(
@@ -2310,7 +2577,8 @@ extension CoordinatorMessage: Codable {
             self = .attestationChallenge(AttestationChallenge(
                 nonce: try container.decode(String.self, forKey: .nonce),
                 timestamp: try container.decode(String.self, forKey: .timestamp),
-                signingProtocol: try container.decodeIfPresent(Int.self, forKey: .signingProtocol)
+                signingProtocol: try container.decodeIfPresent(Int.self, forKey: .signingProtocol),
+                modelArtifactProtocol: try container.decodeIfPresent(Int.self, forKey: .modelArtifactProtocol)
             ))
 
         case .appAttestShadow:
@@ -2368,6 +2636,21 @@ extension CoordinatorMessage: Codable {
                 executionRole: try container.decode(ProviderExecutionRole.self, forKey: .executionRole),
                 memberRegistrationNonce: try container.decode(String.self, forKey: .memberRegistrationNonce),
                 providerID: try container.decode(String.self, forKey: .providerID)
+            ))
+
+        case .compactFraming:
+            self = .compactFraming(CompactFraming(
+                protocolVersion: try container.decode(Int.self, forKey: .grantProtocol)
+            ))
+
+        case .wireV2:
+            self = .wireV2(WireV2Grant(
+                protocolVersion: try container.decode(Int.self, forKey: .grantProtocol),
+                sessionID: try container.decode(String.self, forKey: .wireSessionID),
+                coordinatorPublicKey: try container.decode(String.self, forKey: .wireCoordinatorPublicKey),
+                keyID: try container.decode(String.self, forKey: .wireKeyID),
+                issuedAtMs: try container.decode(Int64.self, forKey: .wireIssuedAtMs),
+                signature: try container.decode(String.self, forKey: .wireSignature)
             ))
         }
     }

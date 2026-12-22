@@ -1,6 +1,6 @@
 # Keep a cluster member always on
 
-> Last updated: 2026-11-20
+> Last updated: 2026-12-20
 
 `darkbloom cluster` on each Mac does all of this. Nothing below is needed: it
 explains what the onboarding sets up and how to check it.
@@ -155,6 +155,14 @@ The rules each Mac applies to the other's progress are in
 2. The drain never cancels an accepted request and sends no drain barrier: a
    drain the pair gives up reopens admission on the same coordinator connection.
    The stop that follows a completed drain acknowledges it as every stop does.
+   A drain released before the part began it changes nothing. A drained part
+   that no stop reaches within `ClusterPairUpdate.drainedHoldSeconds` (900 s)
+   takes requests again and answers `released`. Once the other Mac is ready (or
+   cannot be asked while no pair runs here), each Mac reads its own part again
+   just before it installs (`ClusterPairUpdateCycle.partStillDrained`): a part
+   that started or restarted during the drain, or whose answer no longer says
+   drained (it finished starting, or took requests again), defers the update to
+   the next slot.
 3. A Mac whose partner cannot be asked (no answer, a build without this
    progress, or a progress not rewritten for
    `ClusterPairUpdate.progressStaleSeconds`) goes on alone only when no cluster
@@ -199,7 +207,12 @@ The rules each Mac applies to the other's progress are in
    person stopped the pair since (a counted stop, or `darkbloom stop` / `start
    --solo` while the pair was down, which drop the mark), the mark is over an
    hour old or this Mac no longer holds the control claim; every mark is dropped at the service's
-   start. The single-Mac updater never asks such a pair to follow its install
+   start. The other steps that stop the pair only to start it again (the memory
+   re-plan, a change of the cluster approval, and a registration the service
+   runs for a start on the other Mac's screen) are marked
+   (`ClusterSetupRecord.restartingStop`) and resumed on the same conditions, on
+   any pair ([planned cluster stop ordering](../architecture/inference.md#planned-cluster-stop-ordering)).
+   The single-Mac updater never asks such a pair to follow its install
    (`ClusterPairUpdate.askPairToFollow`). The running supervisor does all this,
    so the update to 0.10.14 itself goes 0.10.13's way: the cycle defers, and
    the leader's re-plan restarts the parts on the new release (on a DevNet pair:
@@ -216,8 +229,10 @@ The rules each Mac applies to the other's progress are in
    `service.log` says so once: "this Mac's update to … restarts the cluster
    service next: setting the cluster up again waits for that restart". If a
    run is still ended halfway, the next one puts the pair's start back, as
-   above. `DARKBLOOM_CLUSTER_UPDATE_REPLAN_GUARD=0` turns off that wait on any
-   pair, and that mark on a pair that isn't local-only.
+   above. The memory re-plan and a change of the cluster approval wait for
+   that restart too, each with its own line. `DARKBLOOM_CLUSTER_UPDATE_REPLAN_GUARD=0`
+   turns off that wait on any pair, and the update re-plan's mark on a pair that
+   isn't local-only.
 5. A Mac whose partner has automatic updates off gives the slot's release up
    before downloading it. A Mac with automatic updates off reports `disabled`
    whenever no cycle runs on it, except for the minute after a cycle that
@@ -249,11 +264,15 @@ The update record (`~/.darkbloom/recovery/state.json`, `UpdateRecoveryState`)
 names the installed release, a release installed but not yet promoted, and the
 release kept for rollback. Only the updater writes it: `install.sh` and a copied
 app replace `Darkbloom.app` and leave it naming releases that are gone. Before
-each start of the cluster service, and before an end of it counts toward a
-rollback, the supervisor checks the record against the installed app under the
-update lease (`ClusterCandidateRecovery`, `noteLaunch` and `recordFailedStart`;
+each start of the cluster service, before an end of it counts toward a
+rollback, and before a start-check failure rolls the pending release back, the
+supervisor checks the record against the installed app under the update lease
+(`ClusterCandidateRecovery`, `noteLaunch`, `recordFailedStart` and
+`recordFailedStartCheck`;
 `provider-swift/Sources/ProviderCore/Update/UpdateRecoveryStore.swift`,
-`reconcileWithInstalledApp`). A release's version is the one its signed
+`reconcileWithInstalledApp`). A release installed outside the updater after a
+start-check failure was recorded is therefore left in place rather than
+overwritten by a rollback of the stale pending record. A release's version is the one its signed
 `Info.plist` names (`CFBundleShortVersionString`); an app that names none counts
 as the release the supervisor runs.
 
@@ -400,9 +419,10 @@ and the one that comes back first may take control after the lease's 30 s, so a
 restarted leader's saved claim may be superseded. Both stop the pair
 (`OnboardingLive.localStop`, which clears the pair's saved start first) only to
 start it again
-(`provider-swift/Sources/ProviderCore/Inference/Distributed/Onboarding/ClusterService+RestartingStop.swift`):
+(`provider-swift/Sources/ProviderCore/Inference/Distributed/Onboarding/ClusterRestartingStop.swift`):
 when the stop fails, the saved start is put back and the stop request it left
-is dropped, so the next check tries again. The log says `could not set the
+is dropped, so the next check tries again, and when the service is ended
+between the stop and the start, its next run puts the start back. The log says `could not set the
 cluster up again after the update: <reason>` or `could not stop the parts to
 change the cluster approval: <reason>`, followed by `The pair stays started`.
 While the other Mac doesn't answer its status, a change of approval that would
@@ -445,8 +465,9 @@ Which processes open sockets on the link decides what needs the approvals:
 
 The release ships `darkbloom-cluster-worker` and the placement tool
 `darkbloom-cluster-plan` inside `Darkbloom.app/Contents/Helpers`, with the
-`mlx.metallib` (the same bytes as `Contents/MacOS/mlx.metallib`) and
-`pagedattention.metal` they load beside themselves. The release build makes
+`mlx.metallib` (the same bytes as `Contents/MacOS/mlx.metallib`) the worker
+loads beside itself and `pagedattention.metal`, the copy of the paged-attention
+source built into the worker, whose digest members register. The release build makes
 them with `scripts/build-cluster-helpers.sh` (the worker package's native
 build: macOS 26.2, real JACCL, the source-matched metallib), the packaging
 check (`provider-signing-validation.py cluster-helpers`) refuses an app without

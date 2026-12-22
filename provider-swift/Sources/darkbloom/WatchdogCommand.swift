@@ -335,10 +335,21 @@ struct Watchdog: AsyncParsableCommand {
         let candidateStartupTimeoutSeconds: Double
     }
 
+    static func recoveryBlocked(config: ProviderConfig, path: URL, job: LaunchAgent.ServingJob?) -> Bool {
+        let local = (job?.mode ?? config.local?.mode) == .local
+        let pinned = !local && LaunchAgent.usesPinnedModelSelection(configPath: path, launchManaged: true)
+        let selected = LaunchAgent.effectiveModels(named: job?.models ?? [], saved: config.backend.enabledModels,
+            all: job?.allModels == true, pinned: pinned)
+        return Start.replacementBlocked(selected, config: config, path: path, local: local)
+    }
+
     static func settings(
         configPath: String?,
-        environment: [String: String] = ProcessInfo.processInfo.environment
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        installedJob: () -> LaunchAgent.ServingJob? = { LaunchAgent.installedServingJob() }
     ) -> Settings {
+        let job = FlashNextLoadRefusal.enforced ? installedJob() : nil
+        let configPath = job?.configPath ?? configPath
         let config: ProviderConfig
         if let configPath {
             let path = URL(fileURLWithPath: (configPath as NSString).expandingTildeInPath)
@@ -347,8 +358,13 @@ struct Watchdog: AsyncParsableCommand {
         } else {
             config = ConfigManager.loadDefault()
         }
+        // A persisted selection consisting solely of refused models cannot
+        // start. Re-evaluate on every tick so a new selection recovers normally.
+        let path = configPath.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
+            ?? (try? ConfigManager.defaultConfigPath())
+        let blocked = FlashNextLoadRefusal.enforced && path.map { recoveryBlocked(config: config, path: $0, job: job) } == true
         return Settings(
-            autoRestart: config.provider.autoRestart,
+            autoRestart: config.provider.autoRestart && !blocked,
             autoUpdate: config.provider.autoUpdate
                 && environment["DARKBLOOM_NO_UPDATE_CHECK"] == nil,
             coordinatorURL: config.coordinator.url,

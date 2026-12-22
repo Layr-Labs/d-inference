@@ -171,8 +171,9 @@ public enum BetaFeatures {
             (qwen3_5, qwen3_5_moe) whose config.json declares an embedded \
             head (mtplx_mtp), and the catalog assistant for the exact \
             gemma-4-26b-qat-4bit target, after artifact validation. Other \
-            supported targets require explicit on. mtp_drafter_path remains \
-            authoritative for external assistants. Enabling this beta writes \
+            supported targets require explicit on. mtp_drafter_path names an \
+            external assistant for the local server only; coordinator serving \
+            ignores it. Enabling this beta writes \
             on; disabling it writes the explicit off rollback. DARKBLOOM_CBV2_MTP=0 remains the \
             final process-wide kill switch. Resolution and load are \
             fail-open to target-only decode.
@@ -195,6 +196,48 @@ public enum BetaFeatures {
                 }
             },
             write: { enabled, config in config.backend.mtpMode = enabled ? .on : .off }
+        ),
+        BetaFeature(
+            id: "pressure-signals",
+            title: "Provider pressure and drain signalling",
+            summary: "Default OFF. Publish pressure/drain signals on register and heartbeat and shed new work before overload/thermal/memory exhaustion.",
+            details: """
+            Default OFF. Writes pressure_signals under [provider] (and honours \
+            DARKBLOOM_PROVIDER_PRESSURE_PROTOCOL / DARKBLOOM_PROVIDER_PRESSURE_SIGNALS \
+            when set, 0 restoring the legacy path). When on, register and heartbeat \
+            advertise pressure_protocol=1 and carry an additive bounded pressure object; \
+            thermal/memory transitions trigger an event heartbeat; critical thermal, \
+            critical memory pressure or queue overload can refuse new coordinator \
+            work before it is accepted (serious thermal and warning memory are \
+            reported as elevated only) while active requests always finish. \
+            Older coordinators ignore the optional fields. Remove the key or set false \
+            and restart to restore the parent behaviour byte for byte.
+            """,
+            requiresRestart: true,
+            configAddress: (section: "provider", key: "pressure_signals"),
+            read: { $0.provider.pressureSignals },
+            write: { enabled, config in config.provider.pressureSignals = enabled }
+        ),
+        BetaFeature(
+            id: "oom-containment",
+            title: "Provider OOM detection and containment",
+            summary: "Default ON. Sample kernel pressure and memory headroom to reclaim, shed new admissions, cancel active requests before jetsam, and back off crash loops.",
+            details: """
+            Default ON. Writes oom_containment under [provider] (and honours \
+            DARKBLOOM_PROVIDER_OOM_CONTAINMENT when set, 0 restoring the parent \
+            path). When on, the provider samples kernel pressure and OS memory \
+            headroom, reclaims reclaimable buffers on warning, refuses new \
+            coordinator admissions under critical pressure, cancels active \
+            requests once after sustained critical pressure, recovers with \
+            hysteresis, persists a bounded OOM journal across launches and \
+            holds new admissions for a capped backoff after repeated OOMs. \
+            Off restores the parent memory-protection path and behavior byte \
+            for byte.
+            """,
+            requiresRestart: true,
+            configAddress: (section: "provider", key: "oom_containment"),
+            read: { $0.provider.oomContainment },
+            write: { enabled, config in config.provider.oomContainment = enabled }
         ),
         // (adaptive-prefill was retired with the legacy engine, v0.7.5 —
         // CBv2 chunks prefill engine-internally. kv-quant was retired in

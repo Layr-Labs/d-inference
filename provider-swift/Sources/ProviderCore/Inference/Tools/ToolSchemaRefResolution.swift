@@ -255,7 +255,7 @@ enum ToolSchemaRefResolution {
         let stats = resolve(&tools, mode: mode)
         guard stats.refs > 0 else { return data }
         root["tools"] = tools
-        return (try? JSONSerialization.data(withJSONObject: root)) ?? data
+        return (try? WritableJSON.data(withJSONObject: root)) ?? data
     }
 
     /// A local API body with each request's tools resolved for its model's
@@ -287,7 +287,7 @@ enum ToolSchemaRefResolution {
             changed = true
         }
         guard changed else { return data }
-        return (try? JSONSerialization.data(withJSONObject: items)) ?? data
+        return (try? WritableJSON.data(withJSONObject: items)) ?? data
     }
 
     /// Rewrites the `$ref` nodes of every schema home of `tools`

@@ -34,15 +34,15 @@
 // Optionals are unwrapped to their payload. Chat templates read optional
 // fields defensively (`if key is defined` / `.get(key)` / `| default(…)`),
 // so a *missing* key renders identically to an explicit JSON `null` while
-// sidestepping the bridge crash. The exception is an earlier tool call's
-// `arguments`, where a null is data, not an absent field: there nulls become
-// Jinja `null` (`sanitizeMessageForJinja`). Every NON-null leaf is returned
-// verbatim — the exact same value and dynamic type (`__NSCFBoolean`, `__NSCFNumber`,
+// sidestepping the bridge crash. The exceptions are a tool call's
+// `arguments` and a tool's parameter schema, where a null is data, not an
+// absent field: there nulls become Jinja `null` (`sanitizeMessageForJinja`,
+// `sanitizeToolForJinja`). Every NON-null leaf is returned verbatim
+// — the exact same value and dynamic type (`__NSCFBoolean`, `__NSCFNumber`,
 // native `Int`, …) — so Jinja renders surviving data byte-for-byte as
 // before; array element order is preserved.
 //
-// Placement: this module depends only on Foundation and swift-jinja, and
-// lives in ProviderCoreFoundation — the lower, Linux-buildable
+// Placement: this module depends only on Foundation and swift-jinja, and lives in ProviderCoreFoundation — the lower, Linux-buildable
 // target — so that BOTH the runtime chat-template chokepoints in
 // `ProviderCore/Inference` AND the scan-time render self-check
 // (`TemplateRenderCheck`, same target) share ONE implementation. Keeping
@@ -119,9 +119,9 @@ public func sanitizeForJinja(_ value: Any?) -> Any? {
 
 /// `sanitizeForJinja`, but every JSON null (`NSNull`, `JSONNull`, a boxed
 /// `Optional.none`) becomes Jinja's `null` instead of being dropped, so a
-/// container keeps its keys and elements. Used where a null is data the model
-/// must see: an earlier tool call's arguments (`sanitizeMessageForJinja`).
-/// Tool parameter schemas keep the drop policy.
+/// container keeps its keys and elements. Used for the two places where a
+/// null is data the model must see: an earlier tool call's arguments and a
+/// tool's parameter schema (`sanitizeMessageForJinja`, `sanitizeToolForJinja`).
 public func sanitizeForJinjaKeepingNulls(_ value: Any?) -> Any {
     guard let value else { return Value.null }
     let leafType = type(of: value)
@@ -194,6 +194,31 @@ private func containsJSONNull(_ value: Any) -> Bool {
     if let dictionary = value as? [String: Any] { return dictionary.values.contains(where: containsJSONNull) }
     if let array = value as? [Any] { return array.contains(where: containsJSONNull) }
     return false
+}
+
+/// Sanitize one chat-template tool spec: null leaves are dropped as
+/// `sanitizeForJinja` does, except inside the parameter schema
+/// (`function.parameters`, or `parameters` on the flat spelling), where a
+/// null is schema content: an `enum` member, a `const` or a `default`.
+public func sanitizeToolForJinja(_ tool: Any?) -> Any? {
+    guard var dictionary = tool as? [String: Any] else { return sanitizeForJinja(tool) }
+    if var function = dictionary["function"] as? [String: Any],
+        let parameters = function.removeValue(forKey: "parameters"),
+        parameters is [String: Any]
+    {
+        dictionary["function"] = function
+        guard var sanitized = sanitizeForJinja(dictionary) as? [String: Any] else { return nil }
+        var sanitizedFunction = sanitized["function"] as? [String: Any] ?? [:]
+        sanitizedFunction["parameters"] = sanitizeForJinjaKeepingNulls(parameters)
+        sanitized["function"] = sanitizedFunction
+        return sanitized
+    }
+    if let parameters = dictionary.removeValue(forKey: "parameters"), parameters is [String: Any] {
+        guard var sanitized = sanitizeForJinja(dictionary) as? [String: Any] else { return nil }
+        sanitized["parameters"] = sanitizeForJinjaKeepingNulls(parameters)
+        return sanitized
+    }
+    return sanitizeForJinja(tool)
 }
 
 /// Detect MLXLMServer's `private struct JSONNull` sentinel (emitted by

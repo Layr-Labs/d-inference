@@ -202,7 +202,7 @@ extension Start {
     /// false when one couldn't be. `accountKeySaved` nil asks the Keychain (never printed).
     func setUpTools(endpoint: IntegrationEndpoint, route: LocalSettings.Route?, accountKeySaved: Bool?,
                     coordinatorURL: String, step: ToolIntegrationStep? = nil) async -> Bool {
-        let keySaved = accountKeySaved ?? Start.accountKeySaved()
+        let keySaved = accountKeySaved ?? AccountKeyState.read(coordinatorURL: coordinatorURL).usable
         return await setUpTools(endpoint: endpoint,
                                 requests: LocalFirstWords.requests(route: route, accountKeySaved: keySaved),
                                 coordinatorURL: coordinatorURL, step: step)

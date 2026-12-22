@@ -54,27 +54,45 @@ public enum CoordinatorBacklogExcess: Sendable, Equatable, CustomStringConvertib
 /// its handling has returned, so the frame being handled still counts.
 final class CoordinatorFrameBacklog: @unchecked Sendable {
     let limits: CoordinatorInboundBacklog
+    private let tuned: Bool
     private let lock = NSLock()
     private var bytes = 0
     private var pending: [(size: Int, receivedAt: ContinuousClock.Instant)] = []
+    /// Tuned path: a FIFO ring buffer so removing the oldest frame is O(1)
+    /// instead of shifting the whole pending array under `removeFirst`.
+    private struct Entry {
+        let size: Int
+        let receivedAt: ContinuousClock.Instant
+    }
+    private var ring: [Entry?] = []
+    private var ringHead = 0
+    private var ringCount = 0
+    private var ringCapacity = 0
     /// A size limit, once passed, stays passed: the link is being ended.
     private var passed: CoordinatorBacklogExcess?
 
-    init(limits: CoordinatorInboundBacklog) {
+    init(limits: CoordinatorInboundBacklog, tuned: Bool = ProviderNetworkingTuning.enabledInProcess) {
         self.limits = limits
+        self.tuned = tuned
     }
 
     /// Records a frame read. False once a size limit is passed: the reader then
     /// stops reading, and the ping task ends the link.
     func add(size: Int, receivedAt: ContinuousClock.Instant) -> Bool {
         lock.withLock {
-            pending.append((size: size, receivedAt: receivedAt))
-            bytes += size
+            let queued: Int
+            if tuned {
+                queued = addToRing(size: size, receivedAt: receivedAt)
+            } else {
+                pending.append((size: size, receivedAt: receivedAt))
+                bytes += size
+                queued = pending.count
+            }
             if passed == nil {
                 if bytes > limits.maxBytes {
                     passed = .bytes(bytes)
-                } else if pending.count > limits.maxFrames {
-                    passed = .frames(pending.count)
+                } else if queued > limits.maxFrames {
+                    passed = .frames(queued)
                 }
             }
             return passed == nil
@@ -84,8 +102,18 @@ final class CoordinatorFrameBacklog: @unchecked Sendable {
     /// Forgets the oldest frame: its handling has returned.
     func finishOldest() {
         lock.withLock {
-            guard !pending.isEmpty else { return }
-            bytes -= pending.removeFirst().size
+            guard tuned else {
+                guard !pending.isEmpty else { return }
+                bytes -= pending.removeFirst().size
+                return
+            }
+            guard ringCount > 0 else { return }
+            let oldest = ring[ringHead]
+            bytes -= oldest?.size ?? 0
+            ring[ringHead] = nil
+            ringHead = (ringHead + 1) & (ringCapacity - 1)
+            ringCount -= 1
+            if ringCount == 0 { ringHead = 0 }
         }
     }
 
@@ -93,9 +121,38 @@ final class CoordinatorFrameBacklog: @unchecked Sendable {
     func excess(now: ContinuousClock.Instant) -> CoordinatorBacklogExcess? {
         lock.withLock {
             if let passed { return passed }
-            guard let oldest = pending.first else { return nil }
-            let age = now - oldest.receivedAt
+            let oldest: ContinuousClock.Instant?
+            if tuned {
+                oldest = ringCount > 0 ? ring[ringHead]?.receivedAt : nil
+            } else {
+                oldest = pending.first?.receivedAt
+            }
+            guard let oldest else { return nil }
+            let age = now - oldest
             return age > limits.maxAge ? .age(age) : nil
         }
+    }
+
+    /// Appends one frame to the tuned ring and grows it by doubling when full.
+    /// Called under `lock`.
+    private func addToRing(size: Int, receivedAt: ContinuousClock.Instant) -> Int {
+        if ringCount == ringCapacity { growRing() }
+        let index = (ringHead + ringCount) & (ringCapacity - 1)
+        ring[index] = Entry(size: size, receivedAt: receivedAt)
+        ringCount += 1
+        bytes += size
+        return ringCount
+    }
+
+    /// Called under `lock` when the ring is full.
+    private func growRing() {
+        let newCapacity = max(16, ringCapacity * 2)
+        var grown = [Entry?](repeating: nil, count: newCapacity)
+        for offset in 0..<ringCount {
+            grown[offset] = ring[(ringHead + offset) & (ringCapacity - 1)]
+        }
+        ring = grown
+        ringCapacity = newCapacity
+        ringHead = 0
     }
 }

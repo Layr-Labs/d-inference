@@ -164,6 +164,7 @@ public enum EngineV2Factory {
         deadlineProfile: DeadlinePerformanceProfile? = nil,
         deadlineRuntimeConfiguration: DeadlineRuntimeConfiguration? = nil,
         promptWorkIdentity: PromptWorkIdentity? = nil,
+        deadlineRateFloorPersistent: Bool = false,
         unqualifiedMaxConcurrentRequests: Int? = nil,
         prefillDeadlineMode: PrefillDeadlineMode? = nil,
         advertisedContextTokens: Int? = nil,
@@ -184,6 +185,7 @@ public enum EngineV2Factory {
         prefixCacheConstructionFailure: SSDPrefixCacheConstructionFailure? = nil,
         terminalBeforeCheckpointPublication: Bool? = nil,
         logitsWidth: Int? = nil,
+        tokenTableRowCount: Int? = nil,
         emitTelemetry: (@Sendable (TelemetryEvent) -> Void)? = nil,
         makeEngine: () throws -> EngineV2Factory.ProductionBuild
     ) throws -> EngineV2Bridge {
@@ -220,13 +222,14 @@ public enum EngineV2Factory {
                 deadlineProfile: deadlineProfile,
                 deadlineRuntimeConfiguration: deadlineRuntimeConfiguration,
                 promptWorkIdentity: promptWorkIdentity,
+                deadlineRateFloorPersistent: deadlineRateFloorPersistent,
                 unqualifiedMaxConcurrentRequests: unqualifiedMaxConcurrentRequests,
                 prefillDeadlineMode: PrefillDeadlineMode.resolve(
                     configured: prefillDeadlineMode,
                     environment: runtimePolicyEnvironment),
                 prefillDeadlineProjectionEnabled:
                     prefillDeadlineProjectionSupported(
-                        environment: runtimePolicyEnvironment),
+                        environment: runtimePolicyEnvironment) && !build.readsPromptsInArrivalOrder,
                 // Profiler `partial_prefill_cap`: the same resolved value the
                 // slot factory logs; nil ⇒ unlimited (omitted on the wire).
                 partialPrefillCap: EngineV2Factory.maxConcurrentPartialPrefills(
@@ -271,8 +274,11 @@ public enum EngineV2Factory {
                     ?? Qwen4SupportPolicy.contextLimit(
                         modelID: modelId, environment: runtimePolicyEnvironment),
                 terminalBeforeCheckpointPublication: terminalBeforeCheckpointPublication,
+                turnContinuationCells: runtimePolicyEnvironment[EngineV2Factory.turnContinuationKey] != "0"
+                    ? build.turnContinuationCells : nil,
                 glm5NextNativeOwner: glmOwner,
                 logitsWidth: logitsWidth,
+                tokenTableRowCount: tokenTableRowCount,
                 emitTelemetry: emitTelemetry
             )
             try glmOwner?.bind(to: bridge)

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import ProviderCoreFoundation
 import Testing
@@ -36,6 +37,35 @@ struct VerifiedModelArtifactsTests {
         }
         #expect(throws: VerifiedModelArtifacts.Failure.manifestDigestMismatch) {
             _ = try VerifiedModelArtifacts(files: ["config.json": Data("{}".utf8)], expectedManifestSHA256: "wrong")
+        }
+    }
+
+    @Test func capturedArtifactsMustBeTheFilesAManifestListsUnderTheirNames() throws {
+        let config = Data(#"{"model_type":"qwen4_moe"}"#.utf8), template = Data("T:{{ x }}".utf8)
+        let artifacts = try VerifiedModelArtifacts(files: ["config.json": config, "chat_template.jinja": template])
+        func manifest(_ files: [(String, Data)]) -> ModelManifest {
+            let listed = files.map { path, bytes in
+                ManifestFile(path: path, sizeBytes: Int64(bytes.count),
+                             sha256: SHA256.hash(data: bytes).map { String(format: "%02X", $0) }.joined(),
+                             role: "config")
+            }
+            return ModelManifest(schemaVersion: 1, modelID: "m", version: "1", r2Prefix: "m/1",
+                aggregateSHA256: String(repeating: "0", count: 64), totalSizeBytes: 0,
+                fileCount: listed.count, files: listed, createdAt: Date(timeIntervalSince1970: 0))
+        }
+        let weights = Data("w".utf8)
+        // Uppercase manifest digests and listed weight files do not matter.
+        try artifacts.requireListed(in: manifest(
+            [("config.json", config), ("chat_template.jinja", template), ("model.safetensors", weights)]))
+        #expect(throws: VerifiedModelArtifacts.Failure.digestMismatch("chat_template.jinja")) {
+            try artifacts.requireListed(in: manifest([("config.json", config), ("chat_template.jinja", config)]))
+        }
+        #expect(throws: VerifiedModelArtifacts.Failure.digestMismatch("chat_template.jinja")) {
+            try artifacts.requireListed(in: manifest([("config.json", config)]))
+        }
+        #expect(throws: VerifiedModelArtifacts.Failure.digestMismatch("tokenizer.json")) {
+            try artifacts.requireListed(in: manifest(
+                [("config.json", config), ("chat_template.jinja", template), ("tokenizer.json", weights)]))
         }
     }
 

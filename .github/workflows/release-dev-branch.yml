@@ -145,6 +145,7 @@ jobs:
               'scripts/run-provider-tests.sh',
               'scripts/run-nested-suite.sh',
               'scripts/run-provider-test-watchdog.py',
+              'scripts/ci-test-products.py',
           ]
 
           data = json.load(open(sys.argv[1], encoding='utf-8'))
@@ -196,7 +197,8 @@ jobs:
     needs: qualify
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev'
     # The reusable workflow's publish-release job declares contents: write
-    # (gh release create, prod only), stage-pentest declares id-token: write
+    # (gh release create, prod only) and id-token: write (the release OIDC
+    # token of the registration), stage-pentest declares id-token: write
     # (pentest only), and its jobs declare actions: read (download this run's
     # artifacts); GitHub validates at startup that every caller grants at least
     # what any job in the called workflow declares.

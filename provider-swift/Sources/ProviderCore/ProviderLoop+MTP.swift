@@ -3,6 +3,23 @@ import Foundation
 extension ProviderLoop {
     static let specDecCatalogPrewarmTimeout: Duration = .seconds(2)
 
+    /// `[backend]` as this coordinator-serving loop reads its MTP settings:
+    /// no local drafter and exact acceptance (`MTPServingPolicy`). Every read
+    /// of the drafter path or the acceptance settings in the loop goes through
+    /// here; `mtp_mode` passes through unchanged.
+    var mtpServingBackend: BackendSettings {
+        MTPServingPolicy.coordinatorServing(loopConfig.config.backend)
+    }
+
+    /// Say once, at startup, which local-only MTP settings this loop ignores.
+    func warnAboutLocalOnlyMTPSettings() {
+        let ignored = MTPServingPolicy.ignoredSettings(loopConfig.config.backend)
+        guard !ignored.isEmpty else { return }
+        logger.warning(
+            "mtp: coordinator serving ignores \(ignored.joined(separator: ", ")): it drafts only with "
+                + "catalog or embedded heads and exact acceptance; these settings apply to `darkbloom start --local`")
+    }
+
     /// Warm the in-process target-to-assistant metadata map before any startup
     /// preload or unified-local request can construct a target slot. This does
     /// not download assistant bytes and is bounded/fail-open; every ordinary
@@ -13,10 +30,8 @@ extension ProviderLoop {
     /// including native Qwen4, resolve from the checkpoint itself without
     /// catalog metadata.
     func prewarmSpecDecCatalog() async {
-        let backend = loopConfig.config.backend
-        guard backend.mtpDrafterPath?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false,
-            SpecDecArtifactFunnel.killSwitchEnabled(
-                environment: ProcessInfo.processInfo.environment),
+        let backend = mtpServingBackend
+        guard SpecDecArtifactFunnel.killSwitchEnabled(environment: ProcessInfo.processInfo.environment),
             let modelId = advertisedModels.values
                 .filter({
                     backend.mtpMode.requiresCatalogPrewarm(
@@ -53,11 +68,11 @@ extension ProviderLoop {
             .init(
                 modelId: modelId,
                 modelType: modelInfo.modelType,
-                enabled: loopConfig.config.backend.mtpMode.enablesMTP(
+                enabled: mtpServingBackend.mtpMode.enablesMTP(
                     forModelType: modelInfo.modelType,
                     embeddedArtifactDeclared: inlineDeclaration.mayDeclareEmbeddedArtifact,
                     modelID: modelId),
-                localPath: loopConfig.config.backend.mtpDrafterPath,
+                localPath: mtpServingBackend.mtpDrafterPath,
                 modelDirectory: modelDirectory,
                 inlineDeclaration: inlineDeclaration,
                 allowDownload: allowDownload,

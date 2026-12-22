@@ -1,6 +1,6 @@
 # KV cache layouts and prefix caching
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-20
 
 How the provider lays out a request's KV cache, how it decides whether a
 previously computed prefix can be reused, and where reusable state lives:
@@ -178,8 +178,10 @@ The factory retains verified artifact/runtime identity, tenant, dtype, store,
 loaded-owner and memory-budget checks. Missing reusable state serves cold.
 The native connected loader and standalone load-hash policy use the same
 MiMo-specific activation decision, so an opt-out does not request fresh hash
-reads solely for cache construction. Independent attestation, artifact and
-fingerprint-change verification still apply.
+reads solely for cache construction. Independent attestation and artifact
+verification still apply, and the connected loader reads the full weight digest
+before every load and binds the load's reads to it
+([loaded weight digests](security/attestation.md#loaded-weight-digests)).
 
 A sampled MiMo request (temperature above 0, the catalog default) never
 speculates, because the MiMo head has no target-prefix acceptance. The head
@@ -270,7 +272,7 @@ can predict which provider holds a prefix — see
 
 A contract names its renderer. Every family uses the shared swift-jinja
 renderer (`PromptContractIdentity.rendererVersion`) except Qwen4-35B-A3B
-(`qwen4_moe`, `qwen4_moe_text`), whose prompts the sidecar does not render.
+(`qwen4_moe`, `qwen4_moe_text`).
 The native encoder prints tool JSON as Transformers does and tokenizes each
 segment on its own; with `DARKBLOOM_QWEN4_NATIVE_ENCODER=0` the template still
 renders with Transformers' filters. A plan from the shared renderer would
@@ -278,15 +280,21 @@ therefore contradict the receipts of its tool requests (`prompt_anchor_mismatch`
 which fences the provider's cache routing). Its contract names
 `qwen4-native-encoder-v1`, or `qwen4-moe-template-transformers-json-v1` with
 the encoder off (`PromptContractIdentity.renderer(modelType:environment:)`,
-read from the hashed `config.json`), so no sidecar or verified artifact
-matches it: nothing plans its prompts, and no exact prompt-work count
-qualifies for it. There is no switch back, since the shared contract would
-re-open those receipt failures. Before the model is listed for cache
-planning, the platform must render it the same way: mirror `encoding_qwen4.py`
-and its segment tokenization, with a cross-repo parity test on the encoder's
-golden cases and on tool fixtures, and compute the same contract.
+read from the hashed `config.json`). Only the native version matches the
+[RC planner](https://github.com/Layr-Labs/darkbloom-platform/blob/f59d4ea12124b97275eec2e7e875aaa660e739ab/coordinator/promptsidecar/src/planner.rs)
+when its Qwen4 contract is enabled and the artifacts match. Rust `qwen4`
+and Swift `Qwen4NativeChatEncoding` independently encode the segments.
+The renderer version is one input to the artifact-specific contract ID.
 `Qwen4PromptContractIdentityTests` pins the new contracts and every other
 family's unchanged one.
+
+Gemma 4 (`gemma4`, `gemma4_text`) keeps the shared renderer while off or in
+`shadow`: its opt-in native chat encoder (`DARKBLOOM_GEMMA4_NATIVE_ENCODER`,
+default `off`; `shadow` compares off-path, `on` serves it; gated on the served
+template's sha256 `94899c0f…`) renders the same token IDs as the served
+template. Its prompt contract keeps the shared `rendererVersion` in every mode:
+the native render is byte-identical to the served template (same token IDs), so
+off, `shadow` and `on` keep the same contract identity and planning behavior.
 
 Each ordinary COMPLETE donation hashes only through its validated checkpoint
 position, bounded by the same backend lookup maximum. Earlier retained windows
@@ -377,9 +385,9 @@ and continues it bit for bit (`NemotronSuperLocalPrefixCache`, see
 resumes at the restored boundary under ordinary chunking, out of packed
 prefill, exactly as a complete-checkpoint adopter does
 (`EngineV2.hybridPrefixLookup`). Completed `stop`/`length` donors publish after the
-checkpoint and KV have materialized. By default every donor's terminal follows
-that publication; an unseeded donor's precedes it when
-`DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION` is affirmative
+checkpoint and KV have materialized. By default a non-native-tracked
+donor's terminal precedes that publication (`DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION`,
+default on; `0`/`false`/`no`/`off` disables so every donor's terminal follows publication)
 ([early terminal](inference.md#prompt-completion-measurements-and-qualified-profiles)). The bank
 inherits the earliest checkpoint and the endpoint actually adopted, then rolls
 its newest checkpoint as the continuation advances. It never inherits a donor
@@ -464,6 +472,16 @@ hits report the memory tier locally but do not yet publish coordinator holder
 anchors. Resident and durable SSD routing evidence remain separate; see
 [cache-aware-routing.md](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/docs/architecture/cache-aware-routing.md).
 
+Only with `DARKBLOOM_PAIR_CACHE_ADVERTISEMENT=1` does a cluster pair member publish its pair slot's prefix-cache snapshot from
+capacity refreshes (`provider-swift/Sources/ProviderCore/ProviderLoop+ClusterPairSlot.swift`
+`refreshClusterPairCapacity`, `provider-swift/Sources/ProviderCore/ProviderLoop+Capacity.swift`
+`publishPrefixCacheSnapshot`): the pair model's resident memory evidence,
+statuses and runtime-identity availability are advertised at protocol v2, and
+retiring the slot clears them back to protocol v1. Only the pair slot is
+included. This requires the paired coordinator-side registration validation for
+cluster member cache eligibility; without it, member registration strips the
+advertised capabilities.
+
 ### RAM-only tier for `memory_only` requests
 
 A request whose sealed cache metadata carries `cache_policy: memory_only`
@@ -515,6 +533,17 @@ flowchart LR
     When free system memory, not the cap, bounds the ledger's headroom, an
     entry's wired pages also lower that free memory, so it can cost up to twice
     its size in admission headroom until it is released.
+  - Making room moves least recently used entries out of the lookup map as
+    pending victims while keeping their regions wired, their ledger charges
+    attached and their bytes counted in the pool's usage (`bytesInUse`) and the
+    `darkbloom_zdr_prefix_ram_bytes` gauge until the admission settles: a
+    refused headroom check leaves every entry, charge and LRU order untouched,
+    a commit frees the victims, and a cancelled or failed store restores them
+    unless a force release, removal, duplicate or TTL expiry took their place
+    meanwhile. Concurrent admissions
+    hold at most twice the pool budget in committed, pending and reserved
+    bytes, and the ledger's headroom check counts pending victims as live
+    rather than free until they are released.
   - The tier takes nothing from any slot's KV grant.
   - With a budget of 0 the tier is not offered: a `memory_only` request runs
     with its prefix cache off. An export larger than the budget is refused
@@ -529,6 +558,13 @@ flowchart LR
   - at shutdown, before the wait for native owners (`ProviderLoop+StartupShutdown.swift`,
     `StandaloneServer.finishShutdown`).
 
+  A lookup pins its entry until the restore finishes (`MemoryOnlyCheckpointPool.endUse`);
+  TTL, least-recently-used and shortfall eviction skip pinned entries, so a
+  restore in flight cannot be released and zeroed mid-copy. An expired pinned
+  entry stays until its last pin ends, and a shortfall that pinned entries
+  prevent covering returns false without a retry. Shortfall and forced
+  releases also free pending admission victims, so they cannot linger past a
+  release point.
   A refused memory charge that the tier's entries can cover releases the least
   recently used ones until the shortfall is covered, and the charge is retried
   once, so the request is admitted on its first call
@@ -546,12 +582,15 @@ flowchart LR
   expired and swept every 60 s, or every TTL when that is shorter. A donation of
   a prefix already held copies nothing (`duplicate`), so a fixed TTL counts from
   the first store. Least recently used entries make room for new ones.
-- **Not attached** to GLM-5.3-Flash, DiffusionGemma, native MiMo, Nemotron Super,
-  pairs, or a slot built with `DARKBLOOM_PREFIX_CACHE_MEMORY=1`
-  (`MemoryOnlyPrefixCachePolicy.attachesTier`). That opt-in's
-  resident tiers have no TTL, so a `memory_only` request runs there with its
-  prefix cache off. `memory_only` requests also skip the prompt-token piece
-  cache. Settings:
+- **Not attached** where a slot does not offer the tier: GLM-5.3-Flash and
+  Nemotron Super pass `excludedModel` and a slot built with
+  `DARKBLOOM_PREFIX_CACHE_MEMORY=1` is excluded by
+  `MemoryOnlyPrefixCachePolicy.attachesTier`; DiffusionGemma, native MiMo and
+  pairs do not build this complete-checkpoint RAM tier through their slot
+  paths, and `memoryOnlyTierAvailable` also requires a single-Mac
+  non-distributed EngineV2 text request. That opt-in's resident tiers have no
+  TTL, so a `memory_only` request runs there with its prefix cache off.
+  `memory_only` requests also skip the prompt-token piece cache. Settings:
   [configuration reference](../reference/configuration.md#ram-only-prefix-tier-for-memory_only-requests).
 
 ### Prompt-derived memory that is not a cache
@@ -587,7 +626,8 @@ never use them.
 Standalone loading retains the pre/post weight-load hash bracket for dense
 Qwen complete-checkpoint eligibility. Only a known configuration lacking both
 attention and complete-checkpoint reuse skips the SSD-only bracket. Unknown
-configurations retain it; connected attestation retains its existing bracket.
+configurations retain it; the connected provider verifies the bytes every load
+reads ([loaded weight digests](security/attestation.md#loaded-weight-digests)).
 The verified aggregate passes through slot construction without a new model
 hash (`PrefixCachePolicy+LoadHash.swift`, `StandaloneServer.swift`).
 
@@ -726,7 +766,23 @@ the earlier uniform-chunk rule and the small-chunk engine fixtures valid), at
 or above the store's 1,024-token floor, so a donor prefilled in 512-token
 chunks retains 1,024 first. The durable path skips the prompt end itself
 because export needs a token after the checkpoint; the resident
-bank keeps that endpoint, since a longer next turn restores it. The rule rests on the
+bank keeps that endpoint, since a longer next turn restores it. With
+`DARKBLOOM_PREFIX_CHECKPOINT_GENERATED` on (default off), a plain decode step
+ending on a 256-token boundary past the prompt stages a terminal checkpoint
+beside the prompt-retained captures, and a natural `stop`/`length` donation
+publishes the request's full confirmed token vector including the last sampled
+token, so the terminal position is below `tokens.count` and its block is in the
+chain hash. The provider extends the request's ready-receipt proof chain when
+that vector's chain is longer and starts with the prompt chain, and advertises
+only anchors at or below the prompt until the coordinator protocol can verify
+generated-prefix anchors; the terminal file still resolves provider-locally
+when the next turn re-renders the reply verbatim. The switch is part of the
+complete-checkpoint numerics identity, so a switch-off process cannot restore a
+terminal checkpoint written while it was on. Switches that change no number,
+such as those for preparing media or for keeping memory resident for the GPU
+(`DARKBLOOM_QWEN4_WIRED_RESIDENCY`), are left out of it. MTP decode steps, decode-vs-
+prefill parity and verbatim-render adoption remain qualification gates before
+enabling it. The rule rests on the
 [native-checkpoint chunk-partition parity measurement](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/docs/reports/2026-09-27-qwen-chunk-partition-parity.md):
 on dense Qwen3.5-9B the recurrent state at a boundary is bit-identical under
 every partition tried and a restore continues token-exactly under any
@@ -784,12 +840,17 @@ copy bound to the attempt's receipt nonce supplies that context's scope, and
 the hint when it carries one; the frame supplies the rest
 (`RemotePrefixCacheContext.applying(sealed:)`,
 `provider-swift/Sources/ProviderCore/Inference/PrefixCache/SealedPrefixCacheMetadata.swift`;
-[protocol](../reference/protocol-messages.md#inference_request)).
+[protocol](../reference/protocol-messages.md#inference_request)). A release
+build uses no scope that arrived only in the frame: such a request is served
+cold, its counter is `promptCacheSkippedUnsealedScope`, and the provider
+registers `sealed_cache_scope` so the coordinator sends it the sealed copy
+([sealed cache scope](../reference/protocol-messages.md#sealed-cache-scope);
+`SealedCacheScopeRequirement`).
 
 A coordinator request whose earlier tool call carries a JSON null in its
 arguments is served without that context. The shared chat-template path
 renders the null, while the prompt contract the coordinator plans and counts
-with (normalization v9) renders the call without it, so the provider's prompt
+with (normalization v10) renders the call without it, so the provider's prompt
 anchor would not match the plan. Once the slot's model type is known, the
 handler replaces the planned context with one without scope or receipt nonce:
 no lookup or ready receipt, no cached-token usage, no checkpoint write. The
@@ -806,7 +867,7 @@ A Gemma 4 request is served cold the same way when its declared tools carry a
 parameter whose `string`-first union of `string` and one other scalar type now
 renders as that other type, or a parameter declared without a type that now
 renders untyped (`Gemma4ToolSchemaEnforcement` invariants 7 and 8), while
-normalization v9 renders `STRING`. The check runs the shared tool path once
+normalization v10 renders `STRING`. The check runs the shared tool path once
 more on the declared tools, a superset of the rendered ones, and reports
 whether invariant 7 or 8 changed a render type
 (`ChatTemplateFixes.changesGemmaToolRenderType`,
@@ -814,7 +875,7 @@ whether invariant 7 or 8 changed a render type
 its counter is `promptCacheSkippedToolUnionType`.
 
 A GPT-OSS request is served cold the same way when one of its declared tools
-renders differently from the repaired declaration normalization v9 renders:
+renders differently from the repaired declaration normalization v10 renders:
 a `type` list, a union of several types or a node without a type, which
 GPT-OSS now renders as written (`GPTOSSToolSchemaRender.changesRender`,
 `provider-swift/Sources/ProviderCore/Inference/PrefixCache/GPTOSSToolSchemaCache.swift`);
@@ -898,6 +959,15 @@ any partition, as the parity rule above records. The partition is
 `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/Prefix/DemandedShortCheckpointRange.swift`;
 scheduling and the first-token projection share it through
 `demandedCheckpointRange`.
+
+For Qwen4-35B-A3B (`qwen4_moe`, `qwen4_moe_text`) with a paged complete store
+in an accepted layout, the same near-prompt-end cut is default-off behind
+`DARKBLOOM_QWEN4_NEAR_END_CHECKPOINT` (affirmative `1`, `true`, `yes` or `on`,
+trimmed and case-insensitive). The cut changes the fixed prefill partition, and
+Qwen4 MoE output depends on that partition, so cold-versus-warm token parity
+with and without MTP is a pending hardware qualification gate before enabling
+it. Dense Qwen keeps its existing cut; Flash-Next (`qwen4_exp`, `qwen4_exp_text`)
+and other stores keep their previous behavior when the switch is unset or off.
 
 GLM-5.3-Flash captures its KDA state under the same range-end rule, but it has
 no solo stripe and its prefill chunk shares one 2,048-token step budget with
@@ -1080,6 +1150,15 @@ With the memory opt-in, the bridge compares useful resident and SSD candidates;
 capacity and exactness gates still decide whether adoption can proceed
 (`EngineV2Bridge+SSDPrefixCache.swift`, `SSDPrefixCache+StagePlan.swift`).
 
+When both checkpoint tiers participate, `EngineV2RequestUsageSignal.record`
+assigns usage only to the adopted tier. The other tier may publish a
+proof-bound miss or skip, including when the bridge skipped staging on an
+L1 tie. Each tier can then report its own committed checkpoints independently.
+`EngineV2Bridge.evidenceCallbacks` routes the terminal through the memory
+drain and then the SSD drain, so neither lookup can follow completion.
+Ready may arrive later. `PrefixCacheEvidenceSequencer` floors only measured,
+nonnegative SSD checkpoint hit and ready timings to one millisecond.
+
 Coordinator receipt negotiation and local Go tests are recorded in
 [cache-aware-routing.md](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/docs/architecture/cache-aware-routing.md). The initial complete SSD
 implementation passed [121 native tests](../reports/evidence/ssd-prefix-2026-09-05/native-initial/manifest.json)
@@ -1131,7 +1210,10 @@ rules applied to these signals.
    SSD remains restricted to exact resolved paged backends —
    `PrefixCachePolicy.swift`, `EngineV2SlotFactory+CompletePrefixCache.swift`.
 2. Complete SSD identity binds verified model/template and loaded build/numerics;
-   missing identity disables reuse — `PrefixCachePolicy+CheckpointIdentity.swift`.
+   missing identity disables reuse. Both complete and attention-only SSD caches
+   bind process and slot overrides separately. The inference forwarding inventory
+   is conservative: a new control can cause a cold start even when the model
+   does not use it — `PrefixCachePolicy+CheckpointIdentity.swift`.
 3. Attention-only snapshots cannot restore recurrent state. Only an accepted
    typed complete codec can do so — `EngineV2.swift`,
    `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/Prefix/CompleteCheckpointCodec.swift`.
@@ -1180,6 +1262,8 @@ rules applied to these signals.
     (`darkbloom_zdr_prefix_ram_unmarked_refusals_total` stays 0), and the SSD
     store forwards a memory-only receipt to it before any SSD path —
     `MemoryOnlyCheckpointTier.swift` (`donate`, `stage`), `LockedHostRegion.swift`.
+    A lookup pins the entry until its restore ends (`MemoryOnlyCheckpointPool.endUse`),
+    so eviction and TTL sweeps leave in-flight restores intact.
 
 ## Failure modes
 
@@ -1253,8 +1337,8 @@ reach both ranks in its reservation: `ClusterWorkerReservation.prefixCache`
 
 | Request | Reservation field | Both ranks |
 |---|---|---|
-| Cache on, no salt: the local API and the qualification tools | absent; the reservation's bytes are a worker's without it | the earlier scopes, which only such requests use |
-| Cache on, a salt: a coordinator request with its authenticated cache scope | `{"enabled":true,"tenantSHA256":<digest>}` | every key and SSD record scope carries `\|tenant=<digest>`; only requests with the same salt find them |
+| Cache on, no salt: the qualification tools | absent; the reservation's bytes are a worker's without it | the earlier scopes, which only such requests use |
+| Cache on, a salt: a coordinator request with its authenticated cache scope, or a local API request with its application's scope (`MultiModelBatchSchedulerEngine.nativeLocalCacheScope`) | `{"enabled":true,"tenantSHA256":<digest>}` | every key and SSD record scope carries `\|tenant=<digest>`; only requests with the same salt find them |
 | Cache off: a remote request without an authenticated scope, or one with GLM or Qwen media (`EngineV2Bridge.submitTokenized` turns the cache off for those) | `{"enabled":false}` | no offer, vote, restore, capture or SSD record |
 
 - The digest is the SHA-256 of `darkbloom-cluster-prefix-tenant-v1|` and the
@@ -1595,3 +1679,37 @@ state at and after the boundary, hits and misses on both ranks, the request
 loop and lanes, budget and eviction, the SSD round trip, refused records and
 the cache rules) and the paged oracle matrix's `--prefix repeat` runs
 ([focused checks](../developer/test.md#focused-gemma-4-tensor-parallel-checks)).
+
+## Exact prompt token carry from the coordinator sidecar (default off)
+
+The provider already caches rendered-prompt pieces per prefix-cache scope
+(`PromptTokenCache`), but every new prompt still tokenizes its unseen pieces on
+the serving Mac before engine submission. The coordinator's prompt sidecar has
+already tokenized the same rendered prompt with the contract tokenizer for exact
+cache planning; when both the coordinator (`DARKBLOOM_PROMPT_TOKEN_CARRY=1`)
+and this provider (`DARKBLOOM_PROMPT_TOKEN_CARRY`, default on; `0`/`false`/`no`/`off` disables) have the switch
+on, the coordinator seals the exact token IDs and the SHA-256 of the rendered
+prompt UTF-8 into the request body as `_darkbloom_prompt_tokens`, and the
+provider uses them after verifying the digest against its own render.
+
+The recorded inbound body member is
+`{"version":1,"count":N,"prompt_contract_id":"<64 lowercase hex>","prompt_token_sha256":"<64 lowercase hex>","token_ids":[...]}`.
+`SealedPromptTokenCarry.BodyProbe` rejects malformed members (wrong version,
+count/length mismatch, non-lowercase or malformed contract/digest, IDs outside
+`[0, 2^24)`, or an empty list) as if absent. The serving path passes the carry
+only when the provider switch is on, the request is not blind, the loaded model's
+`PromptWorkIdentity.promptContractID` equals the member's `prompt_contract_id`,
+any signed `prompt_work` contract agrees, and the request uses an active
+prompt-token cache with a scoped default cache policy (not `memory_only`, not
+Qwen4 native, Gemma 4 native renderer, managed super-owner). The provider switch
+is read once per process, so rollback on the provider restarts the provider job;
+the coordinator switch is read per call. `PromptTokenCache.applyChatTemplate(...,
+carried:, isKnownTokenID:)` renders the template exactly as before, verifies the
+SHA-256 of rendered UTF-8, requires every carried ID to resolve through the loaded
+tokenizer, and checks the first 4 carried prompts of each tokenizer/template
+against local tokenization before serving (a mismatch disables carried tokens for
+that tokenizer). A verified carry returns its token IDs with no tokenization;
+anything else encodes locally through the unchanged piece cache and schedules the
+same background verification. Unset or non-truthy values restore the parent path
+byte for byte; the sealed member is ignored by a disabled provider just as an
+older provider ignores it.

@@ -185,6 +185,7 @@ struct TransitionWatchdogSupervisionTests {
         defer { sandbox.remove() }
         await ModelLoadingFixtures.setAvailableMemory(loop, gb: 1_000)
         let snapshot = try sandbox.makeSnapshot(Fixture.ordinary)
+        try await ModelLoadingFixtures.publishCatalogManifests([Fixture.ordinary: snapshot], on: loop)
         // The fake weights cannot be read: each released load fails.
         let load: @Sendable () async -> Void = {
             try? await loop.ensureModelLoaded(modelId: Fixture.ordinary, revisionDirectory: snapshot)

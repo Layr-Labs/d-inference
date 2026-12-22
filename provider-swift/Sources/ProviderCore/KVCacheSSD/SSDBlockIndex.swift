@@ -15,8 +15,9 @@
 // least `ttlSeconds / 30` old, so that mtime can trail `lastAccess`. Whole-root
 // TTL expiry of a loaded store's file checks `lastAccess` first and persists it.
 //
-// Eviction is `unlink` + index removal, oldest-by-last-hit first (LRU),
-// coordinated across models by `SSDDiskBudget` under one box-wide budget.
+// Eviction is `unlink` + index removal, coordinated across models by
+// `SSDDiskBudget` under one box-wide budget. LRU is the default; complete
+// checkpoints can opt into measured retention priority.
 // Eviction never rotates the model's cache epoch: the coordinator learns of
 // a removed file through an ordinary lookup miss, and every other file it
 // recorded for this provider stays valid evidence.
@@ -36,11 +37,39 @@ final class SSDBlockIndex: @unchecked Sendable {
         var lastAccess: Int64
         /// A delta's parent entry; empty until the scan resolves it.
         var parent: Data?
+        let writtenAt: Int64
+        let generation = UUID()
+        var retention = SSDCheckpointRetentionValue()
     }
 
     private let lock = NSLock()
     private var entries: [Data: Entry] = [:]
     private var _totalBytes = 0
+
+    // Shared by the budget probe and retirement, under the index lock. A
+    // removal can only shrink the candidate set. Inserts, replacements and
+    // touches can reorder it, so they discard both the head and the heap.
+    private let reuseCandidates: Bool
+
+    init(environment: [String: String] = ProcessInfo.processInfo.environment) {
+        reuseCandidates = environment["DARKBLOOM_PREFIX_CACHE_SSD_BATCH_LRU"] != "0"
+    }
+
+    private var evictionHead: OldestFirstSnapshot.Element?
+    private var evictionHeap: OldestFirstSnapshot?
+    // Building the heap costs several scans. Keep short bursts allocation-free.
+    private static let linearVictims = 4
+    private var removedHeads = 0
+
+    private func resetEvictionOrderLocked() {
+        evictionHead = nil
+        evictionHeap = nil
+        removedHeads = 0
+    }
+
+    func finishEvictionPass() {
+        lock.withLock { resetEvictionOrderLocked() }
+    }
 
     var count: Int {
         lock.withLock { entries.count }
@@ -54,10 +83,11 @@ final class SSDBlockIndex: @unchecked Sendable {
         lock.withLock { (entries.count, _totalBytes) }
     }
 
-    func insert(tag16: Data, fileBytes: Int, lastAccess: Int64, parent: Data? = nil) {
+    func insert(tag16: Data, fileBytes: Int, lastAccess: Int64, parent: Data? = nil, writtenAt: Int64? = nil) {
         lock.withLock {
+            resetEvictionOrderLocked()
             if let old = entries[tag16] { _totalBytes -= old.fileBytes }
-            entries[tag16] = Entry(fileBytes: fileBytes, lastAccess: lastAccess, parent: parent)
+            entries[tag16] = Entry(fileBytes: fileBytes, lastAccess: lastAccess, parent: parent, writtenAt: writtenAt ?? lastAccess)
             _totalBytes += fileBytes
         }
     }
@@ -101,6 +131,10 @@ final class SSDBlockIndex: @unchecked Sendable {
     func remove(tag16: Data) -> Int {
         lock.withLock {
             guard let old = entries.removeValue(forKey: tag16) else { return 0 }
+            if evictionHead?.tag16 == tag16 {
+                evictionHead = nil
+                removedHeads += 1
+            }
             _totalBytes -= old.fileBytes
             return old.fileBytes
         }
@@ -155,6 +189,7 @@ final class SSDBlockIndex: @unchecked Sendable {
     /// Sliding-TTL bump for a hit run.
     func touch(tags16: some Sequence<Data>, now: Int64) {
         lock.withLock {
+            resetEvictionOrderLocked()
             for tag in tags16 {
                 entries[tag]?.lastAccess = now
             }
@@ -173,16 +208,38 @@ final class SSDBlockIndex: @unchecked Sendable {
 
     /// Globally-oldest entry (LRU eviction candidate).
     func oldest() -> (tag16: Data, lastAccess: Int64, fileBytes: Int)? {
-        // Budget selection needs one candidate, not an ordered copy of every
-        // model's index. Keep the order of `OldestFirstSnapshot.precedes`.
         lock.withLock {
-            entries.min {
-                if $0.value.lastAccess != $1.value.lastAccess {
-                    return $0.value.lastAccess < $1.value.lastAccess
+            if let evictionHead { return evictionHead }
+            guard !entries.isEmpty else { return nil }
+
+            // Reuse one linear probe per victim for small budget overruns.
+            if !reuseCandidates || removedHeads < Self.linearVictims {
+                let candidate = entries.min {
+                    if $0.value.lastAccess != $1.value.lastAccess {
+                        return $0.value.lastAccess < $1.value.lastAccess
+                    }
+                    return $0.key.lexicographicallyPrecedes($1.key)
+                }.map { (tag16: $0.key, lastAccess: $0.value.lastAccess, fileBytes: $0.value.fileBytes) }
+                if reuseCandidates { evictionHead = candidate }
+                return candidate
+            }
+
+            if evictionHeap == nil {
+                evictionHeap = OldestFirstSnapshot(snapshotEntriesLocked())
+            }
+            // Reconciliation and busy-file fallback can remove non-head tags.
+            while let candidate = evictionHeap?.next() {
+                if entries[candidate.tag16] != nil {
+                    evictionHead = candidate
+                    return candidate
                 }
-                return $0.key.lexicographicallyPrecedes($1.key)
-            }.map { (tag16: $0.key, lastAccess: $0.value.lastAccess, fileBytes: $0.value.fileBytes) }
+            }
+            return nil
         }
+    }
+
+    private func snapshotEntriesLocked() -> [OldestFirstSnapshot.Element] {
+        entries.map { (tag16: $0.key, lastAccess: $0.value.lastAccess, fileBytes: $0.value.fileBytes) }
     }
 
     /// Every entry in eviction order (oldest last hit first, then
@@ -191,9 +248,7 @@ final class SSDBlockIndex: @unchecked Sendable {
     /// whole index. Only the copy holds the index lock; iteration never
     /// observes later index changes.
     func oldestFirstSnapshot() -> OldestFirstSnapshot {
-        OldestFirstSnapshot(lock.withLock {
-            entries.map { (tag16: $0.key, lastAccess: $0.value.lastAccess, fileBytes: $0.value.fileBytes) }
-        })
+        OldestFirstSnapshot(lock.withLock { snapshotEntriesLocked() })
     }
 
     /// Binary min-heap over a copied snapshot; see `oldestFirstSnapshot()`.
@@ -245,8 +300,56 @@ final class SSDBlockIndex: @unchecked Sendable {
         }
     }
 
+    /// Only a receipt for this exact indexed generation may train retention.
+    func retentionGeneration(tag16: Data) -> UUID? {
+        lock.withLock { entries[tag16]?.generation }
+    }
+
+    @discardableResult
+    func creditRetention(tag16: Data, generation: UUID, savedMillis: Double, now: Int64) -> Bool {
+        lock.withLock {
+            guard entries[tag16]?.generation == generation else { return false }
+            entries[tag16]?.retention.observe(savedMillis: savedMillis, now: now)
+            return true
+        }
+    }
+
+    func retentionPriority(tag16: Data, now: Int64) -> SSDEvictionPriority? {
+        lock.withLock {
+            guard let entry = entries[tag16] else { return nil }
+            return retentionPriority(tag: tag16, entry: entry, now: now)
+        }
+    }
+
+    func lowestRetentionPriority(now: Int64) -> SSDEvictionPriority? {
+        lock.withLock {
+            var lowest: SSDEvictionPriority?
+            for (tag, entry) in entries {
+                let candidate = retentionPriority(tag: tag, entry: entry, now: now)
+                if lowest.map({ candidate < $0 }) ?? true { lowest = candidate }
+            }
+            return lowest
+        }
+    }
+
+    func retentionEntries(now: Int64) -> [(tag16: Data, priority: SSDEvictionPriority)] {
+        lock.withLock {
+            entries.map { tag, entry in
+                (tag, retentionPriority(tag: tag, entry: entry, now: now))
+            }.sorted { $0.priority < $1.priority }
+        }
+    }
+
+    private func retentionPriority(tag: Data, entry: Entry, now: Int64) -> SSDEvictionPriority {
+        .init(probationary: entry.retention.isProbationary(writtenAt: entry.writtenAt, now: now),
+            savedMillisPerByte: entry.fileBytes > 0
+                ? entry.retention.value(now: now) / Double(entry.fileBytes) : 0,
+            lastAccess: entry.lastAccess, tieBreak: tag.hexString)
+    }
+
     func removeAll() {
         lock.withLock {
+            resetEvictionOrderLocked()
             entries.removeAll()
             _totalBytes = 0
         }
@@ -264,6 +367,8 @@ final class SSDBlockIndex: @unchecked Sendable {
 /// (unlink + index removal).
 protocol SSDEvictableStore: AnyObject, Sendable {
     var evictionRoot: URL { get }
+    /// Immutable opt-in owned by the store's configuration, not a budget policy.
+    var utilityRetentionEnabled: Bool { get }
     /// False once the store is closed or a different-binding successor has
     /// taken its root. It then refuses every file removal, so whole-root
     /// maintenance must not pick it to bracket one.
@@ -271,6 +376,8 @@ protocol SSDEvictableStore: AnyObject, Sendable {
     var diskBytesOnDisk: Int { get }
     /// lastAccess of the store's LRU entry, or nil when empty.
     func oldestEntryAccess() -> Int64?
+    /// Release temporary selection metadata even on blocked or early exits.
+    func finishEvictionPass()
     /// Evict the store's single oldest entry. Returns bytes freed (0 when
     /// nothing was evicted).
     func evictOldestEntry() -> Int
@@ -287,12 +394,27 @@ protocol SSDEvictableStore: AnyObject, Sendable {
     /// separate index-reconciliation method above. With `unusedSince`, a file
     /// the index saw hit after that time stays, and that hit becomes its mtime.
     func retireOwnedEntries(_ urls: [URL], unusedSince: Int64?) -> Set<String>
+    func evictionPriority(now: Int64) -> SSDEvictionPriority?
+    func evictLowestPriorityEntry(now: Int64) -> Int
+    func retentionPriorities(urls: [URL], now: Int64) -> [String: SSDEvictionPriority]
+}
+
+extension SSDEvictableStore {
+    var utilityRetentionEnabled: Bool { false }
+
+    func evictionPriority(now: Int64) -> SSDEvictionPriority? {
+        oldestEntryAccess().map {
+            SSDEvictionPriority(savedMillisPerByte: 0, lastAccess: $0, tieBreak: evictionRoot.path)
+        }
+    }
+    func evictLowestPriorityEntry(now: Int64) -> Int { evictOldestEntry() }
+    func retentionPriorities(urls: [URL], now: Int64) -> [String: SSDEvictionPriority] { [:] }
 }
 
 /// Process-wide disk budget across all models, resolved by `PrefixCachePolicy`.
-/// When the limit is hit, the globally-oldest-by-last-hit
-/// entry is unlinked, across every registered model store, until the
-/// total is back under budget.
+/// When the limit is hit, the lowest-priority entry is unlinked across every
+/// registered model store until the total is back under budget. Stores without
+/// utility retention supply ordinary LRU priority.
 ///
 /// Enforcement runs only on the (serial, utility-QoS) write-behind
 /// consumers, so the lock never sits on a request path.
@@ -354,15 +476,41 @@ final class SSDDiskBudget: @unchecked Sendable {
         }
     }
 
+    /// Unloaded roots have no evidence and therefore retain ordinary LRU order.
+    func retentionPriorities(root: URL, urls: [URL], now: Int64) -> [String: SSDEvictionPriority] {
+        let key = root.standardizedFileURL.resolvingSymlinksInPath().path
+        return lock.withLock {
+            guard let owner = stores.values.first(where: {
+                $0.evictionRoot.standardizedFileURL.resolvingSymlinksInPath().path == key
+                    && $0.ownsEvictionRoot
+            }) else { return [:] }
+            return owner.retentionPriorities(urls: urls, now: now)
+        }
+    }
+
+    /// Whole-root sweeps avoid grouping files or querying per-root priorities
+    /// when every registered store retains the default LRU policy.
+    var hasActiveUtilityRetentionStore: Bool {
+        lock.withLock {
+            stores.values.contains { $0.utilityRetentionEnabled && $0.ownsEvictionRoot }
+        }
+    }
+
     var totalBytes: Int {
         lock.withLock { stores.values.reduce(0) { $0 + $1.diskBytesOnDisk } }
     }
 
-    /// Evict oldest-by-last-hit (across all stores) until the box-wide
+    /// Evict lowest-priority entries (across all stores) until the box-wide
     /// total is at most `budgetBytes`. Returns the number of evictions.
     @discardableResult
-    func enforce(budgetBytes: Int) -> Int {
+    func enforce(budgetBytes: Int, now: Int64 = Int64(Date().timeIntervalSince1970)) -> Int {
         lock.withLock {
+            var probed = false
+            defer {
+                if probed {
+                    for store in stores.values { store.finishEvictionPass() }
+                }
+            }
             var evicted = 0
             var blockedStores: Set<ObjectIdentifier> = []
             let limit = max(0, budgetBytes)
@@ -370,20 +518,22 @@ final class SSDDiskBudget: @unchecked Sendable {
             // one store for this enforcement call. One undeletable oldest
             // entry therefore cannot stop eviction in another store.
             while stores.values.reduce(0, { $0 + $1.diskBytesOnDisk }) > limit {
+                probed = true
                 var victim: SSDEvictableStore?
-                var victimAccess = Int64.max
+                var victimPriority: SSDEvictionPriority?
                 for store in stores.values {
                     guard !blockedStores.contains(ObjectIdentifier(store)) else {
                         continue
                     }
-                    if let access = store.oldestEntryAccess(), access < victimAccess {
-                        victimAccess = access
+                    if let priority = store.evictionPriority(now: now),
+                        victimPriority.map({ priority < $0 }) ?? true {
+                        victimPriority = priority
                         victim = store
                     }
                 }
                 guard let victim else { return evicted }
                 let indexedBytesBefore = victim.diskBytesOnDisk
-                guard victim.evictOldestEntry() > 0 else {
+                guard victim.evictLowestPriorityEntry(now: now) > 0 else {
                     // Stale accounting can disappear without unlinking a file.
                     // Re-evaluate the limit after that progress, and count only
                     // actual physical evictions in both telemetry counters.

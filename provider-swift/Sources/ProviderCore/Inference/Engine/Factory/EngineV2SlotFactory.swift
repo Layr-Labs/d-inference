@@ -123,6 +123,7 @@ enum EngineV2SlotFactory {
         tokenizer: TokenizerHandle,
         sizing: SlotSizingSnapshot,
         kvBytesCapacity: Int,
+        glm5NextRowsReferenceBytes: Int? = nil,
         maxConcurrentRequests: Int,
         kvBudget: GlobalKVCacheBudget?,
         kvBackendConfig: String = "auto",
@@ -151,6 +152,7 @@ enum EngineV2SlotFactory {
             tokenizer: tokenizer,
             sizing: sizing,
             kvBytesCapacity: kvBytesCapacity,
+            glm5NextRowsReferenceBytes: glm5NextRowsReferenceBytes,
             maxConcurrentRequests: maxConcurrentRequests,
             kvBudget: kvBudget,
             kvBackendConfig: kvBackendConfig,
@@ -186,6 +188,7 @@ enum EngineV2SlotFactory {
         tokenizer: TokenizerHandle,
         sizing: SlotSizingSnapshot,
         kvBytesCapacity: Int,
+        glm5NextRowsReferenceBytes: Int? = nil,
         maxConcurrentRequests: Int,
         automaticallySelectConcurrency: Bool = false,
         constructionPurpose: EngineV2Factory.ConstructionPurpose = .serving,
@@ -215,14 +218,13 @@ enum EngineV2SlotFactory {
         logInfo: @escaping @Sendable (String) -> Void = { _ in },
         logWarning: @escaping @Sendable (String) -> Void = { _ in }
     ) async throws -> ProviderEngineBundle {
-        var environment = environment
+        var environment = SDKFeatureDefaults.slotEnvironment(environment, modelID: modelId, modelType: modelType)
         let kvPrecision = try EngineV2KVQuantizationPolicy.resolve(
             modelType: modelType, global: kvQuantizationConfig,
             byModel: kvQuantizationConfigByModel, modelID: modelId, environment: environment)
-        let checkpointPrecision = try EngineV2KVQuantizationPolicy.resolve(
-            modelType: modelType, global: checkpointQuantizationConfig,
-            byModel: checkpointQuantizationConfigByModel, modelID: modelId,
-            environment: environment, purpose: .checkpoint)
+        let checkpointPrecision = try PrefixCachePolicy.checkpointPrecision(
+            modelId: modelId, modelType: modelType, global: checkpointQuantizationConfig,
+            byModel: checkpointQuantizationConfigByModel, environment: environment)
         environment[EngineV2KVQuantizationPolicy.environmentKey] = kvPrecision.rawValue
         logInfo("engine_v2: \(modelId) live KV precision \(kvPrecision.rawValue)")
         // Check explicit fixture ownership before any cache or model preparation.
@@ -271,6 +273,11 @@ enum EngineV2SlotFactory {
         }
         let snapshot = prepared.snapshot
         let servingModel = prepared.servingModel
+        // Prompt and sampled ids index the model's token tables directly: the
+        // tokenizer and the logits must fit them before anything is served. A
+        // scripted engine runs no weights, so it has no tables to fit.
+        let tokenTableRowCount: Int? = try makeEngineOverride != nil ? nil
+            : EngineV2TokenIDBounds.validateLoadedModel(servingModel, tokenizer: tokenizer.inner)
         // Flint's decoded configuration validates the artifact context bound.
         // Keep backend sizing and pre-submit admission on that same authority,
         // even when the generic sizing snapshot is absent or stale.
@@ -283,11 +290,13 @@ enum EngineV2SlotFactory {
         let mtpVerification = providerMTPVerificationPolicy(
             for: assistantHandle?.drafter,
             automaticRectangularTokens: automaticRectangularTokens)
-        let draftDepth = MTPAutomaticVerificationPolicy.draftDepthPolicy(
-            usesRequestStatefulDrafter:
-                assistantHandle?.drafter is any CBv2MTPRequestStatefulDrafter,
-            modelID: modelId,
-            hasBenchmarkVerificationOverride: assemblyOverrides.gemmaMTPVerification != nil)
+        if MuseGlimmerModelPolicy.matchesModelID(modelId),
+            let unrecognized = MTPAutomaticVerificationPolicy.museGlimmerDraftDepth(
+                environment: environment).unrecognized {
+            logWarning(
+                "engine_v2: unrecognized \(MTPAutomaticVerificationPolicy.museGlimmerDraftDepthEnvironmentKey) "
+                    + "value \"\(unrecognized)\" for \(modelId) — using \"fixed\"")
+        }
         let mtpAcceptance = MTPAcceptancePolicy.resolve(
             global: mtpAcceptanceConfig, byModel: mtpAcceptanceConfigByModel, modelID: modelId)
         if let unrecognized = mtpAcceptance.unrecognized {
@@ -300,19 +309,22 @@ enum EngineV2SlotFactory {
                 "engine_v2: \(modelId) MTP acceptance typical delta=\(delta) "
                     + "(sampled output is not distribution-exact; greedy rows unchanged)")
         }
-        var mtpConfig = CBv2MTPConfig(
-            enabled: assistantHandle != nil,
-            maxDraftTokens: draftDepth.maximum,
-            fixedDraftTokens: draftDepth.fixed,
-            fixedDraftTokensByDecodeRows: MTPAutomaticVerificationPolicy.fixedDraftTokensByDecodeRows(
-                modelID: modelId,
-                hasBenchmarkVerificationOverride: assemblyOverrides.gemmaMTPVerification != nil),
-            verificationMode: mtpVerification.mode,
-            maxAutomaticRectangularTokens: mtpVerification.automaticRectangularTokens,
-            acceptance: mtpAcceptance.acceptance,
-            maxDraftPromptTokens: MTPAutomaticVerificationPolicy.maxDraftPromptTokens(
-                modelID: modelId,
-                hasBenchmarkVerificationOverride: assemblyOverrides.gemmaMTPVerification != nil))
+        var mtpConfig = Self.productionMTPConfig(
+            hasAssistant: assistantHandle != nil,
+            usesRequestStatefulDrafter: assistantHandle?.drafter is any CBv2MTPRequestStatefulDrafter,
+            modelID: modelId,
+            hasBenchmarkVerificationOverride: assemblyOverrides.gemmaMTPVerification != nil,
+            liveKVPrecision: kvPrecision,
+            verification: mtpVerification,
+            acceptance: mtpAcceptance.acceptance, environment: environment)
+        // Exact Muse Glimmer rounds hold up to four decoding requests by default (`wide`);
+        // `DARKBLOOM_MTP_MUSE_GLIMMER_ROWS=2` (paired) or `1` (single) override it.
+        if let unrecognized = MTPAutomaticVerificationPolicy.applyMuseGlimmerSpeculativeRows(
+            to: &mtpConfig, modelID: modelId, environment: environment) {
+            logWarning(
+                "engine_v2: unrecognized \(MTPAutomaticVerificationPolicy.museGlimmerSpeculativeRowsEnvironmentKey) "
+                    + "value \"\(unrecognized)\" for \(modelId) — using \"wide\"")
+        }
         if assistantHandle != nil, let limit = mtpConfig.maxDraftPromptTokens {
             logInfo("engine_v2: \(modelId) MTP drafts only for prompts of at most \(limit) tokens")
         }
@@ -353,6 +365,11 @@ enum EngineV2SlotFactory {
             to: &mtpConfig, modelId: modelId, environment: environment, modelType: modelType)
         if !sdkDefaults.isEmpty, mtpConfig.enabled {
             let line = SDKFeatureDefaults.slotLine(modelId: modelId, modelType: modelType, on: sdkDefaults)
+            logInfo(line)
+            SDKFeatureDefaults.logSlotLine(line)
+        }
+        if let line = SDKFeatureDefaults.applySharedProfile(
+            to: &mtpConfig, modelID: modelId, modelType: modelType, environment: environment) {
             logInfo(line)
             SDKFeatureDefaults.logSlotLine(line)
         }
@@ -409,12 +426,22 @@ enum EngineV2SlotFactory {
                 "engine_v2: \(modelId) has no resident prefix tier; ignoring "
                     + "\(PrefixCachePolicy.memoryEnvironmentFlag) and keeping its SSD checkpoints")
         }
-        let residentPrefixCache = hostsResidentTiers ? PrefixCachePolicy.residentConfig(
+        let blocksAttentionReuse = EngineV2Factory.drafterBlocksAttentionPrefixReuse(
+            drafter: assistantHandle?.drafter, mtpConfig: mtpConfig, environment: environment)
+        let residentPrefixCache = hostsResidentTiers && !blocksAttentionReuse ? PrefixCachePolicy.residentConfig(
             modelId: modelId,
             promptContractID: promptContractID,
             environment: environment) : nil
         let hybridPrefixCache = hostsResidentTiers ? PrefixCachePolicy.hybridConfig(
             modelId: modelId, promptContractID: promptContractID,
+            kvBytesCapacity: engineKVBytesCapacity,
+            hasMTPDrafter: assistantHandle?.drafter != nil,
+            supportsMTPPrefixCheckpoint: assistantHandle?.drafter is any CBv2MTPPrefixCheckpointDrafter,
+            environment: environment) : nil
+        // Paged storage hosts the bank only for an artifact qualified on it,
+        // at that artifact's budget. Contiguous storage keeps the config above.
+        let pagedHybridPrefixCache = hostsResidentTiers ? PagedRecurrentBankPolicy.config(
+            modelId: modelId, modelType: modelType, promptContractID: promptContractID,
             kvBytesCapacity: engineKVBytesCapacity,
             hasMTPDrafter: assistantHandle?.drafter != nil,
             supportsMTPPrefixCheckpoint: assistantHandle?.drafter is any CBv2MTPPrefixCheckpointDrafter,
@@ -435,12 +462,14 @@ enum EngineV2SlotFactory {
                     mtpPerformanceConfiguration: mtpPerformanceConfiguration,
                     kvBudget: kvBudget,
                     kvBytesCapacity: engineKVBytesCapacity,
+                    glm5NextRowsReferenceBytes: glm5NextRowsReferenceBytes,
                     maxConcurrentRequests: maxConcurrentRequests,
                     kvBackend: kvBackendSelection,
                     maxContextLength: maxContextLength > 0 ? maxContextLength : nil,
                     environment: environment,
                     residentPrefixCache: residentPrefixCache,
                     hybridPrefixCache: hybridPrefixCache,
+                    pagedHybridPrefixCache: pagedHybridPrefixCache,
                     nativeKVLayerIndices: EngineV2KVQuantizationPolicy.nativeAssistantAccessLayers(
                         layerKinds: (servingModel as? Gemma4TextModel)?.cbv2LayerKinds ?? [],
                         gemmaAssistantActive: EngineV2KVQuantizationPolicy.gemmaAssistantAccessExpected(
@@ -488,6 +517,8 @@ enum EngineV2SlotFactory {
             // A complete-checkpoint target must never fall through to incomplete
             // attention-only storage, including when construction is disabled.
             attentionPreparation = .init(status: completePreparation.status)
+        } else if blocksAttentionReuse {
+            attentionPreparation = .init(status: .init(state: .disabled, reason: .unsupportedLayout))
         } else {
             attentionPreparation = await prepareAttentionPrefixCache(
                 modelId: modelId, preparedBackend: preparedBackend,
@@ -525,6 +556,11 @@ enum EngineV2SlotFactory {
             guard let preparedBackend else {
                 preconditionFailure("production backend preparation missing")
             }
+            var templateProbe = preparedBackend.schedulerConfig
+            templateProbe.canonicalBoundaryRule = nil
+            let templateBoundaryRule = TemplateBoundaryRule.rule(
+                for: templateProbe, tokenizer: tokenizer.inner,
+                modelType: modelType, modelID: modelId, logInfo: logInfo)
             makeEngine = {
                 try EngineV2Factory.assembleProductionBuild(
                     model: servingModel,
@@ -539,7 +575,9 @@ enum EngineV2SlotFactory {
                     kvBudget: kvBudget,
                     constructionPurpose: constructionPurpose,
                     checkpointPartition: assemblyOverrides.checkpointPartition,
-                    layerSubmissionStride: layerSubmission.stride)
+                    templateBoundaryRule: templateBoundaryRule,
+                    layerSubmissionStride: layerSubmission.stride,
+                    environment: environment)
             }
         }
 
@@ -647,6 +685,8 @@ enum EngineV2SlotFactory {
             promptWorkIdentity: (modelArtifactSHA256 ?? weightHash).flatMap { hash in
                 promptContractID.map { PromptWorkIdentity(modelArtifactHash: hash, promptContractID: $0) }
             },
+            // Only a serving slot keeps its rate-floor reference in the provider's folder.
+            deadlineRateFloorPersistent: constructionPurpose == .serving,
             unqualifiedMaxConcurrentRequests: ServingPerformanceProfiles.concurrency(
                 configured: UInt64(max(1, maxConcurrentRequests))),
             prefillDeadlineMode: prefillDeadlineMode,
@@ -655,6 +695,8 @@ enum EngineV2SlotFactory {
                 modelID: modelId, modelType: modelType,
                 nativeContextTokens: sizing.maxContextLength, environment: environment)
                 ?? Bonsai9BModelPolicy.contextLimit(modelId: modelId, modelType: modelType,
+                    nativeContextTokens: sizing.maxContextLength)
+                ?? MuseGlimmerModelPolicy.contextLimit(modelId: modelId, modelType: modelType,
                     nativeContextTokens: sizing.maxContextLength)
                 ?? (preparedBackend?.performanceProfile == nil && deadlineProfile == nil ? nil : sizing.maxContextLength),
             pagedPageSize: preparedBackend?.pagedPoolConfig?.pageSize,
@@ -686,9 +728,18 @@ enum EngineV2SlotFactory {
             // GPT-OSS's `vocab_size`: its `auto` tool grammar admits every id
             // below the vocabulary's size (`GPTOSSAutoToolGrammar`).
             logitsWidth: (servingModel as? GPTOSSModel)?.vocabularySize,
+            tokenTableRowCount: tokenTableRowCount,
             emitTelemetry: emitTelemetry,
             makeEngine: makeEngine)
         await bridge.installGLM5NextStepSetup(bytes: glm5NextStepSetupBytes)
+        // The tokenizer and stop set are slot constants. Prepare the same
+        // vocabulary a first Gemma tool request would otherwise build inline.
+        // A failure leaves the ordinary request-time fallback intact.
+        if constructionPurpose == .serving, tokenizer.toolConstraintContractVerified,
+           GemmaAutoToolGrammar.covers(modelType: modelType), ToolCallSchemaGuard.isEnabled,
+           GemmaToolFastPath.enabled {
+            _ = try? tokenizer.gemmaVocabulary(stopTokenIDs: bridge.stopTokenIds)
+        }
         if Inkling2PromptContract.applies(modelType: modelType) {
             // Per-depth warm-up engines on scratch pools (`Inkling2DepthWarmup`);
             // nil for a scripted engine or a slot off the segmented paged pool.
@@ -728,6 +779,11 @@ enum EngineV2SlotFactory {
             let line = "engine_v2: \(modelId) wired residency \(phase) heartbeat_ms=\(heartbeatMs)"
             logInfo(line)
             Qwen4WiredResidency.slotLogger.info("\(line)")
+        } else if let heartbeat = IdleResidencyHeartbeat.heartbeatInterval(environment: environment) {
+            if await bridge.adoptIdleResidencyHeartbeat(heartbeat) {
+                let heartbeatMs = Int(heartbeat / .milliseconds(1))
+                logInfo("engine_v2: \(modelId) idle residency heartbeat_ms=\(heartbeatMs)")
+            }
         }
         if Qwen4NetworkPolicy.governs(modelType: modelType), let ceiling = Qwen4NetworkPolicy.processCeiling {
             await bridge.adoptQwen4NetworkCeiling(ceiling)
@@ -754,6 +810,14 @@ enum EngineV2SlotFactory {
         if let store = bridge.ssdHybridCheckpointStore {
             logInfo("engine_v2: \(modelId) checkpoint KV precision \(bridge.kvCheckpointQuantization.rawValue) "
                 + "layout=\(store.config.backendLayout)")
+        }
+        // The engine decides whether its pages can host the bank. The SSD
+        // checkpoints were already given up for it, so say when it did not.
+        if preparedBackend?.kind == .paged, preparedBackend?.hybridPrefixCache != nil,
+            await !bridge.hostsRecurrentBank {
+            logWarning(
+                "engine_v2: \(modelId) built no recurrent checkpoint bank on paged KV; serving "
+                    + "without a prefix tier until \(PrefixCachePolicy.memoryEnvironmentFlag) is unset")
         }
         logInfo(
             "engine_v2: \(modelId) prefix cache "
@@ -812,5 +876,44 @@ enum EngineV2SlotFactory {
             // Only a resolved PAGED backend has pages whose dtype can
             // widen the rate; a contiguous build ignores the knob.
             pagedPoolDType: resolvedKind == .paged ? pagedPoolDType : nil)
+    }
+}
+
+extension EngineV2SlotFactory {
+    /// The MTP configuration a production slot builds before any explicit
+    /// offline verification override: the depth policy and request-probe mode
+    /// (`MTPAutomaticVerificationPolicy`), the verification envelope and the
+    /// sampled acceptance rule.
+    static func productionMTPConfig(
+        hasAssistant: Bool, usesRequestStatefulDrafter: Bool, modelID: String,
+        hasBenchmarkVerificationOverride: Bool, liveKVPrecision: EngineV2KVQuantizationSelection,
+        verification: (mode: CBv2MTPVerificationMode, automaticRectangularTokens: Int),
+        acceptance: CBv2MTPAcceptance, environment: [String: String] = [:], chipName: String? = nil
+    ) -> CBv2MTPConfig {
+        let probe = hasAssistant && acceptance == .exact
+            ? MTPAutomaticVerificationPolicy.requestProbeDepth(
+                usesRequestStatefulDrafter: usesRequestStatefulDrafter, modelID: modelID,
+                hasBenchmarkVerificationOverride: hasBenchmarkVerificationOverride,
+                quantizedLiveKV: liveKVPrecision != .native,
+                setting: environment[MTPAutomaticVerificationPolicy.gemmaRequestProbeEnvironmentKey]) : nil
+        let depth = MTPAutomaticVerificationPolicy.draftDepthPolicy(
+            usesRequestStatefulDrafter: usesRequestStatefulDrafter, modelID: modelID,
+            hasBenchmarkVerificationOverride: hasBenchmarkVerificationOverride, chipName: chipName,
+            environment: environment)
+        return CBv2MTPConfig(
+            enabled: hasAssistant,
+            maxDraftTokens: probe == nil ? depth.maximum : MTPAutomaticVerificationPolicy.gemmaQATMaximumDepth,
+            maxSpeculativeBatch: probe == nil ? 8 : 1,
+            fixedDraftTokens: probe == nil ? depth.fixed : nil,
+            fixedDraftTokensByDecodeRows: probe == nil ? MTPAutomaticVerificationPolicy.fixedDraftTokensByDecodeRows(
+                modelID: modelID, chipName: chipName,
+                hasBenchmarkVerificationOverride: hasBenchmarkVerificationOverride) : nil,
+            verificationMode: verification.mode,
+            maxAutomaticRectangularTokens: verification.automaticRectangularTokens,
+            acceptance: acceptance,
+            maxDraftPromptTokens: MTPAutomaticVerificationPolicy.maxDraftPromptTokens(
+                modelID: modelID, chipName: chipName,
+                hasBenchmarkVerificationOverride: hasBenchmarkVerificationOverride),
+            requestProbeDepth: probe)
     }
 }

@@ -10,22 +10,49 @@ import os
 extension CoordinatorClient {
     // MARK: - Registration
 
-    internal func sendRegistration(connection: NWConnection) async throws {
-        let privacyCapabilities = refreshedPrivacyCapabilities ?? config.privacyCapabilities ?? PrivacyCapabilities(
+    /// The refreshed capabilities, else the configured ones, else a fallback
+    /// that claims no serving environment it never checked (`envScrubbed`
+    /// false: that needs `SecurityPosture`).
+    static func registrationPrivacyCapabilities(
+        refreshed: PrivacyCapabilities?, configured: PrivacyCapabilities?,
+        sipEnabled: () -> Bool = SecurityChecks.isSIPEnabled
+    ) -> PrivacyCapabilities {
+        refreshed ?? configured ?? PrivacyCapabilities(
             textBackendInprocess: true,
             textProxyDisabled: true,
-            sipEnabled: SecurityChecks.isSIPEnabled(),
+            sipEnabled: sipEnabled(),
             antiDebugEnabled: true,
             coreDumpsDisabled: true,
-            envScrubbed: true
+            envScrubbed: false
         )
+    }
+
+    /// Builds the exact registration message `sendRegistration` puts on the
+    /// wire. The chunk-framing offer uses the opt-in resolved once at client
+    /// init, never a fresh environment read.
+    internal func buildRegistrationMessage(for connection: NWConnection?) -> ProviderMessage {
+        buildRegistrationMessage(for: connection, prefixCache: state.prefixCacheV2Advertisement())
+    }
+
+    private func buildRegistrationMessage(
+        for connection: NWConnection?,
+        prefixCache: (
+            protocolVersion: Int,
+            models: [PrefixCacheV2Capability],
+            memoryModels: [PrefixCacheV2Capability],
+            statuses: [PrefixCacheModelStatus],
+            donationOutcomes: [PrefixCacheDonationOutcomeCount]
+        )
+    ) -> ProviderMessage {
+        let privacyCapabilities = Self.registrationPrivacyCapabilities(
+            refreshed: refreshedPrivacyCapabilities, configured: config.privacyCapabilities)
         // Read the live advertised list (startup ∪ prefetched builds) rather
         // than the immutable `config.models`, so a re-registration after a
         // verified prefetch carries the updated set; a Qwen4 build this Mac
         // can't load now is left out (`Qwen4TruthfulListing`).
-        let prefixCache = state.prefixCacheV2Advertisement()
         let autopilot = state.modelAutopilotRegistration
-        let registration = CoordinatorClientCodec.registrationMessage(
+        let wireHandshake = connection != nil && nwConnection === connection ? wireV2Handshake : nil
+        return CoordinatorClientCodec.registrationMessage(
             from: config,
             models: registrationModels(),
             privacyCapabilities: privacyCapabilities,
@@ -43,11 +70,24 @@ extension CoordinatorClient {
             autopilotInventory: autopilot.inventory,
             memberRegistrationNonce: memberNegotiation?.nonce,
             clusterResume: nativePairMember?.resumeClaim,
-            appAttestResumeNonce: nwConnection === connection ? appAttestResumeNonce : nil,
+            appAttestResumeNonce: connection != nil && nwConnection === connection ? appAttestResumeNonce : nil,
             // A hold survives reconnects: the fresh session must not look
             // routable until its first heartbeat.
-            busy: state.busy
+            busy: state.busy,
+            chunkFramingOptIn: compactChunkFramingOptIn,
+            wireSessionID: wireHandshake?.sessionIDBase64,
+            wireSessionPublicKey: wireHandshake?.sessionPublicKeyBase64,
+            wireV2OptIn: wireV2OptIn,
+            pressureProtocol: state.pressureProtocol,
+            pressure: state.pressure,
+            // The requests a matching dispatch may take (`RequestResume`).
+            resumableRequests: state.resumableRequests
         )
+    }
+
+    internal func sendRegistration(connection: NWConnection) async throws {
+        let prefixCache = state.prefixCacheV2Advertisement()
+        let registration = buildRegistrationMessage(for: connection, prefixCache: prefixCache)
         let jsonData = try ProviderProtocolCodec.encodeProviderMessage(registration)
         guard let jsonString = String(data: jsonData, encoding: .utf8) else {
             throw CoordinatorError.encodingFailed
@@ -79,6 +119,7 @@ extension CoordinatorClient {
             // pair's, so the set stays unknown rather than empty.
             state.registeredModelIDs = config.executionRole == .solo ? Set(sent.models.map(\.id)) : nil
         }
+        state.recordPrefixCacheRegistrationSent(prefixCache)
     }
 
     // MARK: - Heartbeat
@@ -93,7 +134,7 @@ extension CoordinatorClient {
     /// this send actually contained. Every heartbeat send (the baseline timer
     /// and the event heartbeats) builds its frame here; nil means it sends
     /// nothing: a cluster member's frame that failed to encode.
-    func buildHeartbeatFrame() -> (json: String, capacitySeq: UInt64?)? {
+    func buildHeartbeatFrame() -> (json: String, capacitySeq: UInt64?, onWritten: (@Sendable () -> Void)?)? {
         let isActive = state.inferenceActive
         let activeModel = state.currentModel
         let warmModels = state.warmModels
@@ -103,7 +144,35 @@ extension CoordinatorClient {
         // event-triggered sends — so seq is dense, monotonic, and the
         // published snapshot is exactly what the coordinator last saw.
         let (capacity, modelAutopilot) = state.modelAutopilotHeartbeat()
-        let prefixCache = state.prefixCacheV2Advertisement()
+        let heartbeatNow = ContinuousClock.now
+        let coalescedPrefixCache = state.prefixCacheHeartbeatAdvertisement(at: heartbeatNow)
+        let prefixCacheProtocol: Int?
+        let prefixCacheV2Models: [PrefixCacheV2Capability]?
+        let prefixCacheMemoryModels: [PrefixCacheV2Capability]?
+        let prefixCacheStatuses: [PrefixCacheModelStatus]?
+        let prefixCacheDonationOutcomes: [PrefixCacheDonationOutcomeCount]?
+        if let coalescedPrefixCache {
+            if coalescedPrefixCache.decision == .send {
+                prefixCacheProtocol = coalescedPrefixCache.snapshot.protocolVersion
+                prefixCacheV2Models = coalescedPrefixCache.snapshot.models
+                prefixCacheMemoryModels = coalescedPrefixCache.snapshot.memoryModels
+                prefixCacheStatuses = coalescedPrefixCache.snapshot.statuses
+                prefixCacheDonationOutcomes = coalescedPrefixCache.snapshot.donationOutcomes
+            } else {
+                prefixCacheProtocol = nil
+                prefixCacheV2Models = nil
+                prefixCacheMemoryModels = nil
+                prefixCacheStatuses = nil
+                prefixCacheDonationOutcomes = nil
+            }
+        } else {
+            let prefixCache = state.prefixCacheV2Advertisement()
+            prefixCacheProtocol = prefixCache.protocolVersion
+            prefixCacheV2Models = prefixCache.protocolVersion == 2 ? prefixCache.models : nil
+            prefixCacheMemoryModels = prefixCache.protocolVersion == 2 ? prefixCache.memoryModels : nil
+            prefixCacheStatuses = prefixCache.statuses
+            prefixCacheDonationOutcomes = prefixCache.donationOutcomes
+        }
         let metrics = SystemMetricsCollector.collect(cpuCores: config.hardware.cpuCores.total)
 
         // Carry the APNs device token in every heartbeat (W5 Fix 2) so the
@@ -135,6 +204,10 @@ extension CoordinatorClient {
         // Busy fields explain a draining status; never send them beside a
         // routable one.
         let busy = status == .draining ? state.busy : nil
+        // Pressure/drain fields are nil with the feature off (byte-identical
+        // heartbeat); when enabled they ride every heartbeat and registration.
+        let pressureProtocol = state.pressureProtocol
+        let pressure = pressureProtocol == nil ? nil : state.pressure
         let message = CoordinatorClientCodec.heartbeatMessage(
             status: status,
             activeModel: activeModel,
@@ -144,19 +217,19 @@ extension CoordinatorClient {
             backendCapacity: capacity,
             apnsDeviceToken: effectiveToken,
             apnsEnvironment: effectiveEnv,
-            prefixCacheProtocol: prefixCache.protocolVersion,
-            prefixCacheV2Models: prefixCache.protocolVersion == 2
-                ? prefixCache.models : nil,
-            prefixCacheMemoryModels: prefixCache.protocolVersion == 2
-                ? prefixCache.memoryModels : nil,
-            prefixCacheStatuses: prefixCache.statuses,
-            prefixCacheDonationOutcomes: prefixCache.donationOutcomes,
+            prefixCacheProtocol: prefixCacheProtocol,
+            prefixCacheV2Models: prefixCacheV2Models,
+            prefixCacheMemoryModels: prefixCacheMemoryModels,
+            prefixCacheStatuses: prefixCacheStatuses,
+            prefixCacheDonationOutcomes: prefixCacheDonationOutcomes,
             idleUnloadMins: config.idleUnloadMins,
             modelAutopilot: modelAutopilot,
             // S16: a member's current session and its data-plane protection.
             clusterSession: nativePairMember?.sessionStatus,
             busy: busy,
             coordinatorConnectionCheck: coordinatorConnectionReport.value?.rawValue,
+            pressureProtocol: pressureProtocol,
+            pressure: pressure,
             sepEphemeralKeyAgreement: config.executionRole == .clusterMember ? nil : config.sepEphemeralKeyAgreement()
         )
 
@@ -165,7 +238,19 @@ extension CoordinatorClient {
             guard let json = String(data: data, encoding: .utf8) else {
                 throw CoordinatorError.encodingFailed
             }
-            return (json, capacity?.capacitySeq)
+            // Record the coalescer baseline only after the transport confirms
+            // the frame was handed off; a failed write leaves the next
+            // heartbeat free to send the full advertisement again.
+            let onWritten: (@Sendable () -> Void)?
+            if let coalescedPrefixCache, coalescedPrefixCache.decision == .send {
+                let snapshot = coalescedPrefixCache.snapshot
+                let state = state
+                let sentAt = heartbeatNow
+                onWritten = { state.recordPrefixCacheHeartbeatSent(snapshot, at: sentAt) }
+            } else {
+                onWritten = nil
+            }
+            return (json, capacity?.capacitySeq, onWritten)
         } catch {
             recordEncodeFailure("heartbeat", error)
             // A cluster member sends nothing; its next heartbeat covers it.
@@ -180,7 +265,7 @@ extension CoordinatorClient {
             // It carries the status computed above — a draining box must not
             // announce itself idle just because its capacity payload failed to
             // encode, or the coordinator keeps routing to it.
-            return ("{\"type\":\"heartbeat\",\"status\":\"\(status.rawValue)\",\"stats\":{\"requests_served\":0,\"tokens_generated\":0},\"system_metrics\":{\"memory_pressure\":0,\"cpu_usage\":0,\"thermal_state\":\"nominal\"}}", nil)
+            return ("{\"type\":\"heartbeat\",\"status\":\"\(status.rawValue)\",\"stats\":{\"requests_served\":0,\"tokens_generated\":0},\"system_metrics\":{\"memory_pressure\":0,\"cpu_usage\":0,\"thermal_state\":\"nominal\"}}", nil, nil)
         }
     }
 
@@ -201,7 +286,7 @@ extension CoordinatorClient {
     /// it applied, and treats an older frame as liveness only.
     func sendBaselineHeartbeat(on connection: NWConnection) {
         guard let frame = buildHeartbeatFrame() else { return }
-        sendTextFrame(frame.json, on: connection, identifier: "heartbeat")
+        sendTextFrame(frame.json, on: connection, identifier: "heartbeat", onWritten: frame.onWritten)
     }
 
     /// Returns the capacity sequence stamped into this exact heartbeat so a
@@ -209,7 +294,7 @@ extension CoordinatorClient {
     func sendEventHeartbeatWithCapacitySeq() -> UInt64? {
         guard sessionRegistered, let connection = nwConnection,
               let frame = buildHeartbeatFrame() else { return nil }
-        sendTextFrame(frame.json, on: connection, identifier: "heartbeat")
+        sendTextFrame(frame.json, on: connection, identifier: "heartbeat", onWritten: frame.onWritten)
         return frame.capacitySeq
     }
 

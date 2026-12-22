@@ -40,17 +40,18 @@ enum NemotronSuperCheckpoint {
         let fp16KVBytesPerToken: Int
         let inventory: NemotronSuperCheckpointInventory
 
+        /// A registered verified read of `directory` serves the bytes it verified.
         init(directory: URL, templateURL: URL? = nil) throws {
-            configData = try Data(contentsOf: directory.appendingPathComponent("config.json"))
-            indexData = try Data(contentsOf: directory.appendingPathComponent("model.safetensors.index.json"))
+            configData = try weightFileContents(of: directory.appendingPathComponent("config.json"))
+            indexData = try weightFileContents(of: directory.appendingPathComponent("model.safetensors.index.json"))
             indexSHA256 = SHA256.hash(data: indexData).map { String(format: "%02x", $0) }.joined()
             guard indexSHA256 == NemotronSuperCheckpointPin.index else { throw Failure.unpinnedIndex }
-            templateBytes = try Data(contentsOf: templateURL ?? directory.appendingPathComponent("chat_template.jinja"))
+            templateBytes = try weightFileContents(of: templateURL ?? directory.appendingPathComponent("chat_template.jinja"))
             _ = try NemotronSuperPromptContract.verifiedTemplate(templateBytes)
             // NemotronSuperLocalLoad parses this again after its own identity
             // check; parsing here fails fast on a size or schema bound.
             _ = try NemotronSuperImageConfiguration(data: configData)
-            let generation = try? Data(contentsOf: directory.appendingPathComponent("generation_config.json"))
+            let generation = try? weightFileContents(of: directory.appendingPathComponent("generation_config.json"))
             (eosTokenIDs, fp16KVBytesPerToken) = try Self.facts(configData: configData,
                 generationConfigData: generation)
             inventory = try NemotronSuperCheckpointInventory(indexData: indexData)

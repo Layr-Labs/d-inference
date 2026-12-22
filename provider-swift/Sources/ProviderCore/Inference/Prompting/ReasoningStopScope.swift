@@ -14,6 +14,13 @@ import MLXLMServer
 
 enum ReasoningStopScope {
     static let think = CBv2StopStringScope.Span(opener: "<think>", closers: ["</think>"])
+    /// The thought of a reader that opens one only before answer text
+    /// (`thoughtOpensOnlyBeforeAnswer`): after answer text, a `<think>` is the
+    /// answer's text, so stops match through it.
+    static let leadingThink = CBv2StopStringScope.Span(
+        opener: "<think>", closers: ["</think>"], opensOnlyBeforeText: true)
+    /// A call frame opens anywhere in the answer, for the splitter and the tool
+    /// parser alike, so its span keeps no such rule.
     static let thinkToolCall = CBv2StopStringScope.Span(
         opener: "<tool_call>", closers: ["</tool_call>"])
     static let gemmaThought = CBv2StopStringScope.Span(opener: "<|channel>", closers: ["<channel|>"])
@@ -25,13 +32,19 @@ enum ReasoningStopScope {
     /// inside reasoning. nil keeps the model's scope (GPT-OSS's Harmony final
     /// channel) or, without a reasoning parser, whole-output matching.
     /// `parsesToolCalls` is whether the request has a tool stream handler.
+    /// `thoughtOpensOnlyBeforeAnswer`: the reader that splits the output opens
+    /// a thought only before answer text (`leadingThink`). The scheduler's loop
+    /// exit continuation keeps `think`: its output follows a thought that
+    /// opened, after which the scheduler's readers reopen one at a `<think>`.
     static func scope(
-        reasoningParser: ReasoningParserFormat?, reasoningPrefix: String?, parsesToolCalls: Bool
+        reasoningParser: ReasoningParserFormat?, reasoningPrefix: String?, parsesToolCalls: Bool,
+        thoughtOpensOnlyBeforeAnswer: Bool = false
     ) -> CBv2StopStringScope? {
         switch reasoningParser {
         case .qwen3?, .deepseekR1?:
+            let thought = thoughtOpensOnlyBeforeAnswer ? leadingThink : think
             return CBv2StopStringScope(
-                excluding: parsesToolCalls ? [think, thinkToolCall] : [think],
+                excluding: parsesToolCalls ? [thought, thinkToolCall] : [thought],
                 startingInside: reasoningPrefix == ReasoningPromptProbe.thinkOpen)
         case .gemma4?:
             return CBv2StopStringScope(
@@ -39,6 +52,20 @@ enum ReasoningStopScope {
         default:
             return nil
         }
+    }
+
+    /// Whether the output starts outside a thought and the reader that splits
+    /// it, as the scheduler routes it, opens one only before answer text: the
+    /// native channel splitter (`nativePrefix`, any value:
+    /// `NativeChannelSplitter`), or the SDK's think parser after the prompt's
+    /// closed seed (`reasoningPrefix` `<think></think>`), which keeps a
+    /// `<think>` that follows content as text. Without either, the parser
+    /// starts undecided and opens a thought at any `<think>`. After an open
+    /// seed the thought has opened, so every reader reopens one and the scope
+    /// keeps `think`.
+    static func thoughtOpensOnlyBeforeAnswer(nativePrefix: String?, reasoningPrefix: String?) -> Bool {
+        guard reasoningPrefix != ReasoningPromptProbe.thinkOpen else { return false }
+        return nativePrefix != nil || reasoningPrefix != nil
     }
 
     /// Nemotron Super's owner (`NemotronSuperLocalBinding`,
@@ -50,6 +77,15 @@ enum ReasoningStopScope {
     /// (`qwen3` reasoning, `<tool_call>` frames when it declares tools), from
     /// the prompt's tail (`SuperStopScope`). Nil when switched off: the bridge's
     /// own (none), as before.
+    ///
+    /// Super's channel never opens a thought from the output
+    /// (`NemotronSuperReasoningChannel`): with thinking off every byte is
+    /// content, and with thinking on every byte after the first `</think>` is.
+    /// So unless the prompt opened the thought (its tail, a loop exit's
+    /// continuation included, ends outside one), the think span opens only
+    /// before answer text (`leadingThink`): a stop after a `<think>` in the
+    /// answer matches. A prompt that opened the thought keeps `think`: the span
+    /// has opened already, so the rule would change nothing.
     static func nemotronSuper(
         promptTokens: [Int], declaresTools: Bool, tokenizer: any MLXLMCommon.Tokenizer
     ) -> CBv2StopStringScope? {
@@ -57,7 +93,8 @@ enum ReasoningStopScope {
         let prefix = ReasoningPromptProbe.streamingPrefix(
             reasoningParser: .qwen3, stream: nil, promptTokens: promptTokens,
             decodeTail: { tokenizer.decode(tokenIds: $0, skipSpecialTokens: false) })
-        return scope(reasoningParser: .qwen3, reasoningPrefix: prefix, parsesToolCalls: declaresTools)
+        return scope(reasoningParser: .qwen3, reasoningPrefix: prefix, parsesToolCalls: declaresTools,
+                     thoughtOpensOnlyBeforeAnswer: prefix != ReasoningPromptProbe.thinkOpen)
     }
 }
 

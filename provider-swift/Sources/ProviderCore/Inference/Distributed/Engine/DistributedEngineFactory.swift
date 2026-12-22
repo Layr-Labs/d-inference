@@ -52,7 +52,8 @@ public enum DistributedEngineFactory {
         try firstTokenBudgetPolicy?.validate(maximumPromptTokens: profile.maxPromptTokens)
         let engine = try DistributedCBv2Engine(
             owner: owner, expectedIdentity: expectedIdentity,
-            profile: profile, detokenizers: CBv2TextDetokenizerFactory(tokenizer: tokenizer.inner),
+            profile: profile, detokenizers: IncrementalDetokenization.makeDetokenizerFactory(
+                tokenizer: tokenizer.inner),
             requestObserver: pairTelemetry?.observer() ?? DistributedRequestObservation.log)
         // The owner performs atomic per-peer admission. Parent MLX counters do
         // not measure remote allocations, so no invented parent byte charges are
@@ -106,7 +107,8 @@ public enum DistributedEngineFactory {
             }
             clusterGLMMediaIngress = try DistributedGLMMediaIngress(configuration: read("config.json"),
                 processorConfiguration: read("processor_config.json"),
-                expectedSHA256: expectedIdentity.configurationSHA256)
+                expectedSHA256: expectedIdentity.configurationSHA256,
+                hostBudget: mediaHostBudget ?? DistributedMediaHostBudget.shared)
         }
         var clusterQwenMediaIngress: DistributedQwenMediaIngress?
         if owner.readiness()?.media == ClusterQwenMedia.contract {
@@ -151,7 +153,9 @@ public enum DistributedEngineFactory {
             clusterGLMMediaIngress: clusterGLMMediaIngress,
             clusterQwenMediaIngress: clusterQwenMediaIngress,
             clusterQwenMediaHostBudget: clusterQwenMediaIngress == nil ? nil
-                : (mediaHostBudget ?? DistributedQwenMediaHostBudget.shared))
+                : (mediaHostBudget ?? DistributedMediaHostBudget.shared),
+            // Each rank's worker holds its loaded token tables to this vocabulary.
+            tokenTableRowCount: profile.vocabularySize)
     }
 
     /// Registry construction for a successfully started installed

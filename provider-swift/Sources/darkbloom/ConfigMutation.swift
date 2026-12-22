@@ -38,26 +38,3 @@ func setLocalSettings(
         throw ValidationError(refusal.description)
     }
 }
-
-/// Whether TOML `content` materially sets `key` inside `[section]`.
-///
-/// Line-oriented: tracks the current table header and matches `key = ...`
-/// assignments. Only needs to be correct for the flat
-/// `[section]\nkey = value` shape `ConfigManager.save` serializes (and that
-/// operators hand-edit). A miss here is fail-safe for the caller: unsure
-/// means WRITE the key, which is idempotent.
-func tomlKeyPresent(_ content: String, section: String, key: String) -> Bool {
-    var inSection = false
-    for rawLine in content.split(separator: "\n", omittingEmptySubsequences: false) {
-        let line = rawLine.trimmingCharacters(in: .whitespaces)
-        if line.hasPrefix("[") {
-            inSection = line == "[\(section)]"
-            continue
-        }
-        guard inSection, !line.hasPrefix("#"),
-              let eqIndex = line.firstIndex(of: "=") else { continue }
-        let name = line[..<eqIndex].trimmingCharacters(in: .whitespaces)
-        if name == key { return true }
-    }
-    return false
-}

@@ -9,7 +9,7 @@ private let gib: UInt64 = 1024 * 1024 * 1024
 /// The proactive sweep keeps busy engines' MLX buffer pool: it flushes on an
 /// idle Mac (without reporting device activity) or when the pool crowds out
 /// admission headroom, never merely because the pool crossed its threshold.
-@Suite("KV pool idle sweep")
+@Suite("KV pool idle sweep", .serialized)
 struct KVPoolIdleSweepTests {
 
     @Test("window: idle opens, healthy busy headroom closes, crowded headroom is pressure")
@@ -296,6 +296,53 @@ struct KVPoolIdleSweepTests {
         #expect(engine.parkedBytes == 0)
     }
 
+    @Test(arguments: ["cached", "mixed", "readopt"])
+    func loadReleaseWaitsForIndexedPools(scenario: String) async throws {
+        let cached = try RetainingEngineStub(indexed: true)
+        let wired = cached.wiredBytes
+        try #require(wired > 0 && cached.parkedBytes == 0)
+        let parked = scenario == "mixed" ? try RetainingEngineStub() : nil
+        let ledger = ProcessMemoryLedger(
+            policy: .init(epoch: 1, capBytes: wired, reserveBytes: 0),
+            readUsage: { .init(activeBytes: cached.wiredBytes, cacheBytes: 0, systemAvailableBytes: .max) })
+        let peer = EngineProcessMemoryOwner(ledger: ledger)
+        #expect(throws: ProcessMemoryLedger.Refusal.insufficientCapacity) { try peer.replaceCharge(wired) }
+        let epoch = CBv2RetainedKVSegments.releaseEpoch
+        let completed = SweepSpy(reclaimable: 0)
+        let wait = Task {
+            await GlobalKVCacheBudget.releaseRetainedKVSegments(timeout: .seconds(3))
+            completed.record("returned")
+        }
+        defer { wait.cancel() }
+        for _ in 0..<500 where CBv2RetainedKVSegments.releaseEpoch == epoch && completed.flushes.isEmpty {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        try #require(CBv2RetainedKVSegments.releaseEpoch == epoch &+ 1)
+        if let parked {
+            parked.step()
+            #expect(parked.parkedBytes == 0)
+            try await Task.sleep(for: .milliseconds(20))
+            #expect(completed.flushes.isEmpty)
+        }
+        let live = scenario == "readopt" ? try cached.adopt() : nil
+        defer { if let live { cached.release(live) } }
+        // Readoption reserves the decode tail too. Measure live backing after
+        // that growth, before the sweep gets a chance to release anything.
+        let beforeSweep = cached.wiredBytes
+        cached.step()
+        await wait.value
+        #expect(!CBv2RetainedKVSegments.hasReleaseCandidates)
+        if live != nil {
+            #expect(beforeSweep >= wired)
+            #expect(cached.wiredBytes == beforeSweep && cached.reservedBytes > 0)
+            #expect(throws: ProcessMemoryLedger.Refusal.insufficientCapacity) { try peer.replaceCharge(wired) }
+        } else {
+            #expect(cached.wiredBytes == 0)
+            try peer.replaceCharge(wired)
+            #expect(ledger.snapshot().chargedBytes == wired)
+        }
+    }
+
     @Test("a cancelled load stops waiting for engines to drop retained KV segments")
     func cancelledLoadReleaseStopsWaiting() async throws {
         // No engine steps, so the parked backing outlives any wait.
@@ -317,16 +364,40 @@ final class RetainingEngineStub: @unchecked Sendable {
     private let lock = NSLock()
     private let backend: PagedKVBackend
 
-    init() throws {
+    init(indexed: Bool = false) throws {
         let kind = CBv2LayerKind(attention: .full, headDim: 128, kvHeads: 2, queryHeads: 4)
         backend = try PagedKVBackend(layerKinds: [kind], config: .init(
             capacityBytes: 8 << 20, dtype: .bfloat16, maxPrefillChunk: 512,
             nominalMaxSequenceLength: 2048, maxBufferLength: 16 << 20,
             segmentSizeBytes: 9 * 16_384, retainedFreeSegmentBytes: 4 << 20,
-            hostZeroedSegments: true))
+            hostZeroedSegments: true), residentPrefixCache: indexed ? .init(
+                blockSize: 32, promptContractID: "sweep", scopeID: "test") : nil)
+        backend.pool.preserveIdlePrefixes = indexed
         let rows = try backend.makeSequenceState(layerKinds: [kind], promptLength: 0, maxLength: 64)
+        if indexed {
+            let row = try #require(rows.first as? PagedSequenceKV)
+            for _ in 0..<64 { _ = row.prepareDecodeWrite() }
+            let probe = try #require(backend.preparePrefixProbe(tokens: Array(0..<65), cacheSalt: nil))
+            try #require(backend.publishResidentPrefixBlocks(state: rows,
+                chainHashes: probe.chainHashes, blockIndices: 0..<2) == 2)
+        }
         backend.release(rows)
     }
+
+    var wiredBytes: UInt64 { lock.withLock { UInt64(backend.bytesWired) } }
+    var reservedBytes: Int { lock.withLock { backend.bytesReserved } }
+
+    func adopt() throws -> [CBv2SequenceKV?] {
+        let probe = try #require(backend.preparePrefixProbe(tokens: Array(0..<65), cacheSalt: nil))
+        let match = try #require(backend.longestResidentPrefix(for: probe))
+        let capability = CBv2PrefixReuseCapability.derive(layerKinds: backend.layerKinds, backend: .pagedFP16)
+        // This segmented pool reserves the whole sequence, including the decode tail.
+        let plan = try #require(capability.plan(
+            matchedBoundary: match.matchedTokens, maximumSequenceLength: 80, reserveFullSequenceTokens: true))
+        return try backend.makeSequenceState(sharing: match, plan: plan, layerKinds: backend.layerKinds, maxLength: 80)
+    }
+
+    func release(_ rows: [CBv2SequenceKV?]) { backend.release(rows) }
 
     var parkedBytes: Int { lock.withLock { backend.pool.retainedSegmentBytes } }
 

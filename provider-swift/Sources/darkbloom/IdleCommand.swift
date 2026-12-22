@@ -186,7 +186,7 @@ struct Idle: AsyncParsableCommand {
 
         Subcommands:
           status                   Show the current policy (default).
-          keep-loaded              Turn off the idle timeout.
+          keep-loaded              Turn off the idle unload timer.
           unload-after <minutes>   Unload after N minutes without requests (shipped default: 60).
 
         The policy is `idle_timeout_mins` under `[backend]` in your provider
@@ -234,7 +234,7 @@ extension Idle {
     struct KeepLoaded: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "keep-loaded",
-            abstract: "Turn off the idle timeout. Memory and model-slot limits still apply."
+            abstract: "Turn off the idle unload timer. Memory and model-slot limits still apply."
         )
 
         @OptionGroup var configOptions: ConfigOptions

@@ -19,6 +19,15 @@ import Foundation
 
 enum SSDPrefixCachePolicy {
 
+    /// Explicit experiment: encoded length is content-dependent even though
+    /// plaintext and byte-plane width remain inside authenticated encryption.
+    static let compressionEnvironmentFlag = "DARKBLOOM_PREFIX_CACHE_SSD_COMPRESSION"
+
+    static func losslessCompressionEnabled(modelId: String, environment: [String: String]) -> Bool {
+        !modelId.lowercased().contains("mimo")
+            && ["1", "lz4"].contains(environment[compressionEnvironmentFlag]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "lz4")
+    }
+
     // MARK: - TTL
 
     /// Sliding TTL override (seconds): **30 minutes MAXIMUM**, sliding on
@@ -66,6 +75,17 @@ enum SSDPrefixCachePolicy {
         return raw == TTLMode.sliding.rawValue ? .sliding : .fixed
     }
 
+    // MARK: - Speculative first-sight writes
+
+    /// Speculative first-sight checkpoints' own daily share: one TTL's worth
+    /// of the daily cap (2.08% at the 30-minute TTL), in a separate ledger.
+    /// They still count in the shared budget but never spend its last share,
+    /// and pause for a day after a proven or novel write finds the total
+    /// budget exhausted (`SSDWriteRateLimiter.consumeSpeculative`).
+    static func speculativeHeadroomFraction(ttlSeconds: Int64) -> Double {
+        Double(min(max(0, ttlSeconds), maxTTLSeconds)) / 86_400
+    }
+
     // MARK: - Endurance (daily write cap)
 
     /// Root-wide rolling-day budget for SSD write endurance. `0` ⇒ unlimited;
@@ -77,6 +97,68 @@ enum SSDPrefixCachePolicy {
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Int {
         CacheStorage.dailyWriteBytes(settings: CacheStorage.settings, environment: environment)
+    }
+
+    /// Default OFF: share one in-process write-budget token bucket across every
+    /// SSD cache store writing to the same root (up to three model slots per
+    /// provider). Off keeps each store's own full-day bucket byte-identical to
+    /// the parent behavior.
+    static let sharedWriteBudgetFlag = "DARKBLOOM_PREFIX_CACHE_SSD_SHARED_WRITE_BUDGET"
+
+    static func sharedWriteBudget(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        isOptedIn(sharedWriteBudgetFlag, environment: environment)
+    }
+
+    /// Default ON (`0`/`false`/`no`/`off` disables): complete-checkpoint prefix
+    /// digests stream the token bytes into HMAC-SHA256 in bounded batches, and
+    /// an MTP `assistantTokens` tensor segment is built directly for its
+    /// requested byte range. Both produce the same bytes as the parent paths;
+    /// off restores the parent code.
+    static let fastCheckpointCodecFlag = "DARKBLOOM_PREFIX_CACHE_SSD_FAST_CHECKPOINT_CODEC"
+
+    static func fastCheckpointCodec(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        !isOptedOut(fastCheckpointCodecFlag, environment: environment)
+    }
+
+    /// Default OFF: when on, complete-checkpoint advisory admission reserves
+    /// the serialized on-disk size the writer charges (header, framing and
+    /// authentication tags included) instead of the smaller plaintext payload
+    /// size. Off keeps the parent plaintext-byte admission.
+    static let exactBudgetAdmissionFlag = "DARKBLOOM_PREFIX_CACHE_SSD_EXACT_BUDGET_ADMISSION"
+
+    static func exactBudgetAdmission(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        isOptedIn(exactBudgetAdmissionFlag, environment: environment)
+    }
+
+    /// Default OFF: when on, complete-checkpoint `publishReady` announces the
+    /// full currently fresh durable anchor set for the prompt chain (bounded
+    /// to 16) instead of only the boundaries this request just wrote. Off
+    /// keeps the parent `positions`-driven behavior.
+    static let readyFullAnchorsFlag = "DARKBLOOM_PREFIX_CACHE_READY_FULL_ANCHORS"
+
+    static func readyFullAnchors(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        isOptedIn(readyFullAnchorsFlag, environment: environment)
+    }
+
+    /// Default OFF: when on, an SSD lookup hit that reaches the provider
+    /// without an engine-measured stage time stamps `0.0` ms so the sequencer
+    /// emits it at its conservative `>= 1.0` ms floor and refreshes the
+    /// coordinator holder. Off keeps the parent behavior (unmeasured SSD
+    /// checkpoint hits are dropped by the sequencer).
+    static let ssdHitStageFloorFlag = "DARKBLOOM_PREFIX_CACHE_SSD_HIT_STAGE_FLOOR"
+
+    static func ssdHitStageFloor(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        isOptedIn(ssdHitStageFloorFlag, environment: environment)
     }
 
     static func environmentMaxWriteBytesPerDay(environment: [String: String]) -> Int {
@@ -140,8 +222,12 @@ enum SSDPrefixCachePolicy {
         configuredMaxStageBytes(environment: environment) ?? defaultMaxStageBytes
     }
 
-    private static func configuredMaxStageBytes(environment: [String: String]) -> Int? {
-        guard let raw = environment[maxStageMBFlag],
+    static let checkpointMaxStageMBFlag = "DARKBLOOM_PREFIX_CACHE_SSD_CHECKPOINT_MAX_STAGE_MB"
+
+    private static func configuredMaxStageBytes(
+        environment: [String: String], flag: String = maxStageMBFlag
+    ) -> Int? {
+        guard let raw = environment[flag],
             let mb = Int(raw.trimmingCharacters(in: .whitespaces)), mb > 0,
             mb < Int.max / 1_048_576
         else { return nil }
@@ -178,15 +264,31 @@ enum SSDPrefixCachePolicy {
     /// cap, binds. Attention block caches keep the general defaults.
     static let largeMemoryThresholdBytes: UInt64 = 48 << 30
     static let largeMemoryCompleteCheckpointStageBytes = 7168 * 1_048_576  // 7 GiB
+    /// Macs at this size can admit a 400K Qwen4-35B-A3B checkpoint with its
+    /// MTP history (about 15 GiB packed, ~40 KB per token) beside the slot's
+    /// weights and KV grant. A 16 GiB file still estimates about 11.5 s at
+    /// the conservative rate, under the same 15 s cap. A restore reserves its
+    /// destination bytes on the shared ledger and stays cold if they do not fit.
+    static let elevatedMemoryThresholdBytes: UInt64 = 128 << 30
+    static let elevatedStageFlag = "DARKBLOOM_PREFIX_CACHE_SSD_ELEVATED_STAGE"
+    static let elevatedMemoryCompleteCheckpointStageBytes = 16 * 1_073_741_824  // 16 GiB
     static let largeMemoryCompleteCheckpointStageMillis = 15_000
 
     static func completeCheckpointMaxStageBytes(
         environment: [String: String] = ProcessInfo.processInfo.environment,
         physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory
     ) -> Int {
-        configuredMaxStageBytes(environment: environment)
-            ?? (physicalMemoryBytes >= largeMemoryThresholdBytes
-                ? largeMemoryCompleteCheckpointStageBytes : defaultMaxStageBytes)
+        if let configured = configuredMaxStageBytes(environment: environment, flag: checkpointMaxStageMBFlag)
+            ?? configuredMaxStageBytes(environment: environment)
+        {
+            return configured
+        }
+        if physicalMemoryBytes >= elevatedMemoryThresholdBytes, environment[elevatedStageFlag] == "1" {
+            return elevatedMemoryCompleteCheckpointStageBytes
+        }
+        if physicalMemoryBytes >= 256 << 30 { return 12 << 30 }
+        return physicalMemoryBytes >= largeMemoryThresholdBytes
+            ? largeMemoryCompleteCheckpointStageBytes : defaultMaxStageBytes
     }
 
     static func completeCheckpointMaxStageMillis(
@@ -215,6 +317,42 @@ enum SSDPrefixCachePolicy {
         let estimate = (Double(bytes) / conservativeStageBytesPerSecond) * 1000.0
         guard estimate.isFinite else { return PrefixCacheReadyResult.maxStageMs }
         return min(PrefixCacheReadyResult.maxStageMs, max(1, estimate.rounded(.up)))
+    }
+
+    // MARK: - Measured retention experiment
+
+    static let utilityRetentionFlag = "DARKBLOOM_PREFIX_CACHE_SSD_UTILITY_RETENTION"
+
+    /// MiMo always keeps its existing policy.
+    static func utilityRetentionEnabled(
+        environment: [String: String] = ProcessInfo.processInfo.environment, modelId: String
+    ) -> Bool {
+        guard !modelId.lowercased().contains("mimo") else { return false }
+        let value = environment[utilityRetentionFlag]?.trimmingCharacters(in: .whitespaces).lowercased()
+        return ["1", "true", "yes", "on"].contains(value ?? "1")
+    }
+
+    // MARK: - Covered writes
+
+    /// Default ON for Gemma 4 26B (`0`/`false`/`no`/`off` disables): a prefix
+    /// other prompts repeat admits the checkpoints inside it, not the deeper
+    /// ones of the same prompt. A Gemma file is mostly its sliding windows,
+    /// about 115 MB at any depth, and nearly every long prompt wrote one at
+    /// its own end that no later prompt restored. Conversations
+    /// (`FollowUpCheckpointAdmission`) and local repeats still write theirs,
+    /// and so does a prompt deeper than `coveredWritesMaxPosition`.
+    static let coveredWritesFlag = "DARKBLOOM_PREFIX_CACHE_SSD_COVERED_WRITES"
+    static let coveredWritesModelIDs: Set<String> = ["gemma-4-26b-qat-4bit", "gemma-4-26b-8bit"]
+
+    /// Deeper checkpoints are written on any fleet repeat, as without the
+    /// switch: a chat's first prompt looks like a one-shot job, and the longer
+    /// it is the more its second turn has to read again.
+    static let coveredWritesMaxPosition = 4_096
+
+    static func coveredWritesOnly(
+        environment: [String: String] = ProcessInfo.processInfo.environment, modelId: String
+    ) -> Bool {
+        coveredWritesModelIDs.contains(modelId) && !isOptedOut(coveredWritesFlag, environment: environment)
     }
 
     // MARK: - Low-disk guard
@@ -256,21 +394,63 @@ enum SSDPrefixCachePolicy {
         !isOptedOut(parallelStageFlag, environment: environment)
     }
 
-    /// Deliver a donor's response before its complete checkpoint is durable
-    /// (default off). Rows, the service allowance and the KV reservation are
-    /// still held until the write finishes; only the client stops waiting.
+    /// Opt-in. A later un-staged duplicate donation of a durable complete
+    /// checkpoint reuses the metadata-only identity proof recorded by a
+    /// previous full validation of the unchanged file; off (the default)
+    /// reauthenticates every duplicate.
+    static let duplicateIdentityCacheFlag = "DARKBLOOM_PREFIX_CACHE_SSD_DUPLICATE_IDENTITY_CACHE"
+
+    static func duplicateIdentityCache(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        isOptedIn(duplicateIdentityCacheFlag, environment: environment)
+    }
+
+    /// Deliver a non-native-tracked donor's response before its complete
+    /// checkpoint is durable (default on; `0`/`false`/`no`/`off` disables). Rows,
+    /// the service allowance and the KV reservation are still held until the
+    /// write finishes; only the client stops waiting.
     static let terminalBeforePublicationFlag = "DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION"
 
     static func terminalBeforePublication(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
-        isOptedIn(terminalBeforePublicationFlag, environment: environment)
+        !isOptedOut(terminalBeforePublicationFlag, environment: environment)
+    }
+
+    /// Terminal generated-token complete checkpoints, shared with the SDK's
+    /// `CBv2TerminalGeneratedCheckpoint` (default off). `1`, `true`, `yes` or
+    /// `on` (trimmed, any case) enable; unset, empty or anything else is off.
+    /// When off, the provider write path and ready evidence stay unchanged.
+    static let terminalGeneratedCheckpointFlag = "DARKBLOOM_PREFIX_CHECKPOINT_GENERATED"
+
+    static func terminalGeneratedCheckpoint(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        guard
+            let value = environment[terminalGeneratedCheckpointFlag]?
+                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            !value.isEmpty
+        else { return false }
+        return ["1", "true", "yes", "on"].contains(value)
     }
 
     static func strictFsync(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
         isOptedIn(strictFsyncFlag, environment: environment)
+    }
+
+    /// Default ON (`=0` disables): the startup SSD recovery scan enumerates fanouts and reads
+    /// DBK3 headers through pinned descriptor-relative no-follow handles
+    /// instead of re-walking the absolute path per entry. Off keeps the parent
+    /// Foundation scan path untouched.
+    static let pinnedRecoveryScanFlag = "DARKBLOOM_PREFIX_CACHE_SSD_PINNED_RECOVERY_SCAN"
+
+    static func pinnedRecoveryScan(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        !isOptedOut(pinnedRecoveryScanFlag, environment: environment)
     }
 
     /// An off-by-default flag is on only for 1, true, yes or on, in any case
@@ -303,6 +483,11 @@ enum SSDPrefixCachePolicy {
     /// backlog a deeper queue trades longer-held donor memory, and stream-end
     /// latency where the terminal waits, for fewer dropped checkpoints.
     static let writeQueueMaxJobs = 6
+    /// Unsettled speculative first-sight jobs on their own writer lane, the
+    /// one being written included. A queued job holds its donor's checkpoint
+    /// state, so the lane stays shallow; overflow is refused as
+    /// `skipped_novel`.
+    static let speculativeWriteQueueMaxJobs = 2
     /// Floor on host bytes queued across buffered donation jobs. The
     /// effective cap is `max(this, maxStageBytes + writeQueueSlackBytes)`
     /// (SSDPrefixCache init) so ONE full max-size donation — a ~600 MB

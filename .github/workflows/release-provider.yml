@@ -94,6 +94,18 @@ name: Provider Release Lane (reusable)
 # repository variable is 'true'. Apple signing secrets are shared (same cert for
 # all envs), so each environment that signs holds its own copy of them.
 #
+# Repository variables DEV_RELEASE_OIDC_AUDIENCE, STAGING_RELEASE_OIDC_AUDIENCE
+# and PROD_RELEASE_OIDC_AUDIENCE: the audience with which that lane's
+# publish-release job mints its GitHub Actions OIDC token (permissions:
+# id-token: write) for the registration. The token's audience is
+# `<audience>:<release binding>` (scripts/provider-release-publication.py,
+# release_audience), and the coordinator of the lane qualifies the build only
+# with that token, so each lane's value must equal its coordinator's
+# EIGENINFERENCE_RELEASE_OIDC_AUDIENCE. Unset, the registration carries no
+# token, and the coordinator publishes the release only after an administrator
+# approved its build. These are variables, not secrets: an audience is no
+# credential.
+#
 # Repository variables DEV_CLUSTER_RUNTIME_ENABLED, STAGING_CLUSTER_RUNTIME_ENABLED,
 # PROD_CLUSTER_RUNTIME_ENABLED and PENTEST_CLUSTER_RUNTIME_ENABLED: 'true' sends
 # the final signed app's cluster runtime facts (cluster_runtime) with that
@@ -1375,6 +1387,7 @@ jobs:
     permissions:
       contents: write   # gh release create; no other job of this workflow writes
       actions: read
+      id-token: write   # the release OIDC token of the registration (provider-release-publication.py publish)
     concurrency:
       group: provider-publication-${{ needs.resolve-env.outputs.environment }}
       cancel-in-progress: false
@@ -1487,6 +1500,12 @@ jobs:
           R2_PUBLIC_URL: ${{ env.r2_public_url }}
           COORDINATOR_URL: ${{ env.coordinator_url }}
           RELEASE_KEY: ${{ env.release_key }}
+          # The lane's release OIDC audience: a repository variable, not a
+          # secret. Unset, the registration carries no token.
+          RELEASE_OIDC_AUDIENCE: >-
+            ${{ (needs.resolve-env.outputs.environment == 'prod' && vars.PROD_RELEASE_OIDC_AUDIENCE) ||
+                (needs.resolve-env.outputs.environment == 'staging' && vars.STAGING_RELEASE_OIDC_AUDIENCE) ||
+                (needs.resolve-env.outputs.environment == 'dev' && vars.DEV_RELEASE_OIDC_AUDIENCE) || '' }}
         run: python3 scripts/provider-release-publication.py publish --directory "$RUNNER_TEMP/provider-publication"
 
   stage-pentest:

@@ -354,6 +354,10 @@ public final class APNsRelayClient {
 }
 
 public enum APNsRelayHelperLauncher {
+    /// The variable the helper reads its socket path from. Set only in the
+    /// helper's allowlisted environment, never in a service plist.
+    public static let socketEnvironmentKey = "DARKBLOOM_APNS_RELAY_SOCKET"
+
     public static func launch(for server: APNsRelayServer) throws -> pid_t? {
         guard let executable = Bundle.main.executableURL?.resolvingSymlinksInPath() else { return nil }
         let directory = executable.deletingLastPathComponent()
@@ -366,7 +370,7 @@ public enum APNsRelayHelperLauncher {
             return nil
         }
         let current = ProcessInfo.processInfo.environment
-        let environment = ["DARKBLOOM_APNS_RELAY_SOCKET=\(server.socketPath)", "PATH=/usr/bin:/bin"]
+        let environment = ["\(socketEnvironmentKey)=\(server.socketPath)", "PATH=/usr/bin:/bin"]
             + ["HOME", "USER", "TMPDIR"].compactMap { key in current[key].map { "\(key)=\($0)" } }
         return try server.launch(helper.path, environment: environment)
     }

@@ -18,6 +18,12 @@ public struct ClusterPairingPeerPosture: Codable, Sendable, Equatable {
         self.sipEnabled = sipEnabled; self.secureBootEnabled = secureBootEnabled
         self.authenticatedRootEnabled = authenticatedRootEnabled
     }
+
+    /// What a stored pairing keeps in the place of the other Mac's report: nothing. The report can't be verified, so it
+    /// is shown once beside the code and never kept as a fact about the paired Mac. The record keeps the field, empty,
+    /// so a release that requires it still reads the pairing.
+    public static let notRecorded = ClusterPairingPeerPosture(chipName: "", hardwareModel: "", osVersion: "", sipEnabled: false,
+                                                              secureBootEnabled: false, authenticatedRootEnabled: false)
 }
 
 /// The other Mac as the ceremony knows it once its proof verified.
@@ -194,7 +200,8 @@ public struct ClusterPairingSession: Sendable {
         var offer = ClusterPairingMessage(kind: .offer)
         offer.version = ClusterPairingPolicy.protocolVersion; offer.name = participant.name; offer.interface = participant.interface
         offer.identityKey = localKey; offer.ephemeralKey = ephemeral.publicKey.rawRepresentation
-        commitment = ClusterPairingDerivation.commitment(identityKey: localKey, ephemeralKey: ephemeral.publicKey.rawRepresentation, nonce: nonce)
+        commitment = ClusterPairingDerivation.commitment(identityKey: localKey, ephemeralKey: ephemeral.publicKey.rawRepresentation,
+            name: participant.name, interface: participant.interface, attestation: attestation, nonce: nonce)
         offer.commitment = commitment
         phase = .offered
         return [.send(offer)]
@@ -282,7 +289,14 @@ public struct ClusterPairingSession: Sendable {
     // MARK: - Messages
 
     private mutating func offered(_ m: ClusterPairingMessage) throws -> [ClusterPairingStep] {
-        guard m.version == ClusterPairingPolicy.protocolVersion else { throw ClusterPairingError.unsupportedVersion }
+        guard m.version == ClusterPairingPolicy.protocolVersion else {
+            // A refusal, not `fail` (which sends nothing before the answer): the connector, on either version, reads the
+            // reason and stops at once instead of waiting out the code's lifetime.
+            var refusal = ClusterPairingMessage(kind: .refused)
+            refusal.reason = ClusterPairingError.unsupportedVersion.wireReason
+            phase = .failed
+            return [.send(refusal), .failed(.unsupportedVersion)]
+        }
         guard let key = m.identityKey, let eph = m.ephemeralKey, let commit = m.commitment, let name = m.name,
               let interface = m.interface else { throw ClusterPairingError.malformedMessage }
         guard key != localKey else { throw ClusterPairingError.selfPairing }
@@ -295,7 +309,7 @@ public struct ClusterPairingSession: Sendable {
         var answer = ClusterPairingMessage(kind: .answer)
         answer.version = ClusterPairingPolicy.protocolVersion; answer.name = participant.name; answer.interface = participant.interface
         answer.identityKey = localKey; answer.ephemeralKey = ephemeral.publicKey.rawRepresentation; answer.nonce = nonce
-        answer.attestation = attestation; answer.clusterID = clusterID; answer.knownGeneration = generation
+        answer.attestation = attestation; answer.clusterID = clusterID
         phase = .answered
         return [.send(answer)]
     }
@@ -303,28 +317,27 @@ public struct ClusterPairingSession: Sendable {
     private mutating func answered(_ m: ClusterPairingMessage) throws -> [ClusterPairingStep] {
         guard m.version == ClusterPairingPolicy.protocolVersion else { throw ClusterPairingError.unsupportedVersion }
         guard let key = m.identityKey, let eph = m.ephemeralKey, let peerNonce = m.nonce, let peerAttestation = m.attestation,
-              let label = m.clusterID, let peerGeneration = m.knownGeneration, let name = m.name,
-              let interface = m.interface else { throw ClusterPairingError.malformedMessage }
+              let label = m.clusterID, let name = m.name, let interface = m.interface else { throw ClusterPairingError.malformedMessage }
         guard key != localKey else { throw ClusterPairingError.selfPairing }
         peerKey = key; peerEphemeral = eph; self.peerNonce = peerNonce; self.peerAttestation = peerAttestation
-        clusterID = label; self.peerGeneration = peerGeneration; peerName = name; peerInterface = interface
+        clusterID = label; peerName = name; peerInterface = interface
         generation = participant.knownGeneration(ClusterPairingPin.of(identityKey: key))
         guard let verified = hooks.verifyAttestation(peerAttestation, key, eph) else { throw ClusterPairingError.attestationInvalid }
         posture = verified
         try agree()
+        // The attestation is the one the offer's commitment covers; nothing chosen after the answer enters the code.
         var reveal = ClusterPairingMessage(kind: .reveal)
-        reveal.nonce = nonce; reveal.attestation = attestation; reveal.knownGeneration = generation
+        reveal.nonce = nonce; reveal.attestation = attestation
         phase = .proving
         return [.send(reveal), .send(try proof())]
     }
 
     private mutating func revealed(_ m: ClusterPairingMessage) throws -> [ClusterPairingStep] {
-        guard let peerNonce = m.nonce, let peerAttestation = m.attestation, let peerGeneration = m.knownGeneration else {
-            throw ClusterPairingError.malformedMessage
-        }
-        let expected = ClusterPairingDerivation.commitment(identityKey: peerKey, ephemeralKey: peerEphemeral, nonce: peerNonce)
+        guard let peerNonce = m.nonce, let peerAttestation = m.attestation else { throw ClusterPairingError.malformedMessage }
+        let expected = ClusterPairingDerivation.commitment(identityKey: peerKey, ephemeralKey: peerEphemeral, name: peerName,
+            interface: peerInterface, attestation: peerAttestation, nonce: peerNonce)
         guard Self.constantTimeEqual(expected, commitment) else { throw ClusterPairingError.commitmentMismatch }
-        self.peerNonce = peerNonce; self.peerAttestation = peerAttestation; self.peerGeneration = peerGeneration
+        self.peerNonce = peerNonce; self.peerAttestation = peerAttestation
         guard let verified = hooks.verifyAttestation(peerAttestation, peerKey, peerEphemeral) else { throw ClusterPairingError.attestationInvalid }
         posture = verified
         try agree()
@@ -333,9 +346,12 @@ public struct ClusterPairingSession: Sendable {
     }
 
     private mutating func proved(_ m: ClusterPairingMessage) throws -> [ClusterPairingStep] {
-        guard let signature = m.signature, !peerProved else { throw ClusterPairingError.malformedMessage }
-        let message = ClusterPairingDerivation.proofMessage(role: role.peer, transcript: transcript)
+        guard let signature = m.signature, let peerGeneration = m.knownGeneration, !peerProved else {
+            throw ClusterPairingError.malformedMessage
+        }
+        let message = ClusterPairingDerivation.proofMessage(role: role.peer, transcript: transcript, knownGeneration: peerGeneration)
         guard Self.verify(signature: signature, message: message, key: peerKey) else { throw ClusterPairingError.proofInvalid }
+        self.peerGeneration = peerGeneration
         peerProved = true
         phase = .deciding
         guard let posture else { throw ClusterPairingError.attestationInvalid }
@@ -453,10 +469,8 @@ public struct ClusterPairingSession: Sendable {
             listenerInterface: connector ? peerInterface : participant.interface,
             listenerAttestation: connector ? peerAttestation : attestation,
             clusterID: clusterID,
-            listenerGeneration: connector ? peerGeneration : generation,
             connectorNonce: connector ? nonce : peerNonce,
-            connectorAttestation: connector ? attestation : peerAttestation,
-            connectorGeneration: connector ? generation : peerGeneration)
+            connectorAttestation: connector ? attestation : peerAttestation)
         transcript = ClusterPairingDerivation.transcript(inputs)
         let keys = try ClusterPairingDerivation.keys(privateKey: ephemeral, peerEphemeral: peerEphemeral, transcript: transcript)
         confirmKey = keys.confirm; edgeSecret = keys.edgeSecret
@@ -473,10 +487,13 @@ public struct ClusterPairingSession: Sendable {
         return abort
     }
 
+    /// This end's proof: its signature over the transcript and the roster generation it stored for the other Mac.
     private func proof() throws -> ClusterPairingMessage {
         var message = ClusterPairingMessage(kind: .proof)
+        message.knownGeneration = generation
         do {
-            message.signature = try participant.identity.pairingSignature(for: ClusterPairingDerivation.proofMessage(role: role, transcript: transcript))
+            message.signature = try participant.identity.pairingSignature(for: ClusterPairingDerivation.proofMessage(role: role,
+                transcript: transcript, knownGeneration: generation))
         } catch { throw ClusterPairingError.identityUnavailable }
         return message
     }

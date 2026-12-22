@@ -26,16 +26,16 @@ struct GemmaAutoCallRetryTests {
         return (request, try GemmaAutoCallCheckTests.prepared(request, checked: true))
     }
 
-    @Test func theSwitchIsOffUnlessSetOnAndReachesTheLaunchdJob() {
+    @Test func theSwitchIsOnUnlessSetOffAndReachesTheLaunchdJob() {
         let key = GemmaAutoCallRetry.environmentKey
         #expect(key == "DARKBLOOM_GEMMA_AUTO_CALL_RETRY")
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
         #expect(LaunchAgent.passthroughEnvironment(from: [key: "0"])[key] == "0")
-        for (raw, on) in [(nil, false), ("", false), ("0", false), ("off", false), ("1", true), (" On ", true),
-                          ("true", true), ("YES", true)] as [(String?, Bool)] {
-            #expect(InklingAutoCallRetry.isEnabled(raw) == on, "\(raw ?? "unset")")
+        for (raw, on) in [(nil, true), ("", true), ("0", false), ("off", false), (" False ", false), ("NO", false),
+                          ("1", true), (" On ", true)] as [(String?, Bool)] {
+            #expect(InklingToolHeartbeatHold.isEnabled(raw) == on, "\(raw ?? "unset")")
         }
-        if ProcessInfo.processInfo.environment[key] == nil { #expect(!GemmaAutoCallRetry.enabled) }
+        if ProcessInfo.processInfo.environment[key] == nil { #expect(GemmaAutoCallRetry.enabled) }
     }
 
     @Test func onlyGemma4WithItsAutoCallCheckOn() {

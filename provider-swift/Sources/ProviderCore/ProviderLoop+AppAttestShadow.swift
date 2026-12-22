@@ -45,7 +45,8 @@ extension ProviderLoop {
         let status = AppAttestStatus(osVersion: "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)", osBuild: appAttestOSBuild(), appVersion: ProviderCore.version, chip: loopConfig.hardware.chipName, binaryHash: binaryHash ?? "",
             machineModel: loopConfig.hardware.machineModel, memoryGB: String(ProcessInfo.processInfo.physicalMemory / (1024 * 1024 * 1024)),
             cpuTotal: String(loopConfig.hardware.cpuCores.total), cpuPerformance: String(loopConfig.hardware.cpuCores.performance),
-            cpuEfficiency: String(loopConfig.hardware.cpuCores.efficiency), gpuCores: String(loopConfig.hardware.gpuCores), attestationPublicKey: signer?.publicKeyBase64)
+            cpuEfficiency: String(loopConfig.hardware.cpuCores.efficiency), gpuCores: String(loopConfig.hardware.gpuCores), attestationPublicKey: signer?.publicKeyBase64,
+            servingMode: loopConfig.appAttestServingMode, coordinatorPeer: reply.coordinatorPeer)
         appAttestShadowTask = Task.detached(priority: .utility) { [weak self] in
             let response = await client.respond(to: message, publicKey: publicKey, status: status)
             let localStatus = await client.currentLocalStatus()

@@ -686,8 +686,13 @@ struct GenerationLoopExitThinkingHarmonyTests {
         let call = try #require(outcome.calls.first)
         #expect(call.function.name == "get_weather")
         #expect(call.function.arguments == ["city": .string("Paris")])
+        #expect(outcome.callDeltas.isEmpty)
         if streamCalls {
-            #expect(outcome.callDeltas.first?.name == "get_weather")
+            let rollback = try await ToolCallSchemaGuard.$enabled.withValue(false) {
+                try await serve(HarmonyLoopTestEngine(.analysisLoop, then: next), extra: Self.tools, streamCalls: true)
+            }
+            #expect(rollback.error == nil && rollback.callDeltas.first?.name == "get_weather")
+            #expect(rollback.calls.map(\.function.arguments) == [call.function.arguments])
         }
         #expect(outcome.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         #expect(outcome.reasoning.hasPrefix(Self.loopText))

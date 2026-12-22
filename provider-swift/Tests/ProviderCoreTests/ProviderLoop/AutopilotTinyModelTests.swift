@@ -238,6 +238,8 @@ extension TinyModelLoadTests {
                 #expect(replies.terminal == .init(status: .verified, error: nil))
                 #expect(await loop.state.modelAutopilot?.selectedModels.contains(model) == true)
                 #expect(await loop.modelLoadingResidentIDs().isEmpty)
+                try await ModelLoadingFixtures.publishCatalogManifests(
+                    [model: try checkpoint.resolvedSnapshot()], on: loop)
 
                 await lease(loop, enabled: true)
                 let loaded = try #require(
@@ -250,6 +252,45 @@ extension TinyModelLoadTests {
                 let generation = await TinyGeneration.run(bridge: bridge, modelID: model)
                 generation.check()
                 #expect(await loop.unloadModel(model))
+            }
+        }
+
+        /// An Autopilot exclusion keeps a model off this Mac for the network
+        /// only: the owner's own local request still loads it through the real
+        /// loader and serves real tokens, and the exclusion still stands after.
+        /// The local path (`acquireModelForLocal`) never reads the exclusion, so
+        /// this is a control on that, not a fail-then-pass.
+        @Test("An excluded model still loads and serves for the owner's local request")
+        func anExcludedModelLoadsForTheOwnersLocalRequest() async throws {
+            _ = LiveInferenceFixtures.ensureMetallibColocated()
+            let checkpoint = try TinyModelCheckpoint(seed: 33)
+            defer { checkpoint.remove() }
+            let sandbox = try ModelLoadingSandbox()
+            defer { sandbox.remove() }
+            try await checkpoint.withModelCache {
+                let model = checkpoint.modelID
+                let loop = try await makeLoop(checkpoint, sandbox: sandbox, asInventory: false)
+                await loop.setLoadedModelsFileForTesting(sandbox.loadedModelsFile)
+                await loop.setAutopilotExclusionForTesting(model, seconds: 600)
+                #expect(await loop.autopilotExcludes(model), "kept off for the network")
+                #expect(await loop.modelLoadingResidentIDs().isEmpty)
+
+                let acquired = try await loop.acquireModelForLocal(model)
+                #expect(await loop.hasLocalReservation(model))
+                #expect(await loop.modelLoadingResidentIDs() == [model], "the owner's local request loaded it")
+                let bridge = try #require(await loop.slotBridgeForTesting(modelId: model))
+                let generation = await TinyGeneration.run(bridge: bridge, modelID: model)
+                generation.check()
+                #expect(await loop.autopilotExcludes(model), "the exclusion still stands for the network")
+                await acquired.releaseToken.fire()
+                #expect(await !loop.hasLocalReservation(model), "no reservation leaks")
+                #expect(await loop.unloadModel(model))
+                #expect(await loop.modelLoadingResidentIDs().isEmpty, "no slot leaks")
+
+                // Not resident again: the network's load is still refused.
+                let recorder = MessageRecorder()
+                await loop.handleLoadModelRequest(modelId: model, send: SendHandle(recorder.record))
+                #expect(recorder.errors == ["model_excluded"])
             }
         }
 
@@ -278,6 +319,8 @@ extension TinyModelLoadTests {
                 kvBudgetForTesting: ScriptedProviderMemory.budget(modelIDs: [checkpoint.modelID]))
             await loop.setDaemonStateFileForTesting(sandbox.daemonStateFile)
             await loop.setEngineV2RuntimeForTesting(EngineV2Runtime())
+            try await ModelLoadingFixtures.publishCatalogManifests(
+                [checkpoint.modelID: try checkpoint.resolvedSnapshot()], on: loop)
             return loop
         }
 

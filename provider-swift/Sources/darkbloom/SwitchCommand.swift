@@ -40,9 +40,23 @@ struct Switch: AsyncParsableCommand {
         }
         let selected: [String]
         if !model.isEmpty {
-            selected = try Self.selectModels(requested: model, local: ModelScanner.scanAllModels(hardwareInfo: hardware), capabilities: capabilities)
+            let localOnlyIDs = await LocalOnlyCatalogStore.resolve(
+                coordinatorURL: coordinatorURL,
+                configDirectory: snapshot.configPath.deletingLastPathComponent())
+            selected = try Self.selectModels(
+                requested: model,
+                local: ModelScanner.scanAllModels(hardwareInfo: hardware),
+                capabilities: capabilities,
+                localOnlyModelIDs: localOnlyIDs)
         } else if all {
-            selected = try Self.selectModels(requested: [], local: ModelScanner.scanAllModels(hardwareInfo: hardware), capabilities: capabilities)
+            let localOnlyIDs = await LocalOnlyCatalogStore.resolve(
+                coordinatorURL: coordinatorURL,
+                configDirectory: snapshot.configPath.deletingLastPathComponent())
+            selected = try Self.selectModels(
+                requested: [],
+                local: ModelScanner.scanAllModels(hardwareInfo: hardware),
+                capabilities: capabilities,
+                localOnlyModelIDs: localOnlyIDs)
         } else {
             // Parsed, so the picker may read the command's options without ArgumentParser's fatal error.
             selected = try await Start.parse([]).interactiveCatalogPicker(
@@ -89,9 +103,18 @@ struct Switch: AsyncParsableCommand {
         return state
     }
 
-    static func selectModels(requested: [String], local: [ModelInfo], capabilities: Set<ProviderRuntimeCapability>) throws -> [String] {
+    static func selectModels(
+        requested: [String],
+        local: [ModelInfo],
+        capabilities: Set<ProviderRuntimeCapability>,
+        localOnlyModelIDs: Set<String> = []
+    ) throws -> [String] {
         let supported = EngineV2SupportedModels.partition(local).supported
-        let eligible = supported.filter { ModelRuntimeRequirements.isEligible(modelID: $0.id, available: capabilities) }
+        let eligible = supported.filter {
+            ModelRuntimeRequirements.isNetworkEligible(
+                modelID: $0.id, modelType: $0.modelType,
+                localOnlyModelIDs: localOnlyModelIDs, available: capabilities)
+        }
         let known = Set(eligible.map(\.id))
         if requested.isEmpty { return eligible.map(\.id).sorted() }
         let invalid = requested.filter { !known.contains($0) }

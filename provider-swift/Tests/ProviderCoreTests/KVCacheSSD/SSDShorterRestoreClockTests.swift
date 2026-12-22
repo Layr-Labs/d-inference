@@ -35,7 +35,7 @@ struct SSDShorterRestoreClockTests {
             #expect(probe.positions == (point == "second-plan" ? [512, 256] : [512]))
             #expect(result.stageMs == (point == "first-success" ? 1001 : 1000))
             #expect(store.stats().stageMilliseconds == result.stageMs)
-            #expect(store.stats().filesRead == (point == "retirement" ? 1 : 2))
+            #expect(store.stats().filesRead == (point == "second-plan" ? 2 : 1))
             #expect(result.disposition == (point == "first-success"
                 ? .staged(matchedTokens: 512, expectedPrefillTokensSaved: 512, shortenedByCorruption: false)
                 : .skippedCapacity))

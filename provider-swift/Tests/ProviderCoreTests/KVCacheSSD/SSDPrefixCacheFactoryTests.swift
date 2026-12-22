@@ -63,20 +63,24 @@ struct SSDPrefixCacheFactoryPathTests {
         #expect(!SSDPrefixCacheFactory.ephemeralAllowed(environment: [:]))
     }
 
-    @Test("the early-terminal and strict-fsync opt-ins accept only the documented true words")
+    @Test("strict-fsync is opt-in and terminal-before-publication defaults on with opt-out words")
     func optInFlagWords() {
-        let flags: [(String, ([String: String]) -> Bool)] = [
-            (SSDPrefixCachePolicy.terminalBeforePublicationFlag, SSDPrefixCachePolicy.terminalBeforePublication),
-            (SSDPrefixCachePolicy.strictFsyncFlag, SSDPrefixCachePolicy.strictFsync),
-        ]
-        for (key, isOn) in flags {
-            for accepted in ["1", "true", "TRUE", "yes", "Yes", "on", " on ", "\ttrue\t"] {
-                #expect(isOn([key: accepted]), "\(key)=\(accepted)")
-            }
-            for refused in ["", "0", "false", "no", "off", "enabled", "2", "on\n"] {
-                #expect(!isOn([key: refused]), "\(key)=\(refused)")
-            }
-            #expect(!isOn([:]), "\(key) unset")
+        let strictKey = SSDPrefixCachePolicy.strictFsyncFlag
+        for accepted in ["1", "true", "TRUE", "yes", "Yes", "on", " on ", "\ttrue\t"] {
+            #expect(SSDPrefixCachePolicy.strictFsync(environment: [strictKey: accepted]), "\(strictKey)=\(accepted)")
+        }
+        for refused in ["", "0", "false", "no", "off", "enabled", "2", "on\n"] {
+            #expect(!SSDPrefixCachePolicy.strictFsync(environment: [strictKey: refused]), "\(strictKey)=\(refused)")
+        }
+        #expect(!SSDPrefixCachePolicy.strictFsync(environment: [:]), "\(strictKey) unset")
+
+        let earlyKey = SSDPrefixCachePolicy.terminalBeforePublicationFlag
+        #expect(SSDPrefixCachePolicy.terminalBeforePublication(environment: [:]), "\(earlyKey) unset defaults on")
+        for keptOn in ["", "1", "true", "TRUE", "yes", "on", " on ", "enabled", "2", "off\n"] {
+            #expect(SSDPrefixCachePolicy.terminalBeforePublication(environment: [earlyKey: keptOn]), "\(earlyKey)=\(keptOn)")
+        }
+        for optedOut in ["0", "false", "FALSE", "no", "No", "off", " off ", "\tfalse\t"] {
+            #expect(!SSDPrefixCachePolicy.terminalBeforePublication(environment: [earlyKey: optedOut]), "\(earlyKey)=\(optedOut)")
         }
     }
 
@@ -436,9 +440,9 @@ struct SSDPrefixCacheFactoryConstructionTests {
         #expect(cache.config.dedicatedRoot.path == wholeRoot.path)
         #expect(cache.config.adoptionBoundTokens == capability.conservativeReplayBoundTokens)
         #expect(cache.config.nominalFullKVBytesPerToken == capability.fullKVBytesPerToken)
-        #expect(
-            cache.config.layoutEpoch
-                == SSDBlockStore.layoutEpoch(blockSize: 256, layerKinds: fullLayers))
+        #expect(cache.config.layoutEpoch == PrefixCachePolicy.attentionCheckpointEpoch(
+            layout: SSDBlockStore.layoutEpoch(blockSize: 256, layerKinds: fullLayers),
+            environment: environment, processEnvironment: ProcessInfo.processInfo.environment))
         #expect(cache.config.ttlSeconds == 600)
         #expect(cache.config.maxStageBytes == 8 * 1_048_576)
         #expect(cache.config.maxStageMillis == 250)
@@ -455,6 +459,32 @@ struct SSDPrefixCacheFactoryConstructionTests {
 
         await cache.closeAndWait()
         #expect(cache.isClosed)
+    }
+
+    @Test("the factory records the build in every block's epoch")
+    func recordsTheBuild() async throws {
+        let parent = try factoryParent("records-build")
+        let root = parent.appendingPathComponent("kv3", isDirectory: true)
+        let environment = isolatedEnvironment(root: root)
+        let wholeRoot = SSDPrefixCacheFactory.cacheRootDirectory(environment: environment)
+        defer {
+            SSDWholeRootMaintainer.shared.stopPeriodicMaintenance(root: wholeRoot)
+            try? FileManager.default.removeItem(at: parent)
+        }
+        let capability = PrefixCachePolicy.prefixReuseCapability(layerKinds: fullLayers, backendSelection: .paged)
+        var epochs: [String] = []
+        for program in ["a", "a", "b"] {
+            let build = PrefixCachePolicy.CheckpointBuild(
+                binary: String(repeating: program, count: 64),
+                metallib: String(repeating: "c", count: 64), osVersion: "27.2")
+            let cache = try #require(await SSDPrefixCacheFactory.make(
+                modelId: "update-model", promptContractID: "test-contract", weightHash: "test-weights",
+                layerKinds: fullLayers, prefixReuseCapability: capability, kvBudget: nil,
+                environment: environment, build: build))
+            epochs.append(cache.config.layoutEpoch)
+            await cache.closeAndWait()
+        }
+        #expect(epochs[0] == epochs[1] && epochs[1] != epochs[2])
     }
 
     @Test("default knobs apply when the environment sets none")
@@ -513,9 +543,9 @@ struct SSDPrefixCacheFactoryConstructionTests {
         #expect(sidecar.layers.map(\.kvHeads) == [2])
         #expect(sidecar.layers.map(\.headDim) == [8])
         #expect(sidecar.layerCount == 2)
-        #expect(
-            cache.config.layoutEpoch
-                == SSDBlockStore.layoutEpoch(blockSize: 256, layerKinds: windowedLayers))
+        #expect(cache.config.layoutEpoch == PrefixCachePolicy.attentionCheckpointEpoch(
+            layout: SSDBlockStore.layoutEpoch(blockSize: 256, layerKinds: windowedLayers),
+            environment: environment, processEnvironment: ProcessInfo.processInfo.environment))
         await cache.closeAndWait()
     }
 

@@ -187,9 +187,12 @@ struct ServeLoopColdLoadTests {
         #expect(await fixture.stop(task))
     }
 
-    @Test("a cancel for a request queued behind another admission runs only after its own admission")
+    @Test("with admission control off, a queued cancel runs only after its own admission")
     func cancelForQueuedRequestWaitsForItsAdmission() async throws {
         let fixture = try await ServeLoopFixture.make(models: [ModelLoadingFixtures.model(Self.coldModel)])
+        // Exercise the serial fallback. With the controller on, serveLoopCancelWhileWaiting
+        // verifies that cancellation settles the ticket and skips the handler entirely.
+        await fixture.loop.configureAdmissionControlForTesting(nil)
         await fixture.loop.setColdLoadReleasesWorkFIFOForTesting(false)
         let task = fixture.start()
         _ = try await fixture.awaitRegistration()
@@ -201,7 +204,7 @@ struct ServeLoopColdLoadTests {
         try await Self.until { await fixture.loop.modelLoadingLoadingWaiterCount(Self.coldModel) == 1 }
         try await fixture.pushChatRequest(requestId: "queued")
         try await fixture.mock.pushCancel(requestId: "queued")
-        try await Task.sleep(for: .milliseconds(300))
+        try await Self.until { await fixture.loop.cancelsAwaitingAdmission.contains("queued") }
         #expect(!fixture.mock.snapshot().inferenceAccepted.contains { $0.requestId == "queued" })
         #expect(ServeLoopFixture.terminalCount(fixture.mock.snapshot(), requestId: "queued") == 0)
 

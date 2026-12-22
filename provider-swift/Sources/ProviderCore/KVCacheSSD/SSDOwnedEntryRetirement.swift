@@ -10,7 +10,7 @@ enum SSDOwnedEntryRetirement {
         var externalChange = false
     }
 
-    /// Try the linear LRU probe before copying the index into a fallback
+    /// Try the current LRU head before copying the index into a fallback
     /// snapshot. Retirement runs outside the index lock and keeps the owning
     /// store's file/epoch checks and external-removal reconciliation.
     ///

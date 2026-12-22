@@ -45,6 +45,13 @@ it.each([
   expect(navigate).not.toHaveBeenCalled();
 });
 
+it('explains that draining takes no new work and earns nothing new', async () => {
+  await renderHome('draining');
+  expect(screen.getByRole('alert')).toHaveTextContent(
+    'Finishing accepted requests. This Mac isn’t taking new requests or earning on new ones until it resumes serving.',
+  );
+});
+
 it('opens Models to start a stopped provider', async () => {
   const { backend, navigate } = await renderHome('stopped');
   fireEvent.click(startButton()!);

@@ -1,6 +1,6 @@
 # Identity binding
 
-> Last updated: 2026-12-03
+> Last updated: 2026-12-18
 
 How the coordinator binds a provider's process encryption key, account and
 verification credentials. Legacy SE/APNs evidence and App Attest credentials
@@ -49,7 +49,7 @@ flowchart LR
 | SE P-256 signing key | `PersistentEnclaveKey.loadOrCreateVerified`: keychain-backed Secure Enclave key in the key epoch's access group `SLDQ2GJ6TL.io.darkbloom.provider.keys.e<epoch>` (`KeychainAccessGroup.currentKeys`; a release build always uses it; only a debug build reads `DARKBLOOM_KEYCHAIN_ACCESS_GROUP`), label `io.darkbloom.provider.attestation-signing.v2` (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, so challenge signing works with the screen locked); a dev build uses the label `io.darkbloom.dev.provider.attestation-signing.v2` in its own group `SLDQ2GJ6TL.io.darkbloom.provider.dev.keys.e<epoch>`, so it has its own SE identity. A build of an earlier key epoch cannot name a later epoch's group, so each epoch creates its own key (threat T-073; [key epoch](../../operations/provider-release.md#key-epoch)). Items earlier epochs left (the shared group `SLDQ2GJ6TL.io.darkbloom.provider`: labels `…v2` and the retired `…v1`) are deleted at each start and never read (`EarlierKeyRetirement`). Fallback: `SecureEnclaveIdentity.createEphemeral` (CryptoKit `SecureEnclave.P256.Signing.PrivateKey`, lost at exit); `darkbloom-enclave-cli` always uses the ephemeral form | Persistent per Mac, signing identity and key epoch; per process on the fallback path | `provider-swift/Sources/ProviderCore/Security/PersistentEnclaveKey.swift`; `provider-swift/Sources/ProviderCore/Security/SecureEnclaveIdentity.swift`; `provider-swift/Sources/ProviderCore/ProviderLoop.swift` (`createAttestationSigner`); `provider-swift/Sources/darkbloom-enclave-cli/EnclaveCLI.swift` |
 | X25519 process key `K` | `NodeKeyPair.generate()` in the `ProviderLoop` initialiser (libsodium CSPRNG); never written to or read from disk | One provider process | `provider-swift/Sources/ProviderCore/Crypto/NodeKeyPair.swift`; `provider-swift/Sources/ProviderCore/ProviderLoop.swift` |
 | APNs device token | macOS, for the signed bundle with `aps-environment`; sent as `register.apns_device_token` with `register.apns_environment` | Until the OS rotates it | `provider-swift/Sources/ProviderCore/Apns/APNsBridge.swift`; [coordinator/protocol/messages.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/protocol/messages.go) (`RegisterMessage`) |
-| Apple device identity | `serialNumber` inside the SE-signed blob (self-reported, SE-signed); no Apple-signed serial is bound | Device lifetime | [coordinator/attestation/attestation.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/attestation/attestation.go) (`AttestationBlob`) |
+| Apple device identity | `serialNumber` inside the SE-signed blob (self-reported, SE-signed; read from `ioreg`, else from `system_profiler`'s JSON `serial_number`, the same key in every language); no Apple-signed serial is bound | Device lifetime | [coordinator/attestation/attestation.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/attestation/attestation.go) (`AttestationBlob`) |
 | Account | `account_id` created by `GetOrCreateUser` for a Privy DID; attached to a provider through a device-linked provider token | Account lifetime | [coordinator/auth/privy.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/auth/privy.go); [coordinator/api/access/device/handlers.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/api/access/device/handlers.go) |
 | Provider ID | `uuid.New()` per WebSocket connection — a session handle, never an identity | One connection | [coordinator/api/provider/provider.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/api/provider/provider.go) (`HandleProviderWS`) |
 
@@ -136,7 +136,7 @@ not a public CLI signing command.
 flowchart LR
     C["Originating coordinator socket"] --> P["ProviderLoop: parent-only endpoint key"]
     P -->|"Typed exchange; decrypted assertion challenge"| W["Same signed executable: App Attest worker"]
-    P <-->|"Kernel audit peer and exact-code checks"| W
+    P <-->|"Mach frames: kernel audit trailer per frame; exact-code checks"| W
     W --> A["Apple DeviceCheck and scoped credential state"]
     W -->|"Proof reply; no endpoint private key"| P
     P -->|"AppAttestShadowReply: same socket only"| C
@@ -150,19 +150,30 @@ The security boundary is enforced by these provider-owned components:
    team `SLDQ2GJ6TL`, identifier `io.darkbloom.provider`, hardened runtime and no
    ad-hoc/debug/library-validation/loader/JIT relaxations. Both sides compare
    CodeDirectory identity and full executable SHA-256 at authentication, read
-   in 1 MiB chunks that are each released before the next read. The
-   kernel `LOCAL_PEERTOKEN` audit token, including PID version, selects the
-   running code; a peer-supplied PID/path or same team alone is insufficient.
-   Subsequent exchanges recheck the captured audit/code identity
-   (`provider-swift/Sources/ProviderAppAttest/Worker/WorkerPeerIdentity.swift`).
+   in 1 MiB chunks that are each released before the next read. Parent and
+   worker exchange Mach messages, and each side receives every frame with the
+   kernel's audit trailer, which names the task that sent that frame,
+   including its PID version. The parent authenticates the sender of the
+   worker's `hello` as its child; the worker authenticates the sender of the
+   parent's `bind` as its parent. Each side then accepts a frame only from that
+   exact task (`WorkerLink`) and rechecks its code; another process that holds
+   a send right is named as itself and refused. A peer-supplied PID/path or
+   same team alone is insufficient (`WorkerChannel.swift` and
+   `WorkerPeerIdentity.swift` in `provider-swift/Sources/ProviderAppAttest/Worker/`).
+   The worker finds its parent's port through a registered port inherited at
+   spawn (`WorkerSpawnHandoff.swift`); that says where to send `hello`, not who
+   the parent is. Each port keeps its name reserved until it is released, so a
+   reader never waits on a reused name, and shutting a link down wakes its
+   reader at once and refuses its later sends.
    Before that, the parent spawns the worker suspended and applies the same
    requirement and full measurement to it, found by its unreaped PID
    (`WorkerCodeIdentity.authenticateLaunched`). The child must then still be
    stopped, with no user time and no child of its own, before it is resumed
    and its bootstrap is written; otherwise it is killed and reaped
    (`WorkerProcess.resume(afterVerifying:)` in `WorkerProcess.swift`).
-2. **Parent-only endpoint custody.** The bootstrap pipe carries a one-use
-   secret, generation, parent audit token, scope and public endpoint, never the
+2. **Parent-only endpoint custody.** The bootstrap pipe carries only a one-use
+   secret and the generation. The scope, public endpoint and qualification
+   switch come in `bind`, from the authenticated parent; neither carries the
    endpoint private key or account bearer token. The worker seals a fresh
    generation-bound custody challenge to that endpoint before any credential or
    Apple operation. Only the parent closure capturing `ProviderLoop.keyPair`
@@ -171,12 +182,13 @@ The security boundary is enforced by these provider-owned components:
    (`AppAttestWorkerHost.run` in `provider-swift/Sources/ProviderAppAttest/Worker/AppAttestWorkerHost.swift`;
    `handleAppAttestWorker` in `provider-swift/Sources/ProviderCore/ProviderLoop+AppAttestWorker.swift`).
 3. **Typed RPC, not arbitrary signing.** `WorkerFrame.Body` permits the bootstrap
-   handshake and typed protocol-3 `prepare`/`attest`/`assert` exchanges, never
-   `sign(hash)`. Generation and increasing sequence bind replies; account and
-   environment stay fixed, the endpoint is captured at bootstrap, and the
+   handshake and typed protocol-3 and protocol-4 `prepare`/`attest`/`assert`
+   exchanges, never `sign(hash)`. Generation and increasing sequence bind
+   replies; account and environment stay fixed, the endpoint is captured at
+   `bind`, and the
    binary hash must match the running signed code. The authenticated parent
-   supplies locally derived status, not server-selected claims. The private Unix socket uses bounded framing and
-   monotonic deadlines (`WorkerProtocol.swift`, `WorkerTransport.swift` in
+   supplies locally derived status, not server-selected claims. The channel uses one bounded message per frame and
+   monotonic deadlines (`WorkerProtocol.swift`, `WorkerChannel.swift` in
    `provider-swift/Sources/ProviderAppAttest/Worker/`).
 4. **Retire before replace.** `AppAttestWorkerClient.respond` has one fixed
    80-second exchange deadline. An outstanding Apple operation, timeout or
@@ -231,7 +243,7 @@ RFC 8628-style flow implemented in [coordinator/api/access/device/handlers.go](h
 | 1 | `POST /v1/device/code` (no auth, body capped at `maxControlPlaneBodyBytes`) → `{device_code, user_code, verification_uri, expires_in, interval}`. `device_code` = 32 random bytes hex; `user_code` = 8 chars from `ABCDEFGHJKMNPQRSTUVWXYZ23456789` formatted `XXXX-XXXX`; `expires_in` = `DeviceCodeExpiry` and `interval` = `DeviceCodePollInterval` ([api-contracts](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/docs/reference/api-contracts.md#device-code-flow-3)); `verification_uri` = `EIGENINFERENCE_CONSOLE_URL` + `/link`, else `<scheme>://<host>/link` | `HandleDeviceCode`, `generateUserCode` |
 | 2 | Operator signs in to the console and submits the code: `POST /v1/device/approve {user_code}` behind `RequirePrivyAuth` and `RateLimitFinancial`; code normalised to upper-case; errors `invalid_code`, `expired_code`, `already_used`; success → `ApproveDeviceCode(device_code, account_id)` | `HandleDeviceApprove` |
 | 3 | CLI polls `POST /v1/device/token {device_code}` (no auth; the secret is the code): `200 {status: "authorization_pending"}` while pending; `invalid_grant` when unknown; `expired_token` after `DeviceCodeExpiry` or once consumed; on approval `200 {status: "authorized", token, account_id}` | `HandleDeviceToken` |
-| 4 | Token = the provider token whose shape is under [api-contracts](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/docs/reference/api-contracts.md#device-code-flow-3); the store keeps `ProviderToken{TokenHash, AccountID, Label: "device-" + user_code, Active}`; the CLI writes the token to `~/.darkbloom/auth_token` with mode `0600` | `HandleDeviceToken`; `AuthTokenStore` |
+| 4 | Token = the provider token whose shape is under [api-contracts](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/docs/reference/api-contracts.md#device-code-flow-3); the store keeps `ProviderToken{TokenHash, AccountID, Label: "device-" + user_code, Active}`; the CLI writes the token to `~/.darkbloom/auth_token`, and its issuer metadata beside it, through owner-only `0600` siblings renamed into place (`AtomicFile.write`), so neither file is ever observable with a looser mode or partial contents | `HandleDeviceToken`; `AuthTokenStore` |
 | 5 | The daemon sends it as `register.auth_token` (binding B6) | [coordinator/api/provider/](https://github.com/Layr-Labs/darkbloom-platform/tree/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/api/provider) |
 | Logging | `device code created {user_code, expires_in}`, `provider token issued {account_id, user_code}`, `device approved {user_code, account_id}` at `Info` — never the `device_code` or the token | [coordinator/api/access/device/handlers.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/api/access/device/handlers.go) |
 

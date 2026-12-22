@@ -537,11 +537,52 @@ public struct SelfUpdater: Sendable {
 
     /// Download the release bundle and verify its SHA-256 hash.
     public func downloadAndVerify(release: ReleaseInfo) async -> Result<URL, UpdateError> {
-        await downloadAndVerify(release: release, maximumBytes: UpdateArchiveLimit.maximumBytes)
+        await Self.withReleaseMirror(release, enabled: BuildEnvironment.current == .prod
+            && ProcessInfo.processInfo.environment["DARKBLOOM_GITHUB_RELEASE_MIRROR"] != "0") { candidate, mirror in
+            guard mirror else {
+                return await downloadAndVerify(release: candidate, maximumBytes: UpdateArchiveLimit.maximumBytes)
+            }
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.timeoutIntervalForRequest = 30
+            configuration.timeoutIntervalForResource = 120
+            let session = URLSession(configuration: configuration)
+            defer { session.finishTasksAndInvalidate() }
+            return await downloadAndVerify(release: candidate, maximumBytes: UpdateArchiveLimit.maximumBytes,
+                                           transport: session)
+        }
     }
 
-    /// `downloadAndVerify(release:)` with the archive size cap given (`UpdateArchiveLimit`; tests use a small one).
-    func downloadAndVerify(release: ReleaseInfo, maximumBytes: Int64) async -> Result<URL, UpdateError> {
+    /// Only the immutable, hash-bound production layout may use the mirror.
+    /// Both attempts run through the same bounded verifier and retain every digest.
+    static func withReleaseMirror(
+        _ release: ReleaseInfo, enabled: Bool,
+        fetch: (ReleaseInfo, Bool) async -> Result<URL, UpdateError>
+    ) async -> Result<URL, UpdateError> {
+        let hash = release.bundleHash
+        let file = "darkbloom-bundle-macos-arm64.tar.gz"
+        if enabled, release.platform == "macos-arm64", !release.version.isEmpty,
+           let version = SemanticVersion(release.version),
+           release.version == "\(version.major).\(version.minor).\(version.patch)",
+           hash.utf8.count == 64, hash.allSatisfy({ $0.isHexDigit }),
+           release.url == "https://models.darkbloom.ai/releases/v\(release.version)/artifacts/\(hash)/\(file)" {
+            let mirror = ReleaseInfo(version: release.version, platform: release.platform,
+                url: "https://github.com/Layr-Labs/d-inference/releases/download/v\(release.version)/\(file)",
+                bundleHash: hash, binaryHash: release.binaryHash, metallibHash: release.metallibHash)
+            let result = await fetch(mirror, true)
+            if case .success = result { return result }
+            if Task.isCancelled { return result }
+        }
+        return await fetch(release, false)
+    }
+
+    /// `downloadAndVerify(release:)` with the archive size cap (`UpdateArchiveLimit`; tests use a small one) and the
+    /// archive hasher (tests use one whose read fails) given.
+    func downloadAndVerify(
+        release: ReleaseInfo, maximumBytes: Int64,
+        transport: URLSession? = nil,
+        hashArchive: (URL) throws -> String = UpdateAtomicFilesystem.sha256(file:)
+    ) async -> Result<URL, UpdateError> {
+        let urlSession = transport ?? self.urlSession
         guard let downloadURL = URL(string: release.url) else {
             return .failure(.invalidURL(release.url))
         }
@@ -581,6 +622,10 @@ public struct SelfUpdater: Sendable {
             else {
                 return .failure(.downloadFailed("HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)"))
             }
+            // From here the downloaded file exists: every exit but a verified
+            // archive deletes it, including a hash that throws.
+            var verified = false
+            defer { if !verified { try? FileManager.default.removeItem(at: tempFileURL) } }
 
             // An archive above the size cap, or one whose size can't be read,
             // is never hashed or extracted.
@@ -588,19 +633,16 @@ public struct SelfUpdater: Sendable {
                                             maximumBytes: maximumBytes),
                   UpdateArchiveLimit.fits(tempFileURL, maximumBytes: maximumBytes)
             else {
-                try? FileManager.default.removeItem(at: tempFileURL)
                 return .failure(.downloadFailed(
                     "the release archive is larger than \(maximumBytes) bytes, or its size can't be read"))
             }
 
-            // Verify SHA-256
-            let computedHash = try UpdateAtomicFilesystem.sha256(file: tempFileURL)
-
+            let computedHash = try hashArchive(tempFileURL)
             guard computedHash == release.bundleHash.lowercased() else {
-                try? FileManager.default.removeItem(at: tempFileURL)
                 return .failure(.hashMismatch(expected: release.bundleHash, got: computedHash))
             }
 
+            verified = true
             return .success(tempFileURL)
         } catch {
             return .failure(.downloadFailed(error.localizedDescription))

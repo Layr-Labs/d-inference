@@ -1,6 +1,6 @@
 # Provider trust with App Attest
 
-> Last updated: 2026-12-09
+> Last updated: 2026-12-21
 
 Qualified App Attest is the only provider authorization path. This explanation separates App Attest authorization from the shared dispatch checks, from the legacy evidence fields that remain, and from claims App Attest does not prove. The [authorization reference](../../reference/provider-authorization.md) owns configuration, deadlines and migration procedures.
 
@@ -248,12 +248,19 @@ The hold does not read again.
 
 | Setting | Reading | When it can't be read |
 |---|---|---|
-| Secure Boot policy | `system_profiler -json SPiBridgeDataType`, a child process (`SecureBootPolicy.read`); the service reads again for up to a minute at startup (`SecureBootPolicy.readRetrying`) | Release: hold `secure_boot_unread`. Debug: warn, register `secure_boot: unknown` |
+| Secure Boot policy | `system_profiler -json SPiBridgeDataType`, a child process (`SecureBootPolicy.read`); the service reads again for up to a minute at startup (`SecureBootPolicy.readRetrying`). The tool prints the value in the Mac's primary language, so it names a policy only when it exactly matches Apple's English label or a translation in Apple's own table on the Mac or the provider's copy of it, and every match names the same policy (`SecureBootLabels`); any other value is unread | Release: hold `secure_boot_unread`. Debug: warn, register `secure_boot: unknown` |
 | Authenticated root | The kernel's SIP value, in process (`csr_get_active_config`, `CSR_ALLOW_UNAUTHENTICATED_ROOT`); `csrutil authenticated-root status` and `diskutil info /` cross-check it and can only turn it off (`BootSecuritySnapshot.authenticatedRoot(kernel:command:)`, `authenticatedRootPolicy`) | Only when neither the kernel's value nor the commands answer. Release: hold `authenticated_root_unread`. Debug: warn, leave `authenticated_root` out |
 | Process sandbox | `sandbox_check` through `provider_sandbox_check_self` (`ProcessSandbox.current`) | Release: hold `process_sandbox_unread`. Debug: warn |
 
 No public macOS interface reports the Secure Boot policy inside a process, so it
-keeps its child-process reading. A Mac whose reads fail for an ordinary reason
+keeps its child-process reading. Since `0.10.24` a held release build also looks
+for a newer release while it holds (not where automatic updates are off, or on a
+cluster member) and restarts so that its next start installs it
+(`provider-swift/Sources/ProviderCore/ProviderLoop+BootSecurityHoldUpdate.swift`),
+and the attestation challenge's security reads
+(`provider-swift/Sources/ProviderCore/Security/SecurityHardening.swift`) each
+get at most 5 seconds (`BootSecuritySnapshot.liveRunner`): a setting that gets
+no reading in time is reported as not passing, never as safe. A Mac whose reads fail for an ordinary reason
 stops serving. The coordinator counts registrations that report `secure_boot:
 unknown` (`providers.secure_boot_unknown`, `provider_secure_boot_unknown_total`
 in [coordinator/api/provider/self_reported_values.go](https://github.com/Layr-Labs/darkbloom-platform/blob/edaee9dbf8390bbf6f0984b43abf99833010b61c/coordinator/api/provider/self_reported_values.go#L28-L50)
@@ -274,19 +281,60 @@ binary with a scrubbed environment. The loop guard permits one re-exec, and an
 exposing handler observed before it remains a serving refusal. The sanitized
 environment applies to dyld on the second exec.
 
+Then, before AppKit starts or any image exists, `darkbloom` and the cluster
+worker hold Core Image's and ImageIO's diagnostics off (`CoreImageDiagnostics`).
+Each setting that writes, prints, captures or changes what they decode or
+render (`CI_PRINT_TREE`, `IIO_SAVEINPUTDATA`, `CI_NO_RENDER` and others) is set
+to `0` and must read back; Core Image takes the environment's value over a
+stored preference. Every other `CI_*` and `IIO_*` variable is removed. A
+setting that cannot be held off, because `0` is no off value for it (a log
+file, or `CI_FILTERS_DIR`, a directory Core Image loads filters from), must
+not be stored in the `com.apple.coreimage` or `com.apple.ImageIO` preferences
+(the user's, the host's, a global or a configuration profile's). If any of
+this fails, `darkbloom` runs only its read-only diagnostics and the worker
+exits; both check again before each request image and refuse it if a setting
+has been stored since. Next, a serving start's environment is reduced to what
+serving uses (`ServingProcessEnvironment.scrubAtLaunch`), before the SDK
+defaults or MLX read it: MLX keeps some settings, such as its GPU
+architecture, from their first read. The forwarded-value check comes first: a
+key the LaunchAgent forwards stays only at a value the installed service would
+carry, so `MLX_ENABLE_TF32` stays only at exactly `0` or `1`. Only the MLX
+settings the provider documents (`ServingProcessEnvironment.honouredMLXKeys`)
+that the LaunchAgent does not forward stay at any value. A setting that writes request content
+(logits, token IDs or error text: `ServingProcessEnvironment.requestDataKeys`)
+is removed there by a release build, whether or not that build reads it; a
+debug build keeps it for diagnosis. For example, the scrub uses
+`DeveloperSwitch.debugLocalErrors.environmentKey` even though the local API's
+error logging in `CORSResponder` compiles only under `#if DEBUG`.
+A release build also removes an
+operator's Qwen4 n-gram residency (`DARKBLOOM_QWEN4_PLE_RESIDENCY`,
+`DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD`; `ServingProcessEnvironment.allowsQwen4SSDOffload`):
+network serving then pins the table in memory
+(`Qwen4NgramResidency.enforceMemoryResidencyForNetworkServing`), the scrub
+keeps only those pinned values, and its LaunchAgent forwards neither key. A
+cluster worker the provider starts gets
+only the environment its owner builds, which never holds one. When the serving
+process collects its posture, it checks again and computes `env_scrubbed`: true
+only when the launch scrub ran, every pinned setting held, none that cannot be
+pinned is stored and nothing disallowed or writing request content remains.
+
 Release network serving requires a verified app bundle and a native Metal
 device. `MetalCaptureGuard` checks the Objective-C class for wrapper names and
 an allowlisted driver prefix, checks whether Metal supports GPU trace capture,
 and checks loaded images for capture or debugging libraries. A refusal stops
 foreground startup or keeps the service in its `metal_capture` hold.
 
-The pen-test build (`BuildEnvironment.pentest`, fixed at compile time) uses a
-different loaded-image rule. It refuses only an image whose file name is
-exactly `GPUToolsCapture` (the capture layer that Metal loads when capture is
-on) or `libViewDebuggerSupport.dylib`. It does not refuse `MetalTools`: MPSCore
-links it, so it is loaded in every process that links Foundation, with capture
-off (macOS 27.2.1). The class and trace checks are the same in all builds.
-`MetalCaptureGuard.refusesLoadedImage` is the only place where the rule differs.
+The loaded-image rule is the same in every build environment
+(`MetalCaptureGuard.refusesLoadedImage`). It refuses an image that captures,
+transports or replays the process's Metal work, matched by file name in any
+casing: any name that starts with `GPUTools` (`GPUToolsCapture`,
+`GPUToolsCaptureODIE`, `GPUToolsCaptureCoreAI`, `GPUToolsTransport`,
+`GPUToolsCore`) and `libViewDebuggerSupport.dylib`. It does not refuse
+`MetalTools`: that library is in Foundation's own dependency tree (MPSCore links
+it), so it is loaded in every process with capture off (macOS 27.2.1), and
+refusing it would refuse every Mac. Capture turned on is still refused by the
+pre-dyld environment strip, the device-wrapper and GPU trace checks above and
+the absence of get-task-allow.
 
 ## Failure modes and limits
 
@@ -305,7 +353,7 @@ off (macOS 27.2.1). The class and trace checks are the same in all builds.
 
 Platform security, signed-artifact qualification and physical SIP/boot transitions need adversarial evidence on supported hardware. Synthetic tests establish code behavior, not resistance to every host compromise. The [encryption explanation](encryption.md) owns the plaintext and key-lifetime model; attestation does not alter it.
 
-In a release build, an app bundle that fails `verifyBundleSignature` (`SecurityHardening.swift`) keeps Darkbloom serving off like a boot-security refusal (`SecurityPosture.servingRefusals`, hold kind `bundle_signature`, shown by `status` and `doctor`), and the registration's `privacy_capabilities` reports the result as `bundle_signature`; a debug build only logs the failure. `verifyBundleSignature` waits for `codesign` with no time limit, so a stuck child holds up that check. The exit comes from `ProcessExitObserver`, which does not run the calling thread's run loop. `checkMDMEnrollment` reads `profiles status` through `SecurityCommandRunner.live`, also without a time limit.
+In a release build, an app bundle that fails `verifyBundleSignature` (`SecurityHardening.swift`) keeps Darkbloom serving off like a boot-security refusal (`SecurityPosture.servingRefusals`, hold kind `bundle_signature`, shown by `status` and `doctor`), and the registration's `privacy_capabilities` reports the result as `bundle_signature`; a debug build only logs the failure. `verifyBundleSignature` runs `codesign --verify --strict -R=<DarkbloomSigningIdentity.requirement>`, so a modified bundle or one re-signed ad-hoc or with another certificate fails, not only an unsigned one; `codesign --display --verbose` hardened-runtime detection reads the `flags=...(...)` field of the CodeDirectory line, not a substring of the executable path. `verifyBundleSignature` waits for `codesign` with no time limit, so a stuck child holds up that check. The exit comes from `ProcessExitObserver`, which does not run the calling thread's run loop. `checkMDMEnrollment` reads `profiles status` through `SecurityCommandRunner.live`, also without a time limit.
 
 A build made with SDK 27.2 must not compare Dates with `>=` or `<=`. SDK 27.2
 back-deploys those two operators as weak imports, and pre-release macOS 27.2
@@ -325,6 +373,7 @@ same thresholds. The release build refuses a binary that imports either symbol
 | Proof and bounded authorization | [coordinator/appattest/verify.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/appattest/verify.go), `authorization.go`, `service/authorization_identity.go`, `service/authorizer.go` |
 | Binding and final socket handoff | [coordinator/registry/inference_authorization.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/registry/inference_authorization.go); [coordinator/internal/inference/providerwire/provider_frame_handoff.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/internal/inference/providerwire/provider_frame_handoff.go) (`WriteDeferred`) |
 | Provider endpoint custody and transcript | `provider-swift/Sources/ProviderCore/ProviderLoop+AppAttestShadow.swift`; `provider-swift/Sources/ProviderAppAttest/ShadowProtocol.swift` |
+| Shadow request validation | `provider-swift/Sources/ProviderAppAttest/AppAttestShadowClient.swift` requires canonical standard base64 for the 44-character session and 32-byte endpoint key and a lowercase-hex 64-character account scope, matching `WorkerRequestValidation` |
 | Boot settings serving gate | `provider-swift/Sources/ProviderCore/Security/BootSecurity.swift` (`BootSecuritySnapshot.servingRefusals`); `provider-swift/Sources/ProviderCore/ProviderLoop+BootSecurityHold.swift` (`holdWithoutDarkbloomServing`) |
 | Canonical risk register | [Threat model](../../threat-model.yaml), especially `TB-002`, `TB-009`, `TB-011`, `T-052`–`T-058` and `T-076` |
 

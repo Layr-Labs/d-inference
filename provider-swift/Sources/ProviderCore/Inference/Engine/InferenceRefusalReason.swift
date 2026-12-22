@@ -90,6 +90,10 @@ public enum InferenceRefusalReason: String, CaseIterable, Sendable, Equatable {
     /// prepared or admitted to the engine, or nil when the refusal names none
     /// and keeps the bare category line.
     init?(promptRefusal error: any Error) {
+        if error is Gemma4UnsupportedToolSchema {
+            self = .invalidToolSchema
+            return
+        }
         guard let engineError = error as? MultiModelBatchSchedulerEngineError else { return nil }
         switch engineError {
         case .invalidToolPayload(_, let refusal?): self = refusal

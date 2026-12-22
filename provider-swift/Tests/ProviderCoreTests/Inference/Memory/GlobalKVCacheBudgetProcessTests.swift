@@ -4,6 +4,30 @@ import Testing
 
 private let processBudgetGiB: UInt64 = 1 << 30
 
+@Test func pendingLoadReconciliationKeepsSetupHostAndRuntimeKVSeparate() async throws {
+    let usage = ProcessBudgetUsage()
+    let budget = GlobalKVCacheBudget(
+        capFraction: 1, activationReserveBytes: 0, memorySnapshot: usage.read,
+        environment: [UnifiedMemoryBudgetSwitch.environmentKey: "1"])
+    let lease = try #require(await budget.claimPendingLoad(requestID: "load", weightBytes: 100, minimumKVBytes: 20))
+    let host = try #require(budget.reserveHostBuffers(bytes: 30))
+    #expect(await budget.reserveBytes(requestID: "serve", bytes: 40))
+    #expect(budget.unifiedMemoryBudgetSnapshot()?.totalChargedBytes == 190)
+    usage.setActive(80)
+    #expect(await budget.reducePendingLoad(lease, remainingWeightBytes: 20))
+    #expect(budget.memoryHeadroomSnapshot().unmaterializedCommittedBytes == 110)
+    #expect(await budget.recheckPendingLoad(lease, minimumWeightBytes: 20, minimumKVBytes: 10))
+    #expect(await budget.recheckPendingLoad(lease, minimumWeightBytes: 21, minimumKVBytes: 10) == false)
+    #expect(await budget.finishPendingLoad(lease))
+    #expect(await budget.finishPendingLoad(lease) == false)
+    #expect(budget.unifiedMemoryBudgetSnapshot()?.totalChargedBytes == 70)
+    host.closeAfterDroppingBuffers()
+    host.closeAfterDroppingBuffers()
+    #expect(budget.unifiedMemoryBudgetSnapshot()?.totalChargedBytes == 40)
+    await budget.release(requestID: "serve")
+    #expect(budget.unifiedMemoryBudgetSnapshot()?.totalChargedBytes == 0)
+}
+
 private final class ProcessBudgetUsage: @unchecked Sendable {
     private let lock = NSLock()
     private var value: GlobalKVCacheBudget.MemorySnapshot

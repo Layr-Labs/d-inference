@@ -129,6 +129,73 @@ func naclBoxRejectsWrongKey() throws {
     }
 }
 
+@Test("NaCl box: publicKeyBase64 is cached and matches raw publicKeyBytes")
+func naclBoxPublicKeyBase64MatchesRawBytes() throws {
+    let generated = NodeKeyPair.generate()
+    #expect(generated.publicKeyBase64 == generated.publicKeyBytes.base64EncodedString())
+
+    let providerPriv = try Data(hexString: goldenProviderPrivateKeyHex)
+    let fixed = try NodeKeyPair(rawSecret: providerPriv)
+    #expect(fixed.publicKeyBase64 == fixed.publicKeyBytes.base64EncodedString())
+}
+
+@Test("NaCl box: decryptAndPrecomputeSharedKey reuses single X25519 shared key for response sealing")
+func naclBoxDecryptAndPrecomputeSharedKeyRoundTrip() throws {
+    let provider = NodeKeyPair.generate()
+    let coordinator = NodeKeyPair.generate()
+
+    let requestBody = Data(#"{"model":"gemma-4-26b","messages":[{"role":"user","content":"hello"}]}"#.utf8)
+    let sealedRequest = try coordinator.encrypt(
+        recipientPublicKey: provider.publicKeyBytes,
+        plaintext: requestBody
+    )
+
+    let (decrypted, sharedKey) = try provider.decryptAndPrecomputeSharedKey(
+        senderPublicKey: coordinator.publicKeyBytes,
+        ciphertext: sealedRequest
+    )
+    #expect(decrypted == requestBody)
+
+    let expectedSharedKey = try provider.precomputeSharedKey(recipientPublicKey: coordinator.publicKeyBytes)
+    #expect(sharedKey == expectedSharedKey)
+
+    // Sealing outbound chunks with the reused sharedKey must open cleanly on the coordinator.
+    let chunkPlaintext = Data(#"data: {"choices":[{"delta":{"content":"hi"}}]}\n\n"#.utf8)
+    let responsePayload = try provider.encryptPayloadFast(sharedKey: sharedKey, plaintext: chunkPlaintext)
+    #expect(responsePayload.ephemeralPublicKey == provider.publicKeyBase64)
+    let openedChunk = try coordinator.decryptPayload(responsePayload)
+    #expect(openedChunk == chunkPlaintext)
+}
+
+@Test("NaCl box: decryptAndPrecomputeSharedKey matches decrypt on golden vectors and rejects invalid inputs")
+func naclBoxDecryptAndPrecomputeSharedKeyGoldenAndErrors() throws {
+    let providerPriv = try Data(hexString: goldenProviderPrivateKeyHex)
+    let keyPair = try NodeKeyPair(rawSecret: providerPriv)
+    let ephPubData = Data(base64Encoded: goldenEphemeralPublicKeyB64)!
+
+    for vector in goldenVectors {
+        let ciphertext = Data(base64Encoded: vector.ciphertextB64)!
+        let (decrypted, sharedKey) = try keyPair.decryptAndPrecomputeSharedKey(
+            senderPublicKey: ephPubData,
+            ciphertext: ciphertext
+        )
+        #expect(String(decoding: decrypted, as: UTF8.self) == vector.plaintext)
+        #expect(sharedKey.count == 32)
+    }
+
+    #expect(throws: CryptoError.self) {
+        _ = try keyPair.decryptAndPrecomputeSharedKey(senderPublicKey: ephPubData, ciphertext: Data(count: 8))
+    }
+    #expect(throws: CryptoError.self) {
+        _ = try keyPair.decryptAndPrecomputeSharedKey(senderPublicKey: Data(count: 16), ciphertext: Data(count: 64))
+    }
+    var tampered = Data(base64Encoded: goldenVectors[0].ciphertextB64)!
+    tampered[tampered.count - 1] ^= 0xFF
+    #expect(throws: CryptoError.self) {
+        _ = try keyPair.decryptAndPrecomputeSharedKey(senderPublicKey: ephPubData, ciphertext: tampered)
+    }
+}
+
 // MARK: - Hex helper
 
 extension Data {

@@ -145,7 +145,9 @@ struct Doctor: AsyncParsableCommand {
             print("Support")
             print("  coordinator: \(coordinatorHTTPBase(coordinatorURL))")
             if allowSecretReads {
-                print("  auth token: \(AuthTokenStore.load() == nil ? "missing" : "present")")
+                let token = AuthTokenStore.load()
+                let elsewhere = token != nil && AuthTokenStore.load(forOrigin: coordinatorURL) == nil
+                print("  auth token: \(token == nil ? "missing" : elsewhere ? "present, for another coordinator (not sent to this one)" : "present")")
             } else {
                 print("  auth token: skipped (metadata-only diagnostics: startup hardening did not succeed)")
             }
@@ -303,6 +305,7 @@ func buildDoctorChecks(
     bootSecurity: BootSecuritySnapshot = .live(),
     contention: LocalContentionSnapshot = .live(),
     startupHardening: ProcessStartupHardening.Outcome? = ProcessStartupHardening.outcome,
+    coreImageDiagnosticsOff: Bool? = CoreImageDiagnostics.disabledAtLaunch,
     fanHelperVersion: () -> String? = Fan.runningHelperVersion,
     servesDarkbloom: Bool = true,
     providerLogPermissions: mode_t? = ProviderLogFile.permissions(at: LaunchAgent.logPath())
@@ -411,6 +414,7 @@ func buildDoctorChecks(
         detail: debuggerAttached ? "attached" : "not attached"
     ))
     checks.append(StartupHardeningGate.doctorCheck(startupHardening))
+    checks.append(StartupHardeningGate.coreImageDiagnosticsCheck(coreImageDiagnosticsOff))
     checks.append(providerLogCheck(providerLogPermissions))
 
     if let binaryHash = selfBinaryHash() {
@@ -454,12 +458,7 @@ func buildCoordinatorDoctorChecks(
         coordinatorURL: coordinatorOverride ?? snapshot.config.coordinator.url, now: now)
 
     if allowSecretReads {
-        let linked = AuthTokenStore.load() != nil
-        checks.append(.init(
-            name: "account link",
-            status: linked ? .pass : .warn,
-            detail: linked ? "auth token present" : "not logged in; run \(BuildEnvironment.current.cliName) login"
-        ))
+        checks.append(accountLinkCheck(coordinatorURL: coordinatorOverride ?? snapshot.config.coordinator.url))
     } else {
         checks.append(.init(name: "account link", status: .warn,
                             detail: "skipped (metadata-only diagnostics: startup hardening did not succeed)"))
@@ -599,4 +598,19 @@ func retiredMDMProfileCheck(_ state: MDMEnrollmentState) -> DoctorCheck? {
     guard state.isDarkbloom else { return nil }
     return .init(name: "darkbloom mdm profile", status: .info,
                  detail: "installed but no longer used; to remove it, \(RetiredMDMProfile.removalStep)")
+}
+
+/// Whether this Mac's saved login links it to `coordinatorURL`: the token goes only to the coordinator that issued it
+/// (`AuthTokenStore.load(forOrigin:)`), so one issued by another coordinator is a warning with the step that fixes it.
+func accountLinkCheck(coordinatorURL: String) -> DoctorCheck {
+    let cli = BuildEnvironment.current.cliName
+    guard AuthTokenStore.load() != nil else {
+        return .init(name: "account link", status: .warn, detail: "not logged in; run \(cli) login")
+    }
+    guard AuthTokenStore.load(forOrigin: coordinatorURL) != nil else {
+        return .init(name: "account link", status: .warn,
+                     detail: "the saved login is for another coordinator, so it isn't sent to this one; run \(cli) logout, "
+                         + "then \(cli) login")
+    }
+    return .init(name: "account link", status: .pass, detail: "auth token present")
 }

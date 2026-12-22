@@ -211,8 +211,9 @@ struct GPTOSSToolCallRecovery: Sendable {
     /// aside).
     private static func jsonObject(_ text: Substring) -> [String: MLXLMCommon.JSONValue]? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.first == "{", trimmed.last == "}" else { return nil }
-        return try? JSONDecoder().decode([String: MLXLMCommon.JSONValue].self, from: Data(trimmed.utf8))
+        let data = Data(trimmed.utf8)
+        guard trimmed.first == "{", trimmed.last == "}", !JSONNestingLimit.refuses(data) else { return nil }
+        return try? JSONDecoder().decode([String: MLXLMCommon.JSONValue].self, from: data)
     }
 
     /// Every key is a declared property and the caller's schema holds.

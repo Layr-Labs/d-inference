@@ -44,8 +44,23 @@ extension SSDHybridCheckpointStore {
         return nil
     }
 
+    /// Advisory estimate of prefill tokens the durable complete-checkpoint
+    /// tier can save for `promptTokens` (0 on miss or unavailable store).
+    /// Mirrors `SSDPrefixCache.estimatedPrefillTokensSaved` so the bridge can
+    /// skip SSD staging when resident L1 already covers at least as many tokens.
+    func estimatedPrefillTokensSaved(
+        promptTokens: [Int],
+        cacheScope: String,
+        chainHashes: [Data]? = nil
+    ) -> Int {
+        guard !isClosed, index.count > 0, hasSafeRoot else { return 0 }
+        let chain = chainHashes ?? hashes(tokens: promptTokens, scope: cacheScope)
+        return candidate(hashes: chain, scope: cacheScope)?.position ?? 0
+    }
+
     func stage(
         requestID: CBv2RequestID, request: CBv2Request,
+        precomputedChainHashes: [Data]? = nil,
         reserveReadScratch: @Sendable () throws -> CBv2CompleteCheckpointIOLease,
         makeImportPlan: @Sendable (CBv2CompleteCheckpointManifest) throws -> CBv2CompleteCheckpointImportPlan
     ) async -> SSDPrefixCacheStageResult {
@@ -53,12 +68,15 @@ extension SSDHybridCheckpointStore {
             config.backendLayout != CBv2CompleteCheckpointManifest.diffusionBlockLayout else {
             return .init(disposition: .skippedPolicy, stageMs: 0, chainHashes: [], blockSize: PrefixCachePolicy.blockSize)
         }
-        return await stageTransfer(requestID: requestID, request: request, reserveReadScratch: reserveReadScratch,
+        return await stageTransfer(requestID: requestID, request: request,
+            precomputedChainHashes: precomputedChainHashes,
+            reserveReadScratch: reserveReadScratch,
             makeImportPlan: { .autoregressive(try makeImportPlan($0)) })
     }
 
     func stageNativeBlock(
         requestID: CBv2RequestID, request: CBv2Request,
+        precomputedChainHashes: [Data]? = nil,
         reserveReadScratch: @Sendable () throws -> CBv2CompleteCheckpointIOLease,
         makeImportPlan: @Sendable (CBv2CompleteCheckpointManifest) throws -> CBv2NativeBlockCheckpointImportPlan
     ) async -> SSDPrefixCacheStageResult {
@@ -80,22 +98,25 @@ extension SSDHybridCheckpointStore {
         guard kvBudget != nil else {
             return .init(disposition: .skippedCapacity, stageMs: 0, chainHashes: [], blockSize: PrefixCachePolicy.blockSize)
         }
-        return await stageTransfer(requestID: requestID, request: request, reserveReadScratch: reserveReadScratch,
+        return await stageTransfer(requestID: requestID, request: request,
+            precomputedChainHashes: precomputedChainHashes,
+            reserveReadScratch: reserveReadScratch,
             makeImportPlan: { .nativeBlock(try makeImportPlan($0)) })
     }
 
     private func stageTransfer(
         requestID: CBv2RequestID, request: CBv2Request,
+        precomputedChainHashes: [Data]? = nil,
         reserveReadScratch: @Sendable () throws -> CBv2CompleteCheckpointIOLease,
         makeImportPlan: @Sendable (CBv2CompleteCheckpointManifest) throws -> SSDCheckpointImportPlan
     ) async -> SSDPrefixCacheStageResult {
-        let deviceActivity = kvBudget?.serviceBudget.beginUnboundedActivity()
+        let deviceActivity = kvBudget?.serviceBudget.beginUnboundedActivity(prefixStoreTransfer: true)
         defer { deviceActivity?.finish() }
         let budget = SSDCheckpointReadBudget(
             maximumBytes: config.maxReadBytes, maximumMillis: config.maxStageMillis,
             started: config.stageNow(), now: config.stageNow)
         let scope = request.checkpointCacheSalt ?? ""
-        let chain = hashes(tokens: request.promptTokens, scope: scope)
+        let chain = precomputedChainHashes ?? hashes(tokens: request.promptTokens, scope: scope)
         func result(_ disposition: SSDPrefixCacheStageDisposition, deviceBytes: Int = 0) -> SSDPrefixCacheStageResult {
             let elapsed = max(0, budget.elapsedMillis)
             statsBox.update { $0.stageMilliseconds += elapsed }

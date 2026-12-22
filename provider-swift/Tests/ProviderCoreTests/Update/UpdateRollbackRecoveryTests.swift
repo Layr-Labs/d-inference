@@ -200,6 +200,43 @@ struct UpdateRollbackRecoveryTests {
         }
     }
 
+    @Test("an interrupted rollback whose staged copy is gone restores the predecessor and advances the generation once")
+    func rollbackWithoutStagedCopyRestoresAndAdvancesGeneration() async throws {
+        enum ProcessDeath: Error { case injected }
+        let installed = try await InstalledUpdate.make(promote: true)
+        defer { Task { await installed.shutdown() } }
+        let generation = try installed.store.loadState().installGeneration
+        let dying = UpdateRecoveryStore(
+            installRoot: installed.fixture.installRoot,
+            verifyCodeSignatures: false,
+            faultInjector: { if $0 == .transactionPersisted { throw ProcessDeath.injected } })
+        let lock = try UpdateProcessLock.acquire(at: dying.lockPath, operation: "dies-before-install")
+        #expect(throws: ProcessDeath.self) {
+            try dying.rollback(now: 500, reason: "operator rollback")
+        }
+        lock.release()
+        let staged = try FileManager.default.contentsOfDirectory(atPath: installed.fixture.installRoot.path)
+            .filter { $0.hasPrefix(".rollback-staging-") }
+        #expect(!staged.isEmpty)
+        for name in staged {
+            try FileManager.default.removeItem(at: installed.fixture.installRoot.appendingPathComponent(name))
+        }
+        #expect(try installed.liveRelease() == "2.0.0")
+
+        let session = try installed.updater.beginUpdateSession(operation: "next-tick")
+        try session.recover(now: 501)
+        session.release()
+
+        #expect(try installed.liveRelease() == "1.0.0")
+        #expect(try installed.leftoverRollbackFiles().isEmpty)
+        let state = try installed.store.loadState()
+        #expect(state.current?.version == "1.0.0")
+        #expect(state.candidate == nil)
+        #expect(state.quarantine == FailedReleaseQuarantine(
+            version: "2.0.0", failureCount: 0, quarantinedAt: 501, reason: "operator rollback"))
+        #expect(state.installGeneration == generation + 1)
+    }
+
     @Test("after a rollback neither auto-update path reinstalls the release, and a newer one installs")
     func quarantineHoldsForBothAutoUpdatePaths() async throws {
         let installed = try await InstalledUpdate.make(promote: true)

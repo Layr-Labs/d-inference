@@ -1,6 +1,7 @@
 // Copyright © 2026 Eigen Labs.
 
 import Foundation
+import MLXLMCommon
 
 /// ProviderLoop -- the managed Nemotron Super slot's load gate.
 ///
@@ -48,22 +49,23 @@ extension ProviderLoop {
     /// until then (`reclaimableMemoryBytes`). Refuses without evicting when
     /// not even the narrowest can fit; `allowEviction: false` only checks.
     func evictUntilNemotronSuperFits(_ modelInfo: ModelInfo, allowEviction: Bool) async throws {
-        let requirements = nemotronSuperLoadRequirements(modelInfo)
-        guard let narrowest = requirements.last else {
-            throw InferenceError.modelLoadFailed(
-                "Insufficient memory for '\(modelInfo.id)': no configuration holds the minimum KV on this Mac")
-        }
         let unavailable = InferenceError.modelLoadFailed(
             "Insufficient memory for '\(modelInfo.id)': the idle model chosen for eviction became unavailable")
         var declinedEvictions = 0
-        var poolDropped = !GlobalKVCacheBudget.busyEnginesKeepReclaimableMemory()
+        var releasedForLoad = false
+        let releaseBeforeEviction = GlobalKVCacheBudget.busyEnginesKeepReclaimableMemory()
         while true {
             try Task.checkCancellation()
             if isShuttingDown { throw CancellationError() }
+            let requirements = nemotronSuperLoadRequirements(modelInfo)
+            guard let narrowest = requirements.last else {
+                throw InferenceError.modelLoadFailed(
+                    "Insufficient memory for '\(modelInfo.id)': no configuration holds the minimum KV on this Mac")
+            }
             let room = nemotronSuperClaimRoomBytes()
             let evictable = allowEviction ? evictableModelSlots() : [:]
             let reclaimable = evictable.isEmpty ? 0
-                : reclaimableMemoryBytes(from: evictable, countingRetainedKVSegments: !poolDropped)
+                : reclaimableMemoryBytes(from: evictable, countingRetainedKVSegments: !releasedForLoad && releaseBeforeEviction)
             let (reachable, overflow) = room.addingReportingOverflow(reclaimable)
             let target = requirements.first { $0 <= (overflow ? .max : reachable) }
             if let target, room >= target { return }
@@ -76,6 +78,11 @@ extension ProviderLoop {
             }
             guard target != nil else {
                 if !evictable.isEmpty {
+                    if !releasedForLoad, CBv2RetainedKVSegments.hasReleaseCandidates {
+                        releasedForLoad = true
+                        await releaseReclaimableMemoryForLoad()
+                        continue
+                    }
                     throw InferenceError.modelLoadFailed("Insufficient memory (\(Self.gb(room)) GB of LOAD room, "
                         + "need \(Self.gb(narrowest)) GB) even after evicting every idle model "
                         + "(\(Self.gb(reclaimable)) GB reclaimable) — refusing without evicting"
@@ -83,16 +90,18 @@ extension ProviderLoop {
                 }
                 // Nothing idle to evict: drop retained segments and the
                 // reclaimable pool, then resample.
-                await releaseReclaimableMemoryForLoad()
-                let retried = nemotronSuperClaimRoomBytes()
-                if retried >= narrowest { return }
-                throw InferenceError.modelLoadFailed("Insufficient memory (\(Self.gb(retried)) GB of LOAD room, "
+                if !releasedForLoad {
+                    releasedForLoad = true
+                    await releaseReclaimableMemoryForLoad()
+                    continue
+                }
+                throw InferenceError.modelLoadFailed("Insufficient memory (\(Self.gb(room)) GB of LOAD room, "
                     + "need \(Self.gb(narrowest)) GB) " + (allowEviction
                         ? noEvictionCandidateClause()
                         : "to load without evicting resident models"))
             }
-            if !poolDropped {
-                poolDropped = true
+            if !releasedForLoad && releaseBeforeEviction {
+                releasedForLoad = true
                 await releaseReclaimableMemoryForLoad()
                 continue
             }
@@ -131,10 +140,14 @@ extension ProviderLoop {
         let mayStillReclaim = nemotronSuperMemoryRetirement?.nextDelay() != nil
         // The same self-heal as the ordinary pre-accept.
         if evictable.isEmpty
+            || CBv2RetainedKVSegments.hasReleaseCandidates
             || nemotronSuperRoomReaches(narrowest, evicting: evictable, countingRetainedKVSegments: true)
         {
             await releaseReclaimableMemoryForLoad()
-            if nemotronSuperRoomReaches(narrowest, evicting: evictableModelSlots(),
+            let current = evictableModelSlots()
+            if modelSlots.count >= maxModelSlots, current.isEmpty { return true }
+            guard let refreshed = nemotronSuperLoadRequirements(modelInfo).last else { return true }
+            if nemotronSuperRoomReaches(refreshed, evicting: current,
                                         countingRetainedKVSegments: false) { return false }
         }
         return !mayStillReclaim

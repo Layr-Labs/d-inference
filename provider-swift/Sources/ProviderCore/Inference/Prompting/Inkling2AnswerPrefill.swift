@@ -28,7 +28,7 @@ import ProviderCoreFoundation
 /// stays a prefix of the next turn's and prefix reuse is unchanged.
 ///
 /// A thinking-off request with tools in its prompt and `tool_choice` `auto`
-/// answers at once too, under its own switch (`toolsEnvironmentKey`): its
+/// can opt into answering at once under its own switch (`toolsEnvironmentKey`): its
 /// reply can still be a call, which the lexer reads where a call opens the
 /// answer (`Inkling2OutputChannels`, `readsCallOpeningAnswer`), and the call
 /// checks run on it as on any call.
@@ -45,8 +45,8 @@ enum Inkling2AnswerPrefill {
     /// `DARKBLOOM_INKLING_THINKING_OFF_ANSWER_PREFILL`.
     static let environmentKey = "DARKBLOOM_INKLING_THINKING_OFF_ANSWER_PREFILL"
     /// `DARKBLOOM_INKLING_THINKING_OFF_TOOLS_ANSWER_PREFILL`: the same for
-    /// requests with `auto` tools in the prompt, so a Mac can turn that case
-    /// off alone. `environmentKey` off turns both off.
+    /// requests with `auto` tools in the prompt, so a Mac can opt into
+    /// that case alone. `environmentKey` off turns both off.
     static let toolsEnvironmentKey = "DARKBLOOM_INKLING_THINKING_OFF_TOOLS_ANSWER_PREFILL"
     /// `DARKBLOOM_INKLING_THINKING_OFF_FORCED_CALL_PREFILL`: the empty thought
     /// for requests with a forced call. On unless an off word
@@ -126,17 +126,14 @@ enum Inkling2AnswerPrefill {
         }
     }
 
-    /// `0`, `false`, `no` or `off` turn every request off (trimmed, any
-    /// letter case); unset, an on word (`1`, `true`, `yes`, `on`) or anything
-    /// else leaves every eligible request on, the default. `key` is the
-    /// switch read: `environmentKey` or `toolsEnvironmentKey`
-    /// (`forcedCallEnvironmentKey` has its own reader, `forcedCallOverride`).
+    /// The global switch defaults on. For auto tools the catalog leaves the next
+    /// message open to either a call or text, so preselecting text requires opt-in.
     static func override(environment: [String: String] = ProcessInfo.processInfo.environment,
                          key: String = environmentKey) -> Override {
         switch environment[key]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "1", "true", "yes", "on": .on
         case "0", "false", "no", "off": .off
-        default: .on
+        default: key == toolsEnvironmentKey ? .off : .on
         }
     }
 

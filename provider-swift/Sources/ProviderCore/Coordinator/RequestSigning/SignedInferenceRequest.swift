@@ -3,8 +3,9 @@ import Foundation
 /// The payload of `signed_request`: every outer field a provider acts on,
 /// plus the values that bind the request to one provider and one sealed body.
 /// It is decoded from the verified bytes only, never re-encoded to compare.
-/// `prompt_work`, `cache_scope`, `gemma_prompt_contract` and `blind` read as
-/// absent when they do not decode, as do an empty scope and a zero contract;
+/// `prompt_work`, `cache_scope`, `gemma_prompt_contract`, `response_padding`
+/// and `blind` read as absent when they do not decode, as do an empty scope
+/// and a zero contract or padding version;
 /// any other field that does not decode refuses the payload.
 public struct SignedInferenceRequest: Decodable, Sendable, Equatable {
     public let issuedAtMs: Int64
@@ -25,6 +26,9 @@ public struct SignedInferenceRequest: Decodable, Sendable, Equatable {
     public let cacheRepeatedPrefixTokens: Int?
     public let toolSchemaMetadataProtocol: Int?
     public let gemmaPromptContract: Int?
+    /// The response-padding version the coordinator strips; a blind request is
+    /// never padded.
+    public let responsePadding: Int?
     /// The coordinator-blind terms (`BlindSignedTerms`); present only on a
     /// blind request. Nil when absent or malformed.
     public let blind: BlindSignedTerms?
@@ -47,6 +51,7 @@ public struct SignedInferenceRequest: Decodable, Sendable, Equatable {
         case cacheRepeatedPrefixTokens = "cache_repeated_prefix_tokens"
         case toolSchemaMetadataProtocol = "tool_schema_metadata_protocol"
         case gemmaPromptContract = "gemma_prompt_contract"
+        case responsePadding = "response_padding"
         case blind
     }
 
@@ -67,6 +72,8 @@ public struct SignedInferenceRequest: Decodable, Sendable, Equatable {
         cacheRepeatedPrefixTokens = try container.decodeIfPresent(Int.self, forKey: .cacheRepeatedPrefixTokens)
         toolSchemaMetadataProtocol = try container.decodeIfPresent(Int.self, forKey: .toolSchemaMetadataProtocol)
         gemmaPromptContract = (try? container.decodeIfPresent(Int.self, forKey: .gemmaPromptContract))?
+            .flatMap { $0 == 0 ? nil : $0 }
+        responsePadding = (try? container.decodeIfPresent(Int.self, forKey: .responsePadding))?
             .flatMap { $0 == 0 ? nil : $0 }
         blind = (try? container.decodeIfPresent(BlindSignedTerms.self, forKey: .blind)).flatMap { $0 }
         hasBlindMember = container.contains(.blind)

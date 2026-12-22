@@ -21,9 +21,10 @@ import DarkbloomClusterProtocol
         for family in families {
             let reported = DistributedServingEligibility.memberCapabilities(chipFamily: family)
             #expect(!reported.contains(.mlxNAX))
-            #expect(reported.isSubset(of: [.appleM5]))
+            var expected: Set<ProviderRuntimeCapability> = family == .m5 ? [.appleM5] : []
+            if ModelDownloader.chunkDownloadsEnabled { expected.insert(.r2Chunks) }
+            #expect(reported == expected)
         }
-        #expect(DistributedServingEligibility.memberCapabilities(chipFamily: .m5) == [.appleM5])
     }
 
     /// A member registers and attests `cache_policy_v1` beside its hardware,
@@ -34,7 +35,9 @@ import DarkbloomClusterProtocol
             #expect(registered == DistributedServingEligibility.memberCapabilities(chipFamily: family).union([.cachePolicy]))
             #expect(!registered.contains(.mlxNAX))
         }
-        #expect(DistributedServingEligibility.memberRegistrationCapabilities(chipFamily: .m5) == [.appleM5, .cachePolicy])
+        var expected: Set<ProviderRuntimeCapability> = [.appleM5, .cachePolicy]
+        if ModelDownloader.chunkDownloadsEnabled { expected.insert(.r2Chunks) }
+        #expect(DistributedServingEligibility.memberRegistrationCapabilities(chipFamily: .m5) == expected)
     }
 
     /// The 27B on an M3 Ultra and an M5 Max, in either order, in the mode

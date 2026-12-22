@@ -39,18 +39,26 @@ public final class ResidentPrefixCacheEvidence: @unchecked Sendable {
         lock.withLock { closed ? nil : identity }
     }
 
-    func promptProof(tokens: [Int], scope: String) -> ResidentPrefixCachePromptProof? {
+    func promptProof(
+        tokens: [Int], scope: String, precomputedChainHashes: [Data]? = nil
+    ) -> ResidentPrefixCachePromptProof? {
         guard capability() != nil, !scope.isEmpty,
             tokens.count <= 1_000_000,
             tokens.allSatisfy({ $0 >= 0 && UInt64($0) <= UInt64(UInt32.max) })
         else { return nil }
-        let hasher = CBv2BlockHasher(promptContractID: identity.promptContractId, scopeID: scope)
-        let hashes = hasher.chainHashes(tokens: tokens, maxBlocks: hasher.maxLookupBlocks(tokenCount: tokens.count))
+        let blockSize = CBv2BlockHasher.defaultBlockSize
+        let hashes: [Data]
+        if let precomputedChainHashes {
+            hashes = precomputedChainHashes
+        } else {
+            let hasher = CBv2BlockHasher(promptContractID: identity.promptContractId, scopeID: scope)
+            hashes = hasher.chainHashes(tokens: tokens, maxBlocks: hasher.maxLookupBlocks(tokenCount: tokens.count))
+        }
         guard !hashes.isEmpty else { return nil }
         return ResidentPrefixCachePromptProof(anchors: hashes.enumerated().map { index, hash in
             PrefixCacheAnchor(
                 chainHash: hash.hexString,
-                tokenCount: UInt64((index + 1) * hasher.blockSize))
+                tokenCount: UInt64((index + 1) * blockSize))
         })
     }
 

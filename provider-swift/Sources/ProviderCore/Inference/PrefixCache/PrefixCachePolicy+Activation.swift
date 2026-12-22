@@ -24,7 +24,7 @@ extension PrefixCachePolicy {
 
     /// Default SSD activation is separate from backend selection. Only these
     /// exact Qwen, Gemma QAT, GPT-OSS 20B, Nemotron Lightning, Bonsai 2, MiMo,
-    /// exact GLM-5.3-Flash and managed Nemotron Super artifacts default on
+    /// exact GLM-5.3-Flash, Muse Glimmer 30B and managed Nemotron Super artifacts default on
     /// (Super's own load plan and builder choose between its SSD checkpoints
     /// and its resident bank); an affirmative global flag
     /// opts other models into their existing capability/identity gates. This
@@ -38,13 +38,14 @@ extension PrefixCachePolicy {
             || EngineV2SupportedModels.isQwen4ExpListingModelID(modelId)
             || EngineV2SupportedModels.isBonsai2ListingModelID(modelId)
             || Bonsai9BModelPolicy.matchesModelID(modelId)
+            || MuseGlimmerModelPolicy.matchesModelID(modelId)
             || isMiMoDefaultModel(modelId)
             || isGLM5NextDefaultModel(modelId)
             || modelId == NemotronSuperServingPolicy.modelID
             || Inkling2ModelIdentity.isServedModelID(modelId)
         switch modelId {
         case "Qwen3.5-9B", "qwen3.5-35b-a3b", "qwen3.6-35b-a3b-vl-mtp-mxfp8",
-            "EigenLabs/Qwen3.8-27B-4bit-mtp", "gemma-4-26b-qat-4bit", "gpt-oss-20b":
+            "EigenLabs/Qwen3.8-27B-4bit-mtp", "gemma-4-26b-qat-4bit", "gemma-4-26b-8bit", "gpt-oss-20b":
             defaultEnabled = true
         default:
             break
@@ -89,11 +90,18 @@ extension PrefixCachePolicy {
         return requested && isEnabled(modelId: modelId, environment: environment)
     }
 
-    /// One explicit opt-in covers both resident tiers. A byte-budget override
-    /// alone cannot keep prompt state in RAM between requests.
+    /// Only paged attention models with measured benefit may enter this set.
+    /// Hybrid, Super and diffusion banks remain separately opt-in.
+    static let defaultPagedResidentModels: Set<String> = []
+
     static func isMemoryEnabled(environment: [String: String]) -> Bool {
         isGloballyEnabled(environment: environment)
             && environmentEnabled(environment[memoryEnvironmentFlag], defaultValue: false)
+    }
+
+    static func isMemoryEnabled(modelId: String, environment: [String: String]) -> Bool {
+        isGloballyEnabled(environment: environment)
+            && environmentEnabled(environment[memoryEnvironmentFlag], defaultValue: defaultPagedResidentModels.contains(modelId))
     }
 
     private static func environmentEnabled(_ value: String?, defaultValue: Bool) -> Bool {

@@ -15,10 +15,11 @@
 //     `ones([1, N, N])`, to express its per-image block-diagonal attention.
 //     The pinned SDK attends per image or video frame pair (`cuSeqlens`)
 //     through fused SDPA; the gate keeps pricing the mask and the fallback.
-//   * MLX's FUSED full-attention kernel accepts only head dims 64, 80 and 128
-//     (`sdpa_full_supported_head_dim`, backend/metal/
-//     scaled_dot_product_attention.cpp). With one of those the mask is the
-//     peak and the factor is 1.
+//   * MLX's FUSED full-attention kernel accepts head dims 64, 72, 80, 96 and
+//     128 (`sdpa_full_supported_head_dim`, backend/metal/
+//     scaled_dot_product_attention.cpp). Qwen3VLVision pads a 72-dim head to
+//     80 and calls fused SDPA, so the shipping Qwen vision tower is fused.
+//     With one of those the mask is the peak and the factor is 1.
 //   * Otherwise MLX falls back to the unfused path, which materializes the
 //     score tensor `matmul(q, kᵀ)` at `[1, H, N, N]` (fast.cpp) — H times the
 //     mask. On a 16-head tower that is a 16× larger peak.
@@ -69,8 +70,9 @@ enum VisionTowerBudget {
     /// `sdpa_full_supported_head_dim` in
     /// `mlx/backend/metal/scaled_dot_product_attention.cpp`. The vision tower's
     /// query length is always > 8, so the vector kernel (which accepts a
-    /// different set) can never apply.
-    static let fusedAttentionHeadDims: Set<Int> = [64, 80, 128]
+    /// different set) can never apply. Qwen3VLVision pads a 72-dim head to 80
+    /// before calling fused SDPA.
+    static let fusedAttentionHeadDims: Set<Int> = [64, 72, 80, 96, 128]
 
     /// The multiple of N² the tower's largest attention buffer occupies: 1
     /// when MLX takes the fused kernel and only the additive mask is
@@ -127,9 +129,10 @@ enum VisionTowerBudget {
 
     enum Decision: Sendable, Equatable {
         case admit
-        /// Operator-facing, content-free reason. Never embeds prompt or media
-        /// bytes — only patch counts and byte budgets.
-        case reject(String)
+        /// Who owns the limit that refused, and an operator-facing,
+        /// content-free reason. Never embeds prompt or media bytes, only
+        /// patch counts and byte budgets.
+        case reject(MediaLimitOwner, String)
     }
 
     /// Live device limits, with a head factor of 1 (the fused-kernel case).
@@ -219,7 +222,9 @@ enum VisionTowerBudget {
     /// of the request to shrink.
     static func admit(grids: [THW], subject: String, limits: Limits) -> Decision {
         guard let patches = totalPatchCount(grids) else {
+            // The processor's own grid: it overflows on every provider.
             return .reject(
+                .artifact,
                 "\(subject) has an unrepresentable patch grid "
                     + "(\(grids.count) grid(s) overflowed 64-bit patch arithmetic)")
         }
@@ -242,7 +247,21 @@ enum VisionTowerBudget {
         if limits.maxBufferBytes > 0 {
             reason += " (max \(formatGiB(UInt64(limits.maxBufferBytes))))"
         }
-        return .reject(reason + " — send a smaller image")
+        return .reject(
+            limitOwner(refusing: patches, limits: limits), reason + " — send a smaller image")
+    }
+
+    /// Whose ceiling refused `patches`: the device's when its own bound
+    /// refuses the count whatever the operator set, otherwise the operator's
+    /// lower one.
+    private static func limitOwner(refusing patches: Int, limits: Limits) -> MediaLimitOwner {
+        let deviceBound = maxAdmissiblePatches(
+            Limits(
+                maxBufferBytes: limits.maxBufferBytes,
+                attentionElementBytes: limits.attentionElementBytes,
+                headFactor: limits.headFactor))
+        guard let deviceBound, patches > deviceBound else { return .operatorLimit }
+        return .device
     }
 
     /// Integer square root by Newton's method. Exact for every `UInt64`; the

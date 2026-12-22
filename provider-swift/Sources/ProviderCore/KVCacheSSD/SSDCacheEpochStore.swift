@@ -20,6 +20,14 @@ final class SSDCacheEpochStore: @unchecked Sendable {
         func current(root: String) -> String? {
             lock.withLock { epochByRoot[root] }
         }
+
+        /// Clears only the generation the caller owned; a concurrent
+        /// initialization/rotation publishing a newer epoch is never clobbered.
+        func clearIfCurrent(root: String, epoch: String) {
+            lock.withLock {
+                if epochByRoot[root] == epoch { epochByRoot[root] = nil }
+            }
+        }
     }
 
     struct Binding: Codable, Equatable, Sendable {
@@ -75,7 +83,9 @@ final class SSDCacheEpochStore: @unchecked Sendable {
             if let record = existing.record,
                 record.schema == Self.schema,
                 record.binding == binding,
-                Self.validEpoch(record.epoch)
+                Self.validEpoch(record.epoch),
+                record.nextSequence > 0,
+                record.nextSequence < UInt64.max
             {
                 Self.epochs.publish(root: rootKey, epoch: record.epoch)
                 return record.epoch
@@ -127,21 +137,44 @@ final class SSDCacheEpochStore: @unchecked Sendable {
         return ownedEpoch
     }
 
+    private enum SequenceIssue {
+        case issued(UInt64)
+        case transientFailure
+        case refuted
+    }
+
     func takeNextSequence(expectedEpoch: String) -> UInt64? {
         guard let ownedEpoch = lock.withLock({ epoch }),
             ownedEpoch == expectedEpoch,
             current == ownedEpoch
         else { return nil }
-        return Self.recordLock.withLock {
+        let issue: SequenceIssue = Self.recordLock.withLock {
             let url = root.appendingPathComponent(Self.fileName)
-            guard let existing = try? Self.readRecord(at: url),
-                let record = existing.record,
+            let existing: ReadResult
+            do {
+                existing = try Self.readRecord(at: url)
+            } catch SSDBlockStoreError.ioFailure {
+                // The path was observed non-regular/unsafe or the record was
+                // oversized, so its content cannot be trusted.
+                return .refuted
+            } catch {
+                // A failed status/open/read says nothing about record content.
+                // Keep ownership, refuse this sequence, and retry next receipt.
+                return .transientFailure
+            }
+            guard let record = existing.record,
                 record.schema == Self.schema,
                 record.epoch == ownedEpoch,
                 record.binding == binding,
                 record.nextSequence > 0,
                 record.nextSequence < UInt64.max
-            else { return nil }
+            else {
+                // A record that was read and is missing, unparseable, or names
+                // another schema/epoch/binding/sequence refutes ownership.
+                // Disown so the capability withdraws instead of silently
+                // dropping every receipt under an unverifiable epoch.
+                return .refuted
+            }
             do {
                 try Self.write(
                     record: Record(
@@ -150,10 +183,26 @@ final class SSDCacheEpochStore: @unchecked Sendable {
                         binding: record.binding,
                         nextSequence: record.nextSequence + 1),
                     to: url)
-                return record.nextSequence
+                return .issued(record.nextSequence)
             } catch {
-                return nil
+                return .transientFailure
             }
+        }
+        switch issue {
+        case .issued(let sequence):
+            return sequence
+        case .transientFailure:
+            return nil
+        case .refuted:
+            lock.withLock {
+                guard epoch == ownedEpoch else { return }
+                epoch = nil
+                // A rotation or fresh initialization may have published a
+                // newer epoch after this read; clear only our own generation
+                // atomically so it is never clobbered.
+                Self.epochs.clearIfCurrent(root: rootKey, epoch: ownedEpoch)
+            }
+            return nil
         }
     }
 
@@ -240,7 +289,7 @@ final class SSDCacheEpochStore: @unchecked Sendable {
             // record refutes ownership. Failed parent opens and status probes
             // carry typed POSIX failures and take the retryable branch below.
             epoch = nil
-            Self.epochs.publish(root: rootKey, epoch: nil)
+            Self.epochs.clearIfCurrent(root: rootKey, epoch: ownedEpoch)
             return false
         } catch {
             // The open or read itself failed, so the record was not read.
@@ -257,10 +306,12 @@ final class SSDCacheEpochStore: @unchecked Sendable {
         guard let record = existing.record,
             record.schema == Self.schema,
             record.epoch == ownedEpoch,
-            record.binding == binding
+            record.binding == binding,
+            record.nextSequence > 0,
+            record.nextSequence < UInt64.max
         else {
             epoch = nil
-            Self.epochs.publish(root: rootKey, epoch: nil)
+            Self.epochs.clearIfCurrent(root: rootKey, epoch: ownedEpoch)
             return false
         }
         return true

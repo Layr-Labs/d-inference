@@ -1,5 +1,6 @@
 import type { NativeModel, NetworkData, Snapshot } from '../../../shared/contracts';
 import type { AutopilotAction } from '../../../shared/autopilot';
+import { servesNetwork } from '../../models/selection';
 
 export function networkEarnings(network?: NetworkData): ReadonlyMap<string, bigint> | null {
   const data = network?.model_earnings;
@@ -85,7 +86,10 @@ export function recommendedModels(
 ) {
   if (perChip)
     return models
-      .filter((model) => model.eligible && (perChip.get(model.id)?.mean ?? 0n) > 0n)
+      .filter(
+        (model) =>
+          model.eligible && servesNetwork(model) && (perChip.get(model.id)?.mean ?? 0n) > 0n,
+      )
       .sort((a, b) => {
         const left = perChip.get(a.id)!,
           right = perChip.get(b.id)!;
@@ -96,7 +100,9 @@ export function recommendedModels(
       .slice(0, 3);
   if (!amounts) return [];
   return rankNetworkModels(
-    models.filter((model) => model.eligible && (amounts.get(model.id) ?? 0n) > 0n),
+    models.filter(
+      (model) => model.eligible && servesNetwork(model) && (amounts.get(model.id) ?? 0n) > 0n,
+    ),
     amounts,
   ).slice(0, 3);
 }

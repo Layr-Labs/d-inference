@@ -33,7 +33,9 @@ struct FeatureWaitlistAccess: Sendable {
         guard let base = FeatureWaitlistClient.base(httpBase: httpBase) else {
             return failing(httpBase, "the coordinator URL must be https, or http to this Mac")
         }
-        let client = FeatureWaitlistClient(base: base, token: AuthTokenStore.load())
+        // The login token goes only to the coordinator that issued it; elsewhere the call is unauthenticated, and the
+        // coordinator's 401 asks the owner to log in there.
+        let client = FeatureWaitlistClient(base: base, token: AuthTokenStore.load(forOrigin: base.absoluteString))
         return FeatureWaitlistAccess(
             coordinator: httpBase,
             waitlists: { await client.waitlists() },
@@ -54,12 +56,16 @@ struct FeatureWaitlistCommand {
     let access: FeatureWaitlistAccess
     let view: FeatureWaitlistView
     let json: Bool
+    /// Where its lines go: standard output, and standard error for a problem. The desktop app's `waitlist_join` keeps
+    /// them for its operation (`DesktopBackend.joinWaitlist`).
+    var say: @Sendable (String) -> Void = { print($0) }
+    var warn: @Sendable (String) -> Void = { printError($0) }
 
     /// Every waitlist and where the account stands on it.
     func list() async throws {
         let waitlists = try answer(await access.waitlists(), title: nil)
         guard json else {
-            view.list(waitlists.data).forEach { print($0) }
+            view.list(waitlists.data).forEach(say)
             return
         }
         try printDocument(waitlists)
@@ -75,7 +81,7 @@ struct FeatureWaitlistCommand {
         if json {
             try printDocument(place)
         } else {
-            view.lines(place, name: name.lowercased()).forEach { print($0) }
+            view.lines(place, name: name.lowercased()).forEach(say)
         }
         if place.status == .revoked { throw ExitCode.failure }
     }
@@ -85,7 +91,7 @@ struct FeatureWaitlistCommand {
     private func waitlist(named name: String) async throws -> FeatureWaitlistPlace {
         let waitlists = try answer(await access.waitlists(), title: nil)
         guard let waitlist = waitlists.named(name) else {
-            view.unknown(name, among: waitlists.data).forEach { printError($0) }
+            view.unknown(name, among: waitlists.data).forEach(warn)
             throw ExitCode.failure
         }
         return waitlist
@@ -98,7 +104,7 @@ struct FeatureWaitlistCommand {
         case .success(let answer):
             return answer
         case .failure(let problem):
-            view.problem(problem, title: title).forEach { printError($0) }
+            view.problem(problem, title: title).forEach(warn)
             throw ExitCode.failure
         }
     }
@@ -109,7 +115,7 @@ struct FeatureWaitlistCommand {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
-        print(FeatureWaitlistView.escapingUnprintable(json: String(decoding: try encoder.encode(document), as: UTF8.self)))
+        say(FeatureWaitlistView.escapingUnprintable(json: String(decoding: try encoder.encode(document), as: UTF8.self)))
     }
 }
 
@@ -129,23 +135,20 @@ struct Waitlist: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "List the waitlists Darkbloom approves accounts from, or join one.",
         discussion: """
-        Darkbloom opens some features, such as clusters and Darkbloom Sandbox, to the accounts it approves \
-        from a waitlist; the coordinator lists the waitlists. A waitlist is for your account, not for a Mac: \
+        Darkbloom opens some features, such as Darkbloom Sandbox, to the accounts it approves from a \
+        waitlist; the coordinator lists the waitlists. A waitlist is for your account, not for a Mac: \
         joining sends nothing about this Mac. Without a name, this command shows each waitlist and where your \
         account stands. With a name, it puts your account on that waitlist and shows where it stands; running \
         it again keeps your place. Use a Mac linked to your account (`\(BuildEnvironment.current.cliName) login`); \
-        `\(BuildEnvironment.current.cliName) sandbox setup` installs nothing, and `\(BuildEnvironment.current.cliName) cluster` \
-        sets up no new pair through Darkbloom, until Darkbloom approves the account; Macs already paired, and \
-        `\(BuildEnvironment.current.cliName) cluster local`, keep working without it.
+        `\(BuildEnvironment.current.cliName) sandbox setup` installs nothing until Darkbloom approves the account.
 
         Examples:
           \(BuildEnvironment.current.cliName) waitlist
-          \(BuildEnvironment.current.cliName) waitlist cluster
           \(BuildEnvironment.current.cliName) waitlist sandbox
         """)
 
     @Argument(help: ArgumentHelp(
-        "The waitlist to join, by its id as the list shows it in parentheses, such as cluster or sandbox. "
+        "The waitlist to join, by its id as the list shows it in parentheses, such as sandbox. "
             + "Without one, lists every waitlist.",
         valueName: "name"))
     var name: String?

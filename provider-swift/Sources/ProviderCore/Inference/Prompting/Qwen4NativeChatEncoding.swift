@@ -47,9 +47,10 @@ enum Qwen4NativeChatEncoding {
 
     /// The data tokenizer's `tokenizer.json`: the served one without added
     /// tokens, so special-token text in data is encoded as ordinary bytes.
+    /// `Config` resolves `addedTokens` before `added_tokens`, so both are cleared.
     static func dataTokenizerData(_ tokenizerData: Config) -> Config {
         guard var fields = tokenizerData.dictionary() else { return tokenizerData }
-        fields["added_tokens"] = Config([Config]())
+        for key: BinaryDistinctString in ["addedTokens", "added_tokens"] { fields[key] = Config([Config]()) }
         return Config(fields)
     }
 

@@ -124,7 +124,7 @@ struct LocalRouterLiveSettingsTests {
         let notification = try #require(router.keyChangeNotification)
         try await fixture.app.test(.router) { client in
             #expect(try await Self.chat(client, upstream: fixture.upstream) == (.notFound, nil))
-            try fixture.keys.save(RouterFixture.accountKey)
+            try fixture.keys.save(RouterFixture.accountKey, issuer: RouterFixture.upstreamIssuer)
             notify_post(notification)
             #expect(await holdsWithinTwoSeconds { !router.keyCache.keepsACopy })
             #expect(try await Self.chat(client, upstream: fixture.upstream) == (.ok, "self"))

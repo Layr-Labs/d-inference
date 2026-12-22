@@ -9,7 +9,9 @@ import Testing
 /// families on the scheduler's text path: their tool calls must reach a client that
 /// streams while they are generated, as Gemma's and Qwen's do, under the
 /// same rules (`StreamedToolCallTests`).
-@Suite("Streamed native tool calls")
+// Pins the pre-guard rules (`DARKBLOOM_TOOL_CALL_SCHEMA_GUARD=0`, the rollback);
+// `ToolCallSchemaGuardTests` covers the default (TC).
+@Suite("Streamed native tool calls", .toolCallSchemaGuardOff)
 struct NativeStreamedToolCallTests {
     /// One served family: its serving identity, its native channel set-up as
     /// the scheduler's text path makes it, and its call frame.

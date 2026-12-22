@@ -36,7 +36,7 @@ struct LocalRouterCoordinatorE2ETests {
         let base = try #require(URL(string: raw))
         let router = LocalRouterConfig(
             settings: LocalSettings(route: route), upstreamBaseURL: base, takesCoordinatorWork: takesCoordinatorWork,
-            accountKeys: InMemoryLocalRouterAccountKeyStore(key), log: { log.append($0) })
+            accountKeys: InMemoryLocalRouterAccountKeyStore(key, issuer: AuthTokenStore.normalizedOrigin(of: base)), log: { log.append($0) })
         return RouterFixture.makeApp(router: router, engine: RouterStubEngine(), localModels: localModels)
     }
 

@@ -88,6 +88,15 @@ extension DesktopBackend {
     let local = ModelScanner.scanAllModels(hardwareInfo: hardware)
     let chosen = local.filter { pins.contains($0.id) }
     guard Set(chosen.map(\.id)) == pins else { throw ValidationError("Download every pinned model first") }
+    let catalogByID = Dictionary(catalog.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    let cachedLocalOnly = LocalOnlyCatalogStore.read(from: loaded.configPath.deletingLastPathComponent())
+    if let localOnly = chosen.first(where: {
+      ModelRuntimeRequirements.isLocalOnly(
+        modelID: $0.id, modelType: $0.modelType,
+        catalogEntry: catalogByID[$0.id], localOnlyModelIDs: cachedLocalOnly)
+    }) {
+      throw ValidationError("Model '\(localOnly.id)' is local-only and cannot be pinned in Autopilot")
+    }
     guard chosen.reduce(0, { $0 + $1.estimatedMemoryGb }) <= Start.pickerLoadBudgetGiB(memoryGb: Double(hardware.memoryGb)) else {
       throw ValidationError("These pins exceed this Mac’s model memory allowance")
     }

@@ -66,17 +66,11 @@ let package = Package(name: "NemotronProviderValidation", platforms: [.macOS(.v1
             path: "Sources/ProviderCoreFoundation"
         ),
         .target(
-            name: "ProviderMetallibControl",
-            path: "Sources/ProviderMetallibControl",
-            publicHeadersPath: "include"
-        ),
-        .target(
             name: "ProviderCore",
             dependencies: [
                 "ProviderAppAttest",
                 "ProviderBuildEnvironment",
                 "ProviderCoreFoundation",
-                "ProviderMetallibControl",
                 .product(name: "MLX", package: "mlx-swift"),
                 .product(name: "MLXNN", package: "mlx-swift"),
                 .product(name: "MLXLLM", package: "mlx-swift-lm"),

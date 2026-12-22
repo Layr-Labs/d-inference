@@ -244,6 +244,30 @@ struct DistributedCBv2EngineTests {
         await engine.shutdown()
     }
 
+    /// A pair's workers draw from the engine ID, so a seeded request keeps the
+    /// stable one there and names no stream of its own.
+    @Test func aPairKeepsTheStableEngineIDOfASeededRequest() async throws {
+        let owner = DistributedTestOwner()
+        let bridge = EngineV2Bridge(engine: try distributedTestEngine(owner), modelId: owner.identity.modelID,
+            tokenizer: TokenizerHandle(DistributedTestTokenizer()), eosTokenIds: [99],
+            terminalBeforeCheckpointPublication: true)
+        let stream = await bridge.submitTokenized(
+            promptTokens: [1, 2, 3],
+            request: ChatCompletionRequest(
+                model: owner.identity.modelID, messages: [], temperature: 0.7, max_tokens: 1, seed: 42),
+            requestId: "distributed-seeded", cacheEnabled: false)
+        try #require(owner.reserveCount == 1)
+        owner.last.send(.token(4)); owner.last.acknowledge()
+        for await _ in stream {}
+        let reserved = try #require(owner.reservedRequests.last)
+        let stable = EngineV2Bridge.stableSeededRawId(seed: 42, promptTokens: [1, 2, 3])
+        #expect(reserved.id.raw == stable)
+        #expect(reserved.sampling.randomStream == nil)
+        #expect(!reserved.terminalPrecedesCheckpointPublication)
+        #expect(DistributedSampling.wire(for: reserved, vocabularySize: 100)?.stream == stable)
+        await bridge.shutdown()
+    }
+
     /// Sampling is served: the owner receives the request's values, with an
     /// omitted seed resolved to the engine's own fallback (as the product's
     /// engine keys unseeded rows), and a seeded request keeps its seed.
@@ -278,12 +302,12 @@ struct DistributedCBv2EngineTests {
         let profile = try distributedTestProfile()
         for refusal in DistributedRequestRefusal.allCases {
             let message = EngineV2Translation.admissionErrorMessage(
-                for: DistributedEngineError.refused(refusal), distributedProfile: profile)
+                for: DistributedEngineError.refused(refusal), distributedProfile: profile, route: .coordinator(nil))
             let typed = MultiModelBatchSchedulerEngineError.fromSchedulerMessage(message)
             guard case .distributedRequestRefused(let parsed, let text) = typed else {
                 Issue.record("\(refusal) did not parse: \(message)"); continue
             }
-            #expect(parsed == refusal && text == refusal.message(profile))
+            #expect(parsed == refusal && text == refusal.message(profile, ownerRequest: false))
             #expect(ProviderLoop.mapInferenceErrorToStatus(typed) == 400)
             let failure = ProviderLoop.sanitizedInferenceFailure(from: typed, phase: .generation)
             // Over this pair's context: the coordinator may route it to a node
@@ -292,9 +316,10 @@ struct DistributedCBv2EngineTests {
             #expect(failure.code == (refusal.exceedsContext ? .capacity : .invalidRequest))
             #expect(failure.errorReason == (refusal.exceedsContext ? .requestExceedsContext : .clientError))
         }
-        #expect(DistributedRequestRefusal.outputTooLong.message(profile).contains("128"))
+        #expect(DistributedRequestRefusal.outputTooLong.message(profile, ownerRequest: false).contains("128"))
         // A prompt that fills the pair's context: one Mac's words for its window.
-        #expect(DistributedRequestRefusal.contextLengthExceeded.message(profile) == windowRefusalWords(8320))
+        #expect(DistributedRequestRefusal.contextLengthExceeded.message(profile, ownerRequest: false)
+                == windowRefusalWords(8320))
         let unavailable = MultiModelBatchSchedulerEngineError.fromSchedulerMessage(
             EngineV2Translation.admissionErrorMessage(for: DistributedEngineError.unavailable))
         #expect(ProviderLoop.mapInferenceErrorToStatus(unavailable) == 503)

@@ -123,6 +123,28 @@ extension ProviderLoop {
         return true
     }
 
+    /// Provider readiness includes any hold, before sealing, queueing and transport.
+    internal static func firstContentTiming(
+        dispatchReceivedAt: ContinuousClock.Instant,
+        contentReadyAt: ContinuousClock.Instant,
+        firstWithheldOutputAt: ContinuousClock.Instant?
+    ) -> (readyElapsedMs: Double, withheldMs: Double) {
+        func durationMs(_ duration: Duration) -> Double {
+            max(
+                0,
+                Double(duration.components.seconds) * 1000.0
+                    + Double(duration.components.attoseconds) / 1e15)
+        }
+        let readyElapsedMs = durationMs(contentReadyAt - dispatchReceivedAt)
+        let withheldMs: Double
+        if let firstWithheldOutputAt, contentReadyAt > firstWithheldOutputAt {
+            withheldMs = durationMs(contentReadyAt - firstWithheldOutputAt)
+        } else {
+            withheldMs = 0
+        }
+        return (readyElapsedMs, withheldMs)
+    }
+
     /// Admission owns the model pin and cancellation registration until the
     /// streaming task takes over. Early exits unwind them in the same order.
     private func finishAcceptedRequestWithoutTask(requestId: String) async {
@@ -131,7 +153,7 @@ extension ProviderLoop {
             syncWarmModelState()
             await updateAggregateCapacity()
         }
-        await cancellationRegistry.finish(requestId: requestId)
+        cancellationRegistry.finish(requestId: requestId)
     }
 
     /// Local-endpoint admission: throws a 503-equivalent when new local work
@@ -195,9 +217,11 @@ extension ProviderLoop {
         senderPublicKey: Data?,
         cacheReceiptNonce: String?,
         authenticatedCacheScope: String?,
+        authenticatedVisionCacheScope: String? = nil,
         prefixCacheProtocol: Int? = nil,
         cacheReceiptBoundaryMode: String? = nil,
         cacheRepeatedPrefixTokens: Int? = nil,
+        cacheFirstSightTokens: Int? = nil,
         toolSchemaMetadataProtocol: Int? = nil,
         firstContentDeadline: FirstContentDeadline? = nil,
         receivedAt: ContinuousClock.Instant = .now,
@@ -205,9 +229,12 @@ extension ProviderLoop {
         serviceReservationID: String? = nil,
         promptWork: PromptWork? = nil,
         gemmaPromptContract: Int? = nil,
+        responsePadding: Int? = nil,
         frameCachePolicy: RequestCachePolicy = .default,
         answerPrefill: Bool = false,
         blind: BlindFrame? = nil,
+        wireV2Response: WireV2ResponseContext? = nil,
+        coordinatorSignature: CoordinatorSignatureCheck = .notChecked,
         send coordinatorSend: SendHandle,
         workFIFOGate: WorkFIFOGate? = nil
     ) async {
@@ -217,6 +244,13 @@ extension ProviderLoop {
         let send = blindContentRefusal.map { refusal in
             coordinatorSend.mappingControlMessages { refusal.map($0) }
         } ?? coordinatorSend
+        // A frame that names a held request's own id is a copy of the dead
+        // coordinator's dispatch (request resume v1): it neither runs nor
+        // touches the held request's bookkeeping, which is keyed by that id.
+        if namesHeldRequest(requestId) {
+            logger.warning("[\(requestId)] Ignoring a dispatch that names a held request")
+            return
+        }
         let serviceReservation = ServiceReservationLifetime(id: serviceReservationID) { id in
             send.send(.serviceReservationReleased(serviceReservationID: id))
         }
@@ -248,7 +282,8 @@ extension ProviderLoop {
         let frameCache = RemotePrefixCacheContext(
             cacheScope: authenticatedCacheScope,
             cacheReceiptNonce: cacheReceiptNonce,
-            repeatedPrefixTokens: cacheRepeatedPrefixTokens)
+            repeatedPrefixTokens: cacheRepeatedPrefixTokens,
+            firstSightTokens: cacheFirstSightTokens)
         var receiptCallbacks: PrefixCacheReceiptEmitter.Callbacks = (nil, nil)
         // A blind request's cache plan is the signed scope alone: no receipt
         // is bound to a nonce from its clear frame.
@@ -357,6 +392,40 @@ extension ProviderLoop {
         {
             return
         }
+        if rejectIfPressureShedding(
+            requestId: requestId,
+            send: send,
+            lookupReceiptFinalizer: lookupReceiptFinalizer)
+        {
+            return
+        }
+        // W2-56 OOM containment (default on; `DARKBLOOM_PROVIDER_OOM_CONTAINMENT=0` disables): one additive gate; the helper
+        // returns false before touching state when the controller is absent.
+        if rejectIfOOMContainment(
+            requestId: requestId,
+            send: send,
+            lookupReceiptFinalizer: lookupReceiptFinalizer)
+        {
+            return
+        }
+
+        // Fast-path Autopilot swap reject: skip NaCl decrypt + JSON decode
+        // while an Autopilot placement owns residency. Re-checked
+        // authoritatively at step 4.
+        if autopilotCommand != nil {
+            lookupReceiptFinalizer.sendTerminal(
+                .inferenceError(
+                    requestId: requestId,
+                    failure: CapacityRejectionEnrichment.enrich(
+                        InferenceFailure(code: .capacity, statusCode: 503),
+                        modelId: nil,
+                        published: state.publishedCapacity,
+                        fallbackReason: .slotState),
+                    profile: profile),
+                fallbackFailure: .capacity,
+                send: send)
+            return
+        }
 
         // 1. Decrypt the request body. Both `ciphertext` and
         // `senderPublicKey` are already base64-decoded by CoordinatorClient,
@@ -409,9 +478,13 @@ extension ProviderLoop {
             ServingTripwire.stopServing(problem)
         }
 
+        // Compute the X25519 `beforenm` shared secret ONCE and reuse it for
+        // both inbound decryption and outbound response chunk sealing,
+        // eliminating the second Curve25519 scalar multiply per request.
         let decryptedData: Data
+        let precomputedSharedKey: Data
         do {
-            decryptedData = try keyPair.decrypt(
+            (decryptedData, precomputedSharedKey) = try keyPair.decryptAndPrecomputeSharedKey(
                 senderPublicKey: senderKey,
                 ciphertext: ciphertext
             )
@@ -465,7 +538,9 @@ extension ProviderLoop {
         // function-call repairs leave the body unchanged.
         let inbound: InboundChatRequest
         do {
-            inbound = try Self.decodeInboundChatRequest(decryptedData)
+            // `JSONNestingLimit.refuses(decryptedData)` already passed above;
+            // skip the duplicate full-body scan inside `decodeInboundChatRequest`.
+            inbound = try Self.decodeInboundChatRequest(decryptedData, nestingAlreadyChecked: true)
         } catch {
             // Privacy: reports collect this subsystem, so never log the raw decode
             // error, which on a malformed body can carry a fragment of the (now
@@ -519,6 +594,29 @@ extension ProviderLoop {
                 .inferenceError(requestId: requestId,
                     failure: InferenceFailure(code: .modelUnavailable, statusCode: 503), profile: profile),
                 fallbackFailure: .capacity, send: send)
+            return
+        }
+
+        // Request resume v1 (`ProviderLoop+RequestResume.swift`): a body with
+        // a resume id may take the output of the request held under it. Only
+        // its SHA-256 is kept, never a second copy of the body. Pair and
+        // cluster requests are never resumed.
+        let resumeIdentity: RequestResume.Identity? = isClusterMember || blind != nil || wireV2Response != nil || responsePadding != nil || !RequestResume.enabled || coordinatorSignature == .unsigned ? nil : inbound.extensions.resumeID.map {
+            RequestResume.Identity(
+                resumeID: $0, body: decryptedData, sessionKey: senderKey,
+                outer: .init(
+                    model: chatRequest.model, cacheScope: authenticatedCacheScope,
+                    prefixCacheProtocol: prefixCacheProtocol, cacheReceiptBoundaryMode: cacheReceiptBoundaryMode,
+                    cacheRepeatedPrefixTokens: cacheRepeatedPrefixTokens,
+                    toolSchemaMetadataProtocol: toolSchemaMetadataProtocol,
+                    gemmaPromptContract: gemmaPromptContract))
+        }
+        if let resumeIdentity, attachHeldRequest(
+            requestId: requestId, candidate: resumeIdentity, cacheReceiptNonce: frameCache.receiptNonce,
+            signature: coordinatorSignature, send: send)
+        {
+            // The held generation answers it; this frame's reservation and
+            // bookkeeping end here (the defer above).
             return
         }
 
@@ -579,7 +677,7 @@ extension ProviderLoop {
         // The frame's answer-at-once hint reaches the controls only here.
         let templateControls = inbound.extensions.templateControls.servingCoordinatorRequest(
             planned: plannedCache.scope != nil || plannedCache.receiptNonce != nil,
-            gemmaPromptContract: servedGemmaPromptContract, answerPrefill: servedAnswerPrefill)
+            gemmaPromptContract: servedGemmaPromptContract, counted: servedPromptWork?.source == "exact_contract", answerPrefill: servedAnswerPrefill)
         // OpenAI `logprobs` / `top_logprobs` (also absent from the upstream
         // request shape). Non-nil only when the request asked for logprobs;
         // honored by the EngineV2 path (see EngineV2Logprobs.swift).
@@ -608,10 +706,12 @@ extension ProviderLoop {
         let modelId = chatRequest.model
         // This metadata is provider-authored, never a caller model_type/name
         // heuristic. Revalidate against the actual acquired slot below.
-        if let refusal = ProviderPromptContractPipeline.nativeControlsRefusal(templateControls,
-            modelType: modelSlots[modelId]?.modelType ?? advertisedModels[modelId]?.modelType)
+        let advertisedType = modelSlots[modelId]?.modelType ?? advertisedModels[modelId]?.modelType
+        if let refusal = InboundChatRequest.inklingPropertyRefusal(
+            body: decryptedData, request: chatRequest, modelType: advertisedType)
+            ?? ProviderPromptContractPipeline.nativeControlsRefusal(templateControls, modelType: advertisedType)
         {
-            rejectInvalidRequest(refusal) // Never publish raw decrypted validation details.
+            rejectInvalidRequest(refusal)
             return
         }
         // Refuse blind v1 requests up front before acceptance or cold loading
@@ -630,6 +730,21 @@ extension ProviderLoop {
         }
         if rejectIfDrainingForMTP(modelId: modelId, requestId: requestId, send: send,
             lookupReceiptFinalizer: lookupReceiptFinalizer) { return }
+        // A model Autopilot keeps off this Mac (`ProviderLoop+AutopilotExclusions`) is not loaded for a
+        // network request while its exclusion lasts: refused before acceptance as busy, so the coordinator
+        // tries another Mac. A resident copy still serves; local use never reaches here.
+        if modelSlots[modelId] == nil, autopilotExcludes(modelId) {
+            logger.warning("[\(requestId)] Pre-accept reject: Autopilot keeps this model off this Mac for now")
+            lookupReceiptFinalizer.sendTerminal(
+                .inferenceError(
+                    requestId: requestId,
+                    failure: CapacityRejectionEnrichment.enrich(
+                        InferenceFailure(code: .capacity, statusCode: 503, errorReason: .capacityBusy), modelId: modelId,
+                        published: state.publishedCapacity, fallbackReason: .slotState),
+                    profile: profile),
+                fallbackFailure: .capacity, send: send)
+            return
+        }
         // Qwen4-35B-A3B on the network (`Qwen4NetworkPolicy`), by the provider-authored model type:
         // a Mac that does not qualify refuses it; past the ceiling, the request is refused at this
         // Mac's coordinator edge, before any load or forwarding. Local use never reaches here.
@@ -716,6 +831,22 @@ extension ProviderLoop {
         {
             return
         }
+        if rejectIfPressureShedding(
+            requestId: requestId,
+            send: send,
+            lookupReceiptFinalizer: lookupReceiptFinalizer)
+        {
+            return
+        }
+        // W2-56 OOM containment (default on; `DARKBLOOM_PROVIDER_OOM_CONTAINMENT=0` disables): one additive gate; the helper
+        // returns false before touching state when the controller is absent.
+        if rejectIfOOMContainment(
+            requestId: requestId,
+            send: send,
+            lookupReceiptFinalizer: lookupReceiptFinalizer)
+        {
+            return
+        }
 
         if rejectIfFirstContentDeadlineExpired(
             firstContentDeadline,
@@ -753,14 +884,18 @@ extension ProviderLoop {
 
         // 6. Mark the request before loading so concurrent preloads cannot
         // evict the model this accepted request is waiting for.
+        // `ProviderLoop.serve()` already holds process-lifetime
+        // `ProcessInfo.beginActivity(.idleSystemSleepDisabled)` +
+        // `networkAssertion`, so avoid a synchronous per-request
+        // `IOPMAssertionCreateWithName` Mach IPC on the TTFT critical path.
         requestToModel[requestId] = modelId
-        powerAssertion.acquire()
+        powerAssertion.acquireCoveredByProcessActivity()
         syncWarmModelState()
-        let token = await cancellationRegistry.register(requestId: requestId)
+        let token = cancellationRegistry.register(requestId: requestId)
         if let afterTokenRegistered = afterTokenRegisteredForTesting { await afterTokenRegistered(requestId) }
         // Me first: a request that gave way to the owner (`giveWayToOwner`)
         // ends with this one terminal, before or after its stream started.
-        let sendGaveWayRefusal: @Sendable () -> Void = { [state] in
+        let sendGaveWayRefusal: @Sendable (SendHandle) -> Void = { [state] send in
             lookupReceiptFinalizer.sendTerminal(
                 .inferenceError(
                     requestId: requestId,
@@ -770,9 +905,9 @@ extension ProviderLoop {
                 send: send)
         }
         guard requestToModel[requestId] == modelId else {
-            await cancellationRegistry.finish(requestId: requestId)
+            cancellationRegistry.finish(requestId: requestId)
             logger.info("[\(requestId)] Request cancelled during admission")
-            if token.gaveWay { sendGaveWayRefusal() }
+            if token.gaveWay { sendGaveWayRefusal(send) }
             return
         }
         if await rejectAcceptedRequestIfFirstContentDeadlineExpired(
@@ -844,9 +979,9 @@ extension ProviderLoop {
         }
 
         guard requestToModel[requestId] == modelId else {
-            await cancellationRegistry.finish(requestId: requestId)
+            cancellationRegistry.finish(requestId: requestId)
             logger.info("[\(requestId)] Request cancelled during model load")
-            if token.gaveWay { sendGaveWayRefusal() }
+            if token.gaveWay { sendGaveWayRefusal(send) }
             return
         }
 
@@ -867,7 +1002,7 @@ extension ProviderLoop {
         syncWarmModelState()
 
         // 7. Capture values for the spawned task
-        let responsePublicKeyData: Data = senderKey
+        let sharedKey: Data = precomputedSharedKey
         let kp = self.keyPair
         let providerStats = self.stats
         let registry = self.cancellationRegistry
@@ -892,13 +1027,20 @@ extension ProviderLoop {
         // <think> tokens for a Gemma build. The slot carries the type captured at
         // load, so it is correct for startup, prefetched, AND dropped-resident.
         let modelType = slot.modelType
-        if let refusal = ProviderPromptContractPipeline.nativeControlsRefusal(templateControls, modelType: modelType) {
+        // Only a newly identified Inkling slot needs the raw declaration check here.
+        let propertyRefusal = modelType == advertisedType ? nil : InboundChatRequest.inklingPropertyRefusal(
+            body: decryptedData, request: chatRequest, modelType: modelType)
+        if let refusal = propertyRefusal
+            ?? ProviderPromptContractPipeline.nativeControlsRefusal(templateControls, modelType: modelType)
+        {
             await finishAcceptedRequestWithoutTask(requestId: requestId)
             rejectInvalidRequest(refusal)
             return
         }
+        let compatiblePlan = templateControls.compatiblePlan(plannedCache, for: chatRequest, modelType: modelType,
+            maxCompletionTokens: inbound.extensions.maxCompletionTokens)
         let (historyNullContext, historyNullServedCold) = ToolCallHistoryNullCache.servingContext(
-            plannedCache, for: chatRequest, modelType: modelType,
+            compatiblePlan, for: chatRequest, modelType: modelType,
             managedSuper: slot.modelContainer.nemotronSuper != nil)
         if historyNullServedCold {
             stats.incrementPromptCacheSkippedToolCallNull()
@@ -911,16 +1053,28 @@ extension ProviderLoop {
             stats.incrementPromptCacheSkippedToolUnionType()
             logger.info(.promptCacheSkippedToolUnionType)
         }
-        let (remoteCache, rawToolSchemaServedCold) = GPTOSSToolSchemaCache.servingContext(
+        let (rawToolSchemaContext, rawToolSchemaServedCold) = GPTOSSToolSchemaCache.servingContext(
             unionTypeContext, for: chatRequest, declared: templateControls.declaredTools, modelType: modelType)
         if rawToolSchemaServedCold {
             stats.incrementPromptCacheSkippedToolRawSchema()
             logger.info(.promptCacheSkippedToolRawSchema)
         }
+        // A blind request's scope is sealed when the client's sealed salt
+        // narrows it; any other request's when the sealed copy set it.
+        let (remoteCache, unsealedScopeServedCold) = SealedCacheScopeRequirement.servingContext(
+            rawToolSchemaContext,
+            scopeSealed: blindFrame == nil
+                ? frameCache.takesScope(from: inbound.extensions.sealedPrefixCache)
+                : blindTerms?.cacheSalt != nil)
+        if unsealedScopeServedCold {
+            stats.incrementPromptCacheSkippedUnsealedScope()
+            logger.info(.promptCacheSkippedUnsealedScope)
+        }
         // Cache identity is coordinator-authored: the sealed copy bound to this
-        // attempt's receipt nonce, else the frame's scope. Never trust
-        // caller-controlled prompt_cache_key/user for remote cache partitioning.
-        // Without a scope, requests still serve, but with caching disabled.
+        // attempt's receipt nonce, else (in local and test builds only) the
+        // frame's scope. Never trust caller-controlled prompt_cache_key/user
+        // for remote cache partitioning. Without a scope, requests still
+        // serve, but with caching disabled.
         let cacheScope = remoteCache.scope ?? ""
         // `DARKBLOOM_PREFIX_CACHE_FOLLOW_UP_WRITES` (off by default): a
         // fleet-novel prompt that declares tools or continues a conversation
@@ -935,6 +1089,20 @@ extension ProviderLoop {
         // the scheduler-free vision gate covers media decode and generation
         // memory reservations.
         let slotEngineV2 = slot.engineV2
+        // A carried prompt token array serves only when the switch is on, the
+        // request is not blind, the loaded model's prompt contract is the one
+        // that produced it (the sidecar plan's contract), and any signed
+        // prompt-work contract agrees. Otherwise the provider tokenizes locally.
+        let servedPromptTokenCarry: SealedPromptTokenCarry? = {
+            guard PromptTokenCarryPolicy.enabledInProcess, blindFrame == nil,
+                let carry = inbound.extensions.promptTokenCarry,
+                let identity = slotEngineV2.promptWorkIdentity,
+                carry.matchesPromptContractID(identity.promptContractID),
+                servedPromptWork?.promptContractID == nil
+                    || servedPromptWork?.promptContractID == carry.promptContractID
+            else { return nil }
+            return carry
+        }()
         if slotEngineV2.ssdHybridCheckpointStore != nil {
             PrefixCacheReceiptEmitter.suppressLegacyCheckpointReceipts(
                 protocolVersion: prefixCacheProtocol, callbacks: &receiptCallbacks,
@@ -992,9 +1160,9 @@ extension ProviderLoop {
         // the task's registration below, so one that gives way later finds
         // the task to cancel, and the task ends with the same refusal.
         if token.gaveWay {
-            await cancellationRegistry.finish(requestId: requestId)
+            cancellationRegistry.finish(requestId: requestId)
             logger.info("[\(requestId)] Request gave way to the owner before its stream started")
-            sendGaveWayRefusal()
+            sendGaveWayRefusal(send)
             return
         }
 
@@ -1010,6 +1178,20 @@ extension ProviderLoop {
         // chunk back from its JSON delta.
         let me = self
         let terminalMemory = terminalMemoryForTesting
+        let clusterMemberRequest = isClusterMember
+        let localUsageHistory = usageHistory
+        let sessionStartedAt = startedAtEpoch
+        let needsNativeMiMoLease = slot.modelContainer.clusterPair == nil
+            && (modelType == "mimo_v2" || Self.nativeMiMoLoad(in: slot.modelContainer) != nil)
+        let nativeLeaseProvider: (@Sendable (String, MultiModelBatchSchedulerEngine.ModelRegistryEntry) async throws -> NativeLocalConsumerLease?)?
+        if needsNativeMiMoLease {
+            nativeLeaseProvider = { [weak me] modelID, entry in
+                guard let me else { throw MultiModelBatchSchedulerEngineError.modelNotLoaded(modelID) }
+                return try await me.nativeMiMoConsumerLease(modelID: modelID, entry: entry)
+            }
+        } else {
+            nativeLeaseProvider = nil
+        }
         #if DEBUG
         let usageSealFails = usageSealFailsForTesting
         let blindUsageSigningFails = blindUsageSigningFailsForTesting
@@ -1020,6 +1202,19 @@ extension ProviderLoop {
         receiptTransferredToTask = true
         profile.mark(.taskSpawned)
         let taskQwen4Ticket = qwen4Ticket
+        // A request with a resume id and no receipt to bind is resumable: its
+        // response goes through `ResumableResponse`, which keeps it for a
+        // dispatch from a surviving coordinator. The receipt of a request
+        // with a nonce cannot be bound to another dispatch's nonce, so such a
+        // request is cancelled at a disconnect, as every request was before.
+        let resumable: ResumableResponse? = frameCache.receiptNonce != nil ? nil : resumeIdentity.flatMap {
+            registerResumableRequest(requestId: requestId, identity: $0, send: send)
+        }
+        let taskSend = resumable?.controlHandle() ?? send
+        // Detached requests do not inherit the caller's task-local guard.
+        // Preserve the per-request setting across stream creation so the
+        // scripted coordinator relay can exercise both delivery policies.
+        let schemaGuard = ToolCallSchemaGuard.isEnabled
         let task = Task.detached {
             // Runs last: the decrypted body is released, and its zeroing
             // queued, only after this request's response (every chunk and the
@@ -1041,8 +1236,8 @@ extension ProviderLoop {
                 if let abortNs = profile.cancelSummary().abortNs {
                     providerStats.addCancelAbortNs(UInt64(abortNs))
                 }
+                registry.finish(requestId: requestId)
                 Task {
-                    await registry.finish(requestId: requestId)
                     await me.finishInflightRequest(requestId: requestId)
                 }
             }
@@ -1089,7 +1284,7 @@ extension ProviderLoop {
                                 fallbackReason: .deadline),
                             profile: profile),
                         fallbackFailure: .capacity,
-                        send: send)
+                        send: taskSend)
                     return true
                 } catch {
                     return false
@@ -1101,24 +1296,30 @@ extension ProviderLoop {
             let endAfterGivingWay: @Sendable (Int, Int) -> Void = { framesEmitted, bytesEmitted in
                 log.info("[\(requestId)] Gave way to the owner while queued; the coordinator re-routes it")
                 finalizeProfile(framesEmitted, bytesEmitted, false, nil)
-                sendGaveWayRefusal()
+                sendGaveWayRefusal(taskSend)
             }
 
             if rejectExpiredDeadline() { return }
 
-            // Phase 3: precompute the DH shared secret once per request.
-            // This drops per-chunk encryption from ~150 us (full Curve25519
-            // scalar multiply + XSalsa20-Poly1305) to ~1-2 us (symmetric
-            // XSalsa20-Poly1305 only).  At ~1-2 us per chunk the synchronous
-            // approach does not measurably affect 80 TPS decode, making an
-            // async encryption queue unnecessary.
-            let sharedKey: Data
-            do {
-                sharedKey = try kp.precomputeSharedKey(
-                    recipientPublicKey: responsePublicKeyData
-                )
-            } catch {
-                log.error("[\(requestId)] response-key setup failed")
+            // Reuses either the wire v2 session-derived response key or the
+            // single X25519 `beforenm` shared key computed during request
+            // decryption above, avoiding a redundant ~150 µs Curve25519 scalar
+            // multiply before per-chunk XSalsa20-Poly1305 sealing (~1-2 µs).
+            let responseSharedKey = wireV2Response?.sharedKey ?? sharedKey
+            // Frames are padded only for a coordinator that asked to strip
+            // the padding, and never for a blind request, whose frames the
+            // client opens (`ResponseFramePadding`). On wire v2 the sealer
+            // uses the session's derived per-request key and nonce prefix.
+            let responseSealer = ResponseFrameSealer(
+                keyPair: kp, sharedKey: responseSharedKey,
+                prefix: wireV2Response?.prefix ?? ResponseFrameSealer.randomPrefix(),
+                digestsFrames: blindFrame != nil,
+                padsFrames: blindFrame == nil && responsePadding == ResponseFramePadding.protocolVersion,
+                fastPath: ProviderWireFastPath.isEnabled())
+            resumable?.start(sealer: responseSealer)
+
+            let failChunkEncryption: @Sendable () -> Bool = {
+                log.error("[\(requestId)] response-chunk encryption failed")
                 providerStats.incrementChunkEncryptionErrors()
                 finalizeProfile(0, 0, false, nil)
                 lookupReceiptFinalizer.sendTerminal(
@@ -1128,34 +1329,58 @@ extension ProviderLoop {
                             code: .encryptionFailure, statusCode: 502),
                         profile: profile),
                     fallbackFailure: .policy,
-                    send: send)
-                return
+                    send: taskSend)
+                return false
             }
-            if rejectExpiredDeadline() { return }
-            let responseSealer = ResponseFrameSealer(
-                keyPair: kp, sharedKey: sharedKey, digestsFrames: blindFrame != nil)
 
             /// Encrypts and emits an SSE frame string. Returns `false` if
             /// encryption failed — callers must abort the inference task
             /// immediately.  Uses the precomputed DH shared key so each
-            /// call is ~1-2 us (symmetric-only), not ~150 us.
-            let emitSSE: @Sendable (String) -> Bool = { sseData in
+            /// call is ~1-2 us (symmetric-only), not ~150 us. Pass
+            /// `flushImmediately: true` for a request's first content frame so
+            /// Token-1 leaves immediately even under concurrent decode bursts.
+            let emitSSE: @Sendable (String, Bool) -> Bool = { sseData, flushImmediately in
+                // A resumable request's chunk goes through its response path,
+                // which seals it to the dispatch now bound and keeps it for a
+                // later one. `dropped`: nothing will take this output, so the
+                // generation stops.
+                if let resumable {
+                    switch resumable.emit(sseData) {
+                    case .sent: return true
+                    case .dropped: return false
+                    case .sealFailed: return failChunkEncryption()
+                    }
+                }
+                if wireV2Response != nil {
+                    let raw: Data
+                    do {
+                        raw = try responseSealer.sealFrameRaw(sseData.utf8)
+                    } catch {
+                        log.error("[\(requestId)] response-chunk encryption failed")
+                        providerStats.incrementChunkEncryptionErrors()
+                        finalizeProfile(0, 0, false, nil)
+                        lookupReceiptFinalizer.sendTerminal(
+                            .inferenceError(
+                                requestId: requestId,
+                                failure: InferenceFailure(
+                                    code: .encryptionFailure, statusCode: 502),
+                                profile: profile),
+                            fallbackFailure: .policy,
+                            send: send)
+                        return false
+                    }
+                    send.sendChunk(.inferenceChunkRaw(
+                        requestId: requestId,
+                        ciphertext: raw,
+                        publicKeyBase64: kp.publicKeyBase64
+                    ), flushImmediately: flushImmediately)
+                    return true
+                }
                 let encryptedPayload: EncryptedPayload
                 do {
                     encryptedPayload = try responseSealer.sealFrame(sseData.utf8)
                 } catch {
-                    log.error("[\(requestId)] response-chunk encryption failed")
-                    providerStats.incrementChunkEncryptionErrors()
-                    finalizeProfile(0, 0, false, nil)
-                    lookupReceiptFinalizer.sendTerminal(
-                        .inferenceError(
-                            requestId: requestId,
-                            failure: InferenceFailure(
-                                code: .encryptionFailure, statusCode: 502),
-                            profile: profile),
-                        fallbackFailure: .policy,
-                        send: send)
-                    return false
+                    return failChunkEncryption()
                 }
 
                 // Direct send: bypass the OutboundRouter → AsyncStream →
@@ -1169,7 +1394,7 @@ extension ProviderLoop {
                     requestId: requestId,
                     data: "",
                     encryptedData: encryptedPayload
-                ))
+                ), flushImmediately: flushImmediately)
                 return true
             }
 
@@ -1217,6 +1442,9 @@ extension ProviderLoop {
                 defaultMaxTokens: Self.schedulerDefaultMaxTokens,
                 templateControls: templateControls,
                 cacheScope: cacheScope,
+                visionCacheScope: remoteCache.cacheEnabled && cachePolicy == .default && !cacheScope.isEmpty
+                    && VisionFeatureCache.isEligible(scope: authenticatedVisionCacheScope)
+                    ? authenticatedVisionCacheScope.map { "\(cacheScope.utf8.count):\(cacheScope)\($0)" } : nil,
                 cacheEnabled: remoteCache.cacheEnabled,
                 donationDemand: donationDemand,
                 cachePolicy: cachePolicy,
@@ -1229,11 +1457,9 @@ extension ProviderLoop {
                 profile: profile,
                 serviceReservationID: serviceReservationID,
                 serviceReservation: serviceReservation,
-                nativeConsumerLeaseProvider: { [weak me] modelID, entry in
-                    guard let me else { throw MultiModelBatchSchedulerEngineError.modelNotLoaded(modelID) }
-                    return try await me.nativeMiMoConsumerLease(modelID: modelID, entry: entry)
-                },
-                promptWork: servedPromptWork
+                nativeConsumerLeaseProvider: nativeLeaseProvider,
+                promptWork: servedPromptWork,
+                promptTokenCarry: servedPromptTokenCarry
             )
             }
 
@@ -1277,6 +1503,23 @@ extension ProviderLoop {
             }
 
             let service = MLXOpenAIService(engine: providerEngine)
+            // Only the original client stream commits deltas before validation.
+            let reportFormatMiss: (@Sendable (ResponseFormatFailureRule) -> Void)?
+            if chatRequest.stream == true {
+                reportFormatMiss = { rule in
+                    switch rule {
+                    case .syntax: log.notice(.formatMissSyntax)
+                    case .fence: log.notice(.formatMissFence)
+                    case .type: log.notice(.formatMissType)
+                    case .required: log.notice(.formatMissRequired)
+                    case .length: log.notice(.formatMissLength)
+                    case .enum: log.notice(.formatMissEnum)
+                    case .other: log.notice(.formatMissOther)
+                    }
+                }
+            } else {
+                reportFormatMiss = nil
+            }
             let frames: AsyncThrowingStream<String, Error>
             do {
                 if rejectExpiredDeadline() { return }
@@ -1286,7 +1529,11 @@ extension ProviderLoop {
                 frames = try await MeFirstDarkbloomRequest.$id.withValue(requestId) {
                     try await InklingWithheldReasoningHeartbeat.$enabled.withValue(true) {
                         try await BlindRequestBounds.$current.withValue(blindBounds) {
-                            try await service.streamChatCompletionFrames(request: streamingRequest)
+                            try await ToolCallSchemaGuard.$enabled.withValue(schemaGuard) {
+                                try await service.streamChatCompletionFrames(
+                                    request: streamingRequest, frameGenerationErrors: false,
+                                    onCommittedFormatFailure: reportFormatMiss)
+                            }
                         }
                     }
                 }
@@ -1332,7 +1579,7 @@ extension ProviderLoop {
                                 terminalCause: .cancelled),
                             profile: profile),
                         fallbackFailure: .policy,
-                        send: send)
+                        send: taskSend)
                     return
                 }
                 if let failure = error as? PreContentDeadlineFailure {
@@ -1348,7 +1595,7 @@ extension ProviderLoop {
                                 fallbackReason: .deadline),
                             profile: profile),
                         fallbackFailure: .capacity,
-                        send: send)
+                        send: taskSend)
                     return
                 }
                 let reason = classifyInferenceErrorReason(error)
@@ -1411,11 +1658,11 @@ extension ProviderLoop {
                                 templateControls: templateControls)),
                         profile: profile),
                     fallbackFailure: failure.statusCode == 503 ? .capacity : .policy,
-                    send: send)
+                    send: taskSend)
                 return
             }
 
-            await me.updateAggregateCapacity()
+            await me.refreshAdmittedCapacity()
             if rejectExpiredDeadline() { return }
 
             // The output the response hash covers. This and the two text
@@ -1442,11 +1689,9 @@ extension ProviderLoop {
             // fully refund). MLX streams ~1 token per frame, so this slightly
             // under-counts vs. true tokenization but never bills $0 for work.
             var contentFrameCount = 0
-            // End-to-end TTFT (dispatch-received → first content token),
-            // captured at the first content-bearing frame and committed to
-            // the tracker only on clean completion (routing v2 quotes must
-            // calibrate on completed real requests). Duration only.
+            // Record first content readiness only after clean completion.
             var firstContentElapsedMs: Double?
+            var firstContentWithheldMs: Double = 0
             // Accumulated `reasoning_content` deltas (gpt-oss analysis
             // channel, Qwen3/DeepSeek <think>, Gemma4 channels). Re-tokenized
             // at completion to report an accurate `reasoning_tokens` count —
@@ -1581,6 +1826,7 @@ extension ProviderLoop {
                     // - Reasoning withheld at the request's direction is never
                     //   framed, so the hash commits to exactly what is emitted.
                     var frameToEmit = frame
+                    var isFirstContentFrame = false
                     if let parsed = Self.parseStreamChunk(frame) {
                         if let reason = parsed.finishReason { streamedFinishReason = reason }
                         var frameHadContent = false
@@ -1634,15 +1880,16 @@ extension ProviderLoop {
                                     endAfterGivingWay(framesEmitted, bytesEmitted)
                                     return
                                 }
-                                // Withheld output was the first generated output.
-                                let firstOutputAt = v2UsageSignal.firstWithheldOutputAt ?? .now
-                                let elapsed = firstOutputAt - dispatchReceivedAt
-                                firstContentElapsedMs =
-                                    Double(elapsed.components.seconds) * 1000.0
-                                    + Double(elapsed.components.attoseconds) / 1e15
+                                let timing = Self.firstContentTiming(
+                                    dispatchReceivedAt: dispatchReceivedAt,
+                                    contentReadyAt: .now,
+                                    firstWithheldOutputAt: v2UsageSignal.firstWithheldOutputAt)
+                                firstContentElapsedMs = timing.readyElapsedMs
+                                firstContentWithheldMs = timing.withheldMs
                             }
                             contentFrameCount += 1
                             if contentFrameCount == 1 {
+                                isFirstContentFrame = true
                                 // First content-bearing frame seen by the
                                 // provider loop (once per request).
                                 profile.mark(.firstFrame)
@@ -1718,7 +1965,7 @@ extension ProviderLoop {
                             pendingLogprobs = []
                         }
                     }
-                    if !emitSSE(frameToEmit) { return }
+                    if !emitSSE(frameToEmit, isFirstContentFrame) { return }
                     framesEmitted += 1
                     bytesEmitted += frameToEmit.utf8.count
                 }
@@ -1762,7 +2009,7 @@ extension ProviderLoop {
                             failure: failure,
                             profile: profile),
                         fallbackFailure: failure.statusCode == 503 ? .capacity : .policy,
-                        send: send)
+                        send: taskSend)
                     return
                 }
             }
@@ -1825,7 +2072,7 @@ extension ProviderLoop {
                                 terminalCause: .cancelled),
                             profile: profile),
                         fallbackFailure: .policy,
-                        send: send)
+                        send: taskSend)
                     return
                 }
                 if blindBounds == nil {
@@ -1941,34 +2188,50 @@ extension ProviderLoop {
                 providerStats.recordEndedEarly(endCause)
             }
 
+            if blindBounds == nil {
+                cacheResult = remoteCache.scope == nil ? nil : v2UsageSignal.lookupResult
+            }
+
             // Commit the TTFT sample (routing v2): completed real requests
             // only — a cancelled stream's first-token timing is still real,
             // but the plan calibrates quotes on clean completions so partial
             // settles cannot skew the distribution during incident churn.
+            // Partition by cache tier (cold vs RAM hit vs SSD hit) so warm hits
+            // and cold prefills never pollute each other's quantiles.
             if !cancelledMidStream, let ttftMs = firstContentElapsedMs {
+                let observedCachedTokens = cacheResult?.cachedTokens
+                    ?? max(0, v2UsageSignal.prefixCacheHitTokens ?? 0)
+                let cacheTier = TTFTQuantileTracker.cacheTier(
+                    for: cacheResult,
+                    fallbackCachedTokens: observedCachedTokens)
                 ttftTracker.record(
                     model: modelId,
                     warm: modelWasResidentAtDispatch,
                     promptTokens: promptTokens,
+                    cachedTokens: cacheResult?.prefillTokensSaved ?? v2UsageSignal.prefixCachePrefillTokensSaved ?? 0,
                     activeRequestsAtDispatch: activeRequestsAtDispatch,
+                    cacheTier: cacheTier,
                     ttftMs: ttftMs)
             }
 
-            // Update state
-            await me.updateAggregateCapacity()
+            // Single-Mac requests refresh capacity once in `finishInflightRequest`
+            // (after `sendTerminal` and task removal) to avoid pre-terminal
+            // actor-hop latency and double-refresh throttle contention.
+            if clusterMemberRequest {
+                await me.updateAggregateCapacity()
+            }
 
-            // Send completion
+            // Send completion. A resumable request's terminal is built where it
+            // goes (`ResumableResponse.complete`): its response hash and sealed
+            // usage bind the dispatch that receives it.
             let seSignStart = SuspendingClock.now
-            let attestation = computeResponseAttestation(
+            let attestation = resumable != nil ? nil : computeResponseAttestation(
                 identity: signingIdentity,
                 requestId: requestId,
                 completionTokens: UInt64(max(completionTokens, 0)),
                 response: hashedOutput
             )
             let seSignDuration = SuspendingClock.now - seSignStart
-            if blindBounds == nil {
-                cacheResult = remoteCache.scope == nil ? nil : v2UsageSignal.lookupResult
-            }
             let usageInfo = UsageInfo(
                 promptTokens: UInt64(max(0, promptTokens)),
                 completionTokens: UInt64(max(0, completionTokens)),
@@ -1985,6 +2248,21 @@ extension ProviderLoop {
                     f.set(.toolCallsBreakingDeclaration, Int64(toolCalls.breakingDeclaration))
                 }
             }
+            if let resumable {
+                finalizeProfile(framesEmitted, bytesEmitted, usageRecovered, nil)
+                // Such a request carries no receipt nonce: nothing to send.
+                lookupReceiptFinalizer.finalize(failure: .policy)
+                resumable.complete(ResumableResponse.Completion(
+                    usage: usageInfo,
+                    stopSequence: v2UsageSignal.matchedStopSequence,
+                    completionTokens: UInt64(max(completionTokens, 0)),
+                    response: hashedOutput,
+                    profile: profile,
+                    signer: signingIdentity, finishReason: SealedTerminalFields.finishReason(
+                        streamed: streamedFinishReason, cancelled: cancelledMidStream)))
+                return
+            }
+            guard let attestation else { return }
             // The terminal fields leave only inside the sealed usage.
             let terminalFields = SealedTerminalFields(
                 finishReason: SealedTerminalFields.finishReason(
@@ -2034,11 +2312,6 @@ extension ProviderLoop {
             let localCachedTokens = min(usageInfo.promptTokens, usageInfo.cachedTokens ?? UInt64(max(0, v2UsageSignal.prefixCacheHitTokens ?? 0)))
             providerStats.addCachedInputTokens(localCachedTokens)
             providerStats.addReasoningTokens(min(usageInfo.reasoningTokens, usageInfo.completionTokens))
-            await me.recordLocalUsage(ProviderUsageRecord(
-                id: requestId, sessionStartedAt: me.startedAtEpoch, model: modelId,
-                inputTokens: usageInfo.promptTokens, outputTokens: usageInfo.completionTokens,
-                cachedInputTokens: localCachedTokens, reasoningTokens: usageInfo.reasoningTokens,
-                exact: !usageRecovered))
             finalizeProfile(framesEmitted, bytesEmitted, usageRecovered, seSignDuration)
             lookupReceiptFinalizer.sendTerminal(
                 .inferenceComplete(
@@ -2051,10 +2324,20 @@ extension ProviderLoop {
                     blindUsage: blindUsage),
                 fallbackFailure: .policy,
                 send: send)
+            // Fire-and-forget onto the thread-safe journal queue: never hop
+            // onto the ProviderLoop actor or block terminal wire delivery.
+            localUsageHistory.enqueue(ProviderUsageRecord(
+                id: requestId, sessionStartedAt: sessionStartedAt, model: modelId,
+                inputTokens: usageInfo.promptTokens, outputTokens: usageInfo.completionTokens,
+                cachedInputTokens: localCachedTokens, reasoningTokens: usageInfo.reasoningTokens,
+                exact: !usageRecovered))
 
+            let withheldSummary = firstContentWithheldMs > 0
+                ? String(format: ", withheld=%.1fms", firstContentWithheldMs)
+                : ""
             log.info(
                 "[\(requestId)] Complete\(cancelledMidStream ? " (cancelled mid-stream, partial settle)" : ""): "
-                + "\(promptTokens) prompt + \(completionTokens) completion tokens")
+                + "\(promptTokens) prompt + \(completionTokens) completion tokens\(withheldSummary)")
         }
 
         inflightTasks[requestId] = task

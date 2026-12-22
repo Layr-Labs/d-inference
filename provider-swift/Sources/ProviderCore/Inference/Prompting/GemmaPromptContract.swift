@@ -58,7 +58,7 @@ enum GemmaPromptContract {
     static func rendersParts(
         _ request: OpenAIChatCompletionRequest, modelType: String?, controls: ChatTemplateControls
     ) -> Bool {
-        guard controls.gemmaPromptContract == partsVersion, let modelType,
+        guard controls.gemmaPromptContract == partsVersion || controls.unplannedGemmaParts, let modelType,
               modelTypes.contains(modelType.lowercased()) else { return false }
         return !MediaIngest.hasMedia(request)
     }

@@ -10,9 +10,9 @@ import Foundation
 
 /// A rank's part of a tensor divided on an inner axis is one run per row. Uncached, each run read alone is a whole
 /// aligned read: MiMo's expert `down_proj` (`[256, 4096, 256]` words, half a row each) is about a million of them per
-/// tensor, which kept its tensor-parallel load past its startup deadline. Runs that share pages are read together,
-/// within one scratch request, with the same bytes; runs a page or more apart are still read one at a time.
-/// Real files through the pinned descriptor; no model, no MLX.
+/// tensor, which kept its tensor-parallel load past its startup deadline. Runs that share verified chunks are read
+/// together, within one scratch request, with the same bytes; runs a chunk or more apart are still read one at a
+/// time. Real files through the pinned descriptor; no model, no MLX.
 enum CheckpointStridedReadCheck {
     struct Failure: Error, CustomStringConvertible {
         let description: String
@@ -27,8 +27,8 @@ enum CheckpointStridedReadCheck {
         // file that does not end on a page.
         let rows = 20_001, row = 1_024, half = 512
         let narrow = seeded(rows * row, seed: 1)
-        // Rows of 64 KiB, half each: runs a page or more apart.
-        let wideRows = 64, wideRow = 65_536
+        // Rows of 2 MiB, half each: runs a verified chunk or more apart.
+        let wideRows = 8, wideRow = 2 * CheckpointChunkDigests.chunkBytes
         let wide = seeded(wideRows * wideRow, seed: 2)
         let checkpoint = try fixture(root: root, files: ["model-00001-of-00002.safetensors": narrow,
                                                          "model-00002-of-00002.safetensors": wide])
@@ -46,7 +46,7 @@ enum CheckpointStridedReadCheck {
             guard accounting.selectedBytes == rows * half else {
                 throw Failure(description: "rank \(rank): \(accounting.selectedBytes) selected bytes, not \(rows * half)")
             }
-            // 20 MB of rows in 8 MiB requests: three reads, not one per row.
+            // 20 MB of rows, 6 MiB of runs per chunk-aligned request: four reads, not one per row.
             guard accounting.preadCalls <= 4 else {
                 throw Failure(description: "rank \(rank): \(accounting.preadCalls) reads for \(rows) runs that share pages")
             }
@@ -58,9 +58,9 @@ enum CheckpointStridedReadCheck {
         let wideExpected = runs(wide, offset: wideRow / 2, length: wideRow / 2, stride: wideRow, count: wideRows)
         let (wideBytes, wideAccounting) = try readRuns(wideFile, offset: wideRow / 2, length: wideRow / 2, stride: wideRow,
                                                        count: wideRows)
-        guard wideBytes == wideExpected else { throw Failure(description: "runs a page apart read back other bytes") }
+        guard wideBytes == wideExpected else { throw Failure(description: "runs a chunk apart read back other bytes") }
         guard wideAccounting?.preadCalls == wideRows else {
-            throw Failure(description: "runs a page apart were read together (\(wideAccounting?.preadCalls ?? 0) reads)")
+            throw Failure(description: "runs a chunk apart were read together (\(wideAccounting?.preadCalls ?? 0) reads)")
         }
 
         // An interrupted read retries the same window; a short one fails closed.

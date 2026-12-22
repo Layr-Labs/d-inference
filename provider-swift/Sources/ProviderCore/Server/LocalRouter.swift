@@ -98,6 +98,8 @@ public struct LocalRouterConfig: Sendable {
     ///   that asked for one, so the answer can say why. A key that can't be read (the Keychain won't hand it over
     ///   without asking) isn't kept: it is said once per run of failures, in a line without the key, and keeps requests
     ///   on this Mac.
+    /// - A key goes only to the coordinator `route key` saved it for: one saved for another origin (scheme, host and
+    ///   port), or without a recorded one, counts as no key until `route key` saves it again for this coordinator.
     /// - Whatever route the file says, the caller then serves a client on another machine `my-macs-first` as `my-macs`
     ///   (`LocalRouterPolicy.route`): a client on the LAN never uses the paid network.
     func effectiveRoute() -> LocalRouterEffectiveRoute {
@@ -105,7 +107,7 @@ public struct LocalRouterConfig: Sendable {
         guard localKeyRequired else { return .thisMacOnly }
         let saved = savedRoute()
         guard saved != .thisMac else { return .thisMacOnly }
-        let key: String?
+        let key: LocalRouterAccountKey?
         do {
             key = try keyCache.key(from: accountKeys, changes: keyChangeNotification)
         } catch {
@@ -125,6 +127,9 @@ public struct LocalRouterConfig: Sendable {
             return LocalRouterEffectiveRoute(route: .thisMac, routeNeedingKey: asked ? route : nil)
         }
         guard route != .thisMac else { return .thisMacOnly }
+        guard key.issued(to: upstreamBaseURL) else {
+            return LocalRouterEffectiveRoute(route: .thisMac, routeNeedingKey: route, keyForAnotherCoordinator: true)
+        }
         return LocalRouterEffectiveRoute(route: route, accountKey: key)
     }
 }
@@ -133,11 +138,14 @@ public struct LocalRouterConfig: Sendable {
 struct LocalRouterEffectiveRoute: Sendable {
     /// The route in effect; `.thisMac` whenever nothing may leave this Mac.
     var route: LocalSettings.Route
-    /// The account key `route` passes requests on with; nil with `.thisMac`.
-    var accountKey: String?
-    /// The route that would pass the request on, but no account key is saved: a saved `my-macs` or `my-macs-first`,
-    /// or, with no route saved, `my-macs` once a key read while this router ran was removed. nil otherwise.
+    /// The account key `route` passes requests on with, saved for `upstreamBaseURL`; nil with `.thisMac`.
+    var accountKey: LocalRouterAccountKey?
+    /// The route that would pass the request on, but no account key is saved for this coordinator: a saved `my-macs` or
+    /// `my-macs-first`; with no route saved, `my-macs` once a key read while this router ran was removed, or while the
+    /// saved key is another coordinator's (`keyForAnotherCoordinator`). nil otherwise.
     var routeNeedingKey: LocalSettings.Route?
+    /// The saved key was saved for another coordinator, or by a build that recorded none, so it isn't sent here.
+    var keyForAnotherCoordinator = false
 
     static let thisMacOnly = LocalRouterEffectiveRoute(route: .thisMac)
 }
@@ -245,7 +253,7 @@ final class LocalRouterRouteFile: @unchecked Sendable {
 final class LocalRouterKeyCache: @unchecked Sendable {
     private let lock = NSLock()
     /// nil: no copy; `.some(nil)`: read, and no key is saved.
-    private var copy: String??
+    private var copy: LocalRouterAccountKey??
     /// How many changes were announced, so a read that a change overtook isn't kept.
     private var changes = 0
     private var failing = false
@@ -276,8 +284,8 @@ final class LocalRouterKeyCache: @unchecked Sendable {
 
     /// The saved key, nil when none is saved: the kept copy, else a read of `store`, kept while `changes` (the store's
     /// change notification) is watched.
-    func key(from store: any LocalRouterAccountKeyStore, changes notification: String?) throws -> String? {
-        let (kept, seen, keeps) = lock.withLock { () -> (String??, Int, Bool) in
+    func key(from store: any LocalRouterAccountKeyStore, changes notification: String?) throws -> LocalRouterAccountKey? {
+        let (kept, seen, keeps) = lock.withLock { () -> (LocalRouterAccountKey??, Int, Bool) in
             if !watchTried {
                 watchTried = true
                 watch = notification.flatMap { watchChanges(named: $0) }
@@ -285,7 +293,7 @@ final class LocalRouterKeyCache: @unchecked Sendable {
             return (copy, changes, watch != nil)
         }
         if let kept { return kept }
-        let key = try store.load().flatMap { $0.isEmpty ? nil : $0 }
+        let key = try store.load().flatMap { $0.secret.isEmpty ? nil : $0 }
         lock.withLock {
             failing = false
             if key != nil {
@@ -361,17 +369,11 @@ public enum LocalRouterPolicy {
     }
 
     /// The coordinator path for a local inference path this router may pass on; nil for every other path, which
-    /// only this Mac serves (models, health, tokenizer utilities, embeddings, batches, stored responses).
+    /// only this Mac serves (models, health, tokenizer utilities, embeddings, batches, stored responses). Any
+    /// spelling the SDK router resolves to the route counts (`LocalRoute`).
     public static func upstreamPath(forLocalPath path: String) -> String? {
-        switch path {
-        case "/v1/chat/completions", "/chat/completions": return "/v1/chat/completions"
-        case "/v1/completions", "/completions": return "/v1/completions"
-        case "/v1/responses", "/responses": return "/v1/responses"
-        default: return nil
-        }
+        LocalRoute(method: .post, path: path).upstreamPath
     }
-
-    public static func isModelsPath(_ path: String) -> Bool { path == "/v1/models" || path == "/models" }
 
     /// The route for a request's client. One on another machine never takes the paid hop (`prefer`): whoever holds the
     /// local API's key there may use this Mac and the owner's other Macs (`self`, free), never the owner's balance. So

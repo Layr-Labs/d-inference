@@ -272,7 +272,7 @@ class ReleasePipelineTests(unittest.TestCase):
         # The build stays on Blacksmith in the credentialed workflow; the
         # shards read their lane in the workflow that gets no secrets.
         lanes = [(RELEASE, 'build-provider', 'release', 'resolve-env', 'blacksmith-12vcpu-macos-27'),
-                 (QUALIFY, 'qualify-sdk-shard', 'qualification', 'route',
+                 (QUALIFY, 'qualify-sdk-shard', 'qualification', r'\[route, qualify-sdk-build\]',
                   "${{ fromJSON(needs.route.outputs.routes)['release-qualify'] }}")]
         for workflow, name, lane, needed, runner in lanes:
             content = job(workflow, name)
@@ -727,6 +727,9 @@ class ReleasePipelineTests(unittest.TestCase):
         self.assertIn('      fail-fast: false\n', shards)
         self.assertIn('        shard: [1, 2, 3, 4, 5]\n', shards)
         self.assertIn('          shard: ${{ matrix.shard }}/${{ strategy.job-total }}\n', shards)
+        # Three concurrent selections per shard, as in CI: the 12x32 lane has
+        # the room and each shard still runs a fifth of the suite.
+        self.assertIn("      PROVIDER_TEST_PROCESSES: '3'\n", shards)
         # One job carries the qualification result that signing needs and that
         # recovery binds by name; a shard's name never matches it.
         identity = (ROOT / 'scripts/provider_release_resume/identity.py').read_text()
@@ -779,6 +782,10 @@ class ReleasePipelineTests(unittest.TestCase):
         lane = ACTION.split('- name: Validate lane\n', 1)[1].split('\n    - name:', 1)[0]
         self.assertIn('if [ "$LANE" != qualification ]', lane)
         self.assertIn('^([1-9][0-9]*)/([1-9][0-9]*)$', lane)
+        # Prompt Parity's shard follows PARITY_SHARD and PROVIDER_TEST_PROCESSES:
+        # selection 2 is in shard 2 with one process, shard 1 with three.
+        self.assertIn('parity_shard=$(python3 scripts/provider-test-shards.py parity-job "$total")', lane)
+        self.assertNotIn('parity_shard=$(( total < 2 ? total : 2 ))', lane)
         self.assertNotIn('shard:', job(RELEASE, 'build-provider'))
         self.assertNotIn('shard:', WARM)
 
@@ -855,7 +862,7 @@ class ReleasePipelineTests(unittest.TestCase):
         for runner in re.findall(r'(?m)^    runs-on: (.+)$', RELEASE):
             self.assertRegex(runner, r'^(blacksmith-[a-z0-9-]+|ubuntu-24\.04)$')
         self.assertEqual(set(re.findall(r'(?m)^  ([a-z][a-z0-9-]*):\n', QUALIFY.split('\njobs:\n', 1)[1])),
-                         {'route', 'qualify-sdk-shard', 'qualify-sdk'})
+                         {'route', 'qualify-sdk-build', 'qualify-sdk-shard', 'qualify-sdk'})
         # Qualification builds and tests on the release toolchain, as before.
         self.assertIn("  DARKBLOOM_PROVIDER_TOOLCHAIN: release\n", QUALIFY)
         self.assertIn("  MLX_METALLIB_DEPLOYMENT_TARGET: '26.2'\n", QUALIFY)
@@ -978,7 +985,7 @@ class ReleasePipelineTests(unittest.TestCase):
                          "(needs.resolve-env.outputs.environment == 'staging' && vars.STAGING_CLUSTER_RUNTIME_ENABLED == 'true') || "
                          "(needs.resolve-env.outputs.environment == 'prod' && vars.PROD_CLUSTER_RUNTIME_ENABLED == 'true') || "
                          "(needs.resolve-env.outputs.environment == 'pentest' && vars.PENTEST_CLUSTER_RUNTIME_ENABLED == 'true')) }}")
-        for variable in ('DEV', 'STAGING', 'PROD'):
+        for variable in ('DEV', 'STAGING', 'PROD', 'PENTEST'):
             self.assertEqual(RELEASE.count(f'vars.{variable}_CLUSTER_RUNTIME_ENABLED'), 1)
         self.assertEqual(RELEASE.count('CLUSTER_RUNTIME_SEND: >-'), 1)
         # The facts step names the file for prepare only when the block is sent.
@@ -1202,6 +1209,35 @@ class ReleasePipelineTests(unittest.TestCase):
             with self.subTest(job=name):
                 self.assertIn('    permissions:\n      contents: read\n', job(QUALIFY, name))
 
+    def test_only_the_registration_and_the_pentest_upload_request_an_oidc_token(self):
+        # publish-release mints the release OIDC token of the registration; stage-pentest
+        # exchanges one for the pen-test bucket. No other job of the lane can request one,
+        # and every caller grants the union of the jobs' permissions.
+        jobs = re.findall(r'(?m)^  ([A-Za-z0-9_-]+):\n', RELEASE.split('\njobs:\n', 1)[1])
+        with_token = [name for name in jobs if 'id-token: write' in job(RELEASE, name)]
+        self.assertEqual(with_token, ['publish-release', 'stage-pentest'])
+        self.assertNotIn('id-token', RELEASE.split('\njobs:\n', 1)[0].split('\npermissions:', 1)[1].split('\nenv:', 1)[0])
+        self.assertIn('    permissions:\n      contents: write   # gh release create; no other job of this workflow writes\n'
+                      '      actions: read\n      id-token: write   ', job(RELEASE, 'publish-release'))
+        self.assertIn('\n  id-token: write   # publish-release and stage-pentest OIDC', CALLER.split('\njobs:\n', 1)[0])
+        self.assertIn('    permissions:\n      contents: write\n      actions: read\n      id-token: write\n',
+                      job(DEV_CALLER, 'dev'))
+
+    def test_the_registration_mints_its_token_with_the_lanes_audience_variable(self):
+        # The audience is each lane's repository variable, never a secret, and the
+        # registration step alone reads it; the script mints and masks the token.
+        publish = job(RELEASE, 'publish-release')
+        register = dict(named_steps(publish))['Register release with coordinator and publish aliases']
+        self.assertIn("          RELEASE_OIDC_AUDIENCE: >-\n"
+                      "            ${{ (needs.resolve-env.outputs.environment == 'prod' && vars.PROD_RELEASE_OIDC_AUDIENCE) ||\n"
+                      "                (needs.resolve-env.outputs.environment == 'staging' && vars.STAGING_RELEASE_OIDC_AUDIENCE) ||\n"
+                      "                (needs.resolve-env.outputs.environment == 'dev' && vars.DEV_RELEASE_OIDC_AUDIENCE) || '' }}\n",
+                      register)
+        self.assertIn('provider-release-publication.py publish', register)
+        self.assertEqual(RELEASE.count('RELEASE_OIDC_AUDIENCE: >-'), 1)
+        self.assertNotRegex(RELEASE, r'secrets\.[A-Z_]*OIDC')
+        self.assertNotIn('ACTIONS_ID_TOKEN_REQUEST', RELEASE)
+
     def test_the_provider_build_list_is_prepared_after_publication_without_credentials(self):
         # The next signed provider build list adds this release's build, read
         # from the publication artifact by ID and digest. It holds no secret,
@@ -1296,6 +1332,58 @@ class ReleasePipelineTests(unittest.TestCase):
         # The callers pass their secrets through and name no environment of a job.
         for caller in (CALLER, DEV_CALLER):
             self.assertNotRegex(caller, r'(?m)^    environment:')
+
+
+    def test_every_release_provider_caller_grants_required_reusable_permissions(self):
+        # GitHub Actions validates caller->reusable permissions statically at
+        # workflow startup across every job in release-provider.yml, even jobs
+        # skipped at runtime (e.g. stage-pentest's id-token: write). Missing a
+        # permission on any caller job causes immediate startup_failure.
+        levels = {'none': 0, 'read': 1, 'write': 2}
+
+        def parse_permissions(block, indent):
+            match = re.search(rf'(?m)^{indent}permissions:\n((?:{indent}  [^\n]+\n)+)', block)
+            if not match:
+                return None
+            perms = {}
+            for raw in match.group(1).splitlines():
+                line = raw.split('#', 1)[0].strip()
+                if not line:
+                    continue
+                scope, level = [part.strip() for part in line.split(':', 1)]
+                perms[scope] = level
+            return perms
+
+        reusable_jobs = re.findall(r'(?m)^  ([A-Za-z0-9_-]+):\n', RELEASE.split('\njobs:\n', 1)[1])
+        required = {}
+        id_token_jobs = []
+        for jname in reusable_jobs:
+            jperms = parse_permissions(job(RELEASE, jname), '    ')
+            self.assertIsNotNone(jperms, f'release-provider.yml job {jname} must declare explicit permissions')
+            for scope, level in jperms.items():
+                if levels[level] > levels[required.get(scope, 'none')]:
+                    required[scope] = level
+                if scope == 'id-token' and level != 'none':
+                    id_token_jobs.append(jname)
+        self.assertEqual(id_token_jobs, ['publish-release', 'stage-pentest'])
+        self.assertEqual(required, {'contents': 'write', 'actions': 'read', 'id-token': 'write'})
+
+        for fname, text in (('release-swift.yml', CALLER), ('release-dev-branch.yml', DEV_CALLER)):
+            header, jobs_body = text.split('\njobs:\n', 1)
+            wf_perms = parse_permissions(header, '') or {}
+            for jname in re.findall(r'(?m)^  ([A-Za-z0-9_-]+):\n', jobs_body):
+                jblock = job(text, jname)
+                if 'uses: ./.github/workflows/release-provider.yml' not in jblock:
+                    continue
+                jperms = parse_permissions(jblock, '    ')
+                eff = jperms if jperms is not None else wf_perms
+                for scope, need in required.items():
+                    with self.subTest(caller=fname, job=jname, scope=scope):
+                        self.assertGreaterEqual(
+                            levels.get(eff.get(scope, 'none'), 0),
+                            levels[need],
+                            f'{fname}:{jname} grants {scope}:{eff.get(scope, "none")} < required {need}',
+                        )
 
 
 if __name__ == '__main__':

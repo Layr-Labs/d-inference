@@ -28,6 +28,7 @@ extension ProviderLoop {
         nonce: String,
         timestamp: String,
         signingProtocol requested: Int?,
+        modelArtifactProtocol: Int? = nil,
         send: SendHandle
     ) {
         logger.info(.attestationChallengeReceived)
@@ -42,25 +43,18 @@ extension ProviderLoop {
         }
 
         do {
-            let activeModelHash: String?
-            if let modelId = state.currentModel {
-                activeModelHash = liveModelHashes[modelId]
-            } else {
-                activeModelHash = nil
-            }
-
-            // Report hashes ONLY for models we are CURRENTLY SERVING (a live
-            // slot this session), never for every advertised model. Registration
-            // still advertises all models' startup hashes (the coordinator's
-            // catalog routing filter needs them, and a stale IDLE model there
-            // degrades to a gentle silent deroute). But the challenge response
-            // feeds the coordinator's model-swap *hard-untrust* check: reporting
-            // a hash for an idle, unloaded model would hard-untrust this provider
-            // the moment that model's catalog hash changes (e.g. a re-publish)
-            // before we re-download it — even though we never served stale
-            // weights. A model that has been idle-unloaded drops out
-            // automatically here because it no longer has a slot.
-            let loadedModelHashes = loadedModelHashesSnapshot()
+            // Both model-hash fields come from installed slots: the digest each
+            // load verified for the bytes it installed (`challengeModelHashes`).
+            // Registration still advertises every model's hash for cold
+            // routing, but a challenge reports only models with a live slot:
+            // the coordinator hard-untrusts on a mismatch, and an idle,
+            // unloaded model whose catalog hash changed (a re-publish) before
+            // its re-download must not trip that, since it serves nothing.
+            let (activeModelHash, loadedModelHashes) = challengeModelHashes()
+            // Only a coordinator that asks verifies them: signing them for
+            // one that does not would change the status it rebuilds.
+            let modelArtifactHashes = ModelArtifactProtocol.answers(modelArtifactProtocol)
+                ? loadedModelArtifactHashesSnapshot() : [:]
 
             let response = try builder.buildChallengeResponse(
                 nonce: nonce,
@@ -70,7 +64,8 @@ extension ProviderLoop {
                 binaryHash: binaryHash,
                 activeModelHash: activeModelHash,
                 runtimeHashes: augmentRuntimeHashesWithMetallib(loopConfig.runtimeHashes),
-                modelHashes: loadedModelHashes
+                modelHashes: loadedModelHashes,
+                modelArtifactHashes: modelArtifactHashes
             )
 
             send.send(.attestationResponse(AttestationResponsePayload(
@@ -84,7 +79,8 @@ extension ProviderLoop {
                 binaryHash: response.binaryHash,
                 activeModelHash: response.activeModelHash,
                 templateHashes: response.templateHashes,
-                modelHashes: response.modelHashes
+                modelHashes: response.modelHashes,
+                modelArtifactHashes: response.modelArtifactHashes
             )))
 
             logger.info(.attestationResponseSent)
@@ -92,6 +88,18 @@ extension ProviderLoop {
             logger.error(.attestationSigningFailed)
             logger.error("Failed to sign attestation challenge: \(error)")
         }
+    }
+
+    /// The artifact digests of each model `challengeModelHashes` reports:
+    /// the files its slot's tokenizer was built from
+    /// (`TokenizerHandle.artifactHashes`), for the slots that have them.
+    internal func loadedModelArtifactHashesSnapshot() -> [String: [String: String]] {
+        var result: [String: [String: String]] = [:]
+        for (modelId, slot) in modelSlots where !modelsUnloading.contains(modelId) {
+            let hashes = slot.tokenizer.artifactHashes
+            if !hashes.isEmpty { result[modelId] = hashes }
+        }
+        return result
     }
 
     // MARK: - Code-identity (APNs) challenge

@@ -1,6 +1,6 @@
 # Provider Model Registry Boundary
 
-> Last updated: 2026-12-03
+> Last updated: 2026-12-22
 
 Providers discover model identity through external registry manifests, then
 download and verify model bytes locally. The database and catalog API are owned
@@ -14,6 +14,16 @@ downloads published artifacts and verifies them. Discovery is not full weight
 hashing: retain fast startup scans and on-demand verification. Broken templates
 must be reported rather than silently repaired.
 
+Since 0.10.25 the downloader's two publication points, `publishRevision` and
+`activateRevision` (`ModelArtifactRevision.swift`), also record each model ID this
+provider process publishes or activates (`ModelRevisionsPublishedInProcess`, in
+memory only): a coordinator prefetch, an Autopilot download, a revision update or
+a recovery. A build another process published, such as the operator's own
+`darkbloom models download`, is never recorded; that is how
+[Model Autopilot](model-autopilot.md) tells an operator's verified download apart
+while the provider runs (see [model-autopilot.md](model-autopilot.md): after a
+restart every cached current catalog build is a candidate again).
+
 `ModelCatalogClient` reads the coordinator's catalog and manifests through
 `CoordinatorURLSession` by default, so a release build accepts those answers
 only from the build's coordinator under a pinned certificate authority
@@ -26,7 +36,11 @@ compiles and feeds each template exactly as the serving tokenizer does: the
 same tool-argument null rewrites (`renderingToolArgumentNulls`), normalization
 and message sanitizer (`sanitizeMessageForJinja`), so "renders at discovery"
 stays "renders at request time". Neither changes the prompt contract ID, which
-hashes the artifact files and the declared normalization version.
+hashes the artifact files and the declared normalization version
+(`darkbloom-request-normalization-v10`). That version covers the Claude Code
+budget-marker strip in provider request preparation and
+`ChatTemplateFixes.normalizeMessages`, mirrored by the coordinator prompt
+sidecar.
 
 Foreground downloads (`darkbloom models download` and the `darkbloom start`
 picker) show one progress line for the whole model, never a line per file:
@@ -114,9 +128,12 @@ replace catalog/source identity or native pre-allocation validation.
 unchanged) writes shards with the file cache off and computes the per-file and
 aggregate SHA-256 from uncached reads. The two-Mac cluster's catalog download
 sets it, so provisioning a model does not leave tens of GB in the Mac's file
-cache before a memory-gated load. `WeightHasher` reads weights for the
-provider's start-time hash with `F_NOCACHE` too (same digest; it falls back to
-the earlier readers when the uncached read fails). The cluster store clones an
+cache before a memory-gated load. `WeightHasher` reads weights with
+`F_NOCACHE` too, for the provider's start-time hash (it falls back to the
+earlier readers when the uncached read fails), and so does the full read before
+every serving load, which gives the same digest. The digest covers file contents only;
+names, sizes and modification times never stand in for it
+([loaded weight digests](security/attestation.md#loaded-weight-digests)). The cluster store clones an
 installed model with the catalog's exact published `manifest.json` bytes,
 because the cluster worker pins those bytes; see
 [two Macs as one provider](../provider/two-mac-cluster.md#models).
@@ -144,6 +161,14 @@ and [revisions](../operations/model-revisions.md).
 Backend validation, database ownership and alias routing are documented in
 [platform model registry](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/docs/architecture/model-registry.md).
 No local backend build or deployment is part of this procedure.
+
+## Flash-Next discovery
+
+Release builds check both the serving ID and the snapshot's `model_type`
+(`qwen4_exp` or `qwen4_exp_text`). Renaming the directory leaves the
+[resident memory requirement](../provider/hardware-requirements.md#qwen4-learned-table-offload)
+and [the switch](../reference/configuration.md#flash-next) in force. Recovery can check the padded weight size from file metadata before
+starting the provider. This check preserves the separate integrity hash step.
 
 ## Flint shard-only local discovery
 

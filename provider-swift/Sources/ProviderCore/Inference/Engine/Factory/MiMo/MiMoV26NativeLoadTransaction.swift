@@ -164,6 +164,13 @@ final class MiMoV26NativeLoadRegistry: @unchecked Sendable {
         }
         for task in tasks { task.cancel() }
     }
+    #if DEBUG
+    func retainFaultForTesting(_ transaction: MiMoV26NativeLoadTransaction) {
+        precondition(self !== Self.shared)
+        retainFault(transaction, code: "metadata_test_fault")
+    }
+    #endif
+
     fileprivate func retainFault(_ transaction: MiMoV26NativeLoadTransaction, code: String) {
         let tasks: [any OwnedTask] = lock.withLock {
             guard entries[transaction.id]?.transaction === transaction else { return [] }
@@ -224,6 +231,16 @@ final class MiMoV26NativeLoadRegistry: @unchecked Sendable {
             completedTask(transactionID: transaction.id, taskID: id)
         }
     }
+    /// Called only after checking the actor's operations and handoffs. A fault
+    /// closes admission, but the registry may still own tasks from another loop.
+    func onlyIdleFaults(_ ids: Set<UUID>) -> Bool {
+        lock.withLock {
+            Set(entries.keys) == ids && entries.allSatisfy { id, entry in
+                faults[id] != nil && entry.tasks.isEmpty
+            }
+        }
+    }
+
     var hasRetainedFault: Bool { lock.withLock { !faults.isEmpty } }
     /// Refusal fact for reclaim/regrow, never a completion or memory-credit
     /// grant. Publication sealing's temporary draining flag is not closing.

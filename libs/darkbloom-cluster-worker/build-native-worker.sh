@@ -87,11 +87,10 @@ if [[ "$actual_sha" != "$metallib_sha" ]]; then
   echo 'Copied metallib pin differs' >&2
   exit 1
 fi
-# The paged KV backend compiles `pagedattention.metal` at runtime and looks for
-# it beside the executable or at the root of a resource bundle there. This
-# build writes macOS-layout bundles (`Contents/Resources`), where the lookup
-# never finds it, so a paged stage would refuse to load. Place the one source
-# beside the binary, as the metallib is; never two different copies.
+# The worker compiles the paged-attention source built into it and never reads
+# `pagedattention.metal`. The shipped copy beside the binary is what launchers
+# hash (and members register); the worker refuses another digest. Place the one
+# source beside the binary, as the metallib is; never two different copies.
 # (Literal paths: nullglob would keep a missing one, so keep only regular files.)
 paged_sources=()
 for candidate in "$binary_dir/mlx-swift-lm_MLXLMCommon.bundle/pagedattention.metal" \

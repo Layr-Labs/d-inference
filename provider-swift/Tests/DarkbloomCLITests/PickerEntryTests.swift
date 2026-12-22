@@ -295,4 +295,23 @@ struct PickerEntryTests {
         #expect(entries.prefix(2).allSatisfy { $0.downloaded })
         #expect(entries.last?.downloaded == false)
     }
+
+    @Test("a downloaded model below its catalog min RAM is shown but cannot be selected")
+    func downloadedBelowCatalogMinRamCannotBeSelected() {
+        let qwen = model("qwen4-35b-a3b", displayName: "Qwen4", sizeGb: 35.2, minRamGb: 96)
+        let entries = Start.buildPickerEntries(
+            rows: [row(qwen)],
+            downloadedIDs: ["qwen4-35b-a3b"],
+            localMemoryByID: ["qwen4-35b-a3b": 39.36],
+            resumableIDs: [],
+            memoryGb: 64
+        )
+        #expect(entries.count == 1, "a model on disk is still shown")
+        #expect(!Start.pickerSelectionFitsBudget(entries, memoryGb: 64))
+        #expect(Start.pickerSelectionFitsBudget(entries, memoryGb: 96))
+        #expect(Start.resolveFallbackSelection(input: "1", entries: entries, memoryGb: 64)
+            == .rejected("Qwen4 needs at least 96 GB RAM; this Mac has 64 GB. Choose a smaller model."))
+        #expect(Start.pickerPreselection(
+            entries: entries, memoryGb: 64, reserveMode: .selectedModels, lastUsed: ["qwen4-35b-a3b"]).isEmpty)
+    }
 }

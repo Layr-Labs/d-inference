@@ -324,6 +324,35 @@ struct SharedShippingProfileTests {
         #expect(config.defersRecurrentCommits == nil, "the SDK reads the operator's process switch")
     }
 
+    /// Beside other models on an M5 Ultra the A3B holds standing wired residency unless the operator turns it off.
+    @Test func theA3BHoldsItsMemoryResidentBesideOtherModels() {
+        let key = Qwen4WiredResidency.environmentKey
+        func held(_ environment: [String: String], applied: Defaults.AppliedShippingProfile?) -> Bool {
+            let slot = Defaults.slotEnvironment(
+                environment, modelID: Self.a3b, modelType: "qwen4_moe", applied: applied, onByDefault: [])
+            return Qwen4WiredResidency.isEnabled(modelType: "qwen4_moe", environment: slot)
+        }
+        for value in [nil, "", "1", "on", "0", "off", "false", "no"] {
+            let set = value.map { [key: $0] } ?? [:]
+            let process = Self.started(set, shared: true, onByDefault: [])
+            let expected = !["0", "off", "false", "no"].contains(value)
+            #expect(held(process.environment, applied: process.applied) == expected, "\(value ?? "unset")")
+            // Another model's slot sees what the process was started with.
+            let gemma = Defaults.slotEnvironment(
+                process.environment, modelID: Self.gemma, modelType: "gemma4", applied: process.applied, onByDefault: [])
+            #expect(gemma[key] == value)
+            if let value, !value.isEmpty {
+                #expect(LaunchAgent.passthroughEnvironment(from: [key: value], qwen4ResidencyProjected: false)[key] == value)
+            }
+        }
+        // Served alone (its wired limit does this), on an M5 Max and without a profile it stays an opt-in.
+        let alone = Defaults.AppliedShippingProfile(name: "", model: Self.a3b, settings: Self.installed)
+        let max = Defaults.AppliedShippingProfile(name: "", model: Self.a3b, settings: [:], isShared: true)
+        for applied in [alone, max, nil] {
+            #expect(!held([:], applied: applied) && held([key: "1"], applied: applied))
+        }
+    }
+
     /// `DARKBLOOM_QWEN4_SHARED_HOLD_SPAN` sets the A3B's decode-only steps beside other models and nothing else.
     @Test func theHoldSpanReachesTheA3BAloneAndOnlyBesideOtherModels() {
         let key = Defaults.sharedHoldSpanKey

@@ -157,7 +157,8 @@ extension SDKFeatureDefaults {
     /// its `.slot` settings, marked as built in, and another family's leaves out
     /// every `.process` setting; otherwise it is `environment` unchanged. Only
     /// that A3B's slot sees `sharedHoldSpanKey`, and no slot `sharedStepTokensKey`, which the
-    /// profile already carries.
+    /// profile already carries. On an M5 Ultra that slot also holds standing
+    /// wired residency unless the process says otherwise (`Qwen4WiredResidency`).
     static func slotEnvironment(
         _ environment: [String: String], modelID: String, modelType: String?,
         applied: AppliedShippingProfile? = appliedProfile, onByDefault: @autoclosure () -> [String] = resolvedOnByDefault
@@ -176,6 +177,13 @@ extension SDKFeatureDefaults {
             if applied.slotSettings.keys.contains(where: { shippingScope($0) == .slot }) {
                 slot[sharedHoldSpanKey] = sharedHoldSpanValues.contains(holdSpan) ? holdSpan : sharedHoldSpanDefault
                 marked.insert(sharedHoldSpanKey)
+                // Beside other models nothing else keeps the weights resident
+                // (the profile's wired limit is for the A3B alone), and macOS
+                // lets go of them after about 1 s without work.
+                if (slot[Qwen4WiredResidency.environmentKey] ?? "").isEmpty {
+                    slot[Qwen4WiredResidency.environmentKey] = "1"
+                    marked.insert(Qwen4WiredResidency.environmentKey)
+                }
             }
         } else if !Qwen4SupportPolicy.isQwen4ModelType(modelType) {
             // As without the profile: a chip default for the same key stays.

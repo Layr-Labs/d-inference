@@ -2420,7 +2420,12 @@ next periodic tick. All resident non-native-shutdown `EngineV2` slots also run
 an idle Metal residency heartbeat every 1,000 ms (`DARKBLOOM_IDLE_RESIDENCY_HEARTBEAT`,
 paused across surviving slots during active Autopilot swaps or model loads via
 `syncIdleResidencyHeartbeatSuppression`, and stopped cleanly on unload/shutdown)
-to avoid ~200–300 ms Token-1 re-wiring stalls after idle gaps. Independent 5 s
+to avoid ~200–300 ms Token-1 re-wiring stalls after idle gaps. The heartbeat
+keeps only what MLX's residency sets hold, and without a wired limit or ticket
+they are empty; so on an M5 Ultra that may serve other models too, a
+Qwen4-35B-A3B slot holds standing wired residency
+(`DARKBLOOM_QWEN4_WIRED_RESIDENCY`), which covers every model in the process.
+Independent 5 s
 liveness adds about 200/s.
 `EngineV2Bridge+SSDPrefixCache.swift` updates local SSD observations every
 15 s (66.7 snapshots/s versus 8.3 at 120 s for one active store per Mac).

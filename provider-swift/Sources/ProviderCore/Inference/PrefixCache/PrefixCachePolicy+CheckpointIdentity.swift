@@ -69,6 +69,11 @@ extension PrefixCachePolicy {
                       LaunchAgentForwardingRegistry.gemmaVisionFastPathKey,
                       SSDPrefixCachePolicy.terminalGeneratedCheckpointFlag])
 
+    /// Whether memory stays resident for the GPU changes no number.
+    private static let residencyKeys: Set<String> = [
+        Qwen4WiredResidency.environmentKey, Qwen4WiredResidency.heartbeatEnvironmentKey,
+    ]
+
     private static func bindCheckpointSettings(
         to numerics: inout [String: String], environment: [String: String],
         processEnvironment: [String: String], nativeModelType: String?
@@ -82,6 +87,7 @@ extension PrefixCachePolicy {
                     || key.hasPrefix("DARKBLOOM_NEMOTRON35_")
                     || key.hasPrefix("DARKBLOOM_GPTOSS_") || key.hasPrefix("DARKBLOOM_GEMMA4_")
                     || key.hasPrefix("DARKBLOOM_DIFFUSION_") {
+                if residencyKeys.contains(key) { continue }
                 numerics[scope + "." + key] = value
             }
             if nativeModelType == "mimo_v2" {

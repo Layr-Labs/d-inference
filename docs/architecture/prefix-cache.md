@@ -778,7 +778,9 @@ only anchors at or below the prompt until the coordinator protocol can verify
 generated-prefix anchors; the terminal file still resolves provider-locally
 when the next turn re-renders the reply verbatim. The switch is part of the
 complete-checkpoint numerics identity, so a switch-off process cannot restore a
-terminal checkpoint written while it was on. MTP decode steps, decode-vs-
+terminal checkpoint written while it was on. Switches that change no number,
+such as those for preparing media or for keeping memory resident for the GPU
+(`DARKBLOOM_QWEN4_WIRED_RESIDENCY`), are left out of it. MTP decode steps, decode-vs-
 prefill parity and verbatim-render adoption remain qualification gates before
 enabling it. The rule rests on the
 [native-checkpoint chunk-partition parity measurement](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/docs/reports/2026-09-27-qwen-chunk-partition-parity.md):

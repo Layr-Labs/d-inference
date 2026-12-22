@@ -245,17 +245,18 @@ struct PrefixCacheCheckpointIdentityTests {
         #expect(identity() == base)
     }
 
-    @Test("Media-preparation stream switches keep every checkpoint namespace", arguments: [
+    @Test("Media-preparation and residency switches keep every checkpoint namespace", arguments: [
         EngineV2VisionPrefill.gemmaMediaPrepStreamEnvironmentKey,
         EngineV2VisionPrefill.mediaPrepStreamEnvironmentKey,
         FastBase64Media.environmentKey, FastImagePreparation.environmentKey,
         GemmaImageByImage.environmentKey,
         ImageResizeWarmup.environmentKey,
         LaunchAgentForwardingRegistry.gemmaVisionFastPathKey,
+        Qwen4WiredResidency.environmentKey, Qwen4WiredResidency.heartbeatEnvironmentKey,
     ])
     func mediaPrepStreamSwitchesAreNotNumerics(key: String) throws {
-        // Which GPU stream prepares media changes no numerics, so neither
-        // switch may cold-start a model's checkpoints.
+        // Which GPU stream prepares media, or whether memory stays resident,
+        // changes no numerics, so no switch may cold-start a model's checkpoints.
         #expect(!key.hasPrefix("DARKBLOOM_GEMMA4_"))
         let base = try #require(identity())
         for value in ["1", "0"] {

@@ -537,6 +537,9 @@ public enum LaunchAgentForwardingRegistry {
     /// parent decoding for every model): the seam-wide certified-token rollback.
     /// `DARKBLOOM_GEMMA4_NAX_GROUP32`: the Gemma 4 row-mapped NAX group32
     /// tile, on by default on M5 Ultra; `0` keeps the parent kernel.
+    /// `DARKBLOOM_GEMMA4_FUSED_EXPERT_REDUCTION` (SDK-read, once per process): on
+    /// GPUs with accelerators, Gemma 4's prompts reduce their expert rows in one
+    /// launch by default; `0` restores the three passes. Outputs keep their bits.
     /// `DARKBLOOM_GEMMA4_FUSED_NORMS` (SDK-read, once per process): exact `1`
     /// opts Gemma 4's decode-shaped forwards into the checked M5 kernels (norm
     /// chains, paged attention prologue, expert routing, GeGLU, expert sum);
@@ -897,6 +900,7 @@ public enum LaunchAgentForwardingRegistry {
         "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_MULTI_ROW",
         "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_TEMPERATURE",
         "DARKBLOOM_GEMMA4_NAX_GROUP32",
+        "DARKBLOOM_GEMMA4_FUSED_EXPERT_REDUCTION",
         "DARKBLOOM_GEMMA4_FUSED_NORMS",
         "DARKBLOOM_GEMMA4_FUSED_ATTENTION_PROLOGUE",
         "DARKBLOOM_GEMMA4_FUSED_ROUTING",

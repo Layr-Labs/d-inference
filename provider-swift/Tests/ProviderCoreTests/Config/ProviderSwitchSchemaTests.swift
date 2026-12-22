@@ -61,7 +61,7 @@ struct ProviderSwitchSchemaTests {
         let entries = ProviderSwitchSchema.entries
         #expect(entries.count
             == Qwen4KillSwitches.all.count + Gemma4KillSwitches.all.count + BetaFeatures.all.count)
-        #expect(entries.count == 277)
+        #expect(entries.count == 278)
         #expect(Set(entries.map(\.id)).count == entries.count)
         #expect(ProviderSwitchSchema.validate(entries).isEmpty)
         #expect(ProviderSwitchSchema.byID.count == entries.count)
@@ -299,8 +299,8 @@ struct ProviderSwitchSchemaTests {
         let matrix = ProviderSwitchSchema.markdownMatrix()
         #expect(matrix == ProviderSwitchSchema.markdownMatrix())
         #expect(matrix.hasPrefix("# Provider switch schema matrix\n\n> Last updated: "))
-        #expect(matrix.contains("| Total entries | 277 |"))
-        #expect(matrix.contains("| On by default | 179 |"))
+        #expect(matrix.contains("| Total entries | 278 |"))
+        #expect(matrix.contains("| On by default | 180 |"))
         #expect(matrix.contains("| Off or per-model by default | 97 |"))
         #expect(matrix.contains("| `DARKBLOOM_QWEN4_PAGED_SEGMENT_MIB` |"))
         #expect(matrix.contains("| `DARKBLOOM_QWEN4_MULTIROW` | environment | qwen4 | environment_word | on |"))

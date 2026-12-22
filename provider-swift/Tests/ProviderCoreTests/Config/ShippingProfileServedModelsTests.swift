@@ -50,6 +50,20 @@ struct ShippingProfileServedModelsTests {
         #expect(Self.profile(switched, enabled: [Self.a3b]) == nil)
     }
 
+    @Test func aRefusedFlashNextIsNotASecondModel() {
+        let selected = [Self.a3b, Qwen4ModelIdentity.registryModelID]
+        let both = LaunchAgent.serviceProgramArguments(
+            binaryPath: Self.binary, coordinatorURL: "wss://coordinator.example", models: selected, configPath: nil)
+        FlashNextLoadRefusal.$simulateRelease.withValue(true) {
+            #expect(Self.profile(both)?.settings == Self.installed)
+            let saved = Self.profile(Self.network, enabled: selected, pinned: true)
+            #expect(saved?.settings == Self.installed && saved?.model == Self.a3b)
+            // A model that loads still counts, and nothing left to serve is not one model.
+            #expect(Self.profile(Self.network, enabled: selected + [Self.gemma], pinned: true)?.settings != Self.installed)
+            #expect(Self.profile(Self.network, enabled: [Qwen4ModelIdentity.registryModelID], pinned: true) == nil)
+        }
+    }
+
     @Test func autopilotConsentIsNeverOneModelOnANetworkStart() {
         #expect(Self.profile(Self.network, autopilot: true) == nil)
         #expect(Self.profile(Self.network, enabled: [Self.a3b], autopilot: true, pinned: true) == nil)

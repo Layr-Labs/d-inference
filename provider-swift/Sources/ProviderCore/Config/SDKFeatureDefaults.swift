@@ -520,7 +520,8 @@ public enum SDKFeatureDefaults {
 
     /// The one model a single-Mac `darkbloom start` argv serves, resolved as
     /// the start resolves it, for its shipping profile; nil unless that is
-    /// provably exactly one model:
+    /// provably exactly one model, not counting a Flash-Next this release
+    /// refuses to load (`FlashNextLoadRefusal`):
     /// - launchd's network child (`--foreground` without `--local`) serves its
     ///   config's `[backend] enabled_models` over the `--model`s baked into its
     ///   job once the file names that key (`pinnedSelection`,
@@ -546,14 +547,20 @@ public enum SDKFeatureDefaults {
         let named = flags.map { arguments[$0 + 1] }
         let local = arguments.contains("--local")
         guard arguments.contains("--foreground") || (local && arguments.contains("--here")) else {
-            return named.count == 1 ? named[0] : nil
+            return onlyOffered(named)
         }
         guard let saved = saved() else { return nil }
         // Empty: every model on this Mac.
         let served = LaunchAgent.effectiveModels(named: named, saved: saved.enabledModels,
             all: arguments.contains("--all"), pinned: !local && pinnedSelection())
-        guard local || !saved.autopilotConsent, served.count == 1 else { return nil }
-        return served[0]
+        guard local || !saved.autopilotConsent else { return nil }
+        return onlyOffered(served)
+    }
+
+    /// The only one of `models` this release does not refuse to load.
+    private static func onlyOffered(_ models: [String]) -> String? {
+        let offered = models.filter { !FlashNextLoadRefusal.blocks($0) }
+        return offered.count == 1 ? offered[0] : nil
     }
 
     /// The config a `start` argv names (`--config` or `-c`, else the default

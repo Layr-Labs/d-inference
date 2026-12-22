@@ -37,7 +37,9 @@ forwarding path:
 Each key is probed with the standard values in
 `ProviderSwitchActivationMatrix.probeValues`, and a shipping-profile key
 (`SDKFeatureDefaults.shippingSettings`) also with its profile value and
-rollback, through the production
+rollback. A key that forwards exact values only
+(`LaunchAgentForwardingRegistry.sweepRules`, `shippingProfileRules`) is also
+probed with each of them. Every probe goes through the production
 `LaunchAgent.passthroughEnvironment` with an explicit empty injected set, the
 canonical single-Mac `LaunchAgent.makeServicePlist` environment (the test
 suite asserts every probe's installed-service environment equals the production

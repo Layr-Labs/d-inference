@@ -29,7 +29,7 @@ import ProviderAppAttest
 /// that depends on the key's reader. This enum records what the provider's
 /// forwarding layer does with the key and value it is given.
 public enum ProviderSwitchActivationMatrix {
-    /// How a key's service forwarding behaved across `probeValues`.
+    /// How a key's service forwarding behaved across its probes (`makeRow`).
     public enum Rule: String, Codable, Sendable, CaseIterable {
         /// Every non-empty probe value is persisted verbatim; empty is dropped.
         case verbatimNonEmpty
@@ -270,6 +270,11 @@ public enum ProviderSwitchActivationMatrix {
         var values = probeValues
         if let setting = SDKFeatureDefaults.shippingSettings[key] {
             for value in [setting.value, setting.rollback] where !values.contains(value) { values.append(value) }
+        }
+        // So is a key that forwards exact values only, at each of them.
+        if case .exactValues(let accepted)? = LaunchAgentForwardingRegistry.sweepRules[key]
+            ?? LaunchAgentForwardingRegistry.shippingProfileRules[key] {
+            for value in accepted.sorted() where !values.contains(value) { values.append(value) }
         }
         let cells = values.map { probe(key: key, value: $0) }
         let forwardingRule = classify(

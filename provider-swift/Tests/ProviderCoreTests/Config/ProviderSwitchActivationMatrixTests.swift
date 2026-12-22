@@ -36,12 +36,32 @@ struct ProviderSwitchActivationMatrixTests {
             .union(ProviderSwitchActivationMatrix.specialKeys)
         #expect(Set(keys) == expected)
         for row in rows {
-            // Shipping-profile keys are also probed at their installed value and rollback.
+            // Shipping-profile keys are also probed at their installed value and rollback,
+            // and keys that forward exact values only at each of them.
             let probes = ProviderSwitchActivationMatrix.probeValues
             let shipped = SDKFeatureDefaults.shippingSettings[row.key].map { [$0.value, $0.rollback] } ?? []
             var expectedProbes = probes
-            for value in shipped where !expectedProbes.contains(value) { expectedProbes.append(value) }
+            for value in shipped + Self.exactValues(row.key).sorted() where !expectedProbes.contains(value) {
+                expectedProbes.append(value)
+            }
             #expect(row.cells.map(\.input) == expectedProbes, "\(row.key)")
+        }
+    }
+
+    /// The values a key's rule accepts, where it lists them.
+    static func exactValues(_ key: String) -> Set<String> {
+        guard case .exactValues(let accepted)? = LaunchAgentForwardingRegistry.sweepRules[key]
+            ?? LaunchAgentForwardingRegistry.shippingProfileRules[key] else { return [] }
+        return accepted
+    }
+
+    /// Also where the shared spellings hold none of them, as for `2112` and `6208`.
+    @Test func everyExactValueAKeyAcceptsIsProbedAndForwarded() {
+        let shared = Set(ProviderSwitchActivationMatrix.probeValues)
+        #expect(Self.exactValues(SDKFeatureDefaults.sharedStepTokensKey).isDisjoint(with: shared))
+        for key in LaunchAgentForwardingRegistry.sweepRules.keys {
+            let accepted = Self.exactValues(key)
+            #expect(accepted.isSubset(of: Self.byKey[key]?.serviceForwardedValues ?? []), "\(key)")
         }
     }
 

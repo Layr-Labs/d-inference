@@ -8,6 +8,22 @@ or console deployment, feature activation, model promotion or hardware
 qualification. Sections marked historical retain the original candidate's
 qualification, opt-in and deployment limits rather than claiming activation.
 
+## v0.11.1 — candidate (unpublished)
+
+Prepared on 2026-12-21; tagging and publication are separate steps.
+
+### Upgrade and rollout notes
+
+- Builds on `v0.11.0` (`4fc1dba8`).
+- Contains one fix and nothing else. The SDK and MLX are those of `v0.11.0`.
+- The fix has no switch. The way back is the previous version.
+
+### Gemma 4 writes `#` again
+
+- On Macs serving the network, 0.11.0 lost every single `#` that Gemma 4 wrote: `C#` arrived as `C`, and a Python comment without its `#`. A `#` in a prompt also reached the model as a different token.
+- Answers with a JSON `response_format` start faster, and follow their schema's rules while they are written again. 0.11.0 couldn't build those rules for Gemma 4, tried again on every request, and then served it without them.
+- The cause was a parser that drops the invisible character U+FEFF, which Gemma 4's `tokenizer.json` uses in some entries. Every entry is now kept. Tokenizers without that character are read as before.
+
 ## v0.11.0 — candidate (unpublished)
 
 Prepared on 2026-12-18; tagging and publication are separate steps.

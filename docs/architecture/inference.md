@@ -6834,8 +6834,8 @@ requests 1 %), so `auto` requests, which return calls as generated, are left as 
   `QwenMediaPrepStreamTests`; and over 84 fresh starts on M5 Ultra and M5
   Max, for the same pixel input the tower-output hashes were identical with
   the option on and off, first use included). `Qwen4Exp` runs only the shared
-  tower code there; `DARKBLOOM_FAST_IMAGE_PREPARATION=0` keeps it on the
-  default stream. Families whose fused
+  tower code there, and by default only on an M5 Ultra: on an M5 Max, text beside
+  an image finished later (`DARKBLOOM_FAST_IMAGE_PREPARATION`). Families whose fused
   kernels require the default stream (`MLXProcessStreams`), and
   `PrismHadamardQwen35` and `Qwen3VL`, keep the default stream. The
   Qwen 3.8 tensor-parallel owner already prepares its patches on a CPU stream

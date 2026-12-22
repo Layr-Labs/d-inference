@@ -201,8 +201,9 @@ public enum LaunchAgentForwardingRegistry {
             // On unless exactly `0`, which starts each step of an engine build
             // when the build reaches it.
             EarlyEnginePreparation.environmentKey: binary,
-            // On unless exactly `0`, which decodes base64 media character by
-            // character and prepares Qwen4's media on the engine's GPU stream.
+            // `1` decodes base64 media from its bytes and prepares Qwen4's
+            // media on a GPU stream of its own, `0` neither; unset, the GPU
+            // decides (on for an M5 Ultra only).
             FastImagePreparation.environmentKey: binary,
             "DARKBLOOM_CBV2_FAIR_SHARE_DECODE": .exactValues(["0", "1", "true", "false", "yes", "no", "on", "off"]),
             "DARKBLOOM_CBV2_FAIR_SHARE_MIN_TOKENS": .boundedInteger(1...8),

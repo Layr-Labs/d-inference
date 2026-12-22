@@ -427,12 +427,15 @@ struct QwenMediaPrepStreamTests {
     @Test("Qwen4 prepares media on its own stream, byte-identically; either switch restores the shared one")
     func qwen4PreparesOnItsOwnStream() async throws {
         let fixture = try MediaPrepStreamFixture(qwen4: true)
-        let own = try await fixture.prepare(environment: [:])
-        let again = try await fixture.prepare(environment: [:])
+        let on = [FastImagePreparation.environmentKey: "1"]
+        let own = try await fixture.prepare(environment: on)
+        let again = try await fixture.prepare(environment: on)
         let shared = try await fixture.prepare(environment: [FastImagePreparation.environmentKey: "0"])
-        _ = try await fixture.prepare(environment: [EngineV2VisionPrefill.mediaPrepStreamEnvironmentKey: "0"])
+        _ = try await fixture.prepare(environment: on.merging([EngineV2VisionPrefill.mediaPrepStreamEnvironmentKey: "0"]) { $1 })
+        _ = try await fixture.prepare(environment: [:])
 
-        #expect(fixture.processor.onProcessDefaultStream == [false, false, true, true])
+        #expect(fixture.processor.onProcessDefaultStream
+            == [false, false, true, true, ImagePreparationDefault.gpu != "applegpu_g17d"])
         #expect(MLXProcessStreams.isOnDefaultGPUStream)
         for submission in [own, again] {
             #expect(submission.promptTokens == shared.promptTokens && submission.spans == shared.spans)
@@ -445,14 +448,21 @@ struct QwenMediaPrepStreamTests {
         }
     }
 
-    @Test("DARKBLOOM_FAST_IMAGE_PREPARATION is on unless exactly 0, and reaches the provider job")
+    @Test("DARKBLOOM_FAST_IMAGE_PREPARATION is on by default on an M5 Ultra only, and reaches the provider job")
     func fastImagePreparationSwitch() {
         let key = FastImagePreparation.environmentKey
         #expect(key == "DARKBLOOM_FAST_IMAGE_PREPARATION")
-        #expect(FastImagePreparation.isEnabled(environment: [:]))
-        #expect(FastImagePreparation.isEnabled(environment: [key: "1"]))
-        #expect(!FastImagePreparation.isEnabled(environment: [key: "0"]))
+        #expect(FastImagePreparation.isEnabled(environment: [:], gpu: "applegpu_g17d"))
+        let others = ["applegpu_g17s", "applegpu_g17p", "applegpu_g16s", "applegpu_g15d", "applegpu_g18d", "", nil] as [String?]
+        for gpu in others {
+            #expect(!FastImagePreparation.isEnabled(environment: [:], gpu: gpu), "\(gpu ?? "no GPU")")
+        }
+        for gpu in others + ["applegpu_g17d"] {
+            #expect(FastImagePreparation.isEnabled(environment: [key: "1"], gpu: gpu))
+            #expect(!FastImagePreparation.isEnabled(environment: [key: "0"], gpu: gpu))
+        }
         #expect(LaunchAgent.passthroughEnvironment(from: [key: "0"]) == [key: "0"])
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: "1"]) == [key: "1"])
     }
 
     @Test("DARKBLOOM_TTFT_MEDIA_PREP_STREAM is on by default and off only for the off words")

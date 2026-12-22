@@ -5281,7 +5281,11 @@ the walk beside the declarations, three passes) and GPT-OSS's render
 passes). Neither the number of tools nor `$ref`s that many properties share
 multiply the work. A tool the budget no longer covers renders as given, so a
 schema too large for the inbound repair on its own is not rewritten later
-either. Local
+either. Most such schemas render as given. When a Gemma 4 text prompt fails to
+render, it is rendered once more without the tools' schemas, and if that succeeds the
+request is refused as an unsupported tool schema
+(`provider-swift/Sources/ProviderCore/Inference/Tools/Gemma4UnsupportedToolSchema.swift`;
+`DARKBLOOM_GEMMA_TOOL_SCHEMA_REFUSAL=0` reports a template failure). Local
 references longer than 1,024 bytes (`maxReferenceBytes`) are not followed
 (`provider-swift/Sources/ProviderCore/Protocol/JSONNestingLimit.swift`,
 `provider-swift/Sources/ProviderCore/Inference/Tools/ToolSchemaNormalization.swift`,

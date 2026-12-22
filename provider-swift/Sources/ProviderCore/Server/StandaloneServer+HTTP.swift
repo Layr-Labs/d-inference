@@ -238,6 +238,9 @@ public struct CORSResponder<Inner: HTTPResponder>: HTTPResponder {
             // (a closed template, never request content): the client sees why.
             return Self.openAIErrorResponse(status: .badRequest, message: message, code: refusal.rawValue,
                 allowWildcardCORS: allowWildcardCORS)
+        } catch is Gemma4UnsupportedToolSchema {
+            return Self.openAIErrorResponse(status: .unprocessableContent, message: Gemma4UnsupportedToolSchema.message,
+                code: Gemma4UnsupportedToolSchema.code, param: "tools", allowWildcardCORS: allowWildcardCORS)
         } catch is FlashNextLoadRefusal {
             return Self.openAIErrorResponse(status: .badRequest, message: FlashNextLoadRefusal.message,
                 code: FlashNextLoadRefusal.code, allowWildcardCORS: allowWildcardCORS)

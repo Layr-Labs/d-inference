@@ -1093,6 +1093,9 @@ public enum LaunchAgentForwardingRegistry {
         // The model types whose tool calls read `nullable` as Draft 7 does
         // (`ToolCallSchemaGuard.readsDraft7Nullable`); unset: Gemma 4 and Qwen4.
         ToolCallSchemaGuard.draft7NullableEnvironmentKey,
+        // A Gemma 4 prompt that fails to render on a tool's schema says so
+        // (`Gemma4UnsupportedToolSchema`); `0` keeps the template failure.
+        Gemma4UnsupportedToolSchema.environmentKey,
         // SDK-read (`GemmaHeldStartAtLimit`): a held partial Gemma start tag at
         // the token limit is text, not a cut call; `0` restores the cut call.
         "DARKBLOOM_GEMMA_HELD_START_AT_LIMIT_TEXT",

@@ -122,13 +122,33 @@ enum ProviderPromptContractPipeline {
     ) throws -> [Int] {
         let input = try templateInput(prepared: prepared, request: request,
             modelType: modelType, templateControls: templateControls)
-        if let promptCacheScope, let caching = tokenizer as? any PromptTokenCaching {
-            return try caching.applyChatTemplate(messages: input.messages,
-                tools: input.tools, additionalContext: input.additionalContext,
-                promptCacheScope: promptCacheScope, carriedPromptTokens: carriedPromptTokens)
+        return try applyingTemplate(input, tokenizer: tokenizer, modelType: modelType,
+            promptCacheScope: promptCacheScope, carriedPromptTokens: carriedPromptTokens)
+    }
+
+    /// The tokenizer's one chat-template call. A Gemma 4 render that fails on
+    /// a tool's schema says so (`Gemma4UnsupportedToolSchema`).
+    private static func applyingTemplate(
+        _ input: NormalizedInput,
+        tokenizer: any MLXLMCommon.Tokenizer,
+        modelType: String?,
+        promptCacheScope: String?,
+        carriedPromptTokens: SealedPromptTokenCarry?
+    ) throws -> [Int] {
+        do {
+            if let promptCacheScope, let caching = tokenizer as? any PromptTokenCaching {
+                return try caching.applyChatTemplate(messages: input.messages,
+                    tools: input.tools, additionalContext: input.additionalContext,
+                    promptCacheScope: promptCacheScope, carriedPromptTokens: carriedPromptTokens)
+            }
+            return try tokenizer.applyChatTemplate(messages: input.messages,
+                tools: input.tools, additionalContext: input.additionalContext)
+        } catch {
+            throw Gemma4UnsupportedToolSchema.explaining(error, tools: input.tools, modelType: modelType) { tools in
+                _ = try tokenizer.applyChatTemplate(messages: input.messages,
+                    tools: tools, additionalContext: input.additionalContext)
+            }
         }
-        return try tokenizer.applyChatTemplate(messages: input.messages,
-            tools: input.tools, additionalContext: input.additionalContext)
     }
 
     /// `normalizedInput` with tools and tool-call arguments in the request's
@@ -175,15 +195,8 @@ enum ProviderPromptContractPipeline {
         let input = try templateInput(prepared: prepared, request: request,
             modelType: modelType, templateControls: templateControls)
         let normalized = ContinuousClock.now
-        let tokens: [Int]
-        if let promptCacheScope, let caching = tokenizer as? any PromptTokenCaching {
-            tokens = try caching.applyChatTemplate(messages: input.messages,
-                tools: input.tools, additionalContext: input.additionalContext,
-                promptCacheScope: promptCacheScope, carriedPromptTokens: carriedPromptTokens)
-        } else {
-            tokens = try tokenizer.applyChatTemplate(messages: input.messages,
-                tools: input.tools, additionalContext: input.additionalContext)
-        }
+        let tokens = try applyingTemplate(input, tokenizer: tokenizer, modelType: modelType,
+            promptCacheScope: promptCacheScope, carriedPromptTokens: carriedPromptTokens)
         let rendered = ContinuousClock.now
         return (tokens, PrepTiming(normalizeMicroseconds: microseconds(normalized - started),
             templateTokenizeMicroseconds: microseconds(rendered - normalized)))

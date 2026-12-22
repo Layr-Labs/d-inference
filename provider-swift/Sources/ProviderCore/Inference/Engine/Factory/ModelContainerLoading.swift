@@ -116,8 +116,9 @@ enum ModelContainerLoading {
         guard !GLM5NextPromptPolicy.applies(modelType: base.modelType) else {
             throw GLM5NextManagedLoadError.managedLoadRequired
         }
-        let tokenizerLoader = LocalTokenizerLoader(
+        var tokenizerLoader = LocalTokenizerLoader(
             verifiedArtifacts: verifiedArtifacts, requireVerifiedArtifacts: requireVerifiedArtifacts)
+        tokenizerLoader.preparesByteVocabulary = EarlyEnginePreparation.isEnabled()
         // No SDK factory builds this model; its pinned installer does. Its
         // tokenizer reads the same verified artifacts as every other load.
         if MuseGlimmerModelPolicy.isModelType(base.modelType) {

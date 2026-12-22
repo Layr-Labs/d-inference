@@ -437,7 +437,10 @@ extension ProviderLoop {
             // engine build the coordinator's cold-load routing pays for.
             let loadStartedAt = ContinuousClock.now
             let kernelWarmup = KernelWarmup.start(modelID: modelId, modelType: modelInfo.modelType)
-            defer { kernelWarmup.finish() }
+            defer {
+                kernelWarmup.finish()
+                PagedKernelPreflight.dropEarly()
+            }
 
             // Read the weights on disk in full, check the digest against the
             // accepted digests and register the files, before any weight is
@@ -509,7 +512,15 @@ extension ProviderLoop {
                 }
                 glmNewcomer = newcomer
             } else {
-                let observer = WeightLoadObserver(willTimeKernels: { kernelWarmup.waitUntilCompiled() })
+                let observer = WeightLoadObserver(
+                    willReadWeights: {
+                        EarlyEnginePreparation.startKernelTest(
+                            for: $0, modelID: modelId, modelType: modelInfo.modelType)
+                    },
+                    willTimeKernels: {
+                        kernelWarmup.waitUntilCompiled()
+                        PagedKernelPreflight.waitForEarly()
+                    })
                 newcomer = EngineV2NewcomerBox(
                     try await WeightLoadObserver.$current.withValue(observer) {
                         try await ModelContainerLoading.loadServingContainer(

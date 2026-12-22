@@ -172,15 +172,20 @@ public enum MTPAutomaticVerificationPolicy {
     /// draft two (`[2, 3]`, envelope 6).
     /// Every other chip returns nil and keeps the lone-row policy.
     static func gemmaTwoDrafts(
-        chipName: String, m5UltraLoneRow: Bool? = nil
+        chipName: String, m5UltraLoneRow: Bool? = nil, m5UltraLoneDrafts: Int = gemmaM5UltraLoneDrafts
     ) -> (byDecodeRows: [Int], tokens: Int)? {
         let m5UltraLoneRow = m5UltraLoneRow ?? gemmaM5UltraLoneRowEnabled
         switch parseChipIdentity(chipName) {
         case (.m5, .ultra) where !m5UltraLoneRow: return ([2, 2, 0], 6)
-        case (.m5, .ultra), (.m3, .ultra), (.m5, .max): return ([2, 0], 3)
+        case (.m5, .ultra): return ([m5UltraLoneDrafts, 0], 3)
+        case (.m3, .ultra), (.m5, .max): return ([2, 0], 3)
         default: return nil
         }
     }
+
+    /// Tokens a lone Gemma row drafts every round on M5 Ultra: 2, or 0 for
+    /// ordinary decode without drafts.
+    static let gemmaM5UltraLoneDrafts = 2
 
     /// `DARKBLOOM_GEMMA_MTP_M5_ULTRA_LONE_ROW`: on (unset, empty, `1`, `true`,
     /// `yes`, `on`; trimmed, any case) M5 Ultra drafts two tokens only for a
@@ -298,19 +303,35 @@ public enum MTPAutomaticVerificationPolicy {
     /// Gemma QAT opens each request with a depth-2 window, then follows the
     /// request's own acceptance against this engine's measured cost of a round
     /// at each depth, so chat stays near ordinary decode while tools and code
-    /// go deep. nil keeps the incremental controller (every other model,
-    /// explicit offline verification controls, and quantized live KV).
+    /// go deep. nil keeps `draftDepthPolicy` (every other model, explicit
+    /// offline verification controls, quantized live KV, and M5 Ultra).
+    ///
+    /// On M5 Ultra the two-draft policy (`gemmaTwoDrafts`) is the default: its
+    /// envelope stops the probe at the same two drafts, so the probe could only
+    /// draft less, and a lone request wrote more slowly with it.
+    ///
+    /// `setting` is `DARKBLOOM_GEMMA4_REQUEST_PROBE`: `0` never probes; `1`,
+    /// `true`, `yes` or `on` probes on every chip; otherwise the chip's default.
     static func requestProbeDepth(
         usesRequestStatefulDrafter: Bool, modelID: String?, hasBenchmarkVerificationOverride: Bool = false,
-        quantizedLiveKV: Bool = false
+        quantizedLiveKV: Bool = false, setting: String? = nil, chipName: String? = nil, twoDrafts: Bool? = nil
     ) -> Int? {
         guard !usesRequestStatefulDrafter, modelID == gemmaQATModelID, !hasBenchmarkVerificationOverride,
-            !quantizedLiveKV
+            !quantizedLiveKV, setting != "0"
         else {
+            return nil
+        }
+        let asked = ["1", "true", "yes", "on"].contains(
+            setting?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "")
+        if !asked, twoDrafts ?? gemmaTwoDraftsEnabled,
+            case (.m5, .ultra) = parseChipIdentity(resolvedChipName(chipName))
+        {
             return nil
         }
         return 2
     }
+
+    static let gemmaRequestProbeEnvironmentKey = "DARKBLOOM_GEMMA4_REQUEST_PROBE"
 
     public static func maxRectangularTokens(
         environment: [String: String] = ProcessInfo.processInfo.environment,

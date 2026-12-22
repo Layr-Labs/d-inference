@@ -3370,7 +3370,7 @@ Gemma tensor-parallel checks use `--mtp-depth` with an assistant directory; omit
 
 `DARKBLOOM_GEMMA_TP_ASSISTANT=0` disables assistant selection for approved Gemma tensor-parallel pairs. Selection requires an explicit qualified artifact declaration. No new declaration is supplied.
 
-`DARKBLOOM_GEMMA4_REQUEST_PROBE=0` restores the previous chip-specific Gemma policy. Exact native Gemma QAT starts with depth 2 and can adapt through depth 4 for single-row speculation. Requires SDK #386.
+`DARKBLOOM_GEMMA4_REQUEST_PROBE` sets how exact native Gemma QAT picks its draft depth. With the probe, a request starts at depth 2 and adapts within the chip's verification envelope, by its own acceptance and the measured time of a round, so its sampled text can differ between runs. `1` (or `true`, `yes`, `on`) probes on every chip; `0` restores the chip's policy without a probe. Otherwise the probe is on except on M5 Ultra, where since 0.11.1 a lone request drafts two tokens every round (`DARKBLOOM_GEMMA_MTP_TWO_DRAFTS`): the envelope there stops the probe at the same two drafts. Forwarded to the LaunchAgent. Requires SDK #386.
 
 `DARKBLOOM_GEMMA4_PREFILL_LAST_QUERY`, `DARKBLOOM_CBV2_PAGED_LAST_QUERY`: For exact Gemma last-query prefill, set either switch to `0` to restore full queries. SDK #485 checks layer and cache eligibility.
 

@@ -3864,6 +3864,13 @@ retain fixed depth `1`; `maxRectangularTokens = 8` on
 M3/M4/M5 and `4` on M1/M2/unknown, lowered by
 `DARKBLOOM_MTP_MAX_RECTANGULAR_TOKENS` (and for Gemma QAT, below)
 (`provider-swift/Sources/ProviderCore/Inference/MTP/MTPAutomaticVerificationPolicy.swift`).
+Exact Gemma QAT on native live KV starts each request with a request probe on every
+chip but M5 Ultra (`MTPAutomaticVerificationPolicy.requestProbeDepth`,
+`DARKBLOOM_GEMMA4_REQUEST_PROBE`): eight rounds at depth 2, then the depth with the
+best expected tokens per second by the request's acceptance and this Mac's measured
+time of a round, within the envelope below. M5 Ultra's envelope allows no more than
+two drafts, so the probe could only draft less there; since 0.11.1 it has the fixed
+two-draft policy that follows, as every measured chip has with the probe off.
 On measured chips the catalog `gemma-4-26b-qat-4bit` drafts two tokens a round
 at fixed depth (`MTPAutomaticVerificationPolicy.gemmaTwoDrafts(chipName:m5UltraLoneRow:)`): on
 M5 Ultra, M3 Ultra and M5 Max only a lone row drafts (per-row table

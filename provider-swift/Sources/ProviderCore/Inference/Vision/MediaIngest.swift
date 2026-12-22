@@ -1240,16 +1240,44 @@ public enum MediaIngest {
         return framePixels
     }
 
+    /// The bytes of a base64 payload of printable ASCII without whitespace, as
+    /// clients normally send it, with the cap and the errors of
+    /// `dataFromDataURI`; nil for any other payload, which that function reads
+    /// character by character.
+    private static func dataFromPlainBase64(
+        _ payload: Substring, maxMediaDecodedBytes: Int
+    ) throws -> Data? {
+        let encoded = Data(payload.utf8)
+        guard encoded.allSatisfy({ $0 > 0x20 && $0 < 0x7f }) else { return nil }
+        let padding = encoded.suffix(2).filter { $0 == UInt8(ascii: "=") }.count
+        let approxDecoded = encoded.count / 4 * 3 - padding
+        guard approxDecoded <= maxMediaDecodedBytes else {
+            throw MediaError.mediaTooLarge(
+                "payload ~\(approxDecoded) bytes; cap is \(maxMediaDecodedBytes) bytes")
+        }
+        guard let data = Data(base64Encoded: encoded) else {
+            throw MediaError.base64DecodeFailed
+        }
+        return data
+    }
+
     /// Extract the raw bytes from a `data:` URI. The header before the
     /// first comma decides the encoding: `;base64` ⇒ base64, otherwise
     /// the payload is percent-encoded UTF-8 text.
     static func dataFromDataURI(
-        _ uri: String, maxMediaDecodedBytes: Int = Self.maxMediaDecodedBytes
+        _ uri: String, maxMediaDecodedBytes: Int = Self.maxMediaDecodedBytes,
+        fast: Bool = FastImagePreparation.enabledInProcess
     ) throws -> Data {
         guard let commaIndex = uri.firstIndex(of: ",") else {
             throw MediaError.malformedDataURI("missing ','")
         }
         let header = uri[uri.startIndex..<commaIndex]
+        if fast, header.contains(";base64"),
+            let data = try dataFromPlainBase64(
+                uri[uri.index(after: commaIndex)...], maxMediaDecodedBytes: maxMediaDecodedBytes)
+        {
+            return data
+        }
         let payload = String(uri[uri.index(after: commaIndex)...])
 
         if header.contains(";base64") {

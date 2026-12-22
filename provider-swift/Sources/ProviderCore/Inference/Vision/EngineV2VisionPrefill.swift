@@ -83,8 +83,8 @@
 // signal that the claim and the implementation disagreed.
 //
 // STREAM NOTE: the engine's steps run on the process default GPU stream. With
-// `DARKBLOOM_TTFT_MEDIA_PREP_STREAM` on (the default), a Qwen 3.5-family
-// wrapper runs the processor and the tower on a GPU stream of their own
+// `DARKBLOOM_TTFT_MEDIA_PREP_STREAM` on (the default), a Qwen 3.5-family or
+// Qwen4 wrapper runs the processor and the tower on a GPU stream of their own
 // (`onMediaPrepStream`), and so does a Gemma 4 wrapper when
 // `DARKBLOOM_GEMMA_MEDIA_PREP_STREAM` opts it in (off by default), so
 // its tower's command buffers are no longer ordered behind the running rows'
@@ -379,7 +379,8 @@ public enum EngineV2VisionPrefill {
 
     /// The wrappers whose media preparation runs on its own GPU stream:
     /// `Qwen35` and its subclasses (Qwen 3.5, 3.6 and 3.8, dense and MoE),
-    /// and `Gemma4` when `gemma4OptedIn` (`gemmaMediaPrepStreamEnabled`).
+    /// `Qwen4Exp` unless `qwen4` is false (`FastImagePreparation`), and
+    /// `Gemma4` when `gemma4OptedIn` (`gemmaMediaPrepStreamEnabled`).
     /// Their processors and towers select kernels by device, shape, dtype and
     /// settings, not by stream, so the embeddings are expected to be
     /// identical (the tests measure it). Gemma 4's processor resizes in Core
@@ -387,10 +388,15 @@ public enum EngineV2VisionPrefill {
     /// shapeless compiled GELU (`safeGeluApproximate`), whose trace mlx-swift
     /// keys by the task's stream. Fused kernels elsewhere in the SDK run only
     /// on the process default stream (`MLXProcessStreams`), so other families
-    /// keep it, including `PrismHadamardQwen35`, `Qwen4Exp` and `Qwen3VL`,
-    /// which share the tower code but are not proven here.
-    static func preparesOnOwnStream(_ model: Any, gemma4OptedIn: Bool = false) -> Bool {
-        model is MLXVLM.Qwen35 || (gemma4OptedIn && model is MLXVLM.Gemma4)
+    /// keep it, including `PrismHadamardQwen35` and `Qwen3VL`, which share the
+    /// tower code but are not proven here. `Qwen4Exp` runs only the shared
+    /// tower code here; its text model's fused kernels stay on the engine's
+    /// stream.
+    static func preparesOnOwnStream(
+        _ model: Any, gemma4OptedIn: Bool = false, qwen4: Bool = true
+    ) -> Bool {
+        model is MLXVLM.Qwen35 || (qwen4 && model is MLXVLM.Qwen4Exp)
+            || (gemma4OptedIn && model is MLXVLM.Gemma4)
     }
 
     /// Run `body` on a new GPU stream when `own` is true.
@@ -572,7 +578,8 @@ public enum EngineV2VisionPrefill {
                     try await Self.onMediaPrepStream(
                         mediaPrepStream
                             && Self.preparesOnOwnStream(
-                                ctx.model, gemma4OptedIn: gemmaMediaPrepStream)
+                                ctx.model, gemma4OptedIn: gemmaMediaPrepStream,
+                                qwen4: FastImagePreparation.isEnabled(environment: environment))
                     ) {
                         do {
                             let submission = try await Self.buildSubmission(

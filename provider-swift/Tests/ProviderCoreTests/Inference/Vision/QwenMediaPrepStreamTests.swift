@@ -3,8 +3,9 @@
 // Qwen 3.5-family media preparation runs on its own GPU stream
 // (`EngineV2VisionPrefill.onMediaPrepStream`; on by default). These
 // tests drive the serving entry point, `EngineV2VisionPrefill.prepare`, over a
-// tiny synthetic Qwen3.5 wrapper whose processor records the stream it runs on,
-// so the real tower, span carving and M-RoPE positions run with no model weights.
+// tiny synthetic Qwen3.5 or Qwen4 wrapper whose processor records the stream it
+// runs on, so the real tower, span carving and M-RoPE positions run with no
+// model weights.
 
 import Foundation
 import MLX
@@ -71,7 +72,17 @@ func mediaPrepStreamConfiguration() throws -> MLXVLM.Qwen35Configuration {
     try JSONDecoder().decode(MLXVLM.Qwen35Configuration.self, from: mediaPrepStreamConfigJSON)
 }
 
-/// Returns one 2 x 2 image (four soft tokens with merge 1) for a tiny Qwen3.5
+/// A tiny `Qwen4Exp` with the same vision configuration.
+func mediaPrepStreamQwen4Wrapper() throws -> MLXVLM.Qwen4Exp {
+    MLXVLM.Qwen4Exp(
+        Qwen4ExpVLMConfiguration(
+            text: Qwen4ExpConfiguration(
+                textConfig: Qwen4DecodeStepsDefaultTests.tinyText(modelType: "qwen4_moe_text")),
+            visionConfiguration: try mediaPrepStreamConfiguration().visionConfiguration,
+            imageTokenId: 56, videoTokenId: 57, visionStartTokenId: 53, visionEndTokenId: 54))
+}
+
+/// Returns one 2 x 2 image (four soft tokens with merge 1) for a tiny Qwen
 /// wrapper, and records whether each call ran on the process default GPU stream.
 private final class StreamRecordingQwenProcessor: UserInputProcessor, @unchecked Sendable {
     private let lock = NSLock()
@@ -82,9 +93,9 @@ private final class StreamRecordingQwenProcessor: UserInputProcessor, @unchecked
 
     static let grid = THW(1, 2, 2)
 
-    init(wrapper: MLXVLM.Qwen35) {
+    init(wrapper: any QwenVisionSeamModel) throws {
         seam = wrapper.visionSeamConfiguration
-        let vision = wrapper.config.visionConfiguration
+        let vision = try mediaPrepStreamConfiguration().visionConfiguration
         patchWidth = vision.patchSize * vision.patchSize * vision.temporalPatchSize
             * vision.inChannels
     }
@@ -122,13 +133,13 @@ private struct MediaPrepStreamFixture {
     let processor: StreamRecordingQwenProcessor
     let request: OpenAIChatCompletionRequest
 
-    init() throws {
-        let configuration = try mediaPrepStreamConfiguration()
-        let wrapper = MLXVLM.Qwen35MoE(configuration)
+    init(qwen4: Bool = false) throws {
+        let wrapper: any QwenVisionSeamModel & VLMModel =
+            qwen4 ? try mediaPrepStreamQwen4Wrapper() : MLXVLM.Qwen35MoE(try mediaPrepStreamConfiguration())
         // Materialize the toy weights here, so no lazy initializer graph on
         // the default stream enters the first preparation.
         eval(wrapper)
-        processor = StreamRecordingQwenProcessor(wrapper: wrapper)
+        processor = try StreamRecordingQwenProcessor(wrapper: wrapper)
         container = ModelContainer(
             context: ModelContext(
                 configuration: ModelConfiguration(id: "tiny/qwen-media-prep-stream"),
@@ -391,7 +402,7 @@ struct QwenMediaPrepStreamTests {
         #expect(MLXProcessStreams.isOnDefaultGPUStream)
     }
 
-    @Test("only Qwen 3.5-family wrappers use their own stream")
+    @Test("only Qwen 3.5-family and Qwen4 wrappers use their own stream")
     func onlyQwen35Wrappers() throws {
         let configuration = try mediaPrepStreamConfiguration()
         #expect(EngineV2VisionPrefill.preparesOnOwnStream(MLXVLM.Qwen35(configuration)))
@@ -406,6 +417,41 @@ struct QwenMediaPrepStreamTests {
         #expect(!EngineV2VisionPrefill.preparesOnOwnStream(qwen3VL))
         #expect(!EngineV2VisionPrefill.preparesOnOwnStream(qwen3VL, gemma4OptedIn: true))
         #expect(!EngineV2VisionPrefill.preparesOnOwnStream(NSObject()))
+        let qwen4 = try mediaPrepStreamQwen4Wrapper()
+        #expect(EngineV2VisionPrefill.preparesOnOwnStream(qwen4))
+        #expect(!EngineV2VisionPrefill.preparesOnOwnStream(qwen4, qwen4: false))
+        #expect(EngineV2VisionPrefill.preparesOnOwnStream(MLXVLM.Qwen35(configuration), qwen4: false))
+    }
+
+    @Test("Qwen4 prepares media on its own stream, byte-identically; either switch restores the shared one")
+    func qwen4PreparesOnItsOwnStream() async throws {
+        let fixture = try MediaPrepStreamFixture(qwen4: true)
+        let own = try await fixture.prepare(environment: [:])
+        let again = try await fixture.prepare(environment: [:])
+        let shared = try await fixture.prepare(environment: [FastImagePreparation.environmentKey: "0"])
+        _ = try await fixture.prepare(environment: [EngineV2VisionPrefill.mediaPrepStreamEnvironmentKey: "0"])
+
+        #expect(fixture.processor.onProcessDefaultStream == [false, false, true, true])
+        #expect(MLXProcessStreams.isOnDefaultGPUStream)
+        for submission in [own, again] {
+            #expect(submission.promptTokens == shared.promptTokens && submission.spans == shared.spans)
+            #expect(submission.mlxArrays.count == 2 && shared.mlxArrays.count == 2)
+            for (a, b) in zip(submission.mlxArrays, shared.mlxArrays) {
+                #expect(a.shape == b.shape && a.dtype == b.dtype)
+                #expect(bytes(a) == bytes(b))
+            }
+            #expect(submission.positionState?.decodeDeltas == shared.positionState?.decodeDeltas)
+        }
+    }
+
+    @Test("DARKBLOOM_FAST_IMAGE_PREPARATION is on unless exactly 0, and reaches the provider job")
+    func fastImagePreparationSwitch() {
+        let key = FastImagePreparation.environmentKey
+        #expect(key == "DARKBLOOM_FAST_IMAGE_PREPARATION")
+        #expect(FastImagePreparation.isEnabled(environment: [:]))
+        #expect(FastImagePreparation.isEnabled(environment: [key: "1"]))
+        #expect(!FastImagePreparation.isEnabled(environment: [key: "0"]))
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: "0"]) == [key: "0"])
     }
 
     @Test("DARKBLOOM_TTFT_MEDIA_PREP_STREAM is on by default and off only for the off words")

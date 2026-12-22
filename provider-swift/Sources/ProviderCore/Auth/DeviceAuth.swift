@@ -196,6 +196,7 @@ public enum DeviceAuthError: Error, CustomStringConvertible, Sendable {
     case deviceCodeExpired
     case authorizationFailed(String)
     case invalidResponse(String)
+    case invalidCoordinatorURL
 
     public var description: String {
         switch self {
@@ -211,21 +212,11 @@ public enum DeviceAuthError: Error, CustomStringConvertible, Sendable {
             return "Authorization failed: \(detail)"
         case .invalidResponse(let detail):
             return "Invalid response from coordinator: \(detail)"
+        case .invalidCoordinatorURL:
+            return "The coordinator URL can't be used to sign in: it needs an http(s) or ws(s) address with a host, "
+                + "and no user name or password."
         }
     }
-}
-
-/// Convert a coordinator WebSocket URL to an HTTP base URL.
-///
-/// Examples:
-///   - `wss://api.darkbloom.dev/ws/provider` -> `https://api.darkbloom.dev`
-///   - `ws://localhost:8080/ws/provider` -> `http://localhost:8080`
-public func coordinatorHTTPBase(_ wsURL: String) -> String {
-    wsURL
-        .replacingOccurrences(of: "wss://", with: "https://")
-        .replacingOccurrences(of: "ws://", with: "http://")
-        .replacingOccurrences(of: "/ws/provider", with: "")
-        .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
 }
 
 /// Run the device code login flow.

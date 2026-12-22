@@ -56,7 +56,8 @@ extension DesktopBackend {
   }
 
   static func readUsageJSON(base: String, path: String, token: String?, query: [URLQueryItem] = []) async throws -> JSONValue {
-    guard var url = URLComponents(string: base.replacingOccurrences(of: "wss://", with: "https://").replacingOccurrences(of: "ws://", with: "http://")) else { throw URLError(.badURL) }
+    guard let baseURL = coordinatorHTTPBaseURL(base), var url = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
+    else { throw URLError(.badURL) }
     url.path = path; url.query = nil; url.fragment = nil
     url.queryItems = !query.isEmpty ? query : (path == "/v1/provider/account-earnings" ? [URLQueryItem(name: "limit", value: "1000")] : nil)
     guard let endpoint = url.url else { throw URLError(.badURL) }

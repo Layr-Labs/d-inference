@@ -481,6 +481,7 @@
 "ProviderCoreTests.CoordinatorCertificatePathTests": 0.003,
 "ProviderCoreTests.CoordinatorDeadLinkTests": 6.386,
 "ProviderCoreTests.CoordinatorDecodeRateDecayTests": 0.002,
+"ProviderCoreTests.CoordinatorHTTPBaseTests": 0.001,
 "ProviderCoreTests.CoordinatorHandshakeDeadlineTests": 3.235,
 "ProviderCoreTests.CoordinatorInboundControlFrameTests": 0.001,
 "ProviderCoreTests.CoordinatorIntegrationTests": 11.012,

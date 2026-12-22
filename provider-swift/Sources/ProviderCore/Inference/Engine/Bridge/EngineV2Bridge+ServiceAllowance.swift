@@ -199,7 +199,13 @@ extension EngineV2Bridge {
         if nativeMediaBootstrapRequestID == requestID {
             nativeMediaBootstrapRequestID = nil
         }
-        rowsAwaitingRelease.remove(requestID)
+        // A row whose pump still runs counts as occupied until `clearPumpTask`:
+        // a request refused in between waits for it, whatever kind of row it was.
+        if pumpTasks[requestID] == nil {
+            rowsAwaitingRelease.remove(requestID)
+        } else {
+            rowsAwaitingRelease.insert(requestID)
+        }
         serviceBudget?.release(ownerID: serviceOwnerPrefix + ":" + requestID)
     }
 

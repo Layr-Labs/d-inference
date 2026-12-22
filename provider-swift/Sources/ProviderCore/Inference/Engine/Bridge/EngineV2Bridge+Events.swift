@@ -57,6 +57,7 @@ extension EngineV2Bridge {
     /// `pump` returns, on every exit path).
     func clearPumpTask(id: String, releaseNativeIdentity: Bool = false) {
         pumpTasks.removeValue(forKey: id)
+        rowsAwaitingRelease.remove(id)
         if releaseNativeIdentity {
             let removed = pendingSubmissionIDs.remove(id) != nil
             pendingCancellationIDs.remove(id)
@@ -328,6 +329,12 @@ extension EngineV2Bridge {
         }
         #endif
         releaseServiceAllowance(requestID: id)
+        #if DEBUG
+        if let hook = _testAfterServiceRelease {
+            _testAfterServiceRelease = nil
+            await hook()
+        }
+        #endif
         // Every exit releases only the resources owned by this submission.
         // Staging completion is an idempotent backstop for lookup misses.
         if holdsSharedReservation {

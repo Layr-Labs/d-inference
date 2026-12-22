@@ -363,8 +363,8 @@ public actor EngineV2Bridge {
     /// engine drops at its next step, and a finished row whose client has its
     /// terminal before the engine retires it. Their pumps release the slot and
     /// its KV after that (`EngineV2Bridge+Events`). A capacity refusal
-    /// meanwhile waits for one (`waitForRetiringRowRelease`). Each leaves at
-    /// its release (`releaseServiceAllowance`).
+    /// meanwhile waits for one (`waitForRetiringRowRelease`). Each leaves when
+    /// its pump has ended (`clearPumpTask`), or at its release if it has none.
     var rowsAwaitingRelease: Set<String> = []
     /// `CancelledRowAdmissionWait.current`, per bridge so a test can turn it off.
     var waitsForCancelledRows = CancelledRowAdmissionWait.current
@@ -827,6 +827,14 @@ public actor EngineV2Bridge {
 
     func _testInstallBeforeServiceRelease(_ hook: @escaping @Sendable () async -> Void) {
         _testBeforeServiceRelease = hook
+    }
+
+    /// One-shot, awaited after a pump released its service charge and before
+    /// it ends (`clearPumpTask`).
+    var _testAfterServiceRelease: (@Sendable () async -> Void)?
+
+    func _testInstallAfterServiceRelease(_ hook: @escaping @Sendable () async -> Void) {
+        _testAfterServiceRelease = hook
     }
 
     func _testRequestReleaseWaiterCount() -> Int { requestReleaseWaiters.count }

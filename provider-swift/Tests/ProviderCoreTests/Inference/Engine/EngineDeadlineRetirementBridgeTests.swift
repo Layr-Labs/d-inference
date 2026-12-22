@@ -239,6 +239,48 @@ struct CancelledRowAdmissionTests {
         #expect(await bridge.rowsAwaitingRelease.isEmpty)
     }
 
+    @Test("work sent after a finished row gave back its allowance, but before its pump ended, is admitted, not refused",
+          .timeLimit(.minutes(1)), arguments: [false, true])
+    func admittedBetweenTheReleaseAndTheEndOfThePump(terminalBeforeCheckpointPublication: Bool) async throws {
+        let budget = GlobalKVCacheBudget(capFraction: 0.9, activationReserveBytes: 0) {
+            .init(total: 8 << 30, active: 0, cache: 0, systemAvailable: 8 << 30)
+        }
+        let engine = PrefillScriptEngine(), gap = PrefillRetirementGate()
+        defer { gap.release() }
+        // One place, counted by the rows the bridge still holds: this posture does not allow the width of 8.
+        let bridge = EngineV2Bridge(engine: engine, modelId: Self.model,
+            tokenizer: TokenizerHandle(PrefillStubTokenizer()), eosTokenIds: [], maxConcurrentRequests: 8,
+            unqualifiedMaxConcurrentRequests: 1, prefillDeadlineMode: .enforce, kvBytesPerToken: 4_000,
+            kvBudget: budget, servingPosture: { (lowPowerMode: true, thermalState: .nominal) },
+            terminalBeforeCheckpointPublication: terminalBeforeCheckpointPublication)
+        await bridge.updatePrefillTpsEwma(2_000, isolated: true)
+        let (inGap, reached) = AsyncStream<Void>.makeStream()
+        await bridge._testInstallAfterServiceRelease {
+            reached.yield()
+            await gap.wait()
+        }
+        try await answered(bridge, engine)
+        var arrivals = inGap.makeAsyncIterator()
+        _ = await arrivals.next()
+        // Its whole-Mac share is free again, and the bridge still counts the row.
+        #expect(budget.serviceBudget.count == 0)
+        #expect(await bridge.pendingSubmissionIDs.contains("first"))
+        let ends = Task {
+            try? await Task.sleep(for: .milliseconds(100))
+            gap.release()
+        }
+        let next = try await bridge.submitTokenized(promptTokens: [1, 2], request: request, requestId: "next",
+            firstContentDeadline: .init(relativeBudgetMilliseconds: 60_000))
+        await ends.value
+        #expect(engine.deadlineAdmissions.count == 2)
+        let row = try #require(engine.continuations.last)
+        row.yield(.finished(reason: .stop, usage: .init(promptTokens: 2, completionTokens: 0)))
+        row.finish()
+        #expect(await errors(in: next).isEmpty)
+        await bridge.shutdown()
+        #expect(await bridge.rowsAwaitingRelease.isEmpty)
+    }
+
     @Test("a finished row that never retires: the wait ends at its bound and the request is refused as before",
           .timeLimit(.minutes(1)))
     func finishedRowThatNeverRetiresRefusedAtTheBound() async throws {

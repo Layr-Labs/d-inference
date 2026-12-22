@@ -12,13 +12,13 @@ private final class DeviceLoginProtocol: URLProtocol, @unchecked Sendable {
   override func stopLoading() {}
   override func startLoading() {
     let path = request.url!.path
-    // An address that holds the provider socket path more than once is answered only on the port it names.
-    if path.hasPrefix("/ws/"), request.url?.port != 44 {
+    // The only explicit port served is 44, the one the unusual address names.
+    if let port = request.url?.port, port != 44 {
       client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
       return
     }
-    // This coordinator's token answer comes from another origin.
-    let answeredFrom = path.hasPrefix("/answered-elsewhere") && path.hasSuffix("/token")
+    // These coordinators' token answers come from another origin.
+    let answeredFrom = path.contains("answered-elsewhere") && path.hasSuffix("/token")
       ? URL(string: "https://elsewhere.test/v1/device/token")! : request.url!
     let scoped = path.hasPrefix("/scoped") || path.hasPrefix("/wrong")
     let link = path.hasPrefix("/elsewhere") ? "https://elsewhere.test/link" : "https://device-login.test/link"
@@ -120,12 +120,19 @@ struct DeviceCodeLoginTests {
     }
   }
 
-  /// A token is accepted only from the origin the requests went to, for scoped and older grants alike.
+  /// A token is accepted only from the origin the requests went to, for older and scoped grants alike.
   @Test func aTokenAnsweredFromAnotherOriginIsRefused() async {
-    await #expect(throws: DeviceAuthError.self) {
-      try await client(LoginCalls()).login(coordinatorURL: "https://device-login.test/answered-elsewhere",
-        onDisplayCode: { _, _, _ in }, purpose: "desktop_account", allowLegacyAccountFlow: true,
-        automaticallyOpenBrowser: false)
+    for path in ["/answered-elsewhere", "/scoped-answered-elsewhere"] {
+      do {
+        let token = try await client(LoginCalls()).login(coordinatorURL: "https://device-login.test" + path,
+          onDisplayCode: { _, _, _ in }, purpose: "desktop_account", allowLegacyAccountFlow: true,
+          automaticallyOpenBrowser: false)
+        Issue.record("accepted \(token) for \(path)")
+      } catch DeviceAuthError.invalidResponse(let detail) {
+        #expect(detail == "the token answer didn't come from the coordinator asked", "\(path)")
+      } catch {
+        Issue.record("unexpected error for \(path): \(error)")
+      }
     }
   }
 

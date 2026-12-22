@@ -232,9 +232,10 @@ struct Report: AsyncParsableCommand {
         coordinatorURL: String, logData: Data, token: String?, tokenIssuerURL: String?,
         requireHTTPS: Bool = ServiceLaunchCheck.enforcedInThisBuild
     ) throws -> (request: URLRequest, origin: AuthTokenStore.Origin) {
-        guard let base = coordinatorHTTPBaseURL(coordinatorURL),
+        let address = coordinatorURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let base = coordinatorHTTPBaseURL(address),
               var components = URLComponents(url: base, resolvingAgainstBaseURL: false),
-              let origin = AuthTokenStore.normalizedOrigin(of: coordinatorURL) else { throw URLError(.badURL) }
+              let origin = AuthTokenStore.normalizedOrigin(of: address) else { throw URLError(.badURL) }
         if token != nil, requireHTTPS, origin.scheme != "https" {
             throw NSError(domain: "darkbloom.report", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "Authenticated report uploads require HTTPS in release builds"])

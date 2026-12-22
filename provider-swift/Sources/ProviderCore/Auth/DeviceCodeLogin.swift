@@ -40,8 +40,9 @@ struct DeviceLoginClient {
         // One conversion of the address given: the code and token requests go to its origin, and a token is accepted
         // only from there. The provider flow records that origin as the token's issuer; the desktop app saves its
         // dashboard session under it.
-        guard let origin = AuthTokenStore.normalizedOrigin(of: coordinatorURL),
-              let baseURL = coordinatorHTTPBaseURL(coordinatorURL)?.absoluteString,
+        let address = coordinatorURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let origin = AuthTokenStore.normalizedOrigin(of: address),
+              let baseURL = coordinatorHTTPBaseURL(address)?.absoluteString,
               let codeURL = URL(string: baseURL + "/v1/device/code"),
               let tokenURL = URL(string: baseURL + "/v1/device/token"),
               AuthTokenStore.normalizedOrigin(of: codeURL) == origin,

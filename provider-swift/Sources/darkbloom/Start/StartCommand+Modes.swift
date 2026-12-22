@@ -235,7 +235,7 @@ extension Start {
             coordinatorURL: coordinatorURL,
             configDirectory: snapshot.configPath.deletingLastPathComponent())
 
-        // `SDKFeatureDefaults.servedModel` resolves this same selection at process start to decide the shipping
+        // `SDKFeatureDefaults.servedModels` resolves this same selection at process start to decide the shipping
         // profile: change one, change the other.
         let usePinnedSelection = LaunchAgent.usesPinnedModelSelection(
             configPath: snapshot.configPath, launchManaged: LaunchAgent.isCurrentProcessJobOnce)

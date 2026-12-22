@@ -218,7 +218,7 @@ enum EngineV2SlotFactory {
         logInfo: @escaping @Sendable (String) -> Void = { _ in },
         logWarning: @escaping @Sendable (String) -> Void = { _ in }
     ) async throws -> ProviderEngineBundle {
-        var environment = environment
+        var environment = SDKFeatureDefaults.slotEnvironment(environment, modelID: modelId, modelType: modelType)
         let kvPrecision = try EngineV2KVQuantizationPolicy.resolve(
             modelType: modelType, global: kvQuantizationConfig,
             byModel: kvQuantizationConfigByModel, modelID: modelId, environment: environment)
@@ -365,6 +365,11 @@ enum EngineV2SlotFactory {
             to: &mtpConfig, modelId: modelId, environment: environment, modelType: modelType)
         if !sdkDefaults.isEmpty, mtpConfig.enabled {
             let line = SDKFeatureDefaults.slotLine(modelId: modelId, modelType: modelType, on: sdkDefaults)
+            logInfo(line)
+            SDKFeatureDefaults.logSlotLine(line)
+        }
+        if let line = SDKFeatureDefaults.applySharedProfile(
+            to: &mtpConfig, modelID: modelId, modelType: modelType) {
             logInfo(line)
             SDKFeatureDefaults.logSlotLine(line)
         }

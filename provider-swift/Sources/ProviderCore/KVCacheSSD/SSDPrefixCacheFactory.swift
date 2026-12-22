@@ -274,7 +274,9 @@ enum SSDPrefixCacheFactory {
         }
         let layoutEpoch = PrefixCachePolicy.attentionCheckpointEpoch(build: build,
             layout: SSDBlockStore.layoutEpoch(blockSize: blockSize, layerKinds: layerKinds),
-            environment: environment, processEnvironment: ProcessInfo.processInfo.environment)
+            environment: environment, processEnvironment: SDKFeatureDefaults.processEnvironment(
+                // Qwen4 models keep complete checkpoints, never attention blocks.
+                modelID: modelId, modelType: SDKFeatureDefaults.otherFamilyType))
         let keyFingerprint = HMAC<SHA256>.authenticationCode(
             for: Data("darkbloom-cache-epoch-key-binding-v1".utf8),
             using: kekKey

@@ -1,0 +1,317 @@
+// Copyright © 2026 Eigen Labs.
+import Foundation
+import MLXLMCommon
+import Testing
+
+@testable import ProviderCore
+
+/// The Qwen4-35B-A3B profile in a process that serves other models too: every setting reaches the A3B alone, and
+/// another family's slot is built from exactly the environment it has without the profile.
+@Suite("Shared shipping profile")
+struct SharedShippingProfileTests {
+    private typealias Defaults = SDKFeatureDefaults
+    static let a3b = Qwen4ModelIdentity.qwen4MoERegistryModelID
+    static let flashNext = Qwen4ModelIdentity.registryModelID
+    static let gemma = "gemma-4-26b-qat-4bit"
+    static let installed = SDKFeatureDefaults.shippingProfiles["applegpu_g17d"] ?? [:]
+    static let start = ["/bin/darkbloom", "start", "--foreground"]
+    static let both = start + ["--model", a3b, "--model", gemma]
+
+    static func profile(
+        _ arguments: [String] = both, saved: SDKFeatureDefaults.SavedServing = .init(),
+        environment: [String: String] = [:], device: (String, String) = ("Apple M5 Ultra", "applegpu_g17d"),
+        flashNextLoads: Bool = false, otherQwen4: Bool = false
+    ) -> SDKFeatureDefaults.ShippingProfile? {
+        SDKFeatureDefaults.shippingProfile(
+            arguments: arguments, environment: environment, saved: { saved }, unprovenFlashNextLoads: flashNextLoads,
+            servesOtherQwen4: { _ in otherQwen4 }, device: { (device.0, device.1) })
+    }
+
+    /// What a process that started with `environment` records and holds, for a chip's defaults.
+    static func started(
+        _ environment: [String: String] = [:], shared: Bool, onByDefault: [String]
+    ) -> (environment: [String: String], applied: SDKFeatureDefaults.AppliedShippingProfile?) {
+        let profile = shared ? profile() : nil
+        let plan = SDKFeatureDefaults.plan(
+            onByDefault: onByDefault, shippingProfile: profile?.settings ?? [:], environment: environment)
+        var held = environment.merging(plan.set) { _, set in set }
+        for key in plan.unset { held[key] = nil }
+        return (held, profile.map {
+            SDKFeatureDefaults.applied($0, changes: plan, environment: environment).profile
+        })
+    }
+
+    @Test func everySettingHasOneScopeAndUnknownKeysStayOut() {
+        let scopes = Dictionary(grouping: Self.installed.keys, by: Defaults.shippingScope)
+        #expect(Set(scopes[.slot] ?? []) == Defaults.slotShippingKeys)
+        #expect(Set(scopes[.engine] ?? []) == Defaults.engineShippingKeys)
+        #expect(Set(scopes[.aloneOnly] ?? []) == Defaults.aloneOnlyShippingKeys)
+        for key in scopes[.process] ?? [] {
+            #expect(key.contains("QWEN4_") || key == "DARKBLOOM_CBV2_SHARED_INDEX_RAMP", "\(key)")
+        }
+        // A setting added to the profile later reaches no shared process until it is given a scope.
+        for key in ["MLX_NEW_SETTING", "DARKBLOOM_CBV2_NEW_SETTING", "DARKBLOOM_MTP_NEW_SETTING"] {
+            #expect(Defaults.shippingScope(key) == .aloneOnly, "\(key)")
+        }
+        // Changes with the profile: a new Qwen4 setting is set for the process only if nothing else reads it.
+        #expect(scopes[.process]?.count == 78)
+        // Everything a refusal names as process-wide is out of the shared process's environment.
+        for key in Defaults.processWideShippingKeys { #expect(Defaults.shippingScope(key) != .process, "\(key)") }
+    }
+
+    @Test func startsThatMayServeOtherModelsTakeTheSharedForm() throws {
+        let shared = try #require(Self.profile())
+        #expect(shared.isShared && shared.model == Self.a3b)
+        #expect(shared.name == "Qwen4-35B-A3B beside other models, Apple M5 Ultra")
+        #expect(shared.settings == Self.installed.filter { Defaults.shippingScope($0.key) == .process })
+        #expect(shared.slotSettings.keys.sorted()
+            == Defaults.slotShippingKeys.union(Defaults.engineShippingKeys).sorted())
+        #expect(shared.slotSettings.allSatisfy { Self.installed[$0.key] == $0.value })
+        let open: [[String]] = [Self.start, Self.start + ["--all"], ["/bin/darkbloom", "start", "--local", "--here"]]
+        for arguments in open { #expect(Self.profile(arguments) == shared, "\(arguments)") }
+        // Autopilot may place the A3B on a network start that names another model.
+        let consent = SDKFeatureDefaults.SavedServing(autopilotConsent: true)
+        #expect(Self.profile(Self.start + ["--model", Self.gemma], saved: consent) == shared)
+        #expect(Self.profile(Self.start + ["--model", Self.a3b], saved: consent) == shared)
+        #expect(Self.profile(Self.start, saved: .init(enabledModels: [Self.gemma, Self.a3b])) == shared)
+        // Alone, the whole profile as before.
+        let alone = try #require(Self.profile(Self.start + ["--model", Self.a3b]))
+        #expect(!alone.isShared && alone.settings == Self.installed && alone.slotSettings.isEmpty)
+    }
+
+    @Test func otherStartsTakeNone() {
+        #expect(Self.profile(Self.start + ["--model", Self.gemma, "--model", "qwen3.6-27b"]) == nil)
+        #expect(Self.profile(["/bin/darkbloom", "start", "--model", Self.a3b, "--model", Self.gemma]) == nil,
+                "a start that installs a service serves nothing itself")
+        #expect(Self.profile(Self.both + ["--cluster-member"]) == nil)
+        #expect(Self.profile(["/bin/darkbloom", "benchmark", "--model", Self.a3b]) == nil)
+        #expect(Self.profile(environment: [Defaults.shippingProfileKey: "0"]) == nil)
+        #expect(Self.profile(environment: ["DARKBLOOM_QWEN4_KERNEL_PROFILE": "P1"]) == nil)
+        #expect(Self.profile(device: ("Apple M5 Max", "applegpu_g17s")) == nil)
+        #expect(Self.profile(otherQwen4: true) == nil)
+        // Every model on this Mac is checked where the start may take in one it does not name: a saved Autopilot set
+        // can hold a cached model the ordinary selection leaves out.
+        func asked(_ arguments: [String], consent: Bool = false) -> [String]? {
+            var names: [String]?
+            _ = SDKFeatureDefaults.shippingProfile(
+                arguments: arguments, environment: [:], saved: { .init(autopilotConsent: consent) },
+                unprovenFlashNextLoads: false, servesOtherQwen4: { names = $0; return false },
+                device: { ("Apple M5 Ultra", "applegpu_g17d") })
+            return names
+        }
+        #expect(asked(Self.both) == [Self.a3b, Self.gemma])
+        #expect(asked(Self.both, consent: true) == [] && asked(Self.start) == [])
+        #expect(asked(Self.start + ["--model", Self.a3b]) == nil)
+        // Where a Flash-Next that is not proven under the settings could load, now or later, none is applied: a
+        // shared process never refuses a model.
+        #expect(Defaults.shippingProfileCompanions.isEmpty)
+        for arguments in [Self.both, Self.start, Self.both + ["--model", Self.flashNext]] {
+            #expect(Self.profile(arguments, flashNextLoads: true) == nil, "\(arguments)")
+        }
+        #expect(Defaults.unprovenFlashNextLoads != FlashNextLoadRefusal.enforced)
+        FlashNextLoadRefusal.$simulateRelease.withValue(true) { #expect(!Defaults.unprovenFlashNextLoads) }
+        // Neither question is asked of the A3B served alone.
+        #expect(Self.profile(Self.start + ["--model", Self.a3b], flashNextLoads: true, otherQwen4: true)?.settings
+            == Self.installed)
+    }
+
+    @Test func aLocalQwen4CheckpointOfAnotherNameTakesNone() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("shared-profile-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        func add(_ id: String, _ config: String, weights: Bool = true) throws {
+            let model = root.appendingPathComponent("models--" + id.replacingOccurrences(of: "/", with: "--"))
+            let snapshot = model.appendingPathComponent("snapshots/one")
+            try FileManager.default.createDirectory(at: snapshot, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(
+                at: model.appendingPathComponent("refs"), withIntermediateDirectories: true)
+            try Data("one".utf8).write(to: model.appendingPathComponent("refs/main"))
+            try Data(config.utf8).write(to: snapshot.appendingPathComponent("config.json"))
+            if weights { try Data([1]).write(to: snapshot.appendingPathComponent("model.safetensors")) }
+        }
+        func other(_ named: [String]) -> Bool {
+            Defaults.servesOtherQwen4(named: named, cacheDirectory: root.path, environment: [:])
+        }
+        #expect(!other([]), "no cache folder yet")
+        try add(Self.a3b, #"{"model_type": "qwen4_moe"}"#)
+        try add(Self.gemma, #"{"model_type": "gemma4"}"#)
+        for leftover in ["someone/leftover", "mlx-community/leftover"] {
+            try add(leftover, #"{"model_type": "qwen4_moe"}"#, weights: false)
+        }
+        #expect(!other([]) && !other([Self.a3b, Self.gemma, "someone/not-downloaded"]))
+        try add("someone/my-tune", #"{"model_type": "qwen4_moe"}"#)
+        #expect(other([]) && other([Self.a3b, "someone/my-tune"]))
+        #expect(!other([Self.a3b, Self.gemma]), "present, not served")
+        // One whose type cannot be read keeps the defaults too.
+        try add("someone/unreadable", "not json")
+        #expect(other(["someone/unreadable"]))
+    }
+
+    // MARK: - Other models run as they do now
+
+    /// Every chip's defaults, an operator's own settings and a parent's marked ones: another family's slot, and the
+    /// environment its cache identity records, are what they are without the profile.
+    @Test(arguments: ["Apple M5 Ultra", "Apple M5 Max", "Apple M4 Max"])
+    func anotherFamilysSlotIsBuiltAsWithoutTheProfile(chip: String) throws {
+        let onByDefault = Defaults.chipScopedOnByDefault(chipName: chip)
+        let environments: [[String: String]] = [
+            [:], ["PATH": "/usr/bin", "DARKBLOOM_CBV2_STEP_TOKENS": "4096"],
+            ["DARKBLOOM_QWEN4_SPARSE_SELECT_WIDE": "0", "MLX_ENABLE_TF32": "1", "DARKBLOOM_PREFIX_CACHE": "0"],
+            Self.installed.merging([Defaults.injectedMarkerKey: Self.installed.keys.sorted().joined(separator: ",")]) { $1 },
+        ]
+        for environment in environments {
+            let now = Self.started(environment, shared: false, onByDefault: onByDefault)
+            let shared = Self.started(environment, shared: true, onByDefault: onByDefault)
+            #expect(shared.environment != now.environment)
+            for (id, type) in [(Self.gemma, "gemma4"), ("qwen3.6-27b", "qwen3_5"), ("glm", "glm5_next"), ("x", nil),
+                               (Self.a3b, "gemma4"), (Self.a3b, Defaults.otherFamilyType)] {
+                let slot = Defaults.slotEnvironment(
+                    shared.environment, modelID: id, modelType: type, applied: shared.applied, onByDefault: onByDefault)
+                #expect(slot == now.environment, "\(id) \(slot.filter { now.environment[$0.key] != $0.value })")
+                #expect(Defaults.slotEnvironment(slot, modelID: id, modelType: type, applied: shared.applied,
+                                                 onByDefault: onByDefault) == slot, "applied once or twice")
+                #expect(try Self.cacheIdentities(slot) == Self.cacheIdentities(now.environment))
+                var config = CBv2MTPConfig()
+                #expect(Defaults.applySharedProfile(to: &config, modelID: id, modelType: type, applied: shared.applied) == nil)
+                #expect(config.countsPlainEmissions == nil && config.defersRecurrentCommits == nil)
+            }
+            #expect(EngineV2Factory.maxConcurrentPartialPrefills(environment: shared.environment)
+                == EngineV2Factory.maxConcurrentPartialPrefills(environment: now.environment))
+        }
+        // The saved-cache identity does move with a setting left in, which is what the slot's environment prevents.
+        let now = try Self.cacheIdentities(Self.started(shared: false, onByDefault: []).environment)
+        let shared = try Self.cacheIdentities(Self.started(shared: true, onByDefault: []).environment)
+        #expect(shared[0] != now[0] && shared[1] != now[1])
+    }
+
+    /// What binds a slot's saved prefix cache: attention blocks and complete checkpoints.
+    private static func cacheIdentities(_ environment: [String: String]) throws -> [String] {
+        let hash = String(repeating: "a", count: 64)
+        let complete = try #require(PrefixCachePolicy.completeCheckpointIdentity(
+            modelAggregateHash: hash, promptContractID: hash, binaryHash: hash, loadedMetallibHash: hash,
+            osVersion: "fixture", mtpConfig: .init(), assistantCodecID: nil, environment: environment,
+            processEnvironment: environment))
+        return [PrefixCachePolicy.attentionCheckpointEpoch(
+            layout: "l", environment: environment, processEnvironment: environment), complete.numericsFingerprint]
+    }
+
+    /// Every cache identity reads the process's environment as its slot sees it.
+    @Test func noCacheIdentityReadsTheProcessEnvironmentItself() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/ProviderCore")
+        var callers = 0
+        for case let file as URL in try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
+        where file.pathExtension == "swift" {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            guard text.contains("PrefixCachePolicy.completeCheckpointIdentity(")
+                || text.contains("PrefixCachePolicy.attentionCheckpointEpoch(") else { continue }
+            callers += 1
+            #expect(!text.contains("processEnvironment: ProcessInfo.processInfo.environment"), "\(file.lastPathComponent)")
+        }
+        #expect(callers >= 4)
+    }
+
+    /// A child or re-exec of a process that served the A3B alone, which holds every setting marked as built in.
+    @Test func aSharedProcessStartedFromAnExclusiveOneDecidesAgain() throws {
+        var parent = Self.installed
+        parent[Defaults.injectedMarkerKey] = Self.installed.keys.sorted().joined(separator: ",")
+        let fresh = Self.started(shared: true, onByDefault: []), child = Self.started(parent, shared: true, onByDefault: [])
+        #expect(child.environment == fresh.environment && child.applied == fresh.applied)
+        #expect(Self.started(parent, shared: false, onByDefault: []).environment.isEmpty)
+        // An operator's value the parent never marked stays, for the A3B too.
+        parent["DARKBLOOM_CBV2_STEP_TOKENS"] = "2048"
+        parent[Defaults.injectedMarkerKey] = Self.installed.keys.filter { $0 != "DARKBLOOM_CBV2_STEP_TOKENS" }.sorted()
+            .joined(separator: ",")
+        let kept = Self.started(parent, shared: true, onByDefault: [])
+        #expect(kept.environment["DARKBLOOM_CBV2_STEP_TOKENS"] == "2048")
+        #expect(kept.applied?.slotSettings["DARKBLOOM_CBV2_STEP_TOKENS"] == nil)
+        #expect(kept.applied?.slotSettings.count == 5)
+    }
+
+    @Test func onlyTheA3BsSlotAndEngineTakeItsSettings() throws {
+        let shared = Self.started(shared: true, onByDefault: [])
+        for id in [Self.a3b, Qwen4ModelIdentity.qwen4MoEArtifactModelID] {
+            let slot = Defaults.slotEnvironment(
+                shared.environment, modelID: id, modelType: "qwen4_moe", applied: shared.applied, onByDefault: [])
+            for (key, value) in Self.installed {
+                let scope = Defaults.shippingScope(key)
+                #expect(slot[key] == ([.process, .slot].contains(scope) ? value : nil), "\(key)")
+            }
+            #expect(EngineV2Factory.maxConcurrentPartialPrefills(environment: slot) == 3)
+            #expect(!EngineV2Factory.prefillDeadlineProjectionSupported(environment: slot))
+            #expect(EngineV2Factory.stepTokenBudget(abovePlainChunk: 512, environment: slot)
+                == Int(try #require(Self.installed[EngineV2Factory.stepTokenBudgetKey])))
+            // Built in, not an operator's tuning: the slot keeps reviewed profiles.
+            #expect(ServingPerformanceProfiles.runtimeOverridesAreAbsent(slot, modelType: "qwen4_moe", injected: []))
+            var config = CBv2MTPConfig()
+            let line = try #require(Defaults.applySharedProfile(
+                to: &config, modelID: id, modelType: "qwen4_moe", applied: shared.applied))
+            #expect(config.countsPlainEmissions == true && config.defersRecurrentCommits == true)
+            #expect(line.contains("DARKBLOOM_CBV2_STEP_TOKENS=") && line.contains("DARKBLOOM_CBV2_MTP_ACCOUNTING=1"))
+        }
+        // A companion shares the process settings and takes none of the A3B's own.
+        #expect(Defaults.slotEnvironment(shared.environment, modelID: Self.flashNext, modelType: "qwen4_exp",
+                                         applied: shared.applied, onByDefault: []) == shared.environment)
+        // Alone or without a profile, a slot's environment is the process's.
+        let alone = Defaults.AppliedShippingProfile(name: "", model: Self.a3b, settings: Self.installed)
+        for applied in [alone, nil] {
+            #expect(Defaults.slotEnvironment(Self.installed, modelID: Self.gemma, modelType: "gemma4",
+                                             applied: applied, onByDefault: []) == Self.installed)
+            var config = CBv2MTPConfig()
+            #expect(Defaults.applySharedProfile(to: &config, modelID: Self.a3b, modelType: nil, applied: applied) == nil)
+        }
+    }
+
+    @Test func operatorValuesWinForTheA3BToo() {
+        let kept = ["DARKBLOOM_CBV2_STEP_TOKENS": "2048", "DARKBLOOM_MTP_DEFER_RECURRENT_COMMIT": "0"]
+        let shared = Self.started(kept, shared: true, onByDefault: [])
+        let slot = Defaults.slotEnvironment(
+            shared.environment, modelID: Self.a3b, modelType: "qwen4_moe", applied: shared.applied, onByDefault: [])
+        #expect(slot["DARKBLOOM_CBV2_STEP_TOKENS"] == "2048")
+        #expect(slot["DARKBLOOM_CBV2_MAX_PARTIAL_PREFILLS"] == "3")
+        var config = CBv2MTPConfig()
+        _ = Defaults.applySharedProfile(to: &config, modelID: Self.a3b, modelType: "qwen4_moe", applied: shared.applied)
+        #expect(config.defersRecurrentCommits == nil, "the SDK reads the operator's process switch")
+    }
+
+    // MARK: - Loading
+
+    @Test func aSharedProcessRefusesNoModel() throws {
+        let applied = try #require(Self.started(shared: true, onByDefault: []).applied)
+        #expect(!applied.limitsLoads)
+        for id in [Self.gemma, Self.a3b, Self.flashNext, "someone/my-tune"] {
+            #expect(Defaults.shippingProfileRefusal(loading: [id], applied: applied) == nil, "\(id)")
+        }
+    }
+
+    @Test func autopilotMayPlaceOtherModelsOnASharedProcess() async throws {
+        let loop = try await autopilotTestLoop(enabled: true)
+        await loop.setAppliedShippingProfileForTesting(Self.started(shared: true, onByDefault: []).applied)
+        #expect(await loop.autopilotPlannable)
+        #expect(await loop.shippingProfileRefusal(loading: [Self.gemma]) == nil)
+    }
+
+    /// `apply` in a child process: what the process holds, records and prints.
+    @Test func applySetsOnlyTheQwen4SettingsInTheProcess() async {
+        await #expect(processExitsWith: .success) {
+            setenv("DARKBLOOM_CBV2_STEP_TOKENS", "4096", 1)
+            let profile = SharedShippingProfileTests.profile()
+            SDKFeatureDefaults.apply(
+                onByDefault: [], environment: ProcessInfo.processInfo.environment, shippingProfile: profile)
+            let environment = ProcessInfo.processInfo.environment
+            for (key, value) in SharedShippingProfileTests.installed where key != "DARKBLOOM_CBV2_STEP_TOKENS" {
+                let isProcess = SDKFeatureDefaults.shippingScope(key) == .process
+                #expect(environment[key] == (isProcess ? value : nil), "\(key)")
+            }
+            #expect(environment["DARKBLOOM_CBV2_STEP_TOKENS"] == "4096")
+            let applied = SDKFeatureDefaults.appliedProfile
+            #expect(applied?.isShared == true && applied?.limitsLoads == false)
+            #expect(applied?.slotSettings["DARKBLOOM_CBV2_STEP_TOKENS"] == nil)
+            #expect(applied?.slotSettings["DARKBLOOM_CBV2_MAX_PARTIAL_PREFILLS"] == "3")
+            #expect(SDKFeatureDefaults.appliedShippingProfileLine?
+                .hasSuffix("1 left to operator values (DARKBLOOM_CBV2_STEP_TOKENS)") == true)
+            // Never written into the service plist.
+            let forwarded = LaunchAgent.passthroughEnvironment(from: environment, qwen4ResidencyProjected: false)
+            #expect(Set(forwarded.keys).isDisjoint(with: profile?.settings.keys.map { $0 } ?? []))
+        }
+    }
+}

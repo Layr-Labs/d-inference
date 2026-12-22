@@ -197,6 +197,7 @@ extension EngineV2SlotFactory {
         logInfo: @escaping @Sendable (String) -> Void = { _ in },
         logWarning: @escaping @Sendable (String) -> Void = { _ in }
     ) async throws -> ProviderEngineBundle {
+        let environment = SDKFeatureDefaults.slotEnvironment(environment, modelID: modelId, modelType: modelType)
         let deviceActivity = kvBudget?.serviceBudget.beginUnboundedActivity()
         defer { deviceActivity?.finish() }
         switch container {

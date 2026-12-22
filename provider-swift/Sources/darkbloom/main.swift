@@ -45,7 +45,7 @@ let rawArgs = Array(CommandLine.arguments.dropFirst())
 // pair members, workers, benchmarks) sees them before any engine or parser
 // reads them. An operator value (shell or LaunchAgent) wins, `0` = 0.10.12;
 // injected keys are never written into a service plist (`SDKFeatureDefaults`).
-// A start that serves one Qwen4-35B-A3B model on a profiled GPU also takes its
+// A start that serves Qwen4-35B-A3B on a profiled GPU also takes its
 // shipping profile here (`SDKFeatureDefaults.launchShippingProfile`), so a
 // relaunch, `restart` or update applies the running release's profile.
 SDKFeatureDefaults.apply()

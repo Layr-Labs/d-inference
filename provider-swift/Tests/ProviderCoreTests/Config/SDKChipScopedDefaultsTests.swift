@@ -14,7 +14,7 @@ struct SDKChipScopedDefaultsTests {
         func defaults(_ arguments: [String], _ env: [String: String] = [:],
                       _ name: String = "Apple M5 Ultra", _ arch: String = "applegpu_g17d") -> [String: String] {
             let profile = SDKFeatureDefaults.shippingProfile(arguments: arguments, environment: env,
-                profiles: profiles, device: { (name, arch) })
+                profiles: profiles, unprovenFlashNextLoads: false, device: { (name, arch) })
             return SDKFeatureDefaults.plan(onByDefault: [], shippingProfile: profile?.settings ?? [:], environment: env)
                 .set.filter { $0.key != SDKFeatureDefaults.injectedMarkerKey }
         }
@@ -22,7 +22,7 @@ struct SDKChipScopedDefaultsTests {
         #expect(defaults(args, [:], "Apple M5 Max", "applegpu_g17s") == profiles["applegpu_g17s"])
         #expect(defaults(args, [:], "Apple M5 Max").isEmpty)
         #expect(defaults(args, [:], "Apple M5 Ultra", "applegpu_g17s").isEmpty)
-        #expect(defaults(args + ["--model", "other"]).isEmpty)
+        #expect(defaults(args + ["--model", "other"]) == profiles["applegpu_g17d"], "the shared form: Qwen4 settings only")
         #expect(defaults(args + ["--distributed"]).isEmpty)
         #expect(defaults(args + ["--cluster-member=true"]).isEmpty)
         #expect(defaults(Array(args.dropLast()) + ["qwen3.8-flash-next"]).isEmpty)

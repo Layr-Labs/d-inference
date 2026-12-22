@@ -5,8 +5,9 @@ import Testing
 @testable import ProviderCore
 
 /// A shipping profile is measured for one model served alone and applies process-wide. The start decides it from the
-/// models it actually serves (`SDKFeatureDefaults.servedModel`), the process then loads no other model
-/// (`SDKFeatureDefaults.shippingProfileRefusal`), and a child or re-exec decides it again for its own release.
+/// models it actually serves (`SDKFeatureDefaults.servedModels`), the process then loads no other model
+/// (`SDKFeatureDefaults.shippingProfileRefusal`), and a child or re-exec decides it again for its own release. A start
+/// that may serve others takes the shared form (`SharedShippingProfileTests`).
 @Suite("Shipping profile follows the served models")
 struct ShippingProfileServedModelsTests {
     static let a3b = Qwen4ModelIdentity.qwen4MoERegistryModelID
@@ -25,7 +26,7 @@ struct ShippingProfileServedModelsTests {
         SDKFeatureDefaults.shippingProfile(
             arguments: arguments, environment: environment,
             saved: { .init(enabledModels: enabled, autopilotConsent: autopilot) }, pinnedSelection: { pinned },
-            device: { ("Apple M5 Ultra", "applegpu_g17d") })
+            unprovenFlashNextLoads: false, device: { ("Apple M5 Ultra", "applegpu_g17d") })
     }
 
     static func applied(model: String = a3b, settings: [String: String] = installed)
@@ -36,9 +37,9 @@ struct ShippingProfileServedModelsTests {
     @Test func launchdsChildDecidesForTheSavedSelectionOverItsBakedModels() {
         // `darkbloom switch` saves the selection in the config and leaves the job's `--model`s as `start` wrote them;
         // launchd's child serves the saved selection (`LaunchAgent.usesPinnedModelSelection`), and so decides.
-        #expect(Self.profile(Self.network, enabled: [Self.a3b, Self.gemma], pinned: true) == nil)
+        #expect(Self.profile(Self.network, enabled: [Self.a3b, Self.gemma], pinned: true)?.isShared == true)
         #expect(Self.profile(Self.network, enabled: [Self.gemma], pinned: true) == nil)
-        #expect(Self.profile(Self.network, enabled: [], pinned: true) == nil, "every model on this Mac")
+        #expect(Self.profile(Self.network, enabled: [], pinned: true)?.isShared == true, "every model on this Mac")
         // The reverse: a job started on another model, switched to the A3B alone, takes the whole profile at its
         // next relaunch, never part of it.
         let switched = LaunchAgent.serviceProgramArguments(
@@ -50,27 +51,27 @@ struct ShippingProfileServedModelsTests {
         #expect(Self.profile(switched, enabled: [Self.a3b]) == nil)
     }
 
-    @Test func aRefusedFlashNextIsNotASecondModel() {
+    @Test func aRefusedFlashNextBesideTheA3BTakesTheSharedForm() {
         let selected = [Self.a3b, Qwen4ModelIdentity.registryModelID]
         let both = LaunchAgent.serviceProgramArguments(
             binaryPath: Self.binary, coordinatorURL: "wss://coordinator.example", models: selected, configPath: nil)
         FlashNextLoadRefusal.$simulateRelease.withValue(true) {
-            #expect(Self.profile(both)?.settings == Self.installed)
+            // Not the exclusive one, which would refuse a later switch or placement the selection allows today.
+            #expect(Self.profile(both)?.isShared == true)
             let saved = Self.profile(Self.network, enabled: selected, pinned: true)
-            #expect(saved?.settings == Self.installed && saved?.model == Self.a3b)
-            // A model that loads still counts, and nothing left to serve is not one model.
-            #expect(Self.profile(Self.network, enabled: selected + [Self.gemma], pinned: true)?.settings != Self.installed)
+            #expect(saved?.isShared == true && saved?.model == Self.a3b)
+            #expect(Self.profile(Self.network, enabled: selected + [Self.gemma], pinned: true)?.isShared == true)
             #expect(Self.profile(Self.network, enabled: [Qwen4ModelIdentity.registryModelID], pinned: true) == nil)
         }
     }
 
     @Test func autopilotConsentIsNeverOneModelOnANetworkStart() {
-        #expect(Self.profile(Self.network, autopilot: true) == nil)
-        #expect(Self.profile(Self.network, enabled: [Self.a3b], autopilot: true, pinned: true) == nil)
+        #expect(Self.profile(Self.network, autopilot: true)?.isShared == true)
+        #expect(Self.profile(Self.network, enabled: [Self.a3b], autopilot: true, pinned: true)?.isShared == true)
         let both = LaunchAgent.serviceProgramArguments(
             binaryPath: Self.binary, coordinatorURL: "wss://coordinator.example", models: [Self.a3b], configPath: nil,
             localEndpoint: LaunchAgent.LocalEndpointOptions(enabled: true, port: 8100))
-        #expect(Self.profile(both, autopilot: true) == nil)
+        #expect(Self.profile(both, autopilot: true)?.isShared == true)
         // Only me serves no Autopilot set.
         let onlyMe = LaunchAgent.localProgramArguments(
             binaryPath: Self.binary, models: [Self.a3b], configPath: nil, port: 8100, bind: "127.0.0.1", noAuth: false)

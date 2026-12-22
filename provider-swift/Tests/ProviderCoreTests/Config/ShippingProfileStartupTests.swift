@@ -15,10 +15,12 @@ struct ShippingProfileStartupTests {
     static let installed = SDKFeatureDefaults.shippingProfiles["applegpu_g17d"] ?? [:]
     static let binary = "/bin/darkbloom"
 
+    /// The whole profile's settings; nil for a start that takes none or the shared form.
     static func profile(_ arguments: [String], _ environment: [String: String] = [:], saved: [String] = [],
                         device: (String, String) = ShippingProfileStartupTests.ultra) -> [String: String]? {
-        SDKFeatureDefaults.shippingProfile(arguments: arguments, environment: environment,
-            saved: { .init(enabledModels: saved) }, device: { (device.0, device.1) })?.settings
+        let profile = SDKFeatureDefaults.shippingProfile(arguments: arguments, environment: environment,
+            saved: { .init(enabledModels: saved) }, unprovenFlashNextLoads: false, device: { (device.0, device.1) })
+        return profile?.isShared == true ? nil : profile?.settings
     }
 
     /// What `apply` sets: the profile over chip defaults, less every key the operator set.

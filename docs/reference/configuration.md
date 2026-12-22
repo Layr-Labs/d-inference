@@ -1074,19 +1074,35 @@ Some switches are read by the SDK itself (`libs/mlx-swift-lm`), which keeps each
 
 On an M5 Ultra (`Apple M5 Ultra`, `applegpu_g17d`), a `darkbloom` process that serves exactly one model, Qwen4-35B-A3B, applies this profile when it starts, beside the [SDK feature defaults](#sdk-feature-defaults) (`SDKFeatureDefaults.apply`, `launchShippingProfile`, `qwen4A3BUltraSettings`). It is the measured three-prompt overlap policy: three partial prefills on the 2,048-token grid in 6,208-token steps, with its kernel, MTP and scheduling settings, the wide sparse selector with key-major three-row scores and deferred recurrent commits. The 2,048 grid comes only from this profile; the code default is 4,096 on every chip.
 
-The process decides from its own arguments, config, environment and GPU, for the models its start actually serves (`SDKFeatureDefaults.shippingProfile`, `servedModel`), so a launchd relaunch, `darkbloom restart` and an update apply the running release's profile, and a service plist never carries it:
+The process decides from its own arguments, config, environment and GPU, for the models its start actually serves (`SDKFeatureDefaults.shippingProfile`, `servedModels`), so a launchd relaunch, `darkbloom restart` and an update apply the running release's profile, and a service plist never carries it:
 
 | Start | Profile |
 |---|---|
 | The service's network process (`start --foreground … --model <id>`, `--local-endpoint` too), launched by launchd, whose config (`--config`/`-c`, else the default path) names `[backend] enabled_models` | Applied when that list holds exactly the model: launchd's process serves it over the `--model`s baked into its job (`LaunchAgent.usesPinnedModelSelection`), and `darkbloom switch` saves a selection there |
 | Any other `start --foreground` (Only me's `--local` job too) and `start --local --here` (`--solo` too) | Applied for its only `--model`; naming none, when `[backend] enabled_models` holds exactly that model (`--all` and an empty list serve every model: none) |
-| A network start (not `--local`) whose config records Autopilot consent (`[backend.model_autopilot]`, `ModelAutopilotSettings.hasConsent`) | None: it serves its Autopilot set too |
+| A serving start that may serve the model beside others: several models that include it, every model (`--all`, or an empty list), or a network start whose config records Autopilot consent (`[backend.model_autopilot]`, `ModelAutopilotSettings.hasConsent`) | The [shared form](#shared-form-beside-other-models): the settings that reach the A3B alone |
 | `start` that installs the service | Applied in that process for its only `--model`, recorded as built in and therefore never written into the plist; the service decides its own |
-| A start that picks its models later (the picker), more than one model, `--model=<id>`, another model, a serving start whose config is unreadable or named as `--config=<path>`, a cluster member (`--cluster-member`) or session (`--distributed`), any other command | None |
-| A selection that also names Flash-Next while this release refuses to load it (`FlashNextLoadRefusal`) | Decided for the models that remain |
+| A start that picks its models later (the picker), several models without the A3B, `--model=<id>`, another model, a serving start whose config is unreadable or named as `--config=<path>`, a cluster member (`--cluster-member`) or session (`--distributed`), any other command | None |
+| The A3B and a Flash-Next this release refuses to load (`FlashNextLoadRefusal`) | The shared form |
 | Any other GPU (M5 Max has no profile yet), `DARKBLOOM_QWEN4_KERNEL_PROFILE` set, or `DARKBLOOM_QWEN4_SHIPPING_PROFILE=0` | None |
 
-The profile's settings are process-wide: MLX reads `MLX_ENABLE_TF32` once for every model, the SDK reads several MTP keys once for every MTP engine, and the provider reads the step budget and partial-prefill cap for every slot. So a process that applied the profile loads only the model it was decided for (another ID of the same Qwen4-35B-A3B build included) and refuses every other load before any eviction, weight hash or reservation, as a transient 503 (`SDKFeatureDefaults.shippingProfileRefusal`, `ProviderLoop.ensureModelLoaded`). The reason names the profile, the model it serves and the process-wide keys it set (`processWideShippingKeys`), never their values; the serve log records it and `darkbloom status` shows it as the last model load error. Where a refusal is reported by code, the code is `model_load_refused_profile` (`ShippingProfileLoadRefusal.code`). When the model set changes:
+#### Shared form beside other models
+
+A process that may serve other models gives the A3B the profile without changing them (`SDKFeatureDefaults.sharedShippingProfile`, `shippingScope`):
+
+| Settings | In a shared process |
+|---|---|
+| Read on Qwen4 model paths only (`DARKBLOOM_QWEN4_*`, `MLXFAST_QWEN4_*`, `DARKBLOOM_CBV2_SHARED_INDEX_RAMP`), less the rows below | Set when the process starts. Another family's slot is built without them (`slotEnvironment`), so its saved prefix cache stays valid |
+| `DARKBLOOM_CBV2_STEP_TOKENS`, `DARKBLOOM_CBV2_MAX_PARTIAL_PREFILLS`, `DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE`, `DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS` | Given to the A3B's slot, never set in the process |
+| `DARKBLOOM_CBV2_MTP_ACCOUNTING`, `DARKBLOOM_MTP_DEFER_RECURRENT_COMMIT` | Set on the A3B's engine (`CBv2MTPConfig.countsPlainEmissions`, `defersRecurrentCommits`) |
+| `MLX_ENABLE_TF32`, `DARKBLOOM_QWEN4_WIRED_LIMIT` | Left at their defaults: they reach every model |
+| `DARKBLOOM_CBV2_MTP_COLD_REFRESH`, `DARKBLOOM_CBV2_MTP_FIXED_DEPTH_GATE` | Left at their defaults: they change nothing for the A3B at the profile's fixed draft depth |
+
+Such a process refuses no model, and Autopilot may place any. So a start takes no profile where a Qwen4 model the settings are not proven for could load: where this release loads Flash-Next and it is not listed in `shippingProfileCompanions`, or where the models it serves include a Qwen4 checkpoint under another name, or one whose type cannot be read (`servesOtherQwen4`). Another checkpoint of the A3B's own architecture that is added while such a process runs loads under the settings read on Qwen4 paths. `darkbloom start` prints `Shipping profile (Qwen4-35B-A3B beside other models, Apple M5 Ultra): …`, and the A3B's load logs the settings given to its slot and engine. `DARKBLOOM_QWEN4_SHIPPING_PROFILE=0` turns the shared form off too, and an operator's value for any key wins.
+
+#### Served alone
+
+Where the A3B is the only model, the profile's settings are process-wide: MLX reads `MLX_ENABLE_TF32` once for every model, the SDK reads several MTP keys once for every MTP engine, and the provider reads the step budget and partial-prefill cap for every slot. So a process that applied the profile loads only the model it was decided for (another ID of the same Qwen4-35B-A3B build included) and refuses every other load before any eviction, weight hash or reservation, as a transient 503 (`SDKFeatureDefaults.shippingProfileRefusal`, `ProviderLoop.ensureModelLoaded`). The reason names the profile, the model it serves and the process-wide keys it set (`processWideShippingKeys`), never their values; the serve log records it and `darkbloom status` shows it as the last model load error. Where a refusal is reported by code, the code is `model_load_refused_profile` (`ShippingProfileLoadRefusal.code`). When the model set changes:
 
 | Change while the profile is applied | Result |
 |---|---|

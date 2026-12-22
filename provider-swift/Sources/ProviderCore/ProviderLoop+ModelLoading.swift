@@ -127,7 +127,7 @@ extension ProviderLoop {
             recordModelLoadError(model: modelId, message: reason)
             throw InferenceError.modelLoadFailed(reason)
         }
-        // A process that applied a shipping profile at start loads only the model it was decided for: its settings
+        // A process that applied a shipping profile at start for one model loads only that model: its settings
         // are process-wide. Refused here too, as a transient 503 so routing moves on; a new start decides again.
         // An Autopilot operation, `load_model` and the selected-model recovery refuse before reaching this, so no
         // operation or recovery unloads its victims first.

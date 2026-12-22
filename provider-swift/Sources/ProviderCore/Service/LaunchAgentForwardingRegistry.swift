@@ -464,9 +464,10 @@ public enum LaunchAgentForwardingRegistry {
     /// `DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS`: GLM, the Super owner,
     /// Gemma 4 and Qwen4-35B-A3B run decode-only steps between prompt chunks by
     /// default; `0` is each rollback.
-    /// `DARKBLOOM_TTFT_TRACE` (diagnostic) and `DARKBLOOM_LOCAL_HEAD_HOLD_WAKE`:
-    /// off by default; an on word logs each streamed local request's first-token
-    /// path, and releases a held local response head at its first token.
+    /// `DARKBLOOM_TTFT_TRACE` (diagnostic): off by default; an on word logs each
+    /// streamed local request's first-token path.
+    /// `DARKBLOOM_LOCAL_HEAD_HOLD_WAKE`: on by default, releasing a held local
+    /// response head at its first token; `0` waits for the hold's next look.
     /// `DARKBLOOM_LIFECYCLE_WRITE_ON_CHANGE`: off by default; an on word has Only
     /// me's lifecycle loop write its state files only on change or every 2 s.
     /// `DARKBLOOM_NEMOTRON_SUPER_FIRST_CONTENT_REFUSAL`: Super refuses at once a

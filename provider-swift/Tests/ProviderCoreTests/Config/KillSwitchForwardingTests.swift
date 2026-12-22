@@ -117,8 +117,8 @@ struct KillSwitchForwardingTests {
         "DARKBLOOM_QWEN4_WIRED_RESIDENCY",
         // Model load/unload/hot-swap planner and transactional selection opt-in.
         "DARKBLOOM_MODEL_HOTSWAP_ARCH",
-        // The local API's TTFT trace (diagnostic) and its held head's first-token wake.
-        "DARKBLOOM_TTFT_TRACE", "DARKBLOOM_LOCAL_HEAD_HOLD_WAKE",
+        // The local API's TTFT trace (diagnostic).
+        "DARKBLOOM_TTFT_TRACE",
         // Only me's lifecycle loop writes its state files on change.
         "DARKBLOOM_LIFECYCLE_WRITE_ON_CHANGE",
         // Track 4 provider prefix-cache switches (default off; `1` opts in).

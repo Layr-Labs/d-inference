@@ -291,7 +291,8 @@ struct GemmaMediaPrepStreamTests {
     func imageByImageSwitch() {
         let key = GemmaImageByImage.environmentKey
         #expect(key == "DARKBLOOM_GEMMA_IMAGE_BY_IMAGE")
-        #expect(GemmaImageByImage.isEnabled(environment: [:], gpu: "applegpu_g17d"))
+        #expect(GemmaImageByImage.isEnabled(environment: [:], gpu: "applegpu_g17d")
+            == ImagePreparationDefault.onWhereMeasured)
         for gpu in ["applegpu_g17s", "applegpu_g15d", nil] as [String?] {
             #expect(!GemmaImageByImage.isEnabled(environment: [:], gpu: gpu))
             #expect(GemmaImageByImage.isEnabled(environment: [key: "1"], gpu: gpu))

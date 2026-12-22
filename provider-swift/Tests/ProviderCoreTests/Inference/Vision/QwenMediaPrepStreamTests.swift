@@ -436,7 +436,7 @@ struct QwenMediaPrepStreamTests {
         _ = try await fixture.prepare(environment: [:])
 
         #expect(fixture.processor.onProcessDefaultStream
-            == [false, false, true, true, ImagePreparationDefault.gpu != "applegpu_g17d"])
+            == [false, false, true, true, !FastImagePreparation.isEnabled(environment: [:])])
         #expect(MLXProcessStreams.isOnDefaultGPUStream)
         for submission in [own, again] {
             #expect(submission.promptTokens == shared.promptTokens && submission.spans == shared.spans)
@@ -453,7 +453,8 @@ struct QwenMediaPrepStreamTests {
     func fastImagePreparationSwitch() {
         let key = FastImagePreparation.environmentKey
         #expect(key == "DARKBLOOM_FAST_IMAGE_PREPARATION")
-        #expect(FastImagePreparation.isEnabled(environment: [:], gpu: "applegpu_g17d"))
+        #expect(FastImagePreparation.isEnabled(environment: [:], gpu: "applegpu_g17d")
+            == ImagePreparationDefault.onWhereMeasured)
         let others = ["applegpu_g17s", "applegpu_g17p", "applegpu_g16s", "applegpu_g15d", "applegpu_g18d", "", nil] as [String?]
         for gpu in others {
             #expect(!FastImagePreparation.isEnabled(environment: [:], gpu: gpu), "\(gpu ?? "no GPU")")
@@ -464,6 +465,24 @@ struct QwenMediaPrepStreamTests {
         }
         for value in ["0", "1"] {
             #expect(LaunchAgent.passthroughEnvironment(from: [key: value]) == [key: value])
+        }
+    }
+
+    @Test("The one value behind the image switches' default works both ways", arguments: [true, false])
+    func imagePreparationDefaultBothWays(onWhereMeasured: Bool) {
+        func isOn(_ value: String?, _ gpu: String?) -> Bool {
+            ImagePreparationDefault.isOn(value, gpu: gpu, onWhereMeasured: onWhereMeasured)
+        }
+        let ultra = ImagePreparationDefault.measuredGPU
+        #expect(ultra == "applegpu_g17d")
+        #expect(isOn(nil, ultra) == onWhereMeasured)
+        #expect(isOn("other", ultra) == onWhereMeasured)
+        for gpu in ["applegpu_g17s", "applegpu_g15d", nil] as [String?] {
+            #expect(!isOn(nil, gpu))
+        }
+        for gpu in [ultra, "applegpu_g17s", nil] as [String?] {
+            #expect(isOn("1", gpu))
+            #expect(!isOn("0", gpu))
         }
     }
 

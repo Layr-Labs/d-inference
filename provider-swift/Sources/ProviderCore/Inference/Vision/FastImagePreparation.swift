@@ -9,14 +9,19 @@ import Metal
 /// not by setting the variable, keeps a Mac's saved prompts.
 enum ImagePreparationDefault {
     static let measuredGPU = "applegpu_g17d"
+    /// Whether they are on there by default. The one value to change to have
+    /// them off on every GPU; `1` still turns each of them on.
+    static let onWhereMeasured = true
 
     static let gpu = MTLCreateSystemDefaultDevice()?.architecture.name
 
-    static func isOn(_ value: String?, gpu: String? = Self.gpu) -> Bool {
+    static func isOn(
+        _ value: String?, gpu: String? = Self.gpu, onWhereMeasured: Bool = Self.onWhereMeasured
+    ) -> Bool {
         switch value {
         case "0": false
         case "1": true
-        default: gpu == measuredGPU
+        default: onWhereMeasured && gpu == measuredGPU
         }
     }
 }

@@ -10,7 +10,7 @@
 import Foundation
 import MLXLMCommon
 
-/// The process switch and the catalog build GPT-OSS forced calls are served for.
+/// The process switch and the catalog builds GPT-OSS forced calls are served for.
 enum GPTOSSForcedToolCalls {
     /// An off word (`off`, `false`, `0`, `none`, `no` or `disabled`, in any
     /// case, surrounding space ignored) restores 0.10.12: forced choice is
@@ -18,9 +18,10 @@ enum GPTOSSForcedToolCalls {
     static let environmentKey = "DARKBLOOM_GPTOSS_FORCED_TOOLS"
     static let enabled = isEnabled(ProcessInfo.processInfo.environment[environmentKey])
 
-    /// The catalog build advertised to the coordinator. Another GPT-OSS build
-    /// still serves forced calls on the local API when its tokenizer verifies.
+    /// The catalog builds advertised to the coordinator. Other GPT-OSS builds
+    /// still serve forced calls on the local API when their tokenizer verifies.
     static let catalogModelID = "gpt-oss-20b"
+    static let catalogModelIDs: Set<String> = [catalogModelID, "gpt-oss-120b"]
     static let modelType = "gpt_oss"
 
     static func isEnabled(_ value: String?) -> Bool {
@@ -34,7 +35,7 @@ enum GPTOSSForcedToolCalls {
     }
 
     static func advertises(_ model: ModelInfo, enabled: Bool = enabled) -> Bool {
-        enabled && model.id == catalogModelID && model.modelType == modelType
+        enabled && catalogModelIDs.contains(model.id) && model.modelType == modelType
     }
 }
 

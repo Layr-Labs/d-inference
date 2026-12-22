@@ -19,7 +19,7 @@ struct EngineV2KVBackendPolicyTests {
 
     @Test(arguments: [
         "Qwen3.5-9B", "qwen3.5-35b-a3b", "qwen3.6-35b-a3b-vl-mtp-mxfp8",
-        "EigenLabs/Qwen3.8-27B-4bit-mtp", "gpt-oss-20b", "gemma-4-26b-qat-4bit",
+        "EigenLabs/Qwen3.8-27B-4bit-mtp", "gpt-oss-20b", "gpt-oss-120b", "gemma-4-26b-qat-4bit",
         "nvidia-nemotron-3.5-lightning",
         "EigenLabs/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit-mtp",
         "mlx-community/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-4bit",
@@ -56,7 +56,7 @@ struct EngineV2KVBackendPolicyTests {
 
     @Test(arguments: [
         nil, "", "unknown", "gemma-4-26b", "gemma-4-31b", "gemma-4-26b-8bit",
-        "gemma-4-26b-qat-4bit-other", "gpt-oss-20b-other",
+        "gemma-4-26b-qat-4bit-other", "gpt-oss-20b-other", "gpt-oss-120b-other", "GPT-OSS-120B",
         "qwen3.5-9b", "QWEN3.5-9B", "Qwen/Qwen3.5-9B", "Qwen3.5-9B-mtp", " Qwen3.5-9B",
         "qwen3.5-27b", "qwen3.6-35b-a3b",
         "EigenLabs/Qwen3.8-27B-4bit", "Qwen3.8-27B-4bit-mtp",

@@ -44,6 +44,7 @@ import MLXLMCommon
     #expect(width((.m5, .max)) == 8)
     #expect(width((.m5, .pro)) == 8)
     #expect(width((.m5, .ultra), modelID: "gpt-oss-20b") == 8)
+    #expect(width((.m5, .ultra), modelID: "gpt-oss-120b") == 8)
     // The default stays 4 off paged, for a model only forced onto paged, below
     // M5 Pro, on earlier or undetected chips, for an explicit operator value
     // and for benchmark construction.

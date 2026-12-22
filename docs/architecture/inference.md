@@ -5391,8 +5391,8 @@ These calls are prompt-forced, withheld and schema-validated
 (`ToolChoiceEnforcementPolicy.forcedStrategy` `.structuredPostValidation`).
 
 GPT-OSS (`gpt_oss`, `.harmony`) frames forced calls in the sampler
-(`.harmonyFraming`, `GPTOSSForcedToolConstraint`): the catalog build
-`gpt-oss-20b` is listed. The prompt is prepared as for the other families (the
+(`.harmonyFraming`, `GPTOSSForcedToolConstraint`): the catalog builds
+`gpt-oss-20b` and `gpt-oss-120b` are listed. The prompt is prepared as for the other families (the
 forcing instruction in the system and last user turns; a named function renders
 only its own declaration), so the coordinator sidecar's prompt-contract vectors
 hold. After the prompt's `<|start|>assistant` the sampler forces
@@ -6964,7 +6964,7 @@ records tiny-model correctness and remaining release gates.
 
 | `model_type` | Family | Notes |
 |---|---|---|
-| `gpt_oss` | GPT-OSS | Harmony tool format; a bf16 checkpoint keeps bf16 activations and native K/V on every layer, because the expert SwiGLU clamps with scalar bounds that take the activation dtype (`libs/mlx-swift-lm/Libraries/MLXLLM/Models/GPTOSS+Experts.swift`, `swiglu`); historical complete checkpoints [default on for exact `gpt-oss-20b`](prefix-cache.md#kv-layouts); native contiguous and paged paths require observed dtype/capability gates; measured activation floor ([`hardware-support.md`](hardware-support.md)) |
+| `gpt_oss` | GPT-OSS | Harmony tool format; a bf16 checkpoint keeps bf16 activations and native K/V on every layer, because the expert SwiGLU clamps with scalar bounds that take the activation dtype (`libs/mlx-swift-lm/Libraries/MLXLLM/Models/GPTOSS+Experts.swift`, `swiglu`); historical complete checkpoints [default on for exact `gpt-oss-20b` and `gpt-oss-120b`](prefix-cache.md#kv-layouts); native contiguous and paged paths require observed dtype/capability gates; measured activation floor for `gpt-oss-20b` ([`hardware-support.md`](hardware-support.md)) |
 | `gemma4` | Gemma 4 VLM wrapper | Served through its text tower + vision prefill; historical complete SSD is text-only and requires loaded capability and observed native types |
 | `gemma4_text` | Gemma 4 text target | Assistant checkpoints share the prefix; never advertised |
 | `diffusion_gemma` | Native DiffusionGemma wrapper | Committed-block generation with native image/video-frame processing; see the [native adapter and qualification boundaries](native-block-inference.md) |

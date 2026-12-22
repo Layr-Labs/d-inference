@@ -1,6 +1,6 @@
 # Provider CLI reference
 
-> Last updated: 2026-12-21
+> Last updated: 2026-12-22
 
 Reference for the `darkbloom` command-line tool: every subcommand and flag, the
 files and identifiers it creates, the `provider.toml` keys it reads with their
@@ -4917,7 +4917,8 @@ Every other variable — including `PATH` and all the
 media, remaining SSD-prefix and memory-cap tunables — reaches the engine only under
 `darkbloom start --local` (`--here`) or, in a debug build, `darkbloom start --foreground`. The `DARKBLOOM_PREFIX_CACHE` switch
 defaults to enabled for the exact Qwen, Nemotron Lightning and Bonsai 2 artifacts,
-Gemma 4 26B QAT (`gemma-4-26b-qat-4bit`), GPT-OSS 20B (`gpt-oss-20b`) and the
+Gemma 4 26B QAT (`gemma-4-26b-qat-4bit`), GPT-OSS 20B/120B (`gpt-oss-20b`,
+`gpt-oss-120b`) and the
 exact native MiMo identities; see
 [prefix-cache defaults](../architecture/prefix-cache.md#kv-layouts). Other models need an
 explicit affirmative value for SSD caching. Resident payload retention requires

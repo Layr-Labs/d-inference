@@ -14,6 +14,7 @@ struct NativeCheckpointDefaultTests {
     /// Each exact artifact ID with the `model_type` its config declares.
     static let nativeByDefault: [(id: String, type: String)] = [
         ("gpt-oss-20b", "gpt_oss"),
+        ("gpt-oss-120b", "gpt_oss"),
         ("glm-5.3-flash", "glm5_next"),
         (GLM5NextLocalQualification.modelID, "glm5_next"),
         ("ternary-bonsai-2-27b", "prism_hadamard_qwen35"),
@@ -64,7 +65,7 @@ struct NativeCheckpointDefaultTests {
         for (id, type) in [("qwen3.5-35b-a3b", "qwen3_5_moe"), ("EigenLabs/Qwen3.8-27B-4bit-mtp", "qwen3_5"),
                            ("gemma-4-26b-qat-4bit", "gemma4"), ("gemma-4-26b-qat-4bit", "gemma4_text"),
                            ("gemma-4-26b", "gemma4"), ("gemma-4-26b-8bit", "gemma4"),
-                           ("openai/gpt-oss-20b", "gpt_oss"), ("gpt-oss-120b", "gpt_oss"),
+                           ("openai/gpt-oss-20b", "gpt_oss"), ("openai/gpt-oss-120b", "gpt_oss"),
                            ("ternary-bonsai-2-27b-future", "prism_hadamard_qwen35")] {
             #expect(!PrefixCachePolicy.defaultsToNativeCheckpoints(modelId: id), "\(id)")
             #expect(precision(id, type: type) == .balanced, "\(id)")

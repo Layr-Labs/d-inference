@@ -306,9 +306,15 @@ struct GPTOSSForcedToolCallTests {
         #expect(GPTOSSForcedToolCalls.applies(to: context, enabled: true))
         #expect(!GPTOSSForcedToolCalls.applies(to: context, enabled: false))
         #expect(!GPTOSSForcedToolCalls.applies(to: .init(modelId: "gpt-oss-20b", modelType: "gemma4"), enabled: true))
-        let build = ModelInfo(id: "gpt-oss-20b", modelType: "gpt_oss", sizeBytes: 1, estimatedMemoryGb: 1)
-        #expect(GPTOSSForcedToolCalls.advertises(build, enabled: true))
-        #expect(!GPTOSSForcedToolCalls.advertises(build, enabled: false))
+        for id in ["gpt-oss-20b", "gpt-oss-120b"] {
+            let build = ModelInfo(id: id, modelType: "gpt_oss", sizeBytes: 1, estimatedMemoryGb: 1)
+            #expect(GPTOSSForcedToolCalls.advertises(build, enabled: true), "\(id)")
+            #expect(!GPTOSSForcedToolCalls.advertises(build, enabled: false), "\(id)")
+            let wrongType = ModelInfo(id: id, modelType: "gemma4", sizeBytes: 1, estimatedMemoryGb: 1)
+            #expect(!GPTOSSForcedToolCalls.advertises(wrongType, enabled: true), "\(id) wrong type")
+        }
+        let alias = ModelInfo(id: "openai/gpt-oss-120b", modelType: "gpt_oss", sizeBytes: 1, estimatedMemoryGb: 1)
+        #expect(!GPTOSSForcedToolCalls.advertises(alias, enabled: true))
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(GPTOSSForcedToolCalls.environmentKey))
         #expect(LaunchAgent.passthroughEnvironment(from: [GPTOSSForcedToolCalls.environmentKey: "off"])[
             GPTOSSForcedToolCalls.environmentKey] == "off")

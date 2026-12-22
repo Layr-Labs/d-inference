@@ -1,6 +1,6 @@
 # KV cache layouts and prefix caching
 
-> Last updated: 2026-12-20
+> Last updated: 2026-12-22
 
 How the provider lays out a request's KV cache, how it decides whether a
 previously computed prefix can be reused, and where reusable state lives:
@@ -57,6 +57,7 @@ for these exact fleet/candidate identities, not family names, aliases or substri
 - `qwen3.6-35b-a3b-vl-mtp-mxfp8`
 - `EigenLabs/Qwen3.8-27B-4bit-mtp`
 - `gpt-oss-20b`
+- `gpt-oss-120b`
 - `gemma-4-26b-qat-4bit`
 - `nvidia-nemotron-3.5-lightning`
 - `EigenLabs/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit-mtp`
@@ -116,11 +117,11 @@ production-key restart checks remain subject to the
 [acceptance criteria](https://github.com/Layr-Labs/d-inference/blob/4230fa03ddbc84e34e2de150c89431744d6f1c55/docs/design/release-090-acceptance.md).
 This selection change is not a release or deployment claim. SSD prefix reuse
 defaults on for the exact Qwen, Nemotron Lightning and Bonsai 2 IDs above,
-`gemma-4-26b-qat-4bit`, `gpt-oss-20b`, the exact MiMo identities below and the
+`gemma-4-26b-qat-4bit`, `gpt-oss-20b`, `gpt-oss-120b`, the exact MiMo identities below and the
 managed `nvidia-nemotron-3.5-super` slot, whose complete checkpoints replace
 its resident bank unless the operator selects the bank (see
 [`inference.md`](inference.md#managed-nemotron-super-slot)).
-GPT-OSS 20B and Gemma QAT normally use paged historical-attention checkpoints;
+GPT-OSS 20B/120B and Gemma QAT normally use paged historical-attention checkpoints;
 eligible native contiguous fallback uses a distinct complete layout rather than
 reinterpreting the paged file. Gemma automatic MTP resolves its catalog
 assistant through `SpecDecArtifactFunnel`. An explicit affirmative

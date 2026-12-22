@@ -167,6 +167,10 @@ public enum LaunchAgentForwardingRegistry {
             // Read by the provider at process start: `0` applies no shipping
             // profile (`SDKFeatureDefaults.shippingProfileKey`).
             SDKFeatureDefaults.shippingProfileKey: binary,
+            // On in the SDK unless exactly `0`, which checks GLM-5.3-Flash
+            // weights in 1 MiB chunks on one core. Every byte is checked
+            // either way.
+            "DARKBLOOM_GLM5NEXT_PARALLEL_LOAD_CHECKS": binary,
             "DARKBLOOM_CBV2_FAIR_SHARE_DECODE": .exactValues(["0", "1", "true", "false", "yes", "no", "on", "off"]),
             "DARKBLOOM_CBV2_FAIR_SHARE_MIN_TOKENS": .boundedInteger(1...8),
             "DARKBLOOM_CBV2_FAIR_SHARE_TARGET_ROUND_US": .boundedInteger(1000...1_000_000),

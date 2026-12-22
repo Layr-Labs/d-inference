@@ -140,6 +140,7 @@ struct LaunchAgentForwardingRegistryTests {
         "DARKBLOOM_QWEN4_SHIPPING_PROFILE",
         "DARKBLOOM_QWEN4_PLANE_HEAD_PAIR8",
         "DARKBLOOM_QWEN4_MTP_LIST_IDS",
+        "DARKBLOOM_GLM5NEXT_PARALLEL_LOAD_CHECKS",
         "DARKBLOOM_QWEN4_GDN_PREFILL_SLIDE",
         "DARKBLOOM_QWEN4_PREFILL_ROW_OWNED_ROUTE",
         "MLXFAST_QWEN4_HC_PAIRS",
@@ -511,6 +512,30 @@ struct LaunchAgentForwardingRegistryTests {
             }
             #expect(try Self.plistEnvironment(environment: [:])[key] == nil)
         }
+    }
+
+    @Test func glmLoadCheckRollbackReachesTheServingProcess() throws {
+        // On by default in the SDK, which reads exactly `0` as the rollback.
+        let key = "DARKBLOOM_GLM5NEXT_PARALLEL_LOAD_CHECKS"
+        func removedAtLaunch(_ environment: [String: String]) -> [String] {
+            ServingProcessEnvironment.disallowedKeys(
+                in: environment, injected: [], qwen4ResidencyProjected: false)
+        }
+        for value in ["0", "1"] {
+            let installed = try Self.plistEnvironment(environment: [key: value])
+            #expect(installed == [key: value], "\(value)")
+            #expect(try Self.plistEnvironment(environment: installed) == installed)
+            #expect(removedAtLaunch(installed).isEmpty, "\(value)")
+            #expect(try Self.watchdogPlistEnvironment(installed).isEmpty)
+        }
+        for invalid in ["", " 0", "false", "off", "2"] {
+            #expect(try Self.plistEnvironment(environment: [key: invalid]).isEmpty, "\(invalid)")
+        }
+        #expect(try Self.plistEnvironment(environment: [:])[key] == nil)
+        // A `GLM53_` name reaches neither the service nor a serving process.
+        let unprefixed = "GLM53_PARALLEL_LOAD_CHECKS"
+        #expect(try Self.plistEnvironment(environment: [unprefixed: "0"]).isEmpty)
+        #expect(removedAtLaunch([unprefixed: "0"]) == [unprefixed])
     }
 
     @Test func prepHoldBoundReachesTheService() throws {

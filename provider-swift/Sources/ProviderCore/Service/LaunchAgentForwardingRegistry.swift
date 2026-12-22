@@ -152,6 +152,9 @@ public enum LaunchAgentForwardingRegistry {
             // prompt fits before it goes ahead of a long one, and each off word
             // asks for the largest growth step per token again.
             "DARKBLOOM_CBV2_ARRIVAL_ORDER_LEDGER_ROOM": .exactValues(["0", "1", "false", "no", "off"]),
+            // On unless an off word: turns an answer that has just begun gets
+            // after each piece of a long prompt; 2...32 sets how many.
+            "DARKBLOOM_CBV2_ARRIVAL_ORDER_FIRST_TURNS": .exactValues(Set((0 ... 32).map(String.init)).union(["false", "no", "off"])),
             // Milliseconds an idle engine holds a lone first step for prompts
             // still being prepared; `0` turns the hold off.
             "DARKBLOOM_CBV2_PREP_HOLD_MAX_MS": .boundedInteger(0...10_000),

@@ -3301,7 +3301,10 @@ without a held step.
 Which prompt is read next is a separate question: on an M5 Ultra a Qwen4-35B-A3B
 prompt of up to 16,384 tokens goes ahead of a longer one if the memory ledger has
 room for what it needs (`CBv2StepCapacity.canReserve`,
-`DARKBLOOM_CBV2_ARRIVAL_ORDER_LEDGER_ROOM`).
+`DARKBLOOM_CBV2_ARRIVAL_ORDER_LEDGER_ROOM`). Its answer then gets up to eight
+turns after each piece of the longer prompt until it has 64 tokens
+(`DARKBLOOM_CBV2_ARRIVAL_ORDER_FIRST_TURNS`), which costs the longer one at most
+one more turn per 4,096 of its tokens.
 On a bench Mac, beside three decoding requests, one held step brought about 7K- and 15K-token prompts their first token 4.2 % and 5.3 % sooner; modeled from measured rates, a reply streamed in 500 pieces ran 1.7 % slower beside the about 7K-token prompt and at least as fast beside the about 15K-token one. With one held step, beside a very long prompt: untested (tested prompts were about 7K-15K tokens).
 With two held steps, measured with the SDK keeping a prefilling
 row's prompt mirror across decode steps (`DARKBLOOM_QWEN4_PREFILL_MIRROR_KEEP`,

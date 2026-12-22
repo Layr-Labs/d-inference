@@ -1,3 +1,4 @@
+import AVFoundation
 import MLXVLM
 import Testing
 @testable import ProviderCore
@@ -26,6 +27,38 @@ import Testing
         #expect(failure.statusCode == 503)
         #expect(!failure.message.contains("PRIVATE_DIMENSION"))
     }
+}
+
+/// A size the native resize cannot use is the request's own, as is a clip whose
+/// track does not load; the resize's overflow and settings failures stay faults.
+@Test func mimoMediaDimensionsAreTheRequestsFault() {
+    func wire(_ error: any Error) -> InferenceFailure {
+        ProviderLoop.sanitizedInferenceFailure(
+            from: MiMoV26EncodedMediaIngress.outwardFailure(error), phase: .streamStart)
+    }
+    let settings = try? MiMoV26MediaGeometry.Settings(
+        patchSize: 16, mergeSize: 2, temporalPatchSize: 2, temporalCompressionRatio: 1,
+        imageMinPixels: 4096, imageMaxPixels: 1 << 20, videoMinPixels: 4096,
+        videoMaxPixels: 1 << 20, videoTotalMaxPixels: 1 << 22)
+    for (height, width) in [(32, 6432), (6432, 32)] {
+        do {
+            _ = try MiMoV26MediaGeometry.image(
+                height: height, width: width, settings: #require(settings))
+            Issue.record("\(width) x \(height) was accepted")
+        } catch {
+            let failure = wire(error)
+            #expect(failure.code == .invalidMedia && failure.statusCode == 400, "\(error)")
+            #expect(failure.errorReason == .clientError)
+        }
+    }
+    #expect(wire(MiMoV26MediaGeometry.Failure.unusableResize).statusCode == 400)
+    #expect(wire(MiMoV26MediaGeometry.Failure.overflow("x")).statusCode == 500)
+    #expect(wire(MiMoV26MediaGeometry.Failure.invalidSettings("x")).statusCode == 500)
+    func native(_ code: AVError.Code) -> NSError {
+        NSError(domain: AVFoundationErrorDomain, code: code.rawValue)
+    }
+    #expect(wire(native(.fileFailedToParse)).code == .invalidMedia)
+    #expect(wire(native(.decoderTemporarilyUnavailable)).errorReason == .mediaMemoryUnavailable)
 }
 
 @Test func mimoMediaMemoryRefusalDoesNotPublishAFalseTextBudgetVerdict() {

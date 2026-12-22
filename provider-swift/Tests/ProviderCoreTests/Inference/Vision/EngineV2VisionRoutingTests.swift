@@ -1496,6 +1496,58 @@ struct EngineV2VisionRoutingTests {
             })
     }
 
+    /// The real ingest and the real Qwen4 processor, over the image sizes a
+    /// request can send: an aspect ratio above 200:1 is the request's 400 every
+    /// time, and the slot then serves an image at the limit.
+    @Test("an image above the aspect limit is a 400 every time and leaves the slot serving",
+          arguments: [(6432, 32), (32, 6432)])
+    func imageAboveTheAspectLimitLeavesTheSlotServing(width: Int, height: Int) async throws {
+        let (gate, budget) = makeBudgetedVisionGate()
+        let engine = VisionScriptedEngine(script: .stream([
+            .finished(reason: .stop, usage: CBv2Usage(promptTokens: 6, completionTokens: 0))
+        ]))
+        let telemetry = VisionTelemetrySink()
+        let plumbing = EngineV2VisionPlumbing(
+            prepare: { _, request, controls in
+                let input = try await MediaIngest.buildUserInput(
+                    from: request, templateControls: controls, preserveTemplateFields: true,
+                    modelType: "qwen4_moe")
+                _ = try await Qwen4MediaDimensionFixture.processor().prepare(input: input)
+                return makePreparedSubmission().submission
+            },
+            emitTelemetry: telemetry.callback())
+        let router = makeRoutingEngine(
+            container: makeStubContainer(), bridge: makeBridge(engine: engine, kvBudget: budget),
+            plumbing: plumbing, visionGate: gate)
+        func image(_ width: Int, _ height: Int) throws -> OpenAIChatCompletionRequest {
+            let png = try Qwen4ImageReservationTests.png(width: width, height: height)
+            return imageRequest(parts: [
+                .text("what is this?"), .imageURL("data:image/png;base64," + png.base64EncodedString()),
+            ])
+        }
+
+        let refused = try image(width, height)
+        for _ in 0 ..< 15 {
+            do {
+                _ = try await collectContent(try await router.streamChatCompletion(request: refused))
+                Issue.record("a \(width) x \(height) image was accepted")
+            } catch {
+                let failure = ProviderLoop.sanitizedInferenceFailure(from: error, phase: .streamStart)
+                #expect(failure.code == .invalidMedia && failure.statusCode == 400, "\(error)")
+            }
+        }
+        #expect(engine.submitted.isEmpty)
+        #expect(await budget.outstandingReservedBytes() == 0)
+        #expect(
+            telemetry.events.allSatisfy {
+                $0.fields?["operation"]?.description != "engine_v2_vision_refusal"
+            })
+
+        let limit = try width > height ? image(6400, 32) : image(32, 6400)
+        _ = try await collectContent(try await router.streamChatCompletion(request: limit))
+        #expect(engine.submitted.count == 1)
+    }
+
     @Test("a processor configuration fault stays a retriable construction refusal")
     func processorConfigurationFaultStaysARefusal() async throws {
         let engine = VisionScriptedEngine(script: .stream([]))
@@ -1540,6 +1592,7 @@ struct EngineV2VisionRoutingTests {
         let constructionFailures: [any Error] = [
             VLMError.processing("x"), VLMError.maskRequired,
             EngineV2VisionPrefillError.towerBudgetExceeded(.device, "x"),
+            EngineV2VisionPrefillError.towerBudgetExceeded(.operatorLimit, "x"),
             EngineV2VisionPrefillError.towerFault(stage: "x"),
             EngineV2VisionPrefillError.invalidVisionGrid(mediaIndex: 0),
             EngineV2VisionPrefillError.unexpectedTrailingPlaceholders(kind: .image, count: 1),

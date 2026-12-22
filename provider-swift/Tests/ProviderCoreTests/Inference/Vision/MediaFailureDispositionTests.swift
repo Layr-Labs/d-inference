@@ -56,13 +56,6 @@ private struct Answer: Equatable, CustomStringConvertible {
 /// its own change. An entry leaves this list when its answer is corrected; none
 /// is added.
 private enum KnownDivergence: CaseIterable {
-    /// `towerBudgetExceeded` with an artifact-owned limit (GLM's aggregate patch
-    /// limit, a GLM frame's byte overflow, an unrepresentable patch grid) is the
-    /// same on every provider, yet answered as the retried 503.
-    case artifactTowerLimitIsRetried
-    /// `videoPlaceholderUnavailable`: the artifact's own config disables video,
-    /// yet a video request is answered as the retried 503.
-    case disabledVideoIsRetried
     /// A pair's still-image ingress (GLM, MiMo) that is stopping or not ready
     /// rethrows a raw `DistributedEngineError`: the generic 500 there, a 400
     /// where submission translates the same refusal.
@@ -142,8 +135,8 @@ final class MediaRefusalEventRecorder: @unchecked Sendable {
 
 private enum Table {
     static let rows: [Row] =
-        prefillRows() + readerRows() + processorRows() + mediaErrorRows() + passedThroughRows
-        + unclassifiedRows
+        prefillRows() + readerRows() + frameworkRows + processorRows() + mediaErrorRows()
+        + passedThroughRows + unclassifiedRows
 
     /// One row per case of `EngineV2VisionPrefillError` and per owner of a tower
     /// limit. Each arm pins its case and names the next sample; the switch has
@@ -176,7 +169,7 @@ private enum Table {
                 rows.append(.refused(error))
                 next = .videoPlaceholderUnavailable
             case .videoPlaceholderUnavailable:
-                rows.append(.refusedThoughArtifactOwned(error, .disabledVideoIsRetried))
+                rows.append(.clientFault(error))
                 next = .conflictingPlaceholderIds(7)
             case .conflictingPlaceholderIds:
                 rows.append(.refused(error))
@@ -200,7 +193,7 @@ private enum Table {
                 rows.append(.refused(error))
                 next = .towerBudgetExceeded(.artifact, "GLM aggregate patch limit")
             case .towerBudgetExceeded(.artifact, _):
-                rows.append(.refusedThoughArtifactOwned(error, .artifactTowerLimitIsRetried))
+                rows.append(.clientFault(error))
                 next = .towerBudgetExceeded(.operatorLimit, "GLM frame exceeds operator patch limit")
             case .towerBudgetExceeded(.operatorLimit, _):
                 rows.append(.refused(error))
@@ -238,6 +231,22 @@ private enum Table {
             }
         }
     }
+
+    /// AVFoundation errors from outside a reader pass, such as a track property
+    /// that does not load: the reader's rule, except for a cancelled operation.
+    static let frameworkRows: [Row] = {
+        func error(_ code: AVError.Code) -> NSError {
+            NSError(domain: AVFoundationErrorDomain, code: code.rawValue)
+        }
+        return [
+            .clientFault(error(.fileFailedToParse)),
+            .clientFault(error(.contentIsProtected)),
+            .decodeUnavailable(error(.decoderTemporarilyUnavailable)),
+            .decodeUnavailable(error(.outOfMemory)),
+            .refused(error(.operationCancelled)),
+            .refused(NSError(domain: NSOSStatusErrorDomain, code: -1)),
+        ]
+    }()
 
     /// One row per case of the processor's closed vocabulary, walked as above.
     static func processorRows() -> [Row] {
@@ -278,7 +287,7 @@ private enum Table {
             }
         }
         precondition(next == nil, "the walk does not end")
-        return rows
+        return rows + [.clientFault(Inkling2ImageLimitError(images: 65, limit: 64))]
     }
 
     /// One row per case of the ingest's own input faults, walked as above. They
@@ -457,6 +466,13 @@ struct MediaFailureDispositionTests {
             message(VLMError.imageProcessingFailure("a geometry"))
                 == "multimodal_rejected: the model's processor cannot resize this media "
                 + "(a side below its minimum, an aspect ratio above its limit or no frame)")
+        #expect(
+            message(EngineV2VisionPrefillError.towerBudgetExceeded(.artifact, "a detail"))
+                == "multimodal_rejected: this media exceeds the model's vision limit; "
+                + "send fewer or smaller images or a shorter video")
+        #expect(
+            message(EngineV2VisionPrefillError.videoPlaceholderUnavailable)
+                == "multimodal_rejected: this model does not take video")
         for error in [VLMError.noVideoTrackFound, .videoNotDecodable] {
             #expect(message(error) == "multimodal_rejected: the video has no decodable video track")
         }
@@ -490,16 +506,6 @@ struct MediaFailureDispositionTests {
     fileprivate func aKnownDivergenceStillDiverges(_ divergence: KnownDivergence) throws {
         let routes = MediaFailure.Route.allCases
         switch divergence {
-        case .artifactTowerLimitIsRetried:
-            let error = EngineV2VisionPrefillError.towerBudgetExceeded(.artifact, "GLM aggregate patch limit")
-            for route in routes {
-                #expect(Answer(for: drive(error, on: route).outward) == .constructionRefusal)
-            }
-        case .disabledVideoIsRetried:
-            for route in routes {
-                let outward = drive(EngineV2VisionPrefillError.videoPlaceholderUnavailable, on: route).outward
-                #expect(Answer(for: outward) == .constructionRefusal)
-            }
         case .pairImageRefusalIsUnmapped:
             // `clusterGLMImageIngress()` and `draftMiMoImageIngress()` throw this
             // from the scheduler's guards, outside any media catch.
@@ -533,7 +539,7 @@ struct MediaFailureDispositionTests {
     @Test("the list of known divergences only shrinks")
     func knownDivergencesOnlyShrink() {
         #expect(
-            KnownDivergence.allCases.count == 6,
+            KnownDivergence.allCases.count == 4,
             "a corrected divergence lowers this count; a new one changes the coordinator contract: review it, do not list it")
     }
 
@@ -544,7 +550,7 @@ struct MediaFailureDispositionTests {
     func eachWalkKeepsItsRows() {
         #expect(Table.prefillRows().count == 20, "17 cases, and a tower limit for each of its 3 owners")
         #expect(Table.readerRows().count == 4)
-        #expect(Table.processorRows().count == 10)
+        #expect(Table.processorRows().count == 11, "10 cases, and Inkling 2's own image limit")
         #expect(Table.mediaErrorRows().count == 7)
     }
 }

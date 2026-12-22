@@ -110,6 +110,9 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
     /// reuse (KV, SSD checkpoints, prompt tokens) never shares the empty scope.
     /// Only the local API sets it; remote requests never fall back to it.
     private let nativeLocalCacheScope: String?
+    /// The same for diffusion slots, whose saved checkpoints last one start;
+    /// nil uses `nativeLocalCacheScope`.
+    private let nativeDiffusionCacheScope: String?
     /// False only for remote requests from a legacy/malformed coordinator
     /// that did not provide an authenticated outer cache scope.
     private let cacheEnabled: Bool
@@ -238,6 +241,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         self.cacheScope = cacheScope
         self.visionCacheScope = visionCacheScope
         self.nativeLocalCacheScope = nil
+        self.nativeDiffusionCacheScope = nil
         self.cacheEnabled = cacheEnabled
         self.donationDemand = donationDemand
         self.cachePolicy = cachePolicy
@@ -276,6 +280,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         defaultMaxTokens: Int = 4096,
         templateControls: ChatTemplateControls = .init(),
         nativeLocalCacheScope: String? = nil,
+        nativeDiffusionCacheScope: String? = nil,
         modelTypeProvider: (@Sendable (String) async -> String?)? = nil,
         seedsContentForUnknownPromptTail: Bool = false,
         engineV2Logprobs: EngineV2LogprobsPlumbing? = nil,
@@ -297,6 +302,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         self.cacheScope = ""
         self.visionCacheScope = nil
         self.nativeLocalCacheScope = nativeLocalCacheScope
+        self.nativeDiffusionCacheScope = nativeDiffusionCacheScope
         self.cacheEnabled = true
         self.donationDemand = nil
         self.cachePolicy = cachePolicy
@@ -643,7 +649,9 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             profile?.set(.maxTokensCap, cap)
         }
 
-        let requestCacheScope = cacheScope.isEmpty ? (nativeLocalCacheScope ?? cacheScope) : cacheScope
+        let localCacheScope = diffusionContainer != nil
+            ? nativeDiffusionCacheScope ?? nativeLocalCacheScope : nativeLocalCacheScope
+        let requestCacheScope = cacheScope.isEmpty ? (localCacheScope ?? cacheScope) : cacheScope
         let prepared: ToolChoicePromptPolicy.Prepared
         let nativeMiMoThinkingEnabled: Bool
         let nativeReasoningBudget: NativeReasoningBudget?

@@ -152,6 +152,12 @@ public enum LaunchAgentForwardingRegistry {
             // tail alignment, and each off word holds whenever peers prepare.
             "DARKBLOOM_CBV2_PREP_HOLD_DEFER_TO_TAIL_ALIGN": .exactValues(["0", "1", "false", "no", "off"]),
             "DARKBLOOM_QWEN4_PLANE_HEAD_PAIR8": binary,
+            // `0` times Qwen4 kernels at load on a Mac whose GPU has a built-in
+            // table of kernel choices (M5 Ultra); unset or `1` uses the table.
+            "DARKBLOOM_QWEN4_KERNEL_CHOICE_TABLE": binary,
+            // Probes per GPU wait in the load-time bit checks; `1` waits after
+            // each one. Every probe runs at any value.
+            "DARKBLOOM_QWEN4_CHECK_BATCH": .boundedInteger(1...64),
             // Committed ids a draft list carries past its leading rows: `64` is
             // the SDK default; `2048` keeps long-prompt drafts on the list
             // instead of scoring the whole head.

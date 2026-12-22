@@ -149,6 +149,8 @@ struct LaunchAgentForwardingRegistryTests {
         "DARKBLOOM_QWEN4_M5_MAX_PROFILE",
         "DARKBLOOM_QWEN4_PREFILL_ROW_OWNED_ROUTE",
         "MLXFAST_QWEN4_HC_PAIRS",
+        "DARKBLOOM_QWEN4_KERNEL_CHOICE_TABLE",
+        "DARKBLOOM_QWEN4_CHECK_BATCH",
         "DARKBLOOM_INKLING2_DECODE_CB_OPS",
         "DARKBLOOM_INKLING2_GATE_FEW",
         "DARKBLOOM_INKLING2_CERTIFIED_VERIFY",
@@ -564,6 +566,26 @@ struct LaunchAgentForwardingRegistryTests {
             #expect(try Self.plistEnvironment(environment: [key: invalid]).isEmpty, "\(invalid)")
         }
         #expect(try Self.plistEnvironment(environment: [:])[key] == nil)
+    }
+
+    @Test func qwen4LoadCheckRollbacksReachTheServingProcess() throws {
+        for (key, forwarded, refused) in [
+            ("DARKBLOOM_QWEN4_KERNEL_CHOICE_TABLE", ["0", "1"], ["", "off", "2"]),
+            ("DARKBLOOM_QWEN4_CHECK_BATCH", ["1", "16", "64"], ["", "0", "65", "x"]),
+        ] {
+            for value in forwarded {
+                let installed = try Self.plistEnvironment(environment: [key: value])
+                #expect(installed == [key: value], "\(key)=\(value)")
+                #expect(
+                    ServingProcessEnvironment.disallowedKeys(
+                        in: installed, injected: [], qwen4ResidencyProjected: false
+                    ).isEmpty, "\(key)=\(value)")
+                #expect(try Self.watchdogPlistEnvironment(installed).isEmpty)
+            }
+            for value in refused {
+                #expect(try Self.plistEnvironment(environment: [key: value]).isEmpty, "\(key)=\(value)")
+            }
+        }
     }
 
     @Test func prepHoldTailAlignDeferralReachesTheService() throws {

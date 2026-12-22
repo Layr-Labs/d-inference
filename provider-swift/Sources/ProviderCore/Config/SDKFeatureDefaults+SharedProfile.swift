@@ -52,6 +52,24 @@ extension SDKFeatureDefaults {
     static let sharedHoldSpanValues: Set<String> = ["2048", "4096"]
     static let sharedHoldSpanDefault = "4096"
 
+    /// The A3B's step budget in a shared process, in tokens: `2112`, the
+    /// default, holds one 2,048-token prompt chunk and 64 tokens for the
+    /// requests already writing. Prompts that arrive together then get their
+    /// first tokens one after another, and writers wait for one chunk at most.
+    /// `6208`, the profile's own value for the model served alone, holds three
+    /// chunks. Read once, at start, and hidden from every slot
+    /// (`slotEnvironment`), so setting it changes no other model.
+    public static let sharedStepTokensKey = "DARKBLOOM_QWEN4_SHARED_STEP_TOKENS"
+    static let sharedStepTokensValues: Set<String> = ["2112", "6208"]
+    static let sharedStepTokensDefault = "2112"
+
+    /// The values a shared process takes instead of the profile's.
+    static func sharedShippingValues(environment: [String: String]) -> [String: String] {
+        let asked = environment[sharedStepTokensKey] ?? ""
+        return [EngineV2Factory.stepTokenBudgetKey:
+            sharedStepTokensValues.contains(asked) ? asked : sharedStepTokensDefault]
+    }
+
     /// Where a profile setting is applied in a shared process. A key that is
     /// neither listed nor named for Qwen4 stays out of shared processes.
     static func shippingScope(_ key: String) -> ShippingScope {
@@ -87,13 +105,15 @@ extension SDKFeatureDefaults {
     /// The shared form of `settings`, for a start that may serve the A3B beside
     /// other models.
     static func sharedShippingProfile(
-        serving served: ServedModels, gpuName: String, settings: [String: String]
+        serving served: ServedModels, gpuName: String, settings: [String: String],
+        environment: [String: String]
     ) -> ShippingProfile {
         ShippingProfile(
             name: "Qwen4-35B-A3B beside other models, \(gpuName)",
             model: served.named.first { isA3B($0) } ?? Qwen4ModelIdentity.qwen4MoERegistryModelID,
             settings: settings.filter { shippingScope($0.key) == .process },
-            slotSettings: settings.filter { [.slot, .engine].contains(shippingScope($0.key)) },
+            slotSettings: settings.filter { [.slot, .engine].contains(shippingScope($0.key)) }
+                .merging(sharedShippingValues(environment: environment).filter { settings[$0.key] != nil }) { $1 },
             isShared: true)
     }
 
@@ -129,13 +149,15 @@ extension SDKFeatureDefaults {
     /// The environment a slot is built from. In a shared process the A3B's adds
     /// its `.slot` settings, marked as built in, and another family's leaves out
     /// every `.process` setting; otherwise it is `environment` unchanged. Only
-    /// that A3B's slot sees `sharedHoldSpanKey`.
+    /// that A3B's slot sees `sharedHoldSpanKey`, and no slot `sharedStepTokensKey`, which the
+    /// profile already carries.
     static func slotEnvironment(
         _ environment: [String: String], modelID: String, modelType: String?,
         applied: AppliedShippingProfile? = appliedProfile, onByDefault: @autoclosure () -> [String] = resolvedOnByDefault
     ) -> [String: String] {
         var slot = environment
         let holdSpan = slot.removeValue(forKey: sharedHoldSpanKey) ?? ""
+        slot[sharedStepTokensKey] = nil
         guard let applied, applied.isShared else { return slot }
         var marked = Set((environment[injectedMarkerKey] ?? "").split(separator: ",").map(String.init))
         if isA3B(modelID, modelType: modelType) {

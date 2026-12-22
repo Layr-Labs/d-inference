@@ -14,6 +14,10 @@ struct SharedShippingProfileTests {
     static let flashNext = Qwen4ModelIdentity.registryModelID
     static let gemma = "gemma-4-26b-qat-4bit"
     static let installed = SDKFeatureDefaults.shippingProfiles["applegpu_g17d"] ?? [:]
+    /// What a shared process gives the A3B for a key.
+    static func sharedValue(_ key: String) -> String? {
+        SDKFeatureDefaults.sharedShippingValues(environment: [:])[key] ?? installed[key]
+    }
     static let start = ["/bin/darkbloom", "start", "--foreground"]
     static let both = start + ["--model", a3b, "--model", gemma]
 
@@ -31,7 +35,7 @@ struct SharedShippingProfileTests {
     static func started(
         _ environment: [String: String] = [:], shared: Bool, onByDefault: [String]
     ) -> (environment: [String: String], applied: SDKFeatureDefaults.AppliedShippingProfile?) {
-        let profile = shared ? profile() : nil
+        let profile = shared ? profile(environment: environment) : nil
         let plan = SDKFeatureDefaults.plan(
             onByDefault: onByDefault, shippingProfile: profile?.settings ?? [:], environment: environment)
         var held = environment.merging(plan.set) { _, set in set }
@@ -66,7 +70,10 @@ struct SharedShippingProfileTests {
         #expect(shared.settings == Self.installed.filter { Defaults.shippingScope($0.key) == .process })
         #expect(shared.slotSettings.keys.sorted()
             == Defaults.slotShippingKeys.union(Defaults.engineShippingKeys).sorted())
-        #expect(shared.slotSettings.allSatisfy { Self.installed[$0.key] == $0.value })
+        #expect(shared.slotSettings.allSatisfy { Self.sharedValue($0.key) == $0.value })
+        // Only the step budget differs from the profile served alone.
+        #expect(shared.slotSettings.filter { Self.installed[$0.key] != $0.value }
+            == Defaults.sharedShippingValues(environment: [:]))
         let open: [[String]] = [Self.start, Self.start + ["--all"], ["/bin/darkbloom", "start", "--local", "--here"]]
         for arguments in open { #expect(Self.profile(arguments) == shared, "\(arguments)") }
         // Autopilot may place the A3B on a network start that names another model.
@@ -262,14 +269,14 @@ struct SharedShippingProfileTests {
         for id in [Self.a3b, Qwen4ModelIdentity.qwen4MoEArtifactModelID] {
             let slot = Defaults.slotEnvironment(
                 shared.environment, modelID: id, modelType: "qwen4_moe", applied: shared.applied, onByDefault: [])
-            for (key, value) in Self.installed {
+            for key in Self.installed.keys {
                 let scope = Defaults.shippingScope(key)
-                #expect(slot[key] == ([.process, .slot].contains(scope) ? value : nil), "\(key)")
+                #expect(slot[key] == ([.process, .slot].contains(scope) ? Self.sharedValue(key) : nil), "\(key)")
             }
             #expect(EngineV2Factory.maxConcurrentPartialPrefills(environment: slot) == 3)
             #expect(!EngineV2Factory.prefillDeadlineProjectionSupported(environment: slot))
             #expect(EngineV2Factory.stepTokenBudget(abovePlainChunk: 512, environment: slot)
-                == Int(try #require(Self.installed[EngineV2Factory.stepTokenBudgetKey])))
+                == Int(try #require(Self.sharedValue(EngineV2Factory.stepTokenBudgetKey))))
             // Built in, not an operator's tuning: the slot keeps reviewed profiles.
             #expect(ServingPerformanceProfiles.runtimeOverridesAreAbsent(slot, modelType: "qwen4_moe", injected: []))
             var config = CBv2MTPConfig()
@@ -347,6 +354,46 @@ struct SharedShippingProfileTests {
             }
         }
         #expect(EngineV2Factory.qwen4DecodeHoldSpan(modelType: "qwen4_exp", environment: [key: "4096"]) == nil)
+    }
+
+    /// `DARKBLOOM_QWEN4_SHARED_STEP_TOKENS` sets the A3B's step budget beside other models and nothing else.
+    @Test func theSharedStepBudgetReachesTheA3BAlone() {
+        let key = Defaults.sharedStepTokensKey, own = "DARKBLOOM_CBV2_STEP_TOKENS"
+        func slots(_ environment: [String: String]) -> (a3b: [String: String], gemma: [String: String]) {
+            let process = Self.started(environment, shared: true, onByDefault: [])
+            func slot(_ id: String, _ type: String) -> [String: String] {
+                Defaults.slotEnvironment(
+                    process.environment, modelID: id, modelType: type, applied: process.applied, onByDefault: [])
+            }
+            return (slot(Self.a3b, "qwen4_moe"), slot(Self.gemma, "gemma4"))
+        }
+        let unset = slots([:])
+        for value in ["2112", "6208", "", "0", "2048", " 6208", "x"] {
+            let set = slots([key: value]), expected = value == "6208" ? "6208" : "2112"
+            #expect(set.a3b[own] == expected, "\(value)")
+            #expect(EngineV2Factory.stepTokenBudget(abovePlainChunk: 512, environment: set.a3b) == Int(expected), "\(value)")
+            #expect(set.a3b.filter { $0.key != own } == unset.a3b.filter { $0.key != own }, "\(value)")
+            // Gemma's slot, which its scheduler, saved prompts and reviewed profile are decided from, is the same.
+            #expect(set.gemma == unset.gemma && set.gemma[own] == nil && set.gemma[key] == nil, "\(value)")
+            for slot in [set.a3b, set.gemma] {
+                #expect(ServingPerformanceProfiles.runtimeOverridesAreAbsent(slot, modelType: nil, injected: []))
+            }
+            let forwarded = LaunchAgent.passthroughEnvironment(from: [key: value], qwen4ResidencyProjected: false)
+            #expect(forwarded[key] == (Defaults.sharedStepTokensValues.contains(value) ? value : nil), "\(value)")
+        }
+        // The way back gives the A3B every value the profile has for it served alone.
+        let back = slots([key: "6208"]).a3b
+        for name in Defaults.slotShippingKeys { #expect(back[name] == Self.installed[name], "\(name)") }
+        // Served alone, the model keeps the profile's budget, and no slot sees the switch.
+        let alone = Self.profile(Self.start + ["--model", Self.a3b], environment: [key: "2112"])
+        #expect(alone?.settings == Self.installed && alone?.slotSettings.isEmpty == true)
+        // An M5 Max has no step budget of its own, with its settings on or off.
+        for asked in ["0", "1"] {
+            let max = Self.profile(
+                environment: [Defaults.m5MaxProfileKey: asked, key: "2112"], device: ("Apple M5 Max", "applegpu_g17s"))
+            #expect(max?.slotSettings[own] == nil && max?.settings[own] == nil, "\(asked)")
+        }
+        #expect(Defaults.slotEnvironment([key: "2112"], modelID: Self.gemma, modelType: "gemma4", applied: nil, onByDefault: []).isEmpty)
     }
 
     // MARK: - Loading

@@ -179,6 +179,8 @@ public enum LaunchAgentForwardingRegistry {
             // Prompt tokens between Qwen4-35B-A3B's decode-only steps beside
             // other models.
             SDKFeatureDefaults.sharedHoldSpanKey: .exactValues(SDKFeatureDefaults.sharedHoldSpanValues),
+            // Qwen4-35B-A3B's step budget beside other models.
+            SDKFeatureDefaults.sharedStepTokensKey: .exactValues(SDKFeatureDefaults.sharedStepTokensValues),
             // On in the SDK unless exactly `0`, which checks GLM-5.3-Flash
             // weights in 1 MiB chunks on one core. Every byte is checked
             // either way.

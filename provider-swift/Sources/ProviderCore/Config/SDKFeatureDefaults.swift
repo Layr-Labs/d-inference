@@ -647,7 +647,8 @@ public enum SDKFeatureDefaults {
         guard let model = served.only, !isCandidate else {
             // An open start may take in any model on this Mac, a saved Autopilot set's included.
             return unprovenFlashNextLoads || servesOtherQwen4(served.isOpen ? [] : served.named) ? nil
-                : sharedShippingProfile(serving: served, gpuName: gpu.name, settings: settings)
+                : sharedShippingProfile(
+                    serving: served, gpuName: gpu.name, settings: settings, environment: environment)
         }
         return ShippingProfile(name: "Qwen4-35B-A3B, \(gpu.name)", model: model, settings: settings)
     }

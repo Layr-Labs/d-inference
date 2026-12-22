@@ -54,7 +54,7 @@ struct GemmaGuardRefusalNoteTests {
     private static let badEmail: [String: Value] = ["to": .string("not-an-address")]
 
     @Test func aFormatOrPatternAloneAsksForTheResample() throws {
-        for arguments in [badEmail, ["to": .string("a@example.com"), "ref": .string("abc")],
+        for arguments in [Self.badEmail, ["to": .string("a@example.com"), "ref": .string("abc")],
                           // Repaired beside the miss: the format is still the only refusal.
                           ["to": .string("not-an-address"), "count": .string("3")]] as [[String: Value]] {
             let told = try Self.refuse([Self.send(arguments)], row: Self.admittedRow())
@@ -102,8 +102,9 @@ struct GemmaGuardRefusalNoteTests {
         let prepared = try Self.prepared(row)
         let valid = Self.send(["to": .string("a@example.com")])
         try ToolCallSchemaGuard.$enabled.withValue(true) {
-            #expect(try ToolCallSchemaGuard.settle([valid], prepared: prepared, modelID: "refusal-notes", modelType: "gemma4",
-                                                   responseStarted: false) == [valid])
+            let settled = try ToolCallSchemaGuard.settle([valid], prepared: prepared, modelID: "refusal-notes",
+                                                         modelType: "gemma4", responseStarted: false)
+            #expect(settled == [valid])
         }
         #expect(!row.resamplesRefusal && row.chosenToolRefusal == nil)
     }

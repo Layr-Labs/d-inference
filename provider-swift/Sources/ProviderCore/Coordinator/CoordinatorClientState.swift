@@ -265,6 +265,7 @@ public final class ProviderState: @unchecked Sendable {
     private var _refusingNewWork = false
     private var _refusingNewWorkForGood = false
     private var _ownerPausesPublic = false
+    private var _memoryProtectionRefuses: (@Sendable () -> Bool)? = nil
     private var _busy: ProviderBusy? = nil
     private var _pressure: ProviderPressureSignal? = nil
     private var _pressureProtocol: Int? = nil
@@ -407,10 +408,20 @@ public final class ProviderState: @unchecked Sendable {
         set { lock.withLock { _ownerPausesPublic = newValue } }
     }
 
+    /// Whether the memory protection refuses new Darkbloom work right now
+    /// (`rejectIfOOMContainment`). The heartbeat asks the gate itself, so the
+    /// two cannot disagree. nil where nothing is reported: protection off, its
+    /// heartbeat switch off, or a cluster member.
+    var memoryProtectionRefuses: (@Sendable () -> Bool)? {
+        get { lock.withLock { _memoryProtectionRefuses } }
+        set { lock.withLock { _memoryProtectionRefuses = newValue } }
+    }
+
     /// The heartbeat's draining verdict: new Darkbloom work is refused, for a
-    /// drain or for the owner.
+    /// drain, for the owner, or for memory.
     var refusingDarkbloomWork: Bool {
-        lock.withLock { _refusingNewWork || _ownerPausesPublic }
+        if lock.withLock({ _refusingNewWork || _ownerPausesPublic }) { return true }
+        return memoryProtectionRefuses?() ?? false
     }
 
     /// The model of the pair slot a leader member serves (S09), nil when it

@@ -17,6 +17,8 @@ public enum OOMContainment {
     /// Canonical process override: `1`/`on` enables, `0`/`off` disables, any
     /// other value defers to `[provider] oom_containment`.
     public static let environmentKey = "DARKBLOOM_PROVIDER_OOM_CONTAINMENT"
+    /// `0` keeps `serving` or `idle` in the heartbeat while admissions are refused.
+    public static let heartbeatEnvironmentKey = "DARKBLOOM_OOM_CONTAINMENT_HEARTBEAT"
     public static let betaFeatureID = "oom-containment"
     public static let markerSchemaVersion = 2
     public static let journalSchemaVersion = 1
@@ -38,6 +40,12 @@ public enum OOMContainment {
             }
         }
         return config.provider.oomContainment
+    }
+
+    static func reportsRefusalInHeartbeat(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        environment[heartbeatEnvironmentKey] != "0"
     }
 }
 

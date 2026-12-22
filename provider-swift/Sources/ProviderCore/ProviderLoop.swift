@@ -1225,6 +1225,8 @@ public actor ProviderLoop {
     internal var lastPublishedPressure: ProviderPressureSignal?
     internal var pressureShedRefusals: UInt64 = 0
     internal var pressureDrainDeadlineMs: Int64?
+    /// What the last memory-protection event heartbeat said (`announceMemoryRefusalChange`).
+    internal var memoryRefusalAnnounced = false
     internal var pressureInputsForTesting: (() -> ProviderPressurePolicy.Inputs)?
     internal var kernelMemoryPressureProbeForTesting: (() -> MemoryPressureLevel?)?
 

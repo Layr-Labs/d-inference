@@ -11,7 +11,9 @@ struct OOMContainmentLoopTests {
         cpuCores: CpuCores(total: 16, performance: 12, efficiency: 4),
         gpuCores: 40, memoryBandwidthGbs: 546)
 
-    private func makeLoop(enabled: Bool) async throws -> (ProviderLoop, URL) {
+    private func makeLoop(
+        enabled: Bool, role: ProviderExecutionRole = .solo
+    ) async throws -> (ProviderLoop, URL) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("oom-loop-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let config = ProviderLoopConfig(
@@ -20,7 +22,8 @@ struct OOMContainmentLoopTests {
             models: [],
             config: ProviderConfig(
                 provider: ProviderSettings(name: "oom-loop-test", oomContainment: enabled),
-                coordinator: CoordinatorSettings(heartbeatIntervalSecs: 60)))
+                coordinator: CoordinatorSettings(heartbeatIntervalSecs: 60)),
+            executionRole: role)
         let loop = try ProviderLoop(config: config, attestationSigner: nil)
         await loop.setDaemonStateFileForTesting(root.appendingPathComponent("daemon-state.json"))
         return (loop, root)
@@ -156,6 +159,133 @@ struct OOMContainmentLoopTests {
         monitor.handle(.critical)
         #expect(loop.lastMemoryPressureLevel.value == .critical)
         #expect(controller.snapshot().state == .shedding)
+    }
+
+    /// A client on the loop's state, as in production. 60 s between baseline
+    /// heartbeats: any other heartbeat it sends is an event heartbeat.
+    private func makeClient(
+        _ loop: ProviderLoop, url: String = "ws://127.0.0.1:0/unused"
+    ) async -> CoordinatorClient {
+        CoordinatorClient(
+            config: CoordinatorClientConfig(
+                url: url, hardware: Self.hardware, models: [], backendName: "mlx-swift",
+                heartbeatInterval: 60, publicKey: "cHVibGlj"),
+            stats: AtomicProviderStats(), state: await loop.state, liveAPNsToken: { nil })
+    }
+
+    private func heartbeat(_ client: CoordinatorClient) async throws -> [String: Any] {
+        let json = try #require(await client.buildHeartbeatJSON())
+        return try #require(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+    }
+
+    private func refuses(_ loop: ProviderLoop) async -> Bool {
+        await loop.rejectIfOOMContainment(
+            requestId: "req-\(UUID().uuidString)", send: SendHandle { _ in },
+            lookupReceiptFinalizer: PrefixCacheLookupReceiptFinalizer(callback: nil))
+    }
+
+    @Test func theHeartbeatSaysDrainingExactlyWhileAdmissionIsRefused() async throws {
+        let (loop, root) = try await makeLoop(enabled: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = await makeClient(loop)
+        let state = await loop.state
+        state.warmModels = ["org/loaded"]
+        let base = OOMContainmentClock.monotonicNowMs()
+        let controller = OOMContainmentController(policy: policy(), nowMs: base)
+        await loop.setOOMContainmentForTesting(controller)
+        await loop.reportMemoryRefusalsInHeartbeat(from: controller, environment: [:])
+        await loop.holdActiveRequestForOOMContainmentTest("active-request")
+
+        // Calm, short, shedding, recovering, short again, one tick before the
+        // hold ends, and after it.
+        let steps: [(at: Int64, available: UInt64, state: OOMContainmentState)] = [
+            (0, 10_000, .nominal), (100, 800, .guarded), (200, 300, .shedding),
+            (300, 10_000, .recovering), (1_200, 10_000, .recovering), (1_250, 300, .shedding),
+            (1_300, 10_000, .recovering), (2_299, 10_000, .recovering), (2_300, 10_000, .guarded),
+        ]
+        for step in steps {
+            _ = controller.tick(sample(base + step.at, availableBytes: step.available))
+            #expect(controller.snapshot().state == step.state, "at \(step.at)")
+            let refused = await refuses(loop)
+            for active in [false, true] {
+                state.inferenceActive = active
+                let sent = try await heartbeat(client)
+                #expect(sent["status"] as? String == (refused ? "draining" : active ? "serving" : "idle"),
+                        "at \(step.at)")
+                #expect(sent["busy_reason"] == nil)
+                #expect(sent["warm_models"] as? [String] == ["org/loaded"])
+            }
+            #expect(refused == (step.state == .shedding || step.state == .recovering))
+            // Not a drain: running and local requests go on, nothing prepares to leave.
+            #expect(!state.refusingNewWork && !state.ownerPausesPublic)
+            #expect(await !loop.isDraining)
+            #expect(await !loop.isShuttingDown)
+            #expect(await loop.acceptedLifecycleRequests.contains("active-request"))
+        }
+    }
+
+    @Test func theHeartbeatSaysDrainingDuringTheCrashLoopWaitAtStart() async throws {
+        let (loop, root) = try await makeLoop(enabled: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = await makeClient(loop)
+        let controller = OOMContainmentController(
+            policy: policy(), startupBackoffMs: 600_000, nowMs: OOMContainmentClock.monotonicNowMs())
+        await loop.setOOMContainmentForTesting(controller)
+        await loop.reportMemoryRefusalsInHeartbeat(from: controller, environment: [:])
+        #expect(await refuses(loop))
+        #expect(try await heartbeat(client)["status"] as? String == "draining")
+    }
+
+    @Test(arguments: [ProviderExecutionRole.solo, .clusterMember])
+    func theSwitchAndAPairKeepTheEarlierHeartbeat(role: ProviderExecutionRole) async throws {
+        let (loop, root) = try await makeLoop(enabled: true, role: role)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let base = OOMContainmentClock.monotonicNowMs()
+        let controller = OOMContainmentController(policy: policy(), nowMs: base)
+        await loop.setOOMContainmentForTesting(controller)
+        await loop.reportMemoryRefusalsInHeartbeat(
+            from: controller,
+            environment: role == .solo ? [OOMContainment.heartbeatEnvironmentKey: "0"] : [:])
+        _ = controller.tick(sample(base, availableBytes: 300))
+        #expect(await refuses(loop))
+        let state = await loop.state
+        #expect(state.memoryProtectionRefuses == nil)
+        #expect(!state.refusingDarkbloomWork)
+    }
+
+    /// The production wiring: a kernel `critical` event refuses new work and
+    /// tells the coordinator at once, with one heartbeat.
+    @Test func aCriticalEventTellsTheCoordinatorOnceAndAtOnce() async throws {
+        let mock = MockCoordinator()
+        let url = try await mock.start()
+        defer { Task { await mock.shutdown() } }
+        let (loop, root) = try await makeLoop(enabled: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = await makeClient(loop, url: url.mockProviderWebSocketURL())
+        let (events, _) = await client.start()
+        defer { Task { await client.shutdown() } }
+        for await event in events { if case .connected = event { break } }
+        await loop.setCoordinatorClientForTesting(client)
+
+        await loop.startOOMContainment(
+            markerURL: root.appendingPathComponent("oom-marker"),
+            lastScanURL: root.appendingPathComponent("last-scan"), diagnosticReportsDirs: [],
+            journalURL: root.appendingPathComponent("journal.json"))
+        let monitor = try #require(await loop.memoryPressureMonitor)
+        defer { monitor.cancel() }
+        #expect(await loop.state.memoryProtectionRefuses != nil)
+        monitor.handle(.critical)
+        let told = try await mock.waitForSnapshot(timeout: .seconds(5)) {
+            $0.heartbeats.contains { $0.status == .draining }
+        }
+        #expect(told != nil)
+        #expect(await refuses(loop))
+        // The sampler moves on to recovering within two seconds; that is still
+        // the same refusal and sends nothing.
+        try await Task.sleep(for: .seconds(2.5))
+        let later = try await mock.waitForSnapshot(timeout: .seconds(1)) { _ in true }
+        #expect(later?.heartbeats.filter { $0.status == .draining }.count == 1)
+        #expect(await refuses(loop))
     }
 
     #if DEBUG

@@ -1421,6 +1421,9 @@ public enum LaunchAgentForwardingRegistry {
         ProviderPressureSignals.alternateEnvironmentKey,
         // Provider OOM detection/containment & admission control.
         OOMContainment.environmentKey,
+        // The heartbeat says `draining` while containment refuses new work;
+        // `0` keeps `serving` or `idle` there.
+        OOMContainment.heartbeatEnvironmentKey,
         ProviderAdmissionControlPolicy.environmentKey,
         // Signed digests of each loaded model's tokenizer files, for a
         // coordinator that asks (`ModelArtifactProtocol`); `0` neither offers

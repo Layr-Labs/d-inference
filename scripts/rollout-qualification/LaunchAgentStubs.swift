@@ -524,6 +524,7 @@ enum ToolStreamPreparation {
 }
 enum TruthfulAuxBudget {
   static let environmentKey = "DUMMY"
+  static let inklingEnvironmentKey = "DUMMY"
 }
 enum TypelessNullToolSchemas {
   static let environmentKey = "DUMMY"

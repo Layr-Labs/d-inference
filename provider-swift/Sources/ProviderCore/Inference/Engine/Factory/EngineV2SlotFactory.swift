@@ -727,6 +727,7 @@ enum EngineV2SlotFactory {
                 ? (servingModel as? any CBv2TargetAuxiliaryAllocationProviding)?.cbv2TargetAuxiliaryAllocationSpecs ?? []
                 : [],
             drafterAllocationSpecs: assistantHandle?.drafter?.requestStateAllocationSpecs,
+            pricesLoneDrafter: TruthfulAuxBudget.coversLoneDrafter(modelType: modelType, environment: environment),
             // Shared KV ledger: v2 submissions RESERVE their worst-case
             // KV here before engine admission (process-wide gate) and the
             // reservation is what the model-LOAD gate subtracts.

@@ -790,6 +790,9 @@ public enum LaunchAgentForwardingRegistry {
         // engine's admission charges; `0` prices the bridge's own rate
         // (`TruthfulAuxBudget`).
         TruthfulAuxBudget.environmentKey,
+        // The same for Inkling 2's drafter state; off unless `1`, `true`,
+        // `yes` or `on`.
+        TruthfulAuxBudget.inklingEnvironmentKey,
         // A could-never-fit capacity refusal reaches the coordinator as
         // `request_exceeds_node`; `0` keeps `request_exceeds_node_budget`
         // (`ExceedsNodeReason`).

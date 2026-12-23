@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import ProviderCore
 @testable import darkbloom
@@ -38,7 +39,10 @@ import ProviderCore
     machineModel: "test", chipName: "Apple M4 Max", chipFamily: .m4, chipTier: .max, memoryGb: 128,
     memoryAvailableGb: 120, cpuCores: CpuCores(total: 16, performance: 12, efficiency: 4), gpuCores: 40,
     memoryBandwidthGbs: 546)
-  let rule = JSONValue.object([("chips", .array([.string("Apple M4 Max")])), ("min_memory_gb", .int(96))])
+  let rule = JSONValue.object([
+    ("chips", .array([.string("Apple M4 Max")])), ("min_memory_gb", .int(96)),
+    ("until", .string(Date().addingTimeInterval(86_400).formatted(.iso8601))),
+  ])
   let wanted = CatalogModel(
     id: "org/wanted", s3Name: "wanted", displayName: "Wanted", sizeGb: 20,
     metadata: ["suggested_for": .array([rule])])

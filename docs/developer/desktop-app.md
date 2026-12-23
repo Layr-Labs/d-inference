@@ -444,8 +444,8 @@ from a first install, and cancels a link in progress.
     contains only chosen models missing from disk. Swift completes downloads
     before enrollment.
   - Models that the catalog asks this Mac to serve (`metadata.suggested_for` names
-    its chip and at most its memory: `CatalogModel.isSuggested`; the snapshot's
-    `suggested`) and that are not among the top three follow under "Needed by the
+    its chip and at most its memory, and its `until` is still ahead:
+    `CatalogModel.isSuggested`; the snapshot's `suggested`) and that are not among the top three follow under "Needed by the
     network", at most three (`suggestedModels`), with the average that Macs with
     this chip earned from them, or that there is no figure yet. They are never
     checked initially; a top earner that is asked for too keeps its place and gets

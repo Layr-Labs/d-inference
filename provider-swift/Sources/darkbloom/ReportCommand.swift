@@ -232,21 +232,15 @@ struct Report: AsyncParsableCommand {
         coordinatorURL: String, logData: Data, token: String?, tokenIssuerURL: String?,
         requireHTTPS: Bool = ServiceLaunchCheck.enforcedInThisBuild
     ) throws -> (request: URLRequest, origin: AuthTokenStore.Origin) {
-        guard var components = URLComponents(string: coordinatorURL),
-              let origin = AuthTokenStore.normalizedOrigin(of: coordinatorURL) else { throw URLError(.badURL) }
+        let address = coordinatorURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let base = coordinatorHTTPBaseURL(address),
+              var components = URLComponents(url: base, resolvingAgainstBaseURL: false),
+              let origin = AuthTokenStore.normalizedOrigin(of: address) else { throw URLError(.badURL) }
         if token != nil, requireHTTPS, origin.scheme != "https" {
             throw NSError(domain: "darkbloom.report", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "Authenticated report uploads require HTTPS in release builds"])
         }
-        components.scheme = origin.scheme
-        let providerPath = "/ws/provider"
-        var basePath = components.percentEncodedPath
-        while basePath.hasSuffix("/") { basePath.removeLast() }
-        if basePath.hasSuffix(providerPath) { basePath.removeLast(providerPath.count) }
-        while basePath.hasSuffix("/") { basePath.removeLast() }
-        components.percentEncodedPath = basePath + "/v1/provider/log-report"
-        components.query = nil
-        components.fragment = nil
+        components.percentEncodedPath += "/v1/provider/log-report"
         guard let url = components.url else { throw URLError(.badURL) }
 
         var request = URLRequest(url: url)

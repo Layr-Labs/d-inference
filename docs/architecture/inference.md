@@ -593,6 +593,9 @@ nothing more on the link or the heartbeat, and nothing per request.
 How the approval is fetched, matched,
 checked on each Mac and saved:
 [coordinator-paired member](../reference/configuration.md#coordinator-paired-member).
+The request goes to the configured coordinator address's HTTP base
+(`coordinatorHTTPBaseURL`); an address with a query or fragment is refused, not
+asked without it (`ClusterApprovalFetch.url`).
 The control leader checks the approval again under the command lock
 (`ClusterService.checkApproval`) and checks a save against its own files
 before any part stops (`ClusterApprovalSync.apply`). It compares the other

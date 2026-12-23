@@ -13,6 +13,12 @@
   `darkbloom route key` again; until then requests stay on this Mac and the
   answer says why.
 - Credentialed desktop account reads no longer follow redirects.
+- The desktop dashboard sign-in now converts the configured coordinator address
+  once and accepts a session only from the address it was requested from. A
+  saved session is used only with the coordinator that issued it; one saved by
+  an older build for an unusual address whose sign-in went to another host or
+  port is no longer used, and you sign in again. Every command derives
+  coordinator URLs from the configured address the same way.
 - `darkbloom login` opens the sign-in link in the browser only when it is an
   `https` link on the coordinator's own host, or, for the build's own
   coordinator, on its domain. Any other link is still shown, to open yourself,

@@ -1,6 +1,6 @@
 # Desktop control API
 
-> Last updated: 2026-12-18
+> Last updated: 2026-12-23
 
 The Electron app controls the Swift CLI/backend through its authenticated local
 API. The backend owns provider operations, configuration, model state, credentials,
@@ -317,6 +317,15 @@ has provider privileges on the server, but the dashboard uses it only for accoun
 reads and stores it separately from the serving credential. Local dashboard use
 expires after 30 days in both cases, in an owner-only, coordinator-scoped file
 under `DARKBLOOM_DESKTOP_DIR`.
+The session is bound to the origin that issued it. Sign-in converts the configured
+address to its HTTP base once (`coordinatorHTTPBaseURL`, which changes only the path),
+sends the code and token requests to that base's origin, refuses an address without one
+(a user name, for example), and accepts a scoped or older grant only from a token answer
+with that origin. The saved session records it as `issuer`. A session is used for reads,
+identity refresh and remote sign-out only with that origin. One saved by an older build
+records none and counts only when the address that build signed in at
+(`DesktopAccountCredential.olderSignInBase`) has the base's origin; otherwise it is never
+sent, and sign-out removes it locally. Explicit default ports are the same origin as none.
 The renderer never receives it. Expiry or revocation requires sign-in again.
 `account-signout` and `darkbloom desktop logout` clear the local credential and
 account caches and attempt bounded server revocation for scoped sessions; offline

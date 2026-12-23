@@ -12,6 +12,14 @@ private final class DeviceLoginProtocol: URLProtocol, @unchecked Sendable {
   override func stopLoading() {}
   override func startLoading() {
     let path = request.url!.path
+    // The only explicit port served is 44, the one the unusual address names.
+    if let port = request.url?.port, port != 44 {
+      client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
+      return
+    }
+    // These coordinators' token answers come from another origin.
+    let answeredFrom = path.contains("answered-elsewhere") && path.hasSuffix("/token")
+      ? URL(string: "https://elsewhere.test/v1/device/token")! : request.url!
     let scoped = path.hasPrefix("/scoped") || path.hasPrefix("/wrong")
     let link = path.hasPrefix("/elsewhere") ? "https://elsewhere.test/link" : "https://device-login.test/link"
     let body: String
@@ -25,7 +33,7 @@ private final class DeviceLoginProtocol: URLProtocol, @unchecked Sendable {
         {"status":"authorized","token":"\(scoped && valid ? "darkbloom-at-test" : "eigeninference-pt-test")"\(scoped ? ",\"purpose\":\"desktop_account\"" : "")}
         """
     }
-    client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, cacheStoragePolicy: .notAllowed)
+    client?.urlProtocol(self, didReceive: HTTPURLResponse(url: answeredFrom, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, cacheStoragePolicy: .notAllowed)
     client?.urlProtocol(self, didLoad: Data(body.utf8))
     client?.urlProtocolDidFinishLoading(self)
   }
@@ -97,6 +105,49 @@ struct DeviceCodeLoginTests {
     _ = try await client(calls).login(coordinatorURL: "https://device-login.test/legacy",
       onDisplayCode: { _, _, _ in }, purpose: "desktop_account", allowLegacyAccountFlow: true)
     #expect(calls.all == ["https://device-login.test/link"])
+  }
+
+  /// The desktop app passes the base it saves the session under, already converted once. Converting it again changes
+  /// nothing, so an address that holds the provider socket path more than once signs in at its own host and port.
+  @Test func anUnusualAddressSignsInAtItsOwnOrigin() async throws {
+    let configured = coordinatorHTTPBase("wss://device-login.test:44/ws/ws/provider/provider3/ws/provider")
+    #expect(configured == "https://device-login.test:44/ws/ws/provider/provider3")
+    // Also the base an older build derived from that address, which a second text replacement read as port 443.
+    for base in [configured, "https://device-login.test:44/ws/provider3"] {
+      let token = try await client(LoginCalls()).login(coordinatorURL: base, onDisplayCode: { _, _, _ in },
+        purpose: "desktop_account", allowLegacyAccountFlow: true, automaticallyOpenBrowser: false)
+      #expect(token == "eigeninference-pt-test", "\(base)")
+    }
+  }
+
+  /// A token is accepted only from the origin the requests went to, for older and scoped grants alike.
+  @Test func aTokenAnsweredFromAnotherOriginIsRefused() async {
+    for path in ["/answered-elsewhere", "/scoped-answered-elsewhere"] {
+      do {
+        let token = try await client(LoginCalls()).login(coordinatorURL: "https://device-login.test" + path,
+          onDisplayCode: { _, _, _ in }, purpose: "desktop_account", allowLegacyAccountFlow: true,
+          automaticallyOpenBrowser: false)
+        Issue.record("accepted \(token) for \(path)")
+      } catch DeviceAuthError.invalidResponse(let detail) {
+        #expect(detail == "the token answer didn't come from the coordinator asked", "\(path)")
+      } catch {
+        Issue.record("unexpected error for \(path): \(error)")
+      }
+    }
+  }
+
+  /// An address with a user name has no origin a token could be bound to: refused before any request.
+  @Test func anAddressWithAUserNameIsRefusedBeforeAnyRequest() async {
+    do {
+      _ = try await client(LoginCalls()).login(coordinatorURL: "https://owner@device-login.test/legacy",
+        onDisplayCode: { _, _, _ in Issue.record("asked for a device code") }, purpose: "desktop_account",
+        allowLegacyAccountFlow: true, automaticallyOpenBrowser: false)
+      Issue.record("signed in")
+    } catch DeviceAuthError.invalidCoordinatorURL {
+      // Refused before the device-code request.
+    } catch {
+      Issue.record("unexpected error: \(error)")
+    }
   }
 
   @Test func legacyCompatibilityMustBeExplicitlyEnabled() async {

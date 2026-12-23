@@ -37,10 +37,19 @@ struct DeviceLoginClient {
             throw DeviceAuthError.alreadyLoggedIn(tokenPrefix: prefix)
         }
 
-        let baseURL = coordinatorHTTPBase(coordinatorURL)
+        // One conversion of the address given: the code and token requests go to its origin, and a token is accepted
+        // only from there. The provider flow records that origin as the token's issuer; the desktop app saves its
+        // dashboard session under it.
+        let address = coordinatorURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let origin = AuthTokenStore.normalizedOrigin(of: address),
+              let baseURL = coordinatorHTTPBaseURL(address)?.absoluteString,
+              let codeURL = URL(string: baseURL + "/v1/device/code"),
+              let tokenURL = URL(string: baseURL + "/v1/device/token"),
+              AuthTokenStore.normalizedOrigin(of: codeURL) == origin,
+              AuthTokenStore.normalizedOrigin(of: tokenURL) == origin
+        else { throw DeviceAuthError.invalidCoordinatorURL }
 
         // Step 1: Request a device code.
-        let codeURL = URL(string: "\(baseURL)/v1/device/code")!
         var codeRequest = URLRequest(url: codeURL)
         codeRequest.httpMethod = "POST"
         codeRequest.timeoutInterval = 10
@@ -84,7 +93,6 @@ struct DeviceLoginClient {
         }
 
         // Step 2: Poll for authorization.
-        let tokenURL = URL(string: "\(baseURL)/v1/device/token")!
         let pollInterval = max(dc.interval, 1) // At least 1 second
         let deadline = Date().addingTimeInterval(TimeInterval(dc.expires_in))
 
@@ -131,10 +139,11 @@ struct DeviceLoginClient {
                     throw DeviceAuthError.invalidResponse("authorized but no token in response")
                 }
                 try scope.validate(token: token, purpose: tokenResp.purpose)
+                // Redirects are refused; this also checks that the answer came from the origin asked.
+                guard let issuer = tokenResponse.url, AuthTokenStore.normalizedOrigin(of: issuer) == origin else {
+                    throw DeviceAuthError.invalidResponse("the token answer didn't come from the coordinator asked")
+                }
                 if scope == .provider {
-                    guard let issuer = tokenResponse.url else {
-                        throw DeviceAuthError.invalidResponse("authorized response has no issuer URL")
-                    }
                     try saveProviderToken(token, issuer.absoluteString)
                 }
                 return token

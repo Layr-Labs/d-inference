@@ -250,7 +250,11 @@ struct SDKChipScopedDefaultsTests {
         let maxDefaults = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Max")
         let child = SDKFeatureDefaults.plan(onByDefault: maxDefaults, environment: parent.set)
         #expect(child.set[SDKFeatureDefaults.qwen4CohortRowsKey] == nil)
-        #expect(Set(child.unset) == [GemmaLayerSubmission.environmentKey, SDKFeatureDefaults.gemmaGroup32Experts])
+        // The Max keeps one of the Ultra's Gemma switches and clears all the others.
+        #expect(Set(child.unset) == Set(SDKFeatureDefaults.m5UltraOnly).subtracting(maxDefaults))
+        #expect(child.unset.contains(GemmaLayerSubmission.environmentKey)
+            && child.unset.contains(SDKFeatureDefaults.gemmaGroup32Experts)
+            && Set(child.unset).isSuperset(of: SDKFeatureDefaults.gemmaFewerLaunches))
     }
 
     @Test func theDefaultGemmaSwitchSetsTheMeasuredStrideAndZeroStillKillsIt() {

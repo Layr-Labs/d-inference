@@ -175,7 +175,8 @@ random rollout jitter is not a fleet availability guarantee.
 |---|---|
 | Incomplete upload or invalid manifest | Publishing is rejected; desired revision stays unchanged |
 | Catalog/alias refresh or provider desired-state send fails after promotion | API returns retryable 503; retry the same version and source fields. Alias read failures retain the last alias map and suppress fan-out until refresh succeeds; already-applied hash policy remains in effect |
-| Network interruption or insufficient disk | Old revision serves; partial downloads can resume |
+| Network interruption | Old revision serves; partial downloads can resume |
+| Insufficient disk | Old revision serves; the monitor reads the volume's free space once a minute and starts the next attempt when the missing bytes are free (`modelRevisionStillLacksDisk`), without hashing the staged files again |
 | Removal while a writer owns the model lease | Removal returns a busy error; retry after download or update completes |
 | Process exits after first activation-enabled snapshot publication | Prewritten ref selects the complete verified snapshot on restart |
 | Desired revision changes during preparation or publication | Old attempt is cancelled; publication restores the previous selection and preserves pending alias cleanup; completed bytes may remain for reuse |

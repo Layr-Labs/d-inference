@@ -233,6 +233,8 @@ public enum ModelCatalogError: Error, CustomStringConvertible, LocalizedError, S
     case decodeFailed(String)
     case modelNotInCatalog(String)
     case downloadFailed(String)
+    /// A background download or a file copy needs more free disk than there is.
+    case insufficientDiskSpace(required: Int64, available: Int64)
     case ineligible(String)
 
     public var description: String {
@@ -242,6 +244,8 @@ public enum ModelCatalogError: Error, CustomStringConvertible, LocalizedError, S
         case .decodeFailed(let d):          "could not decode catalog response: \(d)"
         case .modelNotInCatalog(let id):    "model '\(id)' is not in the coordinator catalog"
         case .downloadFailed(let d):        "download failed: \(d)"
+        case .insufficientDiskSpace(let required, let available):
+            "download failed: insufficient disk space: need \(required) bytes, available \(available) bytes"
         case .ineligible(let d):            d
         }
     }

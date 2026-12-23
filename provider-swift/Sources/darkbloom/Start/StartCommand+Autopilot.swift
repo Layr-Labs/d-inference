@@ -210,7 +210,7 @@ extension Start {
             case .http(let status, _): return "HTTP \(status)"
             case .unreachable: return "coordinator unreachable"
             case .decodeFailed: return "unreadable catalog response"
-            case .modelNotInCatalog, .downloadFailed, .ineligible: return "catalog error"
+            case .modelNotInCatalog, .downloadFailed, .insufficientDiskSpace, .ineligible: return "catalog error"
             }
         case let network as URLError:
             return "network error \(network.code.rawValue)"
@@ -262,6 +262,7 @@ enum AutopilotInventoryRefusal: Equatable, Sendable {
             case .http(let status, _): self = [404, 410].contains(status) ? .withdrawn : .checkUnavailable
             case .modelNotInCatalog: self = .withdrawn
             case .ineligible: self = .notRunnableHere
+            case .insufficientDiskSpace: self = .failedCheck
             case .downloadFailed(let detail):
                 // `ModelDownloader.verifySelectedModel`'s fixed openings.
                 if detail.hasPrefix("Selected model is missing") { self = .notOnDisk }

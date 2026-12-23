@@ -577,7 +577,7 @@ enum EngineV2SlotFactory {
                     checkpointPartition: assemblyOverrides.checkpointPartition,
                     templateBoundaryRule: templateBoundaryRule,
                     layerSubmissionStride: layerSubmission.stride,
-                    promptRoom: PromptRoom.role(modelID: modelId, environment: environment),
+                    neighborRules: EngineNeighborRules.rules(modelID: modelId, environment: environment),
                     environment: environment)
             }
         }

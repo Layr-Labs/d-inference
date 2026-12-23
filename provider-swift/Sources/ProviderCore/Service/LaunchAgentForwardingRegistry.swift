@@ -163,8 +163,11 @@ public enum LaunchAgentForwardingRegistry {
             // still being prepared; `0` turns the hold off.
             "DARKBLOOM_CBV2_PREP_HOLD_MAX_MS": .boundedInteger(0...10_000),
             // Milliseconds Qwen4-35B-A3B holds its next prompt piece back for
-            // each waiting Gemma 4 26B prompt (`PromptRoom`); `0` is off.
+            // each waiting Gemma 4 26B prompt (`EngineNeighborRules`); `0` is off.
             "DARKBLOOM_QWEN4_PROMPT_ROOM_MS": .boundedInteger(0...1_000),
+            // `1` draws Qwen4's JSON answers after the step while Gemma 4 26B
+            // has requests on the same Mac; `0` is off.
+            "DARKBLOOM_QWEN4_STEP_MASKS_MAKE_WAY": binary,
             // On unless an off word: `1` leaves a short-tail burst to prompt
             // tail alignment, and each off word holds whenever peers prepare.
             "DARKBLOOM_CBV2_PREP_HOLD_DEFER_TO_TAIL_ALIGN": .exactValues(["0", "1", "false", "no", "off"]),

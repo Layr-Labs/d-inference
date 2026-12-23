@@ -645,6 +645,24 @@ struct QwenJSONAnswerConstraintTests {
         #expect(answerFirst.allowedTokenIDs(state: 0, remainingTokens: 1).contains(123))
     }
 
+    /// The engine stops accepting a thought's drafts where its mask key changes
+    /// (`CBv2FreeSpanTokenConstraint`), so the key must change exactly at the
+    /// token from which only the close marker is allowed.
+    @Test func aThoughtsMaskKeyChangesExactlyWhereItMustEnd() throws {
+        for maxTokens in [40, 100, 300, 1000] {
+            let constraint = try F.constraint(F.jsonObject, phase: .reasoning, maxTokens: maxTokens,
+                                              reservesAnswer: true)
+            let reserve = try #require(constraint.answerReserve)
+            let thought = try #require(F.walk("plan", constraint))
+            for remaining in 1...maxTokens {
+                let ends = constraint.allowedTokenIDs(state: thought, remainingTokens: remaining) == [F.thinkClose]
+                #expect(ends == (remaining <= reserve), "\(maxTokens) \(remaining)")
+                #expect(constraint.maskCacheKey(state: thought, remainingTokens: remaining)
+                    == (ends ? -1 : thought), "\(maxTokens) \(remaining)")
+            }
+        }
+    }
+
     @Test func qwenSwitchesDefaultOn() {
         for value in [nil, "", "1", "on", "yes", "qwen"] {
             #expect(JSONAnswerPolicy.qwenWhitespaceCap(environmentValue: value), "\(value ?? "nil")")

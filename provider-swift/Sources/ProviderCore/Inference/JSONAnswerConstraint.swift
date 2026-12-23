@@ -318,10 +318,10 @@ class JSONAnswerConstraint: CBv2TokenConstraint, @unchecked Sendable {
     }
 
     /// A reserved thought must end once the output left is within the reserve.
-    /// A free span drafted by MTP (`isFreeSpanContinuation`) is not budget-aware
-    /// and may run past that point by its draft length; the next sampled
-    /// position then ends the thought, and the overrun comes out of the
-    /// answer allowance (at least 64 tokens).
+    /// A free span drafted by MTP (`isFreeSpanContinuation`) ends there too:
+    /// `maskCacheKey` changes at that point, and the engine accepts no draft
+    /// past a change of the key, so the thought ends at the same token for
+    /// every draft depth and beside every other request.
     private func thoughtMustEnd(_ boundary: JSONAnswerBoundary, remainingTokens: Int) -> Bool {
         guard let reserve = answerReserve else { return false }
         return boundary.phase == .reasoning && remainingTokens <= reserve

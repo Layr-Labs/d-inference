@@ -5122,10 +5122,12 @@ between 64 and 256 tokens, plus the close marker
 (`JSONAnswerConstraint.answerReserve`). Once only that much is left and the
 thought is still open, `</think>` is the one allowed token, under its own
 mask key, so a long thought can no longer use the whole budget and leave an
-empty `length` answer. A free span drafted by MTP is not budget-aware and can
-run past that point by its draft length; the next sampled position then ends
-the thought, out of the allowance. Answer-first prompts (thinking off) are
-unchanged. `DARKBLOOM_QWEN_JSON_ANSWER_RESERVE=0` lets the thought run to the
+empty `length` answer. A free span drafted by MTP ends at the same token: the
+engine accepts drafts only up to the last position whose mask key is still that
+of the step's first one, so neither the draft depth nor the requests beside it
+move the end of the thought (`DARKBLOOM_CONSTRAINT_SPAN_BUDGET=0` lets accepted
+drafts run past it again, out of the allowance). Answer-first prompts (thinking
+off) are unchanged. `DARKBLOOM_QWEN_JSON_ANSWER_RESERVE=0` lets the thought run to the
 budget again.
 
 **Client schemas outside the subset (Qwen).** On the Qwen profile a

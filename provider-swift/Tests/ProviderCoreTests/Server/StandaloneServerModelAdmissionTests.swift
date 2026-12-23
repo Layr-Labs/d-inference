@@ -463,6 +463,28 @@ struct StandaloneServerModelAdmissionTests {
         #expect(slot.engine.shutdownCalls == 1)
     }
 
+    @Test func aLoadEndsAnIdleWarmupInsteadOfCallingItsModelBusy() async throws {
+        let budget = ScriptedProviderMemory.budget()
+        let server = StandaloneServer(config: StandaloneServerConfig(maxCachedModels: 1), kvBudgetForTesting: budget)
+        await server.setV2TestHooksForTesting(admissionHooks())
+        let slot = await installSlot(server, modelId: "model-a")
+        let started = AsyncStream<Void>.makeStream()
+        // A warm-up cell holds its model until the engine's next step after the cancel.
+        let warmup = budget.serviceBudget.idleCalibration.startIfIdle(isIdle: { true }) {
+            await server.reserveSlot("model-a")
+            started.continuation.yield()
+            try? await Task.sleep(for: .seconds(60))
+            await Task.detached { try? await Task.sleep(for: .milliseconds(50)) }.value
+            await server.releaseSlot("model-a")
+        }
+        #expect(warmup != nil)
+        for await _ in started.stream { break }
+
+        try await server.evictIfNeededForLoad()
+        #expect(await server.loadedModelIds().isEmpty)
+        #expect(slot.engine.shutdownCalls == 1)
+    }
+
     @Test func cacheWithFreeSpaceSkipsEviction() async throws {
         let server = StandaloneServer(config: StandaloneServerConfig(maxCachedModels: 2))
         await server.setV2TestHooksForTesting(admissionHooks())

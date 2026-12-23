@@ -1589,6 +1589,15 @@ public actor StandaloneServer {
     /// last used before then (the idle unload, `StandaloneServer+IdleUnload`).
     func evictLRUIdleSlot(usedBefore cutoff: ContinuousClock.Instant? = nil) async -> Bool {
         guard nativeMiMoReclaimAllowed else { return false }
+        // An idle warm-up or calibration is a request of the model it runs on,
+        // so for a moment that model looks busy. A load ends it, as a request does.
+        var foreground: IdleCalibrationForegroundLease?
+        defer { foreground?.finish() }
+        if cutoff == nil, kvBudget.serviceBudget.idleCalibration.hasSession,
+            case .admitted(let lease) = await kvBudget.serviceBudget.idleCalibration.admitForeground()
+        {
+            foreground = lease
+        }
         // The base implementation retained complete CachedSlot copies in
         // both this snapshot and the selected local. Those copies could keep
         // the container alive across allocator purge and survivor regrowth.

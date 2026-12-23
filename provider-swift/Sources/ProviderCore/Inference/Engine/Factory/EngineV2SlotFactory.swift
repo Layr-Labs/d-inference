@@ -284,6 +284,8 @@ enum EngineV2SlotFactory {
         let flintContextTokens = (servingModel as? FlintModel)?.configuration.maxPositionEmbeddings
         let maxContextLength = flintContextTokens ?? sizing.maxContextLength
         let assistantHandle = prepared.assistant
+        (assistantHandle?.drafter as? Gemma4CBv2MTPDrafter)?.groupRounds =
+            MTPAutomaticVerificationPolicy.gemmaGroupRounds(modelID: modelId)
         let mtpStatus = prepared.mtpStatus
         let automaticRectangularTokens = MTPAutomaticVerificationPolicy.maxRectangularTokens(
             environment: environment, modelID: modelId)
@@ -578,6 +580,7 @@ enum EngineV2SlotFactory {
                     templateBoundaryRule: templateBoundaryRule,
                     layerSubmissionStride: layerSubmission.stride,
                     neighborRules: EngineNeighborRules.rules(modelID: modelId, environment: environment),
+                    mixedCarryRounds: MTPAutomaticVerificationPolicy.mixedCarryRounds(modelID: modelId),
                     environment: environment)
             }
         }
@@ -889,7 +892,8 @@ extension EngineV2SlotFactory {
         hasAssistant: Bool, usesRequestStatefulDrafter: Bool, modelID: String,
         hasBenchmarkVerificationOverride: Bool, liveKVPrecision: EngineV2KVQuantizationSelection,
         verification: (mode: CBv2MTPVerificationMode, automaticRectangularTokens: Int),
-        acceptance: CBv2MTPAcceptance, environment: [String: String] = [:], chipName: String? = nil
+        acceptance: CBv2MTPAcceptance, environment: [String: String] = [:], chipName: String? = nil,
+        groupDrafts: Bool = MTPAutomaticVerificationPolicy.gemmaGroupDraftsEnabled
     ) -> CBv2MTPConfig {
         let probe = hasAssistant && acceptance == .exact
             ? MTPAutomaticVerificationPolicy.requestProbeDepth(
@@ -897,6 +901,8 @@ extension EngineV2SlotFactory {
                 hasBenchmarkVerificationOverride: hasBenchmarkVerificationOverride,
                 quantizedLiveKV: liveKVPrecision != .native,
                 setting: environment[MTPAutomaticVerificationPolicy.gemmaRequestProbeEnvironmentKey]) : nil
+        let probedTable = probe == nil ? nil : MTPAutomaticVerificationPolicy.probedDraftTokensByDecodeRows(
+            modelID: modelID, chipName: chipName, groupDrafts: groupDrafts)
         let depth = MTPAutomaticVerificationPolicy.draftDepthPolicy(
             usesRequestStatefulDrafter: usesRequestStatefulDrafter, modelID: modelID,
             hasBenchmarkVerificationOverride: hasBenchmarkVerificationOverride, chipName: chipName,
@@ -904,7 +910,7 @@ extension EngineV2SlotFactory {
         return CBv2MTPConfig(
             enabled: hasAssistant,
             maxDraftTokens: probe == nil ? depth.maximum : MTPAutomaticVerificationPolicy.gemmaQATMaximumDepth,
-            maxSpeculativeBatch: probe == nil ? 8 : 1,
+            maxSpeculativeBatch: probe == nil ? 8 : probedTable?.filter { $0 > 0 }.count ?? 1,
             fixedDraftTokens: probe == nil ? depth.fixed : nil,
             fixedDraftTokensByDecodeRows: probe == nil ? MTPAutomaticVerificationPolicy.fixedDraftTokensByDecodeRows(
                 modelID: modelID, chipName: chipName,
@@ -915,6 +921,7 @@ extension EngineV2SlotFactory {
             maxDraftPromptTokens: MTPAutomaticVerificationPolicy.maxDraftPromptTokens(
                 modelID: modelID, chipName: chipName,
                 hasBenchmarkVerificationOverride: hasBenchmarkVerificationOverride),
-            requestProbeDepth: probe)
+            requestProbeDepth: probe,
+            probedDraftTokensByDecodeRows: probedTable)
     }
 }

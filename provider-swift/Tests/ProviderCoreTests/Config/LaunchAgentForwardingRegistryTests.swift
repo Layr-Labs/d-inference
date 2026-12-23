@@ -354,13 +354,13 @@ struct LaunchAgentForwardingRegistryTests {
         "DARKBLOOM_QWEN_JSON_SCHEMA_REWRITE_VALIDATE_WIDENED", "DARKBLOOM_QWEN_JSON_WHITESPACE_CAP", "DARKBLOOM_QWEN_JSON_TOOL_FREE_CHOICES", "DARKBLOOM_QWEN_JSON_ANSWER_RESERVE",
         "DARKBLOOM_BONSAI9B_JSON_ANSWERS", "DARKBLOOM_QWEN4_JSON_ANSWERS", "DARKBLOOM_LOCAL_NONCOMPLIANCE_CODE", "DARKBLOOM_TTFT_THINK_CONTENT_SEED",
         "DARKBLOOM_GEMMA4_NAX_ROW_MAP", "DARKBLOOM_GEMMA4_MTP_COMMAND_BUFFERS", "DARKBLOOM_GEMMA4_CB_OPS", "DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD",
-        "DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD_SORTED", "DARKBLOOM_GEMMA4_CBV2_BATCH_DECODE_SCOPE", "DARKBLOOM_GEMMA4_MTP_ROW_WIDTHS", "DARKBLOOM_GEMMA4_PARALLEL_ARGMAX",
+        "DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD_SORTED", "DARKBLOOM_GEMMA4_CBV2_BATCH_DECODE_SCOPE", "DARKBLOOM_GEMMA4_MTP_ROW_WIDTHS", "DARKBLOOM_GEMMA4_MTP_DRAFTS_AHEAD", "DARKBLOOM_GEMMA4_MTP_WIDE_WINDOWS", "DARKBLOOM_GEMMA4_PARALLEL_ARGMAX",
         "DARKBLOOM_GEMMA4_IDLE_WAKE", "DARKBLOOM_GEMMA4_IDLE_WAKE_LONG_BACKOFF", "DARKBLOOM_GEMMA4_IDLE_WAKE_COALESCE", "DARKBLOOM_CBV2_STEP_HOTPATH",
         "DARKBLOOM_CERTIFIED_TOKENS", "DARKBLOOM_GEMMA4_NAX_GROUP32", "DARKBLOOM_GEMMA4_PREFILL_BLOCK_GROUP", "DARKBLOOM_GEMMA4_FUSED_EXPERT_REDUCTION", "DARKBLOOM_GEMMA4_FUSED_NORMS", "DARKBLOOM_GEMMA4_FUSED_ATTENTION_PROLOGUE",
         "DARKBLOOM_GEMMA4_FUSED_ROUTING", "DARKBLOOM_EXACT_GEGLU", "DARKBLOOM_GEMMA4_FUSED_EXPERT_SUM", "DARKBLOOM_QWEN_MTP_MAX_BATCH",
         "DARKBLOOM_GEMMA4_JOINED_READS", "DARKBLOOM_GEMMA4_EXPERT_FRONT", "DARKBLOOM_GEMMA4_EXPERT_DOWN", "DARKBLOOM_CBV2_TOPP_DRAW",
         "DARKBLOOM_QWEN_MTP_ROW_WIDTHS", "DARKBLOOM_QWEN_MTP_COHORT_DRAFTS", "DARKBLOOM_QWEN_MTP_VERIFY_SORT_MIN", "DARKBLOOM_GEMMA_MTP_LONE_ROW",
-        "DARKBLOOM_GEMMA_MTP_TWO_DRAFTS", "DARKBLOOM_GEMMA_MTP_M5_ULTRA_LONE_ROW", "DARKBLOOM_GEMMA_MTP_MAX_PROMPT_TOKENS", "DARKBLOOM_GEMMA_LAYER_SUBMIT",
+        "DARKBLOOM_GEMMA_MTP_TWO_DRAFTS", "DARKBLOOM_GEMMA_MTP_M5_ULTRA_LONE_ROW", "DARKBLOOM_GEMMA_MTP_GROUP_DRAFTS", "DARKBLOOM_GEMMA_MTP_MAX_PROMPT_TOKENS", "DARKBLOOM_GEMMA_LAYER_SUBMIT",
         "DARKBLOOM_GEMMA_NATIVE_ROWS_BEFORE_ASSISTANT", "DARKBLOOM_QWEN35_DECODE_COMMAND_BUFFERS", "DARKBLOOM_MTP_PENALTY_ROWS", "DARKBLOOM_MTP_REPETITION_PENALTY_ROWS",
         "DARKBLOOM_MTP_STOP_STRING_ROWS", "DARKBLOOM_INKLING_MTP_MAX_DRAFT", "DARKBLOOM_INKLING_MTP_COUPLED", "DARKBLOOM_GEMMA4_MTP_COUPLED",
         "DARKBLOOM_QWEN36_MTP_STOP_STRINGS", "DARKBLOOM_QWEN36_MTP_CONSTRAINT_SPANS", "DARKBLOOM_QWEN36_MTP_GRAMMAR", "DARKBLOOM_QWEN36_DEMANDED_SHORT_CHECKPOINT",
@@ -758,7 +758,7 @@ struct LaunchAgentForwardingRegistryTests {
     }
 
     @Test func frozenExpectedKeySnapshotMatchesRegistry() {
-        #expect(Self.expectedInferenceKeys.count == 669)
+        #expect(Self.expectedInferenceKeys.count == 676)
         #expect(Self.expectedServiceOnlyKeys.count == 31)
         #expect(Self.expectedQwen4Keys.count == 225)
         #expect(Self.expectedSpecialKeys.count == 5)
@@ -772,23 +772,23 @@ struct LaunchAgentForwardingRegistryTests {
             .union(Self.expectedNetworkKeys)
         let expectedWatchdog = Set(Self.expectedWatchdogKeys)
         let expectedAll = expectedProvider.union(expectedWatchdog)
-        #expect(expectedAll.count == 935)
+        #expect(expectedAll.count == 942)
         #expect(Set(LaunchAgentForwardingRegistry.providerInferenceKeys) == expectedInference)
-        #expect(LaunchAgentForwardingRegistry.providerInferenceKeys.count == 669)
+        #expect(LaunchAgentForwardingRegistry.providerInferenceKeys.count == 676)
         #expect(Set(LaunchAgent.inferencePassthroughEnvKeys) == expectedInference)
-        #expect(LaunchAgent.inferencePassthroughEnvKeys.count == 669)
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.count == 676)
         #expect(Set(LaunchAgent.passthroughEnvKeys) == expectedInference.union(Self.expectedServiceOnlyKeys))
-        #expect(LaunchAgent.passthroughEnvKeys.count == 700)
+        #expect(LaunchAgent.passthroughEnvKeys.count == 707)
         #expect(Set(LaunchAgentForwardingRegistry.providerServiceKeys)
             == expectedInference.union(Self.expectedServiceOnlyKeys))
-        #expect(LaunchAgentForwardingRegistry.providerServiceKeys.count == 700)
+        #expect(LaunchAgentForwardingRegistry.providerServiceKeys.count == 707)
         #expect(Set(LaunchAgentForwardingRegistry.providerServiceEntries.map(\.key)) == expectedProvider)
-        #expect(LaunchAgentForwardingRegistry.providerServiceEntries.count == 932)
+        #expect(LaunchAgentForwardingRegistry.providerServiceEntries.count == 939)
         #expect(Set(LaunchAgentForwardingRegistry.watchdogKeys) == expectedWatchdog)
         #expect(WatchdogAgent.passthroughEnvKeys == Self.expectedWatchdogKeys)
         #expect(LaunchAgentForwardingRegistry.watchdogEntries.count == 5)
         #expect(Set(LaunchAgentForwardingRegistry.entries.map(\.key)) == expectedAll)
-        #expect(LaunchAgentForwardingRegistry.entries.count == 937)
+        #expect(LaunchAgentForwardingRegistry.entries.count == 944)
         #expect(LaunchAgentForwardingRegistry.providerServiceEntries.filter { $0.rule == .restoringQwen4 }
             .map(\.key).sorted() == Self.expectedQwen4Keys.sorted())
         let specialRuleKeys = Set(LaunchAgentForwardingRegistry.providerServiceEntries.filter {

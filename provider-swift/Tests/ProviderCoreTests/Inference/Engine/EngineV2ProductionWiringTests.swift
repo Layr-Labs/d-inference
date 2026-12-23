@@ -406,6 +406,31 @@ struct EngineV2SlotBuildTests {
         }
     }
 
+    /// `DARKBLOOM_GEMMA_MTP_GROUP_DRAFTS=1` on M5 Ultra: a lone request's probe is as without it and two to
+    /// four requests draft by the table; with the probe off the table holds for every width.
+    @Test func gemmaGroupDraftsKeepTheLoneProbe() {
+        func build(_ chip: String, group: Bool, probe: String? = nil, kv: EngineV2KVQuantizationSelection = .native)
+            -> CBv2MTPConfig
+        {
+            EngineV2SlotFactory.productionMTPConfig(
+                hasAssistant: true, usesRequestStatefulDrafter: false, modelID: "gemma-4-26b-qat-4bit",
+                hasBenchmarkVerificationOverride: false, liveKVPrecision: kv,
+                verification: (.automatic, 8), acceptance: .exact,
+                environment: probe.map { [MTPAutomaticVerificationPolicy.gemmaRequestProbeEnvironmentKey: $0] } ?? [:],
+                chipName: chip, groupDrafts: group)
+        }
+        let (off, on) = (build("Apple M5 Ultra", group: false), build("Apple M5 Ultra", group: true))
+        #expect(off.maxSpeculativeBatch == 1 && off.probedDraftTokensByDecodeRows == nil)
+        #expect(on.maxSpeculativeBatch == 4 && on.probedDraftTokensByDecodeRows == [2, 2, 1, 1, 0])
+        #expect(on.requestProbeDepth == off.requestProbeDepth && on.requestProbeDepth == 2)
+        #expect(on.maxDraftTokens == off.maxDraftTokens && on.fixedDraftTokens == nil)
+        #expect(build("Apple M5 Max", group: true).probedDraftTokensByDecodeRows == nil)
+        #expect(build("Apple M5 Max", group: true).maxSpeculativeBatch == 1)
+        let fixed = build("Apple M5 Ultra", group: true, probe: "0")
+        #expect(fixed.requestProbeDepth == nil && fixed.probedDraftTokensByDecodeRows == nil)
+        #expect(fixed.fixedDraftTokens == 2 && fixed.maxSpeculativeBatch == 8)
+    }
+
     @Test("production bounds adaptive Gemma QAT depth without widening other stateless models")
     func productionMTPDepthModeFollowsDrafterCapability() {
         for modelID in [nil, "gemma-4-26b-qat-4bit", "qwen3.8-27b"] as [String?] {

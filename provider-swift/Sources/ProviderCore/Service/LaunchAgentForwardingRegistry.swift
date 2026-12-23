@@ -578,6 +578,10 @@ public enum LaunchAgentForwardingRegistry {
     /// `DARKBLOOM_CBV2_STEP_HOTPATH` (SDK-read, once per process, all default
     /// off): T3-CB's Gemma 4 CBv2 decode scaling opt-ins and the shared CBv2
     /// step metadata cache; an on value enables each, unset keeps the parent.
+    /// `DARKBLOOM_GEMMA4_MTP_DRAFTS_AHEAD` (SDK-read, once per process): exact
+    /// `1` sends Gemma 4's next drafts off behind the running round.
+    /// `DARKBLOOM_GEMMA4_MTP_WIDE_WINDOWS` (SDK-read, once per process): exact
+    /// `1` keeps its verify windows of 8 to 11 rows on the programs of small steps.
     /// `DARKBLOOM_CERTIFIED_TOKENS` (default on; an off word restores the
     /// parent decoding for every model): the seam-wide certified-token rollback.
     /// `DARKBLOOM_GEMMA4_NAX_GROUP32`: the Gemma 4 row-mapped NAX group32
@@ -945,6 +949,8 @@ public enum LaunchAgentForwardingRegistry {
         "DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD_SORTED",
         "DARKBLOOM_GEMMA4_CBV2_BATCH_DECODE_SCOPE",
         "DARKBLOOM_GEMMA4_MTP_ROW_WIDTHS",
+        "DARKBLOOM_GEMMA4_MTP_DRAFTS_AHEAD",
+        "DARKBLOOM_GEMMA4_MTP_WIDE_WINDOWS",
         "DARKBLOOM_GEMMA4_PARALLEL_ARGMAX",
         "DARKBLOOM_GEMMA4_IDLE_WAKE",
         "DARKBLOOM_GEMMA4_IDLE_WAKE_LONG_BACKOFF",
@@ -979,6 +985,7 @@ public enum LaunchAgentForwardingRegistry {
         MTPAutomaticVerificationPolicy.gemmaLoneRowEnvironmentKey,
         MTPAutomaticVerificationPolicy.gemmaTwoDraftsEnvironmentKey,
         MTPAutomaticVerificationPolicy.gemmaM5UltraLoneRowEnvironmentKey,
+        MTPAutomaticVerificationPolicy.gemmaGroupDraftsEnvironmentKey,
         MTPAutomaticVerificationPolicy.gemmaMaxDraftPromptTokensEnvironmentKey,
         GemmaLayerSubmission.environmentKey,
         EngineV2KVQuantizationPolicy.gemmaNativeRowsBeforeAssistantEnvironmentKey,

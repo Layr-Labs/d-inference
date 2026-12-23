@@ -93,10 +93,13 @@ public enum Gemma4KillSwitches {
         Switch("DARKBLOOM_GEMMA_MTP_LONE_ROW", .offWord, onByDefault: true),
         Switch("DARKBLOOM_GEMMA_MTP_TWO_DRAFTS", .offWord, onByDefault: true),
         Switch("DARKBLOOM_GEMMA_MTP_M5_ULTRA_LONE_ROW", .offWord, onByDefault: true),
+        Switch("DARKBLOOM_GEMMA_MTP_GROUP_DRAFTS", .oneOf(["0", "1"])),
         Switch("DARKBLOOM_GEMMA_MTP_MAX_PROMPT_TOKENS", .oneOf(["0", "16384"])),
         Switch("DARKBLOOM_GEMMA4_DECODE_STEPS_BETWEEN_CHUNKS", .oneOf(["0", "2"])),
         Switch("DARKBLOOM_GEMMA4_MTP_COUPLED", .offWord),
         Switch("DARKBLOOM_GEMMA4_MTP_COLUMNS_AS_ROWS", .offWord),
+        Switch("DARKBLOOM_GEMMA4_MTP_DRAFTS_AHEAD", .oneOf(["0", "1"])),
+        Switch("DARKBLOOM_GEMMA4_MTP_WIDE_WINDOWS", .oneOf(["0", "1"])),
         // Provider-side MTP admission; capacity changes drop the profile.
         Switch("DARKBLOOM_GEMMA_NATIVE_ROWS_BEFORE_ASSISTANT", .offWord, capacity: true, onByDefault: true),
         // Provider-side Gemma prompt/parser switches (pinned to providerVersion).

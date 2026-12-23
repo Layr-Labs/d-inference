@@ -151,6 +151,58 @@ struct MTPConfigKeyTests {
             modelID: gemma, chipName: "Apple M5 Ultra", twoDrafts: true) == (enabled ? [2, 0] : [2, 2, 0]))
     }
 
+    /// `DARKBLOOM_GEMMA_MTP_GROUP_DRAFTS=1`: M5 Ultra only, whatever the lone-row
+    /// switch says; the widest rectangle fits the chip's envelope and a lone row
+    /// keeps its probe. Without it nothing changes.
+    @Test func gemmaQATGroupDraftsTableOnM5Ultra() throws {
+        typealias Policy = MTPAutomaticVerificationPolicy
+        let gemma = MTPAcceptancePolicy.gemmaQATModelID
+        #expect(!Policy.gemmaGroupDraftsEnabled)
+        for loneRow in [true, false] {
+            let (table, tokens) = try #require(Policy.gemmaTwoDrafts(
+                chipName: "Apple M5 Ultra", m5UltraLoneRow: loneRow, groupDrafts: true))
+            #expect(table == [2, 2, 1, 1, 0])
+            #expect(zip(1..., table).allSatisfy { rows, drafts in drafts == 0 || rows * (drafts + 1) <= tokens })
+            #expect(tokens <= Policy.maxRectangularTokens(chipName: "Apple M5 Ultra"))
+        }
+        // The switch brings all that such rounds need; taking a part out shortens the table.
+        let (ahead, wide) = ("DARKBLOOM_GEMMA4_MTP_DRAFTS_AHEAD", "DARKBLOOM_GEMMA4_MTP_WIDE_WINDOWS")
+        for (environment, expected) in [
+            ([:], [2, 2, 1, 1, 0]), ([wide: "0"], [2, 2, 1, 0]), ([ahead: "0"], [2, 2, 0]),
+            ([ahead: "0", wide: "0"], [2, 2, 0]), ([ahead: "1", wide: "1"], [2, 2, 1, 1, 0]),
+        ] as [([String: String], [Int])] {
+            let rounds = try #require(Policy.gemmaGroupRounds(
+                modelID: gemma, chipName: "Apple M5 Ultra", groupDrafts: true, environment: environment))
+            let group = Policy.gemmaGroupTable(rounds)
+            #expect(group.byDecodeRows == expected, "\(environment)")
+            #expect(zip(1..., expected).allSatisfy { rows, drafts in
+                drafts == 0 || rows * (drafts + 1) <= group.tokens
+            })
+        }
+        for (model, chip, groupDrafts) in [
+            (gemma, "Apple M5 Ultra", false), (gemma, "Apple M5 Max", true),
+            ("qwen4-35b-a3b", "Apple M5 Ultra", true),
+        ] {
+            #expect(Policy.gemmaGroupRounds(modelID: model, chipName: chip, groupDrafts: groupDrafts) == nil)
+        }
+        #expect(Policy.maxRectangularTokens(
+            environment: [:], chipName: "Apple M5 Ultra", modelID: gemma, gemmaTwoDrafts: true,
+            gemmaM5UltraLoneRow: true, gemmaGroupDrafts: true) == 8)
+        for chip in ["Apple M3 Ultra", "Apple M5 Max"] {
+            #expect(Policy.fixedDraftTokensByDecodeRows(
+                modelID: gemma, chipName: chip, twoDrafts: true, groupDrafts: true) == [2, 0], "\(chip)")
+        }
+        // A joining row starts with the others, in Gemma's engine only.
+        #expect(Policy.mixedCarryRounds(modelID: gemma, chipName: "Apple M5 Ultra", groupDrafts: true) == false)
+        for (model, chip, groupDrafts) in [
+            (gemma, "Apple M5 Ultra", false), (gemma, "Apple M5 Max", true),
+            ("qwen4-35b-a3b", "Apple M5 Ultra", true),
+        ] {
+            #expect(Policy.mixedCarryRounds(modelID: model, chipName: chip, groupDrafts: groupDrafts) == nil)
+        }
+        #expect(Policy.requestProbeDepth(usesRequestStatefulDrafter: false, modelID: gemma) == 2)
+    }
+
     /// Under the two-draft policy on M5 Ultra, a Gemma QAT prompt longer than
     /// 16,384 tokens decodes without drafts; `DARKBLOOM_GEMMA_MTP_MAX_PROMPT_TOKENS`
     /// moves the limit or, with `0`, removes it. No other chip, model or

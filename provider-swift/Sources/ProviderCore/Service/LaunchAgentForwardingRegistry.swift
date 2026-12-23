@@ -162,6 +162,9 @@ public enum LaunchAgentForwardingRegistry {
             // Milliseconds an idle engine holds a lone first step for prompts
             // still being prepared; `0` turns the hold off.
             "DARKBLOOM_CBV2_PREP_HOLD_MAX_MS": .boundedInteger(0...10_000),
+            // Milliseconds Qwen4-35B-A3B holds its next prompt piece back for
+            // each waiting Gemma 4 26B prompt (`PromptRoom`); `0` is off.
+            "DARKBLOOM_QWEN4_PROMPT_ROOM_MS": .boundedInteger(0...1_000),
             // On unless an off word: `1` leaves a short-tail burst to prompt
             // tail alignment, and each off word holds whenever peers prepare.
             "DARKBLOOM_CBV2_PREP_HOLD_DEFER_TO_TAIL_ALIGN": .exactValues(["0", "1", "false", "no", "off"]),

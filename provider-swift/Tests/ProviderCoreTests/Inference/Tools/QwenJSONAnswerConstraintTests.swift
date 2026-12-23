@@ -184,6 +184,48 @@ struct QwenJSONAnswerConstraintTests {
         }
     }
 
+    /// A walk of previews along drafts sees, position by position, the allowed
+    /// sets that confirming the same tokens gives, and leaves the constraint as
+    /// it was: the same states stored, the same sets afterwards.
+    @Test func previewsFollowDraftsWithoutStoringThem() throws {
+        for (format, capped) in [(F.jsonObject, false), (F.schemaFormat(F.schema), true)] {
+            for phase in [JSONAnswerPhase.reasoning, .answer] {
+                let make = { try F.constraint(format, phase: phase, maxTokens: 512, capsWhitespace: capped,
+                                              reservesAnswer: true) }
+                let (previewed, confirmed) = (try make(), try make())
+                #expect(previewed.allowsSpeculativeGrammarPreview)
+                let text = (phase == .reasoning ? "a < b</think>" : "")
+                    + #"{"tables_used": ["a\n", "é"],  "count": -31, "label": "a", "note": null}"#
+                let tokens = text.utf8.map(Int.init) + [F.imEnd]
+                var states = (previewed.initialState, confirmed.initialState)
+                for start in tokens.indices {
+                    let stored = previewed.cachedStateCount
+                    var (ahead, twin) = (states.0, states.1)
+                    for (offset, token) in tokens[start...].prefix(4).enumerated() {
+                        for remaining in [1, 40, 512] {
+                            #expect(previewed.allowedTokenIDs(state: ahead, remainingTokens: remaining)
+                                == confirmed.allowedTokenIDs(state: twin, remainingTokens: remaining),
+                                "\(start) + \(offset)")
+                            #expect(previewed.allows(state: ahead, remainingTokens: remaining, tokenID: token)
+                                == confirmed.allows(state: twin, remainingTokens: remaining, tokenID: token))
+                        }
+                        #expect(previewed.previewNextState(state: ahead, tokenID: F.imStart) == nil)
+                        let next = previewed.previewNextState(state: ahead, tokenID: token)
+                        let real = confirmed.nextState(state: twin, tokenID: token)
+                        #expect((next == nil) == (real == nil) && (next == -1) == (real == -1))
+                        guard let next, let real, next >= 0 else { break }
+                        (ahead, twin) = (next, real)
+                    }
+                    #expect(previewed.cachedStateCount == stored)
+                    guard let next = previewed.nextState(state: states.0, tokenID: tokens[start]), next >= 0,
+                          let real = confirmed.nextState(state: states.1, tokenID: tokens[start]) else { break }
+                    states = (next, real)
+                }
+                #expect(previewed.allowedTokenIDs(state: 1 << 41, remainingTokens: 9).isEmpty)
+            }
+        }
+    }
+
     @Test func answerPhaseAcceptsOneJSONValueThenAnAnswerEOS() throws {
         let constraint = try F.constraint(F.jsonObject)
         #expect(constraint.channelPrefix == "<think></think>")

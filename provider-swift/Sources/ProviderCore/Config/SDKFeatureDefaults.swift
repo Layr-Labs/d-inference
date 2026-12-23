@@ -317,7 +317,16 @@ public enum SDKFeatureDefaults {
     /// stock route (`Gemma4RowMappedNAXGroup32ProductionParityTests`).
     static let gemmaGroup32Experts = "DARKBLOOM_GEMMA4_NAX_GROUP32"
 
-    static let m5UltraOnly: [String] = gemmaFusedDecode + [gemmaGroup32Experts]
+    /// Gemma 4's decode layers in fewer launches (SDK-read, once per process).
+    /// Measured on an M5 Ultra: decode +3.4 % at one stream, +8.0 % at two,
+    /// +7.9 % at three; 89 of 89 answers identical one after another and 20 of
+    /// 20 runs at one to four streams. Outputs keep their bits.
+    static let gemmaFewerLaunches = [
+        "DARKBLOOM_GEMMA4_JOINED_READS", "DARKBLOOM_GEMMA4_EXPERT_FRONT",
+        "DARKBLOOM_GEMMA4_EXPERT_DOWN",
+    ]
+
+    static let m5UltraOnly: [String] = gemmaFusedDecode + [gemmaGroup32Experts] + gemmaFewerLaunches
 
     /// One shipping-profile setting: the value the profile sets and the value
     /// an operator sets to roll that one key back, which reaches an installed
@@ -442,6 +451,7 @@ public enum SDKFeatureDefaults {
         // alone is slower from 4,097 to 6,143 tokens.
         ShippingSetting(key: "DARKBLOOM_QWEN4_PREFILL_SHORT_RANGE_AHEAD", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_PROMPT_PAIR", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_PROMPT_ROOM_MS", value: "200", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_PROMPT_TAIL_1ROW_COALESCED", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_PROMPT_TAIL_1ROW_ROLL2", value: "1", rollback: "0"),
         // Key-major scores for three-row plans (`Qwen4ExpWideSelect.keyMajorRequested`): needs the
@@ -467,6 +477,7 @@ public enum SDKFeatureDefaults {
         ShippingSetting(key: "DARKBLOOM_QWEN4_SPARSE_BATCH_OPT", value: "pipe", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_SPARSE_SELECT_WIDE", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_SPARSE_VERIFY_BATCH", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_STEP_MASKS_MAKE_WAY", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_VERIFY_FIRST_MIXER_SUBMIT", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_VERIFY_TILE8_W23_OUT", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_WAVE6_KERNEL_PINS", value: "1", rollback: "0"),

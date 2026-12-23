@@ -37,7 +37,7 @@ struct SDKChipScopedDefaultsTests {
         let settings = SDKFeatureDefaults.qwen4A3BUltraSettings
         let installed = Dictionary(uniqueKeysWithValues: settings.map { ($0.key, $0.value) })
         let rollbacks = Dictionary(uniqueKeysWithValues: settings.map { ($0.key, $0.rollback) })
-        #expect(settings.count == 111)
+        #expect(settings.count == 113)
         #expect(Set(settings.map(\.key)).count == settings.count)
         #expect(SDKFeatureDefaults.shippingProfiles["applegpu_g17d"] == installed)
         #expect(SDKFeatureDefaults.shippingProfiles["applegpu_g17s"] == SDKFeatureDefaults.m5MaxSettings)
@@ -172,7 +172,8 @@ struct SDKChipScopedDefaultsTests {
     }
 
     @Test func ultraKeepsBothGemmaDefaultsAndOlderChipsKeepGlobalDefaults() {
-        let scoped = ["DARKBLOOM_GEMMA4_FUSED_NORMS", "DARKBLOOM_GEMMA_LAYER_SUBMIT", "DARKBLOOM_GEMMA4_NAX_GROUP32"]
+        let scoped = ["DARKBLOOM_GEMMA4_FUSED_NORMS", "DARKBLOOM_GEMMA_LAYER_SUBMIT", "DARKBLOOM_GEMMA4_NAX_GROUP32",
+                      "DARKBLOOM_GEMMA4_JOINED_READS", "DARKBLOOM_GEMMA4_EXPERT_FRONT", "DARKBLOOM_GEMMA4_EXPERT_DOWN"]
         #expect(SDKFeatureDefaults.m5UltraOnly == scoped)
         for key in scoped {
             #expect(!SDKFeatureDefaults.onByDefault.contains(key), "\(key)")

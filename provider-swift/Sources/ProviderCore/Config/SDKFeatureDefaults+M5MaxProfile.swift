@@ -33,6 +33,8 @@ extension SDKFeatureDefaults {
         "DARKBLOOM_QWEN4_QSA_ROWS_WIDE_BN",
         "DARKBLOOM_QWEN4_SELECTED_KV_VIEWS",
         "DARKBLOOM_QWEN4_SPARSE_BATCH_OPT",
+        "DARKBLOOM_QWEN4_PROMPT_ROOM_MS",
+        "DARKBLOOM_QWEN4_STEP_MASKS_MAKE_WAY",
     ])
 
     static let m5MaxSettings: [String: String] = shippingSettings

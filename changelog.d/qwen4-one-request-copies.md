@@ -1,0 +1,4 @@
+### Qwen4 writes JSON answers faster on M5 Ultra
+
+- A Qwen4-35B-A3B request that writes alone and repeats an earlier stretch of its own text, as a JSON answer often repeats the model's thoughts, takes up to five words of that stretch as drafts in one step. The model still checks every word, so answers stay the same. In our test with long answers about images, one request alone wrote about 11% faster; the gain comes from the JSON part. `DARKBLOOM_QWEN4_MTP_COPY_STEP=0` turns this off.
+- The draft model looks at an answer's whole history up to 16,384 tokens instead of selecting parts of it, which makes its steps shorter in long answers (`DARKBLOOM_QWEN4_MTP_DENSE_HISTORY=0`), and three kernels of the sparse attention layers run with shorter machine code (`DARKBLOOM_QWEN4_SHORT_ATTENTION_CODE=0`). Two and three requests at once each write 1 to 2% faster with both.

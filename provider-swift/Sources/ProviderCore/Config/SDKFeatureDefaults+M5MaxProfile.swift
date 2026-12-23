@@ -35,6 +35,11 @@ extension SDKFeatureDefaults {
         "DARKBLOOM_QWEN4_SPARSE_BATCH_OPT",
         "DARKBLOOM_QWEN4_PROMPT_ROOM_MS",
         "DARKBLOOM_QWEN4_STEP_MASKS_MAKE_WAY",
+        "DARKBLOOM_QWEN4_MTP_COPY_STEP",
+        "DARKBLOOM_QWEN4_MTP_COPY_STEP_ALONE",
+        "DARKBLOOM_QWEN4_MTP_COPY_STEP_MATCH",
+        "DARKBLOOM_QWEN4_MTP_DENSE_HISTORY",
+        "DARKBLOOM_QWEN4_SHORT_ATTENTION_CODE",
     ])
 
     static let m5MaxSettings: [String: String] = shippingSettings

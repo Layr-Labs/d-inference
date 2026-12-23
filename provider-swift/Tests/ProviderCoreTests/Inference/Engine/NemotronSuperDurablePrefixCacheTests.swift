@@ -33,7 +33,7 @@ struct NemotronSuperDurablePrefixCacheTests {
         let environment: [String: String]
 
         /// `persistentKey: false` is network serving's kind of key: it ends with
-        /// the process, so new checkpoints may wait in memory.
+        /// the process. With it new checkpoints wait in memory, which is opt-in.
         init(checkpointQuantization: String, persistentKey: Bool = true) throws {
             directory = FileManager.default.temporaryDirectory
                 .appendingPathComponent("super-durable-\(UUID().uuidString)", isDirectory: true)
@@ -54,6 +54,7 @@ struct NemotronSuperDurablePrefixCacheTests {
                 SSDPrefixCachePolicy.minEffectiveTokensFlag: String(2 * Evidence.chunk),
                 EngineV2KVQuantizationPolicy.checkpointEnvironmentKey: checkpointQuantization,
             ].filter { persistentKey || $0.key != "DARKBLOOM_PREFIX_CACHE_TEST_PERSISTENT_KEY" }
+                .merging(persistentKey ? [:] : [SSDHeldFilesPolicy.flag: "1"]) { $1 }
         }
 
         func remove() { try? FileManager.default.removeItem(at: directory) }

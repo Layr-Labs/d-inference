@@ -1,6 +1,6 @@
 # Model registry format
 
-> Last updated: 2026-12-21
+> Last updated: 2026-12-23
 
 Exact shapes for everything the model registry stores or accepts: the
 `manifest.json` a publisher uploads to R2, the registration and admin requests,
@@ -204,7 +204,7 @@ Example: `mlx-community/gemma-4-26B-A4B-it-qat-4bit` at version `2026-05-23-r1`
 | `required_provider_capabilities` | array of string | no | each must be `apple_m5`, `mlx_nax` or `glm5_next_v1`, trimmed, unique (`ValidateRequiredProviderCapabilities`); `model_revisions_v1` and `cache_policy_v1` are protocol capabilities, never catalog requirements (a build serving alone reports both, a pair member `cache_policy_v1`); `EigenLabs/Qwen3.8-27B-4bit` must list `apple_m5` and `mlx_nax`. The provider and platform also require `apple_m5`, `mlx_nax` and `glm5_next_v1` for `glm-5.3-flash` whatever the row lists (`ModelRuntimeRequirements.glm5NextRequiredCapabilities`); platform sign-off on the catalog row is pending |
 | `description` | string | no | |
 | `runtime_parameters` | object | no | merged into provider requests at dispatch |
-| `metadata` | object | no | opaque; see [metadata keys](#metadata-keys) |
+| `metadata` | object | no | opaque; see [metadata keys](#metadata-keys). The app reads `suggested_for`, a list of rules `{"chips": ["Apple M4 Max"], "min_memory_gb": 96}`: `CatalogModel.isSuggested` (`provider-swift/Sources/ProviderCore/Models/CatalogModel+Suggestion.swift`) compares this Mac's whole chip name and unified memory, and the desktop app then shows the model as "Needed by the network", never selected by itself. A rule that this build cannot read matches no Mac; Autopilot, downloads and routing do not read it |
 | `promote` | boolean | no | activate this version immediately |
 | `input_price` | integer | yes | > 0, micro-USD per 1M tokens |
 | `output_price` | integer | yes | > 0, micro-USD per 1M tokens |

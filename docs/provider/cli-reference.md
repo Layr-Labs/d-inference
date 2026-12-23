@@ -1,6 +1,6 @@
 # Provider CLI reference
 
-> Last updated: 2026-12-22
+> Last updated: 2026-12-23
 
 Reference for the `darkbloom` command-line tool: every subcommand and flag, the
 files and identifiers it creates, the `provider.toml` keys it reads with their
@@ -120,6 +120,8 @@ CLI and native account store as Electron (`Desktop.Login`, `Desktop.Logout`).
 It prefers a scoped account session and supports existing coordinator device-code
 grants when the desktop scope is not reported. Dashboard credentials stay separate
 from the running provider (`DeviceLoginScope`, `DesktopAccountCredential`).
+The state that this API serves names the models that the catalog asks this Mac to
+serve (`suggested`); it starts, downloads and selects none of them.
 See [desktop control](../reference/desktop-control.md) for the exact routes,
 credentials, outcomes, and limits (`Desktop`, `DesktopBackend`).
 

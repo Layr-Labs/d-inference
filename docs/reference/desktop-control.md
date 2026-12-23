@@ -1,6 +1,6 @@
 # Desktop control API
 
-> Last updated: 2026-12-18
+> Last updated: 2026-12-23
 
 The Electron app controls the Swift CLI/backend through its authenticated local
 API. The backend owns provider operations, configuration, model state, credentials,
@@ -237,6 +237,12 @@ Each `Snapshot.models` entry reports `network`: whether the catalog lists it.
 The list is the catalog plus every model found on disk, so a model outside the
 catalog can be `eligible` for Only me (the app's "Local only") yet never be
 advertised or enrolled in Autopilot (`DesktopBackend.state`).
+
+Each entry also reports `suggested`: whether the catalog asks for more Macs with this
+Mac's chip and memory to serve the model (`DesktopBackend.isSuggested`,
+`CatalogModel.isSuggested`). The app shows such a model as "Needed by the network"
+and never selects it by itself. False without a rule for this Mac, and for a model
+found only on disk.
 
 Each entry also reports `registration`: what the live coordinator registration
 carries for the model (`DesktopBackend.modelRegistration`).

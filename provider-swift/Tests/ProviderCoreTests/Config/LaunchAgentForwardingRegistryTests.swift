@@ -689,7 +689,6 @@ struct LaunchAgentForwardingRegistryTests {
 
     @Test func roundThreeKernelOverrides() throws {
         let keys = [
-        "DARKBLOOM_GEMMA4_MTP_COLUMNS_AS_ROWS",
         "DARKBLOOM_GEMMA4_MTP_DRAFTER_FUSED",
         "DARKBLOOM_GEMMA4_MULTIROW_QMV",
         "DARKBLOOM_QWEN35_VISION_FAST_PATH",

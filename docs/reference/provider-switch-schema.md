@@ -14,12 +14,12 @@ no setting.
 
 | Group | Count |
 |---|---|
-| Total entries | 288 |
-| Environment switches | 283 |
+| Total entries | 289 |
+| Environment switches | 284 |
 | `provider.toml` toggles | 5 |
 | Changes capacity | 19 |
 | On by default | 180 |
-| Off or per-model by default | 107 |
+| Off or per-model by default | 108 |
 | Automatic | 1 |
 
 | Family | Environment | `provider.toml` |
@@ -28,7 +28,7 @@ no setting.
 | gemma4 | 55 | 2 |
 | mtp | 0 | 1 |
 | provider | 0 | 2 |
-| shared | 13 | 0 |
+| shared | 14 | 0 |
 
 Role legend: `qwen4_kill_switch` is forwarded to an installed service only
 at a restoring value (and keeps a reviewed profile when it does not change
@@ -47,6 +47,7 @@ capacity); `gemma4_serving_profile` classifies reviewed serving profiles;
 | `DARKBLOOM_CBV2_RETAIN_CACHED_PREFIX` | environment | shared | environment_word | off_or_per_model | `0` (exact) | no | qwen4_kill_switch |
 | `DARKBLOOM_CBV2_STEP_HOTPATH` | environment | shared | environment_word | off | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
 | `DARKBLOOM_CBV2_TOPP_DRAW` | environment | shared | environment_word | off | `0` (exact) | no | gemma4_serving_profile |
+| `DARKBLOOM_CBV2_TOPP_VERIFY` | environment | shared | environment_word | off | `0` (exact) | no | gemma4_serving_profile |
 | `DARKBLOOM_EXACT_GEGLU` | environment | shared | environment_word | on | `0` (exact) | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA4_CBV2_BATCH_DECODE_SCOPE` | environment | gemma4 | environment_word | off | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA4_CB_OPS` | environment | gemma4 | environment_word | off | `0`, `100` | no | gemma4_serving_profile |

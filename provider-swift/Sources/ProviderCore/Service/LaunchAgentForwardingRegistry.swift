@@ -607,6 +607,7 @@ public enum LaunchAgentForwardingRegistry {
     /// `DARKBLOOM_GEMMA4_EXPERT_DOWN` and `DARKBLOOM_CBV2_TOPP_DRAW` (SDK-read,
     /// once per process): exact `1` runs Gemma 4's decode layers in fewer launches
     /// and draws under top-p without sorting the vocabulary; off otherwise.
+    /// `DARKBLOOM_CBV2_TOPP_VERIFY` does the last for the steps that check drafts.
     /// Outputs keep their bits.
     /// `DARKBLOOM_QWEN_MTP_MAX_BATCH` (SDK-read, at model load): Qwen 3.5-family
     /// decode rows that may speculate together, 1 to 8 (unset = 1, today's
@@ -975,6 +976,7 @@ public enum LaunchAgentForwardingRegistry {
         "DARKBLOOM_GEMMA4_EXPERT_FRONT",
         "DARKBLOOM_GEMMA4_EXPERT_DOWN",
         "DARKBLOOM_CBV2_TOPP_DRAW",
+        "DARKBLOOM_CBV2_TOPP_VERIFY",
         // SDK-read (`Qwen35InlineMTPAssistant`, at model load): Qwen 3.5-family decode
         // rows that may speculate together (unset = one row, today's path) and the
         // cohort rollbacks.

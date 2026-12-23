@@ -14,7 +14,7 @@
   max-width: 660px;
   justify-self: center;
 }
-.map svg {
+.map > svg {
   width: 100%;
   display: block;
 }
@@ -61,6 +61,13 @@
   font-size: 10px;
   cursor: pointer;
   padding: 4px 0;
+}
+.credit :global(.text-link) {
+  font-size: 10px;
+  color: var(--muted);
+}
+.credit :global(.text-link):hover {
+  color: var(--text-primary);
 }
 .networkNumbers h2 {
   font-size: 16px;

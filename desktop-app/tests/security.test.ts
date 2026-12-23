@@ -84,6 +84,8 @@ it('opens fixed social destinations without expanding device-link hosts', () => 
   expect(externalURL('x', undefined)).toBe(socialLinks.x);
   expect(() => externalURL('link', socialLinks.x)).toThrow('Unsupported link');
   expect(() => externalURL('link', socialLinks.slack)).toThrow('Unsupported link');
+  expect(externalURL('dbip', undefined)).toBe('https://db-ip.com');
+  expect(() => externalURL('link', 'https://db-ip.com')).toThrow('Unsupported link');
 });
 
 // Each action as the renderer sends it, as `rendererAction` must pass it on.

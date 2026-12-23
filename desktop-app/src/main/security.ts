@@ -64,6 +64,7 @@ export function externalURL(target: unknown, deviceLinkURL: string | undefined) 
     new URL(url).protocol !== 'https:' ||
     !(
       (typeof target === 'string' && Object.hasOwn(socialLinks, target)) ||
+      target === 'dbip' ||
       linkHosts.includes(new URL(url).hostname)
     )
   )

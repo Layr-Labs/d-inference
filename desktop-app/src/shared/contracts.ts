@@ -360,7 +360,16 @@ export interface DesktopAPI extends ChatAPI {
   cancelInstall(): Promise<void>;
   openExternal(
     target:
-      'console' | 'docs' | 'community' | 'github' | 'slack' | 'x' | 'terms' | 'privacy' | 'link',
+      | 'console'
+      | 'docs'
+      | 'community'
+      | 'github'
+      | 'slack'
+      | 'x'
+      | 'terms'
+      | 'privacy'
+      | 'dbip'
+      | 'link',
   ): Promise<void>;
   copy(text: string): Promise<void>;
   // This Mac's macOS version, read by the main process.

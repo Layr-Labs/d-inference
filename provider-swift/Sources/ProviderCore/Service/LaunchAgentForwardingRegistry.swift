@@ -1161,6 +1161,9 @@ public enum LaunchAgentForwardingRegistry {
         // it opens (`GemmaAutoToolGrammar`); on by default, `0` turns it off.
         GemmaAutoToolGrammar.environmentKey,
         GemmaToolFastPath.environmentKey,
+        // Declared integer ranges compile without doubling per digit; an off
+        // word restores the previous construction (`ToolIntegerRanges`).
+        ToolIntegerRanges.environmentKey,
         // Every tool call is checked against the declaration as received before
         // it leaves (`ToolCallSchemaGuard`); `0` restores calls as generated.
         ToolCallSchemaGuard.environmentKey,

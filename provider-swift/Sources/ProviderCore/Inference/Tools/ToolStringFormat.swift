@@ -185,10 +185,24 @@ struct ToolStringFormatAutomaton: Sendable {
         let low = minimum.map { max($0, -limit) }
         let high = maximum.map { min($0, limit) }
         return cached(.integers(minimum: low, maximum: high, orNull: orNull)) { nfa in
+            nfa.compactDigitRanges = ToolIntegerRanges.compact
             let integers = nfa.integers(minimum: low, maximum: high)
             return orNull ? nfa.choice([integers, nfa.literal("null")]) : integers
         }
     }
+
+    #if DEBUG
+    /// Tests only: `integers` built anew either way, and the size of its NFA.
+    static func integersForTesting(minimum: Int?, maximum: Int?, orNull: Bool = false, compact: Bool)
+        -> (automaton: ToolStringFormatAutomaton, nfaStates: Int)
+    {
+        var nfa = FormatNFA()
+        nfa.compactDigitRanges = compact
+        var piece = nfa.integers(minimum: minimum, maximum: maximum)
+        if orNull { piece = nfa.choice([piece, nfa.literal("null")]) }
+        return (nfa.determinized(piece), nfa.edges.count)
+    }
+    #endif
 
     static func gemmaIntegers(minimum: Int?, maximum: Int?) -> ToolStringFormatAutomaton {
         guard GemmaToolFastPath.enabled else { return integers(minimum: minimum, maximum: maximum) }

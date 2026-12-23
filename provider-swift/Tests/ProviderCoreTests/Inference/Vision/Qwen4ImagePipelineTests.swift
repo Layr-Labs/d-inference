@@ -265,11 +265,16 @@ struct Qwen4ImagePipelineTests {
         #expect(try await fixture.prepare(images: 7, pipeline: true).spans.count == 7)
     }
 
-    @Test("DARKBLOOM_QWEN4_IMAGE_PIPELINE is off by default and reaches the provider job")
+    @Test("DARKBLOOM_QWEN4_IMAGE_PIPELINE is on by the M5 Ultra's Qwen4 profile only and reaches the provider job")
     func environmentSwitch() {
         let key = QwenImagePipeline.environmentKey
         #expect(key == LaunchAgentForwardingRegistry.qwen4ImagePipelineKey)
         #expect(!QwenImagePipeline.enabled)
+        for key in [key, LaunchAgentForwardingRegistry.qwenVisionLayoutKey] {
+            let setting = SDKFeatureDefaults.shippingSettings[key]
+            #expect(setting?.value == "1" && setting?.rollback == "0", "\(key)")
+            #expect(SDKFeatureDefaults.m5MaxSettings[key] == nil && SDKFeatureDefaults.fasterIn0113.contains(key))
+        }
         for value in ["0", "1"] {
             #expect(LaunchAgent.passthroughEnvironment(from: [key: value]) == [key: value])
         }

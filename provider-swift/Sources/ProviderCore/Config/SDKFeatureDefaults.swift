@@ -425,6 +425,8 @@ public enum SDKFeatureDefaults {
         ShippingSetting(key: "DARKBLOOM_QWEN4_HC_PREFILL_NAX", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_HC_PREFILL_NAX_RACE", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_HOST_INDEX_INTEGERS", value: "1", rollback: "0"),
+        // The first word of a request with seven photos about 80 ms sooner, same features.
+        ShippingSetting(key: "DARKBLOOM_QWEN4_IMAGE_PIPELINE", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_INDEX_QUERY_NARROW_SG1", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_JOINT_INDEX", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_JOINT_KV", value: "1", rollback: "0"),
@@ -522,6 +524,7 @@ public enum SDKFeatureDefaults {
         ShippingSetting(key: "DARKBLOOM_QWEN4_STEP_MASKS_MAKE_WAY", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_VERIFY_FIRST_MIXER_SUBMIT", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_VERIFY_TILE8_W23_OUT", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_VISION_ROTATED_QKV", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_WAVE6_KERNEL_PINS", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_WAVE6_PREFOLD_HEAD_SKIP", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_WIRED_LIMIT", value: "1", rollback: "0"),

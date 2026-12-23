@@ -493,6 +493,10 @@ public enum SDKFeatureDefaults {
         // alone is slower from 4,097 to 6,143 tokens.
         ShippingSetting(key: "DARKBLOOM_QWEN4_PREFILL_SHORT_RANGE_AHEAD", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_PROMPT_PAIR", value: "1", rollback: "0"),
+        // The longest last piece, in tokens, also read together while other
+        // requests write. Their one shared step grows by it, about 0.05 s here.
+        ShippingSetting(key: "DARKBLOOM_QWEN4_PROMPT_PAIR_BESIDE", value: "640", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_PROMPT_PAIR_IMAGES", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_PROMPT_ROOM_MS", value: "200", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_PROMPT_TAIL_1ROW_COALESCED", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_PROMPT_TAIL_1ROW_ROLL2", value: "1", rollback: "0"),

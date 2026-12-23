@@ -1115,7 +1115,7 @@ A process that may serve other models, and every one on an M5 Max, gives the A3B
 | `DARKBLOOM_QWEN4_WIRED_RESIDENCY` | Not one of the profile's settings, but on for the A3B's slot on an M5 Ultra with 256 GB or more unless set otherwise: it holds the memory the wired limit holds for the A3B served alone |
 | `MLX_ENABLE_TF32`, `DARKBLOOM_QWEN4_WIRED_LIMIT` | Left at their defaults: they reach every model |
 | `DARKBLOOM_CBV2_MTP_COLD_REFRESH`, `DARKBLOOM_CBV2_MTP_FIXED_DEPTH_GATE` | Left at their defaults: they change nothing for the A3B at the profile's fixed draft depth |
-| `DARKBLOOM_QWEN4_PREFILL_SHORT_RANGE_AHEAD`, `DARKBLOOM_QWEN4_PROMPT_PAIR` | Left at their defaults: they speed up prompts over 2,048 tokens where the A3B is served alone, and gain nothing with the 4,096-token chunk here |
+| `DARKBLOOM_QWEN4_PREFILL_SHORT_RANGE_AHEAD`, `DARKBLOOM_QWEN4_PROMPT_PAIR`, `DARKBLOOM_QWEN4_PROMPT_PAIR_BESIDE`, `DARKBLOOM_QWEN4_PROMPT_PAIR_IMAGES` | Left at their defaults: they speed up prompts over 2,048 tokens where the A3B is served alone, and gain nothing with the 4,096-token chunk here |
 
 Such a process refuses no model, and Autopilot may place any. So a start takes no profile where a Qwen4 model the settings are not proven for could load: where Flash-Next loads and is not listed in `shippingProfileCompanions` (it is listed), or where the models it serves include a Qwen4 checkpoint under another name, or one whose type cannot be read (`servesOtherQwen4`). Another checkpoint of the A3B's own architecture that is added while such a process runs loads under the settings read on Qwen4 paths. `darkbloom start` prints `Shipping profile (Qwen4-35B-A3B beside other models, Apple M5 Ultra): …`, and the A3B's load logs the settings given to its slot and engine. `DARKBLOOM_QWEN4_SHIPPING_PROFILE=0` turns the shared form off too, and an operator's value for any key wins.
 
@@ -1257,6 +1257,8 @@ A profile value is not operator input: a Qwen4 kill switch forwards only its res
 | `DARKBLOOM_QWEN4_PLANE_V3_F16` | `1` | `0` |
 | `DARKBLOOM_QWEN4_PREFILL_SHORT_RANGE_AHEAD` | `1` | `0` |
 | `DARKBLOOM_QWEN4_PROMPT_PAIR` | `1` | `0` |
+| `DARKBLOOM_QWEN4_PROMPT_PAIR_BESIDE` | `640` | `0` |
+| `DARKBLOOM_QWEN4_PROMPT_PAIR_IMAGES` | `1` | `0` |
 | `DARKBLOOM_QWEN4_PROMPT_ROOM_MS` | `200` (not on an M5 Max) | `0` |
 | `DARKBLOOM_QWEN4_PROMPT_TAIL_1ROW_COALESCED` | `1` | `0` |
 | `DARKBLOOM_QWEN4_PROMPT_TAIL_1ROW_ROLL2` | `1` | `0` |

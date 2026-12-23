@@ -36,12 +36,13 @@ extension SDKFeatureDefaults {
     /// The settings a shared process leaves at their defaults: MLX's float32
     /// products and the wired limit reach every model; the cold-cost refresh is
     /// read only by the adaptive depth policy, which the profile's fixed depth
-    /// replaces; the fixed-depth gate's `0` is its unset value; the two for
+    /// replaces; the fixed-depth gate's `0` is its unset value; the four for
     /// prompts over 2,048 tokens gain nothing with the shared 4,096-token chunk.
     static let aloneOnlyShippingKeys: Set<String> = [
         "MLX_ENABLE_TF32", "DARKBLOOM_QWEN4_WIRED_LIMIT", "DARKBLOOM_CBV2_MTP_COLD_REFRESH",
         "DARKBLOOM_CBV2_MTP_FIXED_DEPTH_GATE",
         "DARKBLOOM_QWEN4_PREFILL_SHORT_RANGE_AHEAD", "DARKBLOOM_QWEN4_PROMPT_PAIR",
+        "DARKBLOOM_QWEN4_PROMPT_PAIR_BESIDE", "DARKBLOOM_QWEN4_PROMPT_PAIR_IMAGES",
     ]
 
     /// How many tokens of one prompt the A3B reads between the steps its

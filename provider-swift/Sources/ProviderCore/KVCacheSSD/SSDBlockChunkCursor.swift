@@ -7,7 +7,7 @@ import Foundation
 final class SSDBlockChunkCursor {
     let metadata: SSDBlockMetadata
     let fileIV: Data
-    private let handle: FileHandle
+    private let handle: any SSDByteSource
     private let dek: SymmetricKey
     private let aad: Data
     private let identity: SSDAuthenticatedFileIdentity?
@@ -28,11 +28,13 @@ final class SSDBlockChunkCursor {
         beforeOperation: (@Sendable (SSDActiveIOOperation) -> Void)? = nil,
         validateMetadata: (SSDBlockMetadata) throws -> Void
     ) throws {
-        guard SSDBlockStore.isSafeBlockURL(url), SSDBlockStore.isRealRegularFile(url) else {
+        let held = SSDHeldFiles.file(at: url)
+        guard SSDBlockStore.isSafeBlockURL(url), held != nil || SSDBlockStore.isRealRegularFile(url) else {
             throw SSDBlockStoreError.ioFailure("unsafe block path")
         }
-        handle = try SSDNoFollowIO.openRegularFileForReading(at: url, beforeOperation: beforeOperation)
-        identity = tracksIdentity ? try SSDAuthenticatedFileIdentity(handle: handle) : nil
+        handle = try held.map(SSDHeldFileReader.init)
+            ?? SSDNoFollowIO.openRegularFileForReading(at: url, beforeOperation: beforeOperation)
+        identity = tracksIdentity ? try SSDAuthenticatedFileIdentity(source: handle) : nil
         let header = try SSDBlockStore.readHeader(from: handle, maximumMetadataBytes: maximumMetadataBytes,
                                                   maximumWrappedDEKBytes: maximumWrappedDEKBytes, beforeRead: beforeRead)
         onBytesRead(Int(header.bodyOffset))
@@ -106,11 +108,11 @@ final class SSDBlockChunkCursor {
         }
         if requireEOF {
             try beforeRead?(1)
-            guard try handle.read(upToCount: 1)?.isEmpty ?? true else {
+            guard try handle.readDrained(upToCount: 1)?.isEmpty ?? true else {
                 throw SSDBlockStoreError.malformedHeader("unexpected trailing encrypted data")
             }
         }
-        guard let identity, try SSDAuthenticatedFileIdentity(handle: handle) != identity else { return identity }
+        guard let identity, try SSDAuthenticatedFileIdentity(source: handle) != identity else { return identity }
         throw SSDAuthenticatedFileChange.changedDuringRead
     }
 }

@@ -89,9 +89,29 @@ enum SSDPrefixCachePolicy {
     // MARK: - Endurance (daily write cap)
 
     /// Root-wide rolling-day budget for SSD write endurance. `0` ⇒ unlimited;
-    /// malformed/negative ⇒ default 4,000 GB/day (4 TB).
+    /// malformed/negative ⇒ the default.
     static let writeCapEnvironmentFlag = "DARKBLOOM_PREFIX_CACHE_SSD_MAX_WRITE_GB_PER_DAY"
-    static let defaultMaxWriteBytesPerDay = 4_000 * 1_000_000_000
+
+    /// The default where every checkpoint is written at once: a lower one costs
+    /// hits there (calculated from live files: 250 GB keeps 56% of Gemma's).
+    static let writeThroughBytesPerDay = 4_000 * 1_000_000_000
+
+    /// The most the default allows while new checkpoints wait in memory
+    /// (`SSDHeldFiles.isActive`), and with the same switch on Macs too small for
+    /// that, whatever the disk. A quarter of it can go at once, so no 24 hours
+    /// see more than 300 GB, all models together.
+    static let maximumDefaultWriteBytesPerDay = 240 * 1_000_000_000
+    /// For a volume that does not tell its size.
+    static let unknownDiskWriteBytesPerDay = maximumDefaultWriteBytesPerDay
+
+    /// A quarter of the disk's capacity a day, at most 240 GB. Consumer drives
+    /// are commonly rated for 600 TB written per TB of capacity, so a cache that
+    /// used it up every day would take over 6.5 years, whatever its admission
+    /// rules do. A saved or environment value replaces it.
+    static func defaultMaxWriteBytesPerDay(diskCapacityBytes: Int?) -> Int {
+        guard let capacity = diskCapacityBytes, capacity > 0 else { return unknownDiskWriteBytesPerDay }
+        return min(maximumDefaultWriteBytesPerDay, capacity / 4)
+    }
 
     static func maxWriteBytesPerDay(
         environment: [String: String] = ProcessInfo.processInfo.environment
@@ -99,16 +119,31 @@ enum SSDPrefixCachePolicy {
         CacheStorage.dailyWriteBytes(settings: CacheStorage.settings, environment: environment)
     }
 
-    /// Default OFF: share one in-process write-budget token bucket across every
-    /// SSD cache store writing to the same root (up to three model slots per
-    /// provider). Off keeps each store's own full-day bucket byte-identical to
-    /// the parent behavior.
+    /// Opt-in: share one in-process write-budget token bucket across every SSD
+    /// cache store writing to the same root (up to three model slots per
+    /// provider). While new checkpoints can wait in memory they always share.
     static let sharedWriteBudgetFlag = "DARKBLOOM_PREFIX_CACHE_SSD_SHARED_WRITE_BUDGET"
 
     static func sharedWriteBudget(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
         isOptedIn(sharedWriteBudgetFlag, environment: environment)
+    }
+
+    /// Who may write when the budget is scarce, while new checkpoints can wait
+    /// in memory. Default ON (`0`/`false`/`no`/`off` disables): the order of
+    /// `SSDWritePriority`, and at most `writeBurstFraction` of a day at once, so
+    /// the budget lasts the day. Off, everything new may spend 90% of it, and a
+    /// whole day's budget at once.
+    static let writeOrderFlag = "DARKBLOOM_PREFIX_CACHE_SSD_WRITE_ORDER"
+    static let writeBurstFraction = 0.25
+
+    static func writeOrder(environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
+        !isOptedOut(writeOrderFlag, environment: environment)
+    }
+
+    static func burstFraction(environment: [String: String]) -> Double {
+        writeOrder(environment: environment) ? writeBurstFraction : 1
     }
 
     /// Default ON (`0`/`false`/`no`/`off` disables): complete-checkpoint prefix
@@ -161,11 +196,12 @@ enum SSDPrefixCachePolicy {
         isOptedIn(ssdHitStageFloorFlag, environment: environment)
     }
 
-    static func environmentMaxWriteBytesPerDay(environment: [String: String]) -> Int {
+    /// The operator's value; nil when unset or malformed.
+    static func environmentMaxWriteBytesPerDay(environment: [String: String]) -> Int? {
         guard let raw = environment[writeCapEnvironmentFlag],
             let gb = Double(raw.trimmingCharacters(in: .whitespaces)),
             gb >= 0, gb.isFinite, gb < Double(Int.max) / 1_000_000_000
-        else { return defaultMaxWriteBytesPerDay }
+        else { return nil }
         return Int(gb * 1_000_000_000)  // 0 ⇒ unlimited
     }
 

@@ -8,6 +8,9 @@ struct CacheSettingsTests {
         let config = try ConfigManager.parseValidating("[provider]\nname = \"cache-test\"\n")
         #expect(config.cache == CacheSettings())
         #expect(CacheStorage.dailyWriteBytes(settings: config.cache, environment: [:]) == 4_000_000_000_000)
+        #expect(CacheStorage.waitingDailyWriteBytes(settings: config.cache, environment: [:])
+            == CacheStorage.defaultDailyWriteBytes(root: CacheStorage.root(for: config.cache)))
+        #expect(CacheStorage.chosenDailyWriteBytes(settings: config.cache, environment: [:]) == nil)
     }
 
     @Test func roundTripPreservesDirectoryPinAndOtherSettings() throws {

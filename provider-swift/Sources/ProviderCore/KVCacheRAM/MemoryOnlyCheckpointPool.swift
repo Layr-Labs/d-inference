@@ -11,7 +11,15 @@ import Foundation
 /// unload and at shutdown. Entries expire with the SSD tier's TTL and TTL mode:
 /// sliding on reuse, or fixed from the store.
 final class MemoryOnlyCheckpointPool: @unchecked Sendable {
-    static let shared = MemoryOnlyCheckpointPool()
+    static let shared: MemoryOnlyCheckpointPool = {
+        let pool = MemoryOnlyCheckpointPool()
+        pool.heldFiles = .shared
+        return pool
+    }()
+
+    /// SSD checkpoints still waiting in memory: they count here and leave with,
+    /// and before, this pool's entries.
+    var heldFiles: SSDHeldFiles?
 
     enum EvictionReason: String, CaseIterable, Sendable {
         case lru, ttl, pressure, load, shortfall, sleep, unload, shutdown
@@ -206,7 +214,7 @@ final class MemoryOnlyCheckpointPool: @unchecked Sendable {
     var budgetBytes: UInt64 { lock.withLock { budget } }
     /// Committed entries, entries still copying in, and wired pending victims
     /// all count as pinned memory.
-    var bytesInUse: UInt64 { lock.withLock { reservedBytes + pendingBytes } }
+    var bytesInUse: UInt64 { lock.withLock { reservedBytes + pendingBytes } + UInt64(heldFiles?.bytesInUse ?? 0) }
 
     /// The budget is a share of the serving set's KV headroom, so the servers
     /// update it at each load and unload.
@@ -214,6 +222,8 @@ final class MemoryOnlyCheckpointPool: @unchecked Sendable {
         fleetKVHeadroomBytes: UInt64, environment: [String: String] = ProcessInfo.processInfo.environment
     ) {
         setBudget(MemoryOnlyPrefixCachePolicy.budgetBytes(
+            fleetKVHeadroomBytes: fleetKVHeadroomBytes, environment: environment))
+        heldFiles?.setBudget(SSDHeldFilesPolicy.budgetBytes(
             fleetKVHeadroomBytes: fleetKVHeadroomBytes, environment: environment))
     }
 
@@ -533,7 +543,19 @@ final class MemoryOnlyCheckpointPool: @unchecked Sendable {
         release(reason: reason) { key, _ in key.namespace == namespace }
     }
 
+    /// Writes the waiting SSD checkpoints that were used, off the caller's
+    /// actor, before a model load takes their memory.
+    func settleHeldFilesForLoad() async {
+        guard let heldFiles, heldFiles.bytesInUse > 0 else { return }
+        await Task.detached(priority: .userInitiated) {
+            heldFiles.settleWanted(within: SSDHeldFilesPolicy.settleLimit)
+        }.value
+    }
+
     func releaseAll(reason: EvictionReason) {
+        // Not before a stop: the files' key ends with the process.
+        if reason == .sleep { heldFiles?.settleWanted(within: SSDHeldFilesPolicy.sleepSettleLimit) }
+        heldFiles?.releaseAll(reason: reason.rawValue)
         lock.withLock {
             releaseEpoch &+= 1
             lastReleaseReason = reason
@@ -545,7 +567,11 @@ final class MemoryOnlyCheckpointPool: @unchecked Sendable {
     /// until `bytes` are free, for a refused charge that this much room lets
     /// through. False when pinned entries keep it from freeing enough.
     @discardableResult
-    func release(bytes: UInt64, reason: EvictionReason) -> Bool {
+    func release(bytes requested: UInt64, reason: EvictionReason) -> Bool {
+        let waiting = min(requested, UInt64(heldFiles?.bytesInUse ?? 0))
+        if waiting > 0 { heldFiles?.release(bytes: Int(clamping: waiting), reason: reason.rawValue) }
+        let bytes = requested - waiting
+        guard bytes > 0 else { return true }
         let (evicted, covered) = lock.withLock { () -> ([Entry], Bool) in
             let committed = committedBytesLocked()
             let (reclaimable, overflow) = committed.addingReportingOverflow(pendingBytes)

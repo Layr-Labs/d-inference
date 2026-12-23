@@ -306,7 +306,8 @@ extension ProviderLoop {
         let loadReserve = kvBudget.loadReserveBytes
         // The same sample contains usage and only unmaterialized commitments;
         // loaded native backing is already included in active/cache above.
-        let unmaterializedCommitments = processMemory.unmaterializedCommittedBytes
+        // Checkpoints waiting in memory leave before a load needs their room.
+        let unmaterializedCommitments = processMemory.loadCommittedBytes
         let freeForLoadGb = nativeMiMoAllowsReclamation() ? ModelLoadAdmission.maxLoadableWeightGb(
             totalBytes: totalMem,
             systemAvailableBytes: processMemory.systemAvailableBytes,

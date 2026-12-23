@@ -578,6 +578,36 @@ struct StandaloneServerModelAdmissionTests {
         }
     }
 
+    @Test("a load takes the memory of waiting checkpoints before it unloads another model")
+    func waitingCheckpointsGoBeforeAModel() async throws {
+        final class Owner: SSDHeldFileOwner, @unchecked Sendable {
+            func settleHeldFile(_ held: SSDHeldFiles.Held, closing: Bool, until end: ContinuousClock.Instant?) {}
+            func forgetHeldFile(tag16: Data) {}
+        }
+        let gib: UInt64 = 1 << 30, held = SSDHeldFiles(), pool = MemoryOnlyCheckpointPool(), owner = Owner()
+        held.setBudget(64 << 20)
+        pool.heldFiles = held
+        // Each waiting MiB stands for one GiB that macOS doesn't have.
+        let budget = GlobalKVCacheBudget(capFraction: 0.9, activationReserveBytes: 0, memorySnapshot: {
+            .init(total: 256 * gib, active: 50 * gib, cache: 0,
+                  systemAvailable: 80 * gib - UInt64(held.bytesInUse) * 1_024)
+        }, memoryOnlyPool: pool)
+        let server = StandaloneServer(kvBudgetForTesting: budget)
+        await server.setV2TestHooksForTesting(admissionHooks())
+        let slot = await installSlot(server, modelId: "model-a")
+        for index in 0..<48 {
+            let room = try #require(held.makeRoom(bytes: 1 << 20, now: 0, ledger: budget))
+            held.insert([Data(count: 1 << 20)], url: URL(fileURLWithPath: "/tmp/held-load-\(index)"),
+                        tag16: Data([UInt8(index)]), now: 0, ttlSeconds: 60, priority: .unproven, continues: false,
+                        owner: owner, room: room, ledger: budget)
+        }
+        #expect(await server.availableMemoryGb() < 10)
+        try await server.ensureMemoryHeadroomForLoad(requiredGb: 40)
+        #expect(held.bytesInUse == 0 && held.snapshot.counts.released["load"] == 48)
+        #expect(await server.loadedModelIds() == ["model-a"])
+        #expect(slot.engine.shutdownCalls == 0)
+    }
+
     @Test func headroomGateReleasesRetainedKVSegmentsBeforeRefusing() async throws {
         let server = StandaloneServer(
             kvBudgetForTesting: ScriptedProviderMemory.budget())

@@ -1338,6 +1338,7 @@ extension ProviderLoop {
     /// return to.
     func releaseReclaimableMemoryForLoad() async {
         let releases = kvBudget.memoryOnlyPool.bytesInUse > 0
+        await kvBudget.memoryOnlyPool.settleHeldFilesForLoad()
         kvBudget.memoryOnlyPool.releaseAll(reason: .load)
         if releases { loadMemoryRetirement = NativeMemoryRetirementWindow() }
         await GlobalKVCacheBudget.releaseRetainedKVSegments()

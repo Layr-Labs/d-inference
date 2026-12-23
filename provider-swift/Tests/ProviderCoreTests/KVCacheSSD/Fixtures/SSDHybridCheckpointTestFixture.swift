@@ -69,6 +69,7 @@ final class SSDHybridCheckpointTestFixture: @unchecked Sendable {
                    losslessCompression: Bool = false,
                    maxWriteBytesPerDay: Int = 1 << 30,
                    writeBudget: SSDWriteBudget? = nil,
+                   sharedWriteBudgetAccount: SSDWriteRootBudget? = nil,
                    diskBudgetBytes: @escaping @Sendable () -> Int = { 1 << 30 },
                    donationRecorder: any PrefixCacheDonationRecording = PrefixCacheDonationTelemetry.shared,
                    utilityRetentionEnabled: Bool = false, keyFingerprint: String = "fixture-key", incrementalCheckpoints: Bool = false,
@@ -81,6 +82,7 @@ final class SSDHybridCheckpointTestFixture: @unchecked Sendable {
                    fullReadyAnchors: Bool = false,
                    fastCheckpointCodec: Bool = false,
                    coveredWritesOnly: Bool = false,
+                          heldFiles: SSDHeldFiles? = nil,
                    writeNowSeconds: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 },
                    maintainWholeRoot: @escaping @Sendable () -> Void = {}) throws -> SSDHybridCheckpointStore {
         let storeIdentity = overrideIdentity ?? identity
@@ -101,10 +103,11 @@ final class SSDHybridCheckpointTestFixture: @unchecked Sendable {
             memoryOnlyTier: memoryOnlyTier, duplicateIdentityCache: duplicateIdentityCache,
             terminalGeneratedCheckpoint: terminalGeneratedCheckpoint,
             exactBudgetAdmission: exactBudgetAdmission, fullReadyAnchors: fullReadyAnchors,
-            utilityRetentionEnabled: utilityRetentionEnabled, coveredWritesOnly: coveredWritesOnly),
+            utilityRetentionEnabled: utilityRetentionEnabled, coveredWritesOnly: coveredWritesOnly,
+            heldFiles: heldFiles),
             kekKey: key, kvBudget: useGlobalBudget ? budget : nil, diskBudget: diskBudget,
             maxWriteBytesPerDay: maxWriteBytesPerDay, writeBudget: writeBudget,
-            donationRecorder: donationRecorder, writeNowSeconds: writeNowSeconds)
+            sharedWriteBudgetAccount: sharedWriteBudgetAccount, donationRecorder: donationRecorder, writeNowSeconds: writeNowSeconds)
         store.scanOnDisk()
         return store
     }

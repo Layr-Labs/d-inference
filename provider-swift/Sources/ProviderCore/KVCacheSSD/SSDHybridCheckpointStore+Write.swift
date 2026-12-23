@@ -36,6 +36,9 @@ extension SSDHybridCheckpointStore {
         let tag: Data
         let epoch: String?
         let repeated: Bool
+        let priority: SSDWritePriority
+        /// The next turn is expected (`SSDHeldFiles.Held.continues`).
+        let continues: Bool
         /// A speculative first-sight write on its own lane.
         let speculative: Bool
         let authenticatedFile: SSDAuthenticatedFileIdentity?
@@ -44,8 +47,8 @@ extension SSDHybridCheckpointStore {
         private var completion: (@Sendable ([Int]) -> Void)?
 
         init(source: CBv2CompleteCheckpointExport, envelope: SSDHybridCheckpointEnvelope,
-             tag: Data, epoch: String?, repeated: Bool, speculative: Bool = false,
-             authenticatedFile: SSDAuthenticatedFileIdentity?,
+             tag: Data, epoch: String?, repeated: Bool, priority: SSDWritePriority, continues: Bool = false,
+             speculative: Bool = false, authenticatedFile: SSDAuthenticatedFileIdentity?,
              settlement: PrefixCacheDonationSettlement,
              hostReservation: ProcessHostBufferReservation?, stats: SSDHybridCheckpointStatsBox,
              completion: @escaping @Sendable ([Int]) -> Void) {
@@ -56,6 +59,8 @@ extension SSDHybridCheckpointStore {
             self.tag = tag
             self.epoch = epoch
             self.repeated = repeated
+            self.priority = priority
+            self.continues = continues
             self.speculative = speculative
             self.authenticatedFile = authenticatedFile
             self.completion = completion
@@ -214,34 +219,38 @@ extension SSDHybridCheckpointStore {
             if let refusal = demand.refusal {
                 return .refused(refusal)
             }
-            // Novel writes use a 90% sub-budget, leaving capacity for known
-            // repeat demand. Durable duplicates consume no write budget. The
-            // writer rechecks after queueing, since this admission is advisory.
-            let admissionBytes: Int
-            if config.losslessCompression {
-                let projected = envelope.metadata(
-                    tag: tag, identity: identity, createdAt: config.nowSeconds(), backendLayout: config.backendLayout,
-                    chunkCodec: SSDLosslessChunkCodec.identity)
-                guard let minimum = try? SSDBlockStore.minimumEncodedByteCount(metadata: projected) else {
-                    return .refused(.incompleteLayerState)
+            // A checkpoint that can wait in memory spends no write budget.
+            if !mayHold(bytes: envelope.plaintextBytes, speculative: speculative) {
+                // Novel writes use a 90% sub-budget, leaving capacity for known
+                // repeat demand. Durable duplicates consume no write budget. The
+                // writer rechecks after queueing, since this admission is advisory.
+                let admissionBytes: Int
+                if config.losslessCompression {
+                    let projected = envelope.metadata(
+                        tag: tag, identity: identity, createdAt: config.nowSeconds(), backendLayout: config.backendLayout,
+                        chunkCodec: SSDLosslessChunkCodec.identity)
+                    guard let minimum = try? SSDBlockStore.minimumEncodedByteCount(metadata: projected) else {
+                        return .refused(.incompleteLayerState)
+                    }
+                    admissionBytes = minimum
+                } else if config.exactBudgetAdmission {
+                    let projected = envelope.metadata(
+                        tag: tag, identity: identity, createdAt: config.nowSeconds(),
+                        backendLayout: config.backendLayout)
+                    guard let serialized = try? SSDBlockStore.serializedByteCount(metadata: projected) else {
+                        return .refused(.incompleteLayerState)
+                    }
+                    admissionBytes = serialized
+                } else {
+                    admissionBytes = envelope.plaintextBytes
                 }
-                admissionBytes = minimum
-            } else if config.exactBudgetAdmission {
-                let projected = envelope.metadata(
-                    tag: tag, identity: identity, createdAt: config.nowSeconds(),
-                    backendLayout: config.backendLayout)
-                guard let serialized = try? SSDBlockStore.serializedByteCount(metadata: projected) else {
-                    return .refused(.incompleteLayerState)
+                let budgetRefusal = speculative
+                    ? speculativeAdmissionRefusal(plaintextBytes: envelope.plaintextBytes)
+                    : Self.writeRefusal(rateLimiter.admission(
+                        bytes: admissionBytes, repeated: demand.repeated, priority: demand.priority))
+                if let budgetRefusal {
+                    return .refused(budgetRefusal)
                 }
-                admissionBytes = serialized
-            } else {
-                admissionBytes = envelope.plaintextBytes
-            }
-            let budgetRefusal = speculative
-                ? speculativeAdmissionRefusal(plaintextBytes: envelope.plaintextBytes)
-                : Self.writeRefusal(rateLimiter.admission(bytes: admissionBytes, repeated: demand.repeated))
-            if let budgetRefusal {
-                return .refused(budgetRefusal)
             }
         }
         let refusal: PrefixCacheDonationOutcome? = lock.withLock {
@@ -278,7 +287,7 @@ extension SSDHybridCheckpointStore {
         }
         return .ready(WriteJob(
             source: source, envelope: envelope, tag: tag, epoch: epoch, repeated: demand.repeated,
-            speculative: speculative, authenticatedFile: alreadyAuthenticated, settlement: settlement,
+            priority: demand.priority, continues: demand.continues, speculative: speculative, authenticatedFile: alreadyAuthenticated, settlement: settlement,
             hostReservation: hostReservation, stats: statsBox, completion: completion))
     }
 
@@ -432,68 +441,56 @@ extension SSDHybridCheckpointStore {
                 // hit may have updated sliding recency since this stage.
                 try validateDurableCheckpoint(job, at: url)
             } else {
-                if let space = SSDPrefixCache.volumeSpace(at: config.root) {
-                    let floor = SSDPrefixCachePolicy.lowDiskFloorBytes(volumeCapacityBytes: space.capacity)
-                    let required = config.losslessCompression
-                        ? try SSDBlockStore.minimumEncodedByteCount(metadata: metadata) : envelope.plaintextBytes
-                    guard space.free >= floor, space.free - floor >= required else {
-                        result.outcome = .diskSpaceInsufficient; return
+                let written: Int
+                let held = try hold(job, envelope: envelope, metadata: metadata, url: url)
+                if let held {
+                    written = held
+                } else {
+                    if let space = SSDPrefixCache.volumeSpace(at: config.root) {
+                        let floor = SSDPrefixCachePolicy.lowDiskFloorBytes(volumeCapacityBytes: space.capacity)
+                        let required = config.losslessCompression
+                            ? try SSDBlockStore.minimumEncodedByteCount(metadata: metadata) : envelope.plaintextBytes
+                        guard space.free >= floor, space.free - floor >= required else {
+                            result.outcome = .diskSpaceInsufficient; return
+                        }
                     }
+                    let budgetBytes = try SSDBlockStore.serializedByteCount(metadata: metadata)
+                    let promotedRepeat = job.speculative ? lock.withLock { promotedSpeculative[short] } : nil
+                    if job.speculative, promotedRepeat == nil {
+                        let refusal: PrefixCacheDonationOutcome? = await atServingPriority(true) { [self] in
+                            guard speculativeFitsDiskBudget(bytes: budgetBytes) else {
+                                statsBox.update { $0.speculativeRefusedDisk += 1 }
+                                return .skippedNovel
+                            }
+                            guard rateLimiter.consumeSpeculative(bytes: budgetBytes) == .accepted else {
+                                statsBox.update { $0.speculativeRefusedBudget += 1 }
+                                return .skippedNovel
+                            }
+                            return nil
+                        }
+                        if let refusal { result.outcome = refusal; return }
+                        speculativeBytes = 0
+                    } else if job.speculative || !config.losslessCompression {
+                        let repeated = promotedRepeat ?? job.repeated
+                        let decision = await atServingPriority(job.speculative) { [self] in
+                            rateLimiter.consume(bytes: budgetBytes, repeated: repeated, priority: job.priority)
+                        }
+                        if let refusal = Self.writeRefusal(decision) { result.outcome = refusal; return }
+                    }
+                    written = try SSDBlockStore.writeStreaming(
+                        to: url, metadata: metadata, kekKey: kekKey,
+                        maximumChunkBytes: CBv2CompleteCheckpointManifest.maximumSegmentBytes,
+                        strictFsync: config.strictFsync,
+                        elementBytes: { Self.elementBytes(job: job, envelope: envelope, chunk: $0) },
+                        beforeBytesWrite: { bytes in
+                            try self.admitStreamedWrite(bytes: bytes, job: job)
+                        },
+                        chunk: { try self.storedChunk(job: job, envelope: envelope, index: $0) })
                 }
-                let budgetBytes = try SSDBlockStore.serializedByteCount(metadata: metadata)
-                let promotedRepeat = job.speculative ? lock.withLock { promotedSpeculative[short] } : nil
-                if job.speculative, promotedRepeat == nil {
-                    let refusal: PrefixCacheDonationOutcome? = await atServingPriority(true) { [self] in
-                        guard speculativeFitsDiskBudget(bytes: budgetBytes) else {
-                            statsBox.update { $0.speculativeRefusedDisk += 1 }
-                            return .skippedNovel
-                        }
-                        guard rateLimiter.consumeSpeculative(bytes: budgetBytes) == .accepted else {
-                            statsBox.update { $0.speculativeRefusedBudget += 1 }
-                            return .skippedNovel
-                        }
-                        return nil
-                    }
-                    if let refusal { result.outcome = refusal; return }
-                    speculativeBytes = 0
-                } else if job.speculative || !config.losslessCompression {
-                    let repeated = promotedRepeat ?? job.repeated
-                    let decision = await atServingPriority(job.speculative) { [self] in
-                        rateLimiter.consume(bytes: budgetBytes, repeated: repeated)
-                    }
-                    if let refusal = Self.writeRefusal(decision) { result.outcome = refusal; return }
-                }
-                let written = try SSDBlockStore.writeStreaming(
-                    to: url, metadata: metadata, kekKey: kekKey,
-                    maximumChunkBytes: CBv2CompleteCheckpointManifest.maximumSegmentBytes,
-                    strictFsync: config.strictFsync,
-                    elementBytes: { index in
-                        guard index > 0 else { return 1 }
-                        let dtype = job.source.manifest.tensors[envelope.segments[index - 1].tensor].dtype
-                        switch dtype {
-                        case .bfloat16, .float16: return 2
-                        case .float32, .int32: return 4
-                        default: return 1
-                        }
-                    }, beforeBytesWrite: { bytes in
-                        try self.admitStreamedWrite(bytes: bytes, job: job)
-                    },
-                    chunk: { index in
-                        #if DEBUG
-                        self.beforeWriteChunkForTesting?(index)
-                        #endif
-                        try self.checkWrite(job)
-                        if index == 0 { return envelope.manifestBytes }
-                        let segment = envelope.segments[index - 1]
-                        self.statsBox.update { $0.maximumSegmentBytes = max($0.maximumSegmentBytes, segment.bytes) }
-                        let offset = envelope.completeOffset(of: segment)
-                        return try SSDHybridCheckpointEnvelope.storedSegment(
-                            try job.source.readSegment(
-                                tensorIndex: segment.tensor, byteOffset: offset, maximumBytes: segment.bytes),
-                            manifest: job.source.manifest, tensor: segment.tensor, offset: offset,
-                            fast: config.fastCheckpointCodec)
-                    })
                 lock.withLock { beforeWriteIndexForTesting }?(url, false)
+                // A held file without an index entry is only memory: never keep it.
+                var indexedHeld = held == nil
+                defer { if !indexedHeld { SSDHeldFiles.remove(url) } }
                 guard !isClosed else { result.outcome = .cacheClosed; return }
                 guard epochMatches(job.epoch) else { result.outcome = .cacheEpochChanged; return }
                 #if DEBUG
@@ -517,13 +514,14 @@ extension SSDHybridCheckpointStore {
                     return indexed
                 }
                 guard indexed else { result.outcome = .cacheEntryEvicted; return }
+                indexedHeld = true
                 // Keep parents as recent as their children; a fixed TTL keeps
                 // each file's write time, and a child outliving its parent
                 // is never a candidate.
                 if config.ttlMode.refreshesOnHit {
                     index.touch(tags16: index.chain(tag16: short)?.tags ?? [], now: config.nowSeconds())
                 }
-                statsBox.update { $0.filesWritten += 1; $0.bytesWritten += written }
+                if held == nil { statsBox.update { $0.filesWritten += 1; $0.bytesWritten += written } }
                 if parent != nil { statsBox.update { $0.deltaFilesWritten += 1 } }
                 if speculativeBytes != nil { speculativeBytes = written }
             }
@@ -613,7 +611,8 @@ extension SSDHybridCheckpointStore {
                 throw WriteAdmissionFailure(outcome: .diskSpaceInsufficient)
             }
         }
-        if let refusal = Self.writeRefusal(rateLimiter.consume(bytes: bytes, repeated: job.repeated)) {
+        if let refusal = Self.writeRefusal(rateLimiter.consume(
+            bytes: bytes, repeated: job.repeated, priority: job.priority)) {
             throw WriteAdmissionFailure(outcome: refusal)
         }
     }

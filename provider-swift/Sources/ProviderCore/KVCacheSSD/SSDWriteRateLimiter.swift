@@ -11,9 +11,17 @@ final class SSDWriteRateLimiter: @unchecked Sendable {
     enum Decision { case accepted, rateLimited, priorityLimited }
     private let capBytesPerDay: Double
     private let writeBudget: SSDWriteBudget?
-    private let sharedAccount: SSDWriteRootBudget?
+    private let sharedBudget: SSDWriteRootBudget?
+    private let sharedApplies: @Sendable () -> Bool
+    /// The Mac's one budget, while it applies; else this store's own.
+    private var sharedAccount: SSDWriteRootBudget? { sharedBudget.flatMap { sharedApplies() ? $0 : nil } }
     private let dailyByteLimit: Int
     private let novelCapBytesPerDay: Double
+    /// The most either bucket holds: a share of the day's budget.
+    private let burstBytes: Double
+    private let novelBurstBytes: Double
+    /// `SSDWritePriority` levels in place of the novel bucket.
+    private let ordered: Bool
     private let speculativeHeadroomBytes: Double
     private let speculativeBudget: SSDWriteBudget?
     private var tokens: Double
@@ -25,10 +33,10 @@ final class SSDWriteRateLimiter: @unchecked Sendable {
     private let nowSeconds: @Sendable () -> Double
     private let lock = NSLock()
 
-    init(capBytesPerDay: Int, repeatReserveFraction: Double = 0,
+    init(capBytesPerDay: Int, repeatReserveFraction: Double = 0, burstFraction: Double = 1, ordered: Bool = false,
          speculativeHeadroomFraction: Double = 0,
          writeBudget: SSDWriteBudget? = nil, speculativeBudget: SSDWriteBudget? = nil,
-         sharedAccount: SSDWriteRootBudget? = nil,
+         sharedAccount: SSDWriteRootBudget? = nil, sharedApplies: @escaping @Sendable () -> Bool = { true },
          nowSeconds: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 }) {
         let cap = Double(max(0, capBytesPerDay))
         let reserve = repeatReserveFraction.isFinite ? min(1, max(0, repeatReserveFraction)) : 0
@@ -36,12 +44,16 @@ final class SSDWriteRateLimiter: @unchecked Sendable {
         self.capBytesPerDay = cap
         self.dailyByteLimit = max(0, capBytesPerDay)
         self.writeBudget = writeBudget
-        self.sharedAccount = sharedAccount
+        self.sharedBudget = sharedAccount
+        self.sharedApplies = sharedApplies
         self.novelCapBytesPerDay = cap * (1 - reserve)
+        self.ordered = ordered
+        self.burstBytes = Self.burst(cap: cap, fraction: burstFraction)
+        self.novelBurstBytes = Self.burst(cap: cap * (1 - reserve), fraction: burstFraction)
         self.speculativeHeadroomBytes = (cap * headroom).rounded(.down)
         self.speculativeBudget = speculativeBudget
-        self.tokens = cap
-        self.novelTokens = cap * (1 - reserve)
+        self.tokens = burstBytes
+        self.novelTokens = novelBurstBytes
         self.speculativeTokens = (cap * headroom).rounded(.down)
         self.nowSeconds = nowSeconds
         self.lastRefill = nowSeconds()
@@ -52,9 +64,9 @@ final class SSDWriteRateLimiter: @unchecked Sendable {
         consume(bytes: bytes, repeated: repeated) == .accepted
     }
 
-    func consume(bytes: Int, repeated: Bool) -> Decision {
+    func consume(bytes: Int, repeated: Bool, priority: SSDWritePriority? = nil) -> Decision {
         if let sharedAccount {
-            let result = sharedAccount.consume(bytes: bytes, repeated: repeated)
+            let result = sharedAccount.consume(bytes: bytes, repeated: repeated, priority: priority)
             if result == .rateLimited { lock.withLock { lastTotalRefusal = nowSeconds() } }
             return result
         }
@@ -73,7 +85,7 @@ final class SSDWriteRateLimiter: @unchecked Sendable {
             novelTokens = available.novel
             speculativeTokens = refilledSpeculative(now: now)
             lastRefill = max(lastRefill, now)
-            let result = decision(bytes: bytes, repeated: repeated, available: available)
+            let result = decision(bytes: bytes, repeated: repeated, priority: priority, available: available)
             // Only a spent total budget pauses speculative writes; a busy or
             // failed ledger refuses this write without one.
             guard result == .accepted else {
@@ -105,15 +117,15 @@ final class SSDWriteRateLimiter: @unchecked Sendable {
         admission(bytes: bytes, repeated: repeated) == .accepted
     }
 
-    func admission(bytes: Int, repeated: Bool) -> Decision {
+    func admission(bytes: Int, repeated: Bool, priority: SSDWritePriority? = nil) -> Decision {
         if let sharedAccount {
-            return sharedAccount.admission(bytes: bytes, repeated: repeated)
+            return sharedAccount.admission(bytes: bytes, repeated: repeated, priority: priority)
         }
         guard bytes >= 0 else { return .rateLimited }
         guard capBytesPerDay > 0 else { return .accepted }
         return lock.withLock {
             let now = nowSeconds()
-            let result = decision(bytes: bytes, repeated: repeated, available: refilled(now: now))
+            let result = decision(bytes: bytes, repeated: repeated, priority: priority, available: refilled(now: now))
             guard result == .accepted else {
                 SSDWriteAdmissionMetrics.shared.record(
                     result == .priorityLimited ? .priorityLimited : .tokenBucketExhausted)
@@ -197,8 +209,10 @@ final class SSDWriteRateLimiter: @unchecked Sendable {
         }
     }
 
-    private func decision(bytes: Int, repeated: Bool, available: (total: Double, novel: Double)) -> Decision {
+    private func decision(bytes: Int, repeated: Bool, priority: SSDWritePriority?,
+                          available: (total: Double, novel: Double)) -> Decision {
         guard available.total >= Double(bytes) else { return .rateLimited }
+        if ordered { return Self.ordered(bytes: bytes, repeated: repeated, priority: priority, total: available.total, burst: burstBytes) }
         guard repeated || available.novel >= Double(bytes) else { return .priorityLimited }
         return .accepted
     }
@@ -210,8 +224,21 @@ final class SSDWriteRateLimiter: @unchecked Sendable {
 
     private func refilled(now: Double) -> (total: Double, novel: Double) {
         let elapsed = max(0, now - lastRefill)
-        return (min(capBytesPerDay, tokens + elapsed * capBytesPerDay / 86_400),
-                min(novelCapBytesPerDay, novelTokens + elapsed * novelCapBytesPerDay / 86_400))
+        return (min(burstBytes, tokens + elapsed * capBytesPerDay / 86_400),
+                min(novelBurstBytes, novelTokens + elapsed * novelCapBytesPerDay / 86_400))
+    }
+
+    static func ordered(bytes: Int, repeated: Bool, priority: SSDWritePriority?, total: Double, burst: Double) -> Decision {
+        let level = (priority ?? (repeated ? .proven : .unproven)).minimumFill
+        return total - Double(bytes) >= level * burst ? .accepted : .priorityLimited
+    }
+
+    /// Room for one long conversation's checkpoint, whatever the share.
+    static let minimumBurstBytes = 16.0 * 1_000_000_000
+
+    static func burst(cap: Double, fraction: Double) -> Double {
+        guard fraction.isFinite, fraction < 1 else { return cap }
+        return min(cap, max(minimumBurstBytes, cap * max(0, fraction)))
     }
 }
 

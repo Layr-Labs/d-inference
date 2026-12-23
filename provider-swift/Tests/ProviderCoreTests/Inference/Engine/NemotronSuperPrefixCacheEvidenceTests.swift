@@ -66,9 +66,10 @@ struct NemotronSuperPrefixCacheEvidenceTests {
         }
     }
 
-    static func budget() -> GlobalKVCacheBudget {
+    static func budget(memoryOnlyPool: MemoryOnlyCheckpointPool = .shared) -> GlobalKVCacheBudget {
         GlobalKVCacheBudget(capFraction: 1, activationReserveBytes: 0,
-            memorySnapshot: { .init(total: 64 << 30, active: 0, cache: 0, systemAvailable: .max) })
+            memorySnapshot: { .init(total: 64 << 30, active: 0, cache: 0, systemAvailable: .max) },
+            memoryOnlyPool: memoryOnlyPool)
     }
 
     static func lease(_ fixture: SuperMTPInstalledFixture.Installation, _ name: String,

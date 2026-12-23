@@ -19,6 +19,11 @@ extension GlobalKVCacheBudget {
         let capBytes: UInt64
         let policyEpoch: UInt64
         let capturedUptimeNanoseconds: UInt64
+        /// The part of `unmaterializedCommittedBytes` that checkpoints waiting
+        /// in memory hold (`SSDHeldFiles`): a model load takes it back first.
+        let waitingFileBytes: UInt64
+        /// Commitments a model load has to leave alone.
+        var loadCommittedBytes: UInt64 { unmaterializedCommittedBytes - waitingFileBytes }
 
         /// What a new LOAD claim keeping `systemReserveBytes` of OS-available
         /// memory beside it could charge in this sample: the process ledger's
@@ -54,7 +59,8 @@ extension GlobalKVCacheBudget {
             commitmentDebtBytes: sample.commitmentDebtBytes,
             capBytes: sample.policy.capBytes,
             policyEpoch: sample.policy.epoch,
-            capturedUptimeNanoseconds: capturedAt)
+            capturedUptimeNanoseconds: capturedAt,
+            waitingFileBytes: min(UInt64(memoryOnlyPool.heldFiles?.bytesInUse ?? 0), sample.unmaterializedBytes))
     }
 
     /// Existing load-feasibility view, before activation/minimum-KV headroom.
@@ -69,7 +75,7 @@ extension GlobalKVCacheBudget {
         return ModelLoadAdmission.maxLoadableWeightGb(
             totalBytes: sample.totalBytes, systemAvailableBytes: sample.systemAvailableBytes,
             mlxUsedBytes: overflow ? .max : used, reserveBytes: loadReserveBytes, headroomGb: headroomGb,
-            outstandingReservationBytes: sample.unmaterializedCommittedBytes)
+            outstandingReservationBytes: sample.loadCommittedBytes)
     }
 
     /// `checkingNow`: a load that looks again because this process has just
@@ -77,7 +83,10 @@ extension GlobalKVCacheBudget {
     /// the lower answer, so it never starts on an old one.
     nonisolated func availableForLoadGb(checkingNow: Bool = false) -> Double {
         let sample = memoryHeadroomSnapshot()
-        let current = checkingNow ? currentSystemAvailable() ?? .max : .max
+        // The sample's figure counts the waiting files as available, for they are charged as well.
+        let (now, overflow) = ((checkingNow ? currentSystemAvailable() : nil) ?? .max)
+            .addingReportingOverflow(sample.waitingFileBytes)
+        let current = overflow ? .max : now
         return ModelLoadAdmission.freeForLoadGb(
             totalBytes: sample.totalBytes,
             systemAvailableBytes: min(sample.systemAvailableBytes, current),

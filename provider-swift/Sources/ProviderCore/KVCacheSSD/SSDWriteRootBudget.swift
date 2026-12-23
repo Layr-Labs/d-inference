@@ -4,8 +4,9 @@ import Foundation
 
 /// One root-wide continuous-refill token bucket shared by every SSD prefix
 /// cache store writing to the same cache root (up to three model slots per
-/// provider). `DARKBLOOM_PREFIX_CACHE_SSD_SHARED_WRITE_BUDGET` is default OFF;
-/// when off each store keeps its own `SSDWriteRateLimiter` exactly as before.
+/// provider), on with `SSDPrefixCachePolicy.writeOrder` or
+/// `DARKBLOOM_PREFIX_CACHE_SSD_SHARED_WRITE_BUDGET`; otherwise each store keeps
+/// its own `SSDWriteRateLimiter`.
 ///
 /// The shared account keeps one total bucket and one novel-write reserve. The
 /// reserve uses the largest requested fraction, so a complete-checkpoint store's
@@ -16,6 +17,9 @@ final class SSDWriteRootBudget: @unchecked Sendable {
     private let writeBudget: SSDWriteBudget?
     private let nowSeconds: @Sendable () -> Double
     private let lock = NSLock()
+    private let burstFraction: Double
+    private let burstBytes: Double
+    private let ordered: Bool
     private var novelCapBytesPerDay: Double
     private var tokens: Double
     private var novelTokens: Double
@@ -24,6 +28,8 @@ final class SSDWriteRootBudget: @unchecked Sendable {
     init(
         capBytesPerDay: Int,
         repeatReserveFraction: Double,
+        burstFraction: Double = 1,
+        ordered: Bool = false,
         writeBudget: SSDWriteBudget?,
         nowSeconds: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 }
     ) {
@@ -33,8 +39,11 @@ final class SSDWriteRootBudget: @unchecked Sendable {
         self.dailyByteLimit = max(0, capBytesPerDay)
         self.writeBudget = writeBudget
         self.novelCapBytesPerDay = cap * (1 - reserve)
-        self.tokens = cap
-        self.novelTokens = cap * (1 - reserve)
+        self.burstFraction = burstFraction
+        self.ordered = ordered
+        self.burstBytes = SSDWriteRateLimiter.burst(cap: cap, fraction: burstFraction)
+        self.tokens = burstBytes
+        self.novelTokens = SSDWriteRateLimiter.burst(cap: cap * (1 - reserve), fraction: burstFraction)
         self.nowSeconds = nowSeconds
         self.lastRefill = nowSeconds()
     }
@@ -49,11 +58,11 @@ final class SSDWriteRootBudget: @unchecked Sendable {
             let candidate = capBytesPerDay * (1 - reserve)
             guard candidate < novelCapBytesPerDay else { return }
             novelCapBytesPerDay = candidate
-            novelTokens = min(novelTokens, candidate)
+            novelTokens = min(novelTokens, SSDWriteRateLimiter.burst(cap: candidate, fraction: burstFraction))
         }
     }
 
-    func consume(bytes: Int, repeated: Bool) -> SSDWriteRateLimiter.Decision {
+    func consume(bytes: Int, repeated: Bool, priority: SSDWritePriority? = nil) -> SSDWriteRateLimiter.Decision {
         guard bytes >= 0 else {
             SSDWriteAdmissionMetrics.shared.record(.ledgerUnavailable)
             return .rateLimited
@@ -68,7 +77,7 @@ final class SSDWriteRootBudget: @unchecked Sendable {
             tokens = available.total
             novelTokens = available.novel
             lastRefill = max(lastRefill, now)
-            let result = decision(bytes: bytes, repeated: repeated, available: available)
+            let result = decision(bytes: bytes, repeated: repeated, priority: priority, available: available)
             guard result == .accepted else {
                 SSDWriteAdmissionMetrics.shared.record(
                     result == .priorityLimited ? .priorityLimited : .tokenBucketExhausted)
@@ -87,12 +96,12 @@ final class SSDWriteRootBudget: @unchecked Sendable {
         }
     }
 
-    func admission(bytes: Int, repeated: Bool) -> SSDWriteRateLimiter.Decision {
+    func admission(bytes: Int, repeated: Bool, priority: SSDWritePriority? = nil) -> SSDWriteRateLimiter.Decision {
         guard bytes >= 0 else { return .rateLimited }
         guard capBytesPerDay > 0 else { return .accepted }
         return lock.withLock {
             let now = nowSeconds()
-            let result = decision(bytes: bytes, repeated: repeated, available: refilled(now: now))
+            let result = decision(bytes: bytes, repeated: repeated, priority: priority, available: refilled(now: now))
             guard result == .accepted else {
                 SSDWriteAdmissionMetrics.shared.record(
                     result == .priorityLimited ? .priorityLimited : .tokenBucketExhausted)
@@ -109,9 +118,13 @@ final class SSDWriteRootBudget: @unchecked Sendable {
     }
 
     private func decision(
-        bytes: Int, repeated: Bool, available: (total: Double, novel: Double)
+        bytes: Int, repeated: Bool, priority: SSDWritePriority?, available: (total: Double, novel: Double)
     ) -> SSDWriteRateLimiter.Decision {
         guard available.total >= Double(bytes) else { return .rateLimited }
+        if ordered {
+            return SSDWriteRateLimiter.ordered(
+                bytes: bytes, repeated: repeated, priority: priority, total: available.total, burst: burstBytes)
+        }
         guard repeated || available.novel >= Double(bytes) else { return .priorityLimited }
         return .accepted
     }
@@ -119,8 +132,9 @@ final class SSDWriteRootBudget: @unchecked Sendable {
     private func refilled(now: Double) -> (total: Double, novel: Double) {
         let elapsed = max(0, now - lastRefill)
         return (
-            min(capBytesPerDay, tokens + elapsed * capBytesPerDay / 86_400),
-            min(novelCapBytesPerDay, novelTokens + elapsed * novelCapBytesPerDay / 86_400)
+            min(burstBytes, tokens + elapsed * capBytesPerDay / 86_400),
+            min(SSDWriteRateLimiter.burst(cap: novelCapBytesPerDay, fraction: burstFraction),
+                novelTokens + elapsed * novelCapBytesPerDay / 86_400)
         )
     }
 }
@@ -150,6 +164,8 @@ final class SSDWriteSharedBudgetRegistry: @unchecked Sendable {
         root: URL,
         capBytesPerDay: Int,
         repeatReserveFraction: Double,
+        burstFraction: Double = 1,
+        ordered: Bool = false,
         writeBudget: SSDWriteBudget?,
         nowSeconds: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 },
         clockID: String = "system"
@@ -167,6 +183,8 @@ final class SSDWriteSharedBudgetRegistry: @unchecked Sendable {
             let created = SSDWriteRootBudget(
                 capBytesPerDay: capBytesPerDay,
                 repeatReserveFraction: repeatReserveFraction,
+                burstFraction: burstFraction,
+                ordered: ordered,
                 writeBudget: writeBudget,
                 nowSeconds: nowSeconds)
             accounts[key] = created

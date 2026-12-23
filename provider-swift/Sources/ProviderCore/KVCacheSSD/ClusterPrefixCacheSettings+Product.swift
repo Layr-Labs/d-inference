@@ -73,7 +73,7 @@ extension ClusterPrefixCacheSettings {
 extension ClusterCacheSettingsSync {
     /// What a leader syncs to its members: its CHOICES only, never a value
     /// derived from its own disk. The prefix cache gate, the daily write cap
-    /// (saved or switch), the TTL, and a disk budget only when one is set
+    /// (saved or switch, never the default for its disk), the TTL, and a disk budget only when one is set
     /// explicitly (`DARKBLOOM_PREFIX_CACHE_DISK_GB`): otherwise each member
     /// keeps the product's rule on its own disk (half its free space).
     public static func leaderChoices(cacheSettings: CacheSettings,
@@ -81,7 +81,8 @@ extension ClusterCacheSettingsSync {
         let budget = environment[PrefixCachePolicy.diskBudgetEnvironmentFlag].flatMap(Double.init)
             .flatMap { $0 > 0 && $0.isFinite && $0 <= 16_384 ? $0 : nil }
         return .init(prefixCacheEnabled: PrefixCachePolicy.isGloballyEnabled(environment: environment),
-                     dailyWriteGB: Double(CacheStorage.dailyWriteBytes(settings: cacheSettings, environment: environment)) / 1_000_000_000,
+                     dailyWriteGB: CacheStorage.chosenDailyWriteBytes(settings: cacheSettings, environment: environment)
+                         .map { Double($0) / 1_000_000_000 },
                      diskBudgetGB: budget,
                      ttlSeconds: Int(SSDPrefixCachePolicy.ttlSeconds(environment: environment)))
     }

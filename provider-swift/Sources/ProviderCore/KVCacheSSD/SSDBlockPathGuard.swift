@@ -61,10 +61,9 @@ extension SSDBlockStore {
         let file = url.standardizedFileURL
         let ownedRoot = root.standardizedFileURL
         let prefix = ownedRoot.path.hasSuffix("/") ? ownedRoot.path : ownedRoot.path + "/"
-        guard file.path.hasPrefix(prefix),
-            pathResolvesToItself(ownedRoot),
-            SSDNoFollowIO.regularFileStatus(at: file) == .regular
-        else { return false }
+        guard file.path.hasPrefix(prefix), pathResolvesToItself(ownedRoot) else { return false }
+        let held = SSDHeldFiles.remove(file)
+        guard SSDNoFollowIO.regularFileStatus(at: file) == .regular else { return held }
         return SSDNoFollowIO.unlinkRegularFile(
             at: file, beforeOperation: beforeOperation)
     }
@@ -90,6 +89,7 @@ extension SSDBlockStore {
                 modelRoot,
                 dedicatedRoot: modelRoot.deletingLastPathComponent())
         else { return .invalid }
+        if SSDHeldFiles.holds(file) { return .regular }
         return SSDNoFollowIO.regularFileStatus(at: file)
     }
 
@@ -118,7 +118,7 @@ extension SSDBlockStore {
         under root: URL,
         beforeOperation: (@Sendable (SSDActiveIOOperation) -> Void)? = nil
     ) {
-        guard isSafeDescendant(url, under: root), isRealRegularFile(url),
+        guard !SSDHeldFiles.holds(url), isSafeDescendant(url, under: root), isRealRegularFile(url),
             let modificationDate = attributes[.modificationDate] as? Date
         else { return }
         SSDNoFollowIO.touchRegularFile(

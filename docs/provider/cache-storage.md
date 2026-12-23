@@ -22,11 +22,23 @@ a separate disk. These commands affect cache payloads; use
   permission or write-granting ACL entries (including inherited grants). Read-only
   and deny ACL entries are allowed. On an external volume, ensure **Ignore ownership on this volume**
   is off in Finder's Get Info panel.
-- The default is 4,000 decimal GB per rolling day
-  (`SSDPrefixCachePolicy.defaultMaxWriteBytesPerDay`). A saved allowance takes
-  precedence over `DARKBLOOM_PREFIX_CACHE_SSD_MAX_WRITE_GB_PER_DAY`. This
-  inference-cache limit does not cover Darkbloom Sandbox writes. If a busy
-  provider approaches your disk’s endurance budget, choose a lower allowance.
+- On a Mac with 96 GB of memory or more that serves the network, new cache entries wait in memory and
+  only used ones are written
+  ([details](../reference/ssd-kv-cache.md#checkpoints-that-wait-in-memory)). The
+  default there is a quarter of the cache disk's capacity per rolling day, at
+  most 240 decimal GB (`SSDPrefixCachePolicy.defaultMaxWriteBytesPerDay`). A
+  quarter of that can go at once, so no 24 hours see more than 300 GB, all
+  models together. Consumer drives are commonly rated for
+  600 TB written per TB of capacity; at this limit that takes over 6.5 years.
+- Smaller Macs that serve the network write every entry at once, with the same default limit.
+- With Only me, or while loaded models leave a Mac with 96 GB or more less than 16 GiB to wait in,
+  every entry is written at once and the default stays 4,000 GB for every disk
+  (`SSDPrefixCachePolicy.writeThroughBytesPerDay`).
+- A saved allowance takes
+  precedence over `DARKBLOOM_PREFIX_CACHE_SSD_MAX_WRITE_GB_PER_DAY`, and either
+  one over both defaults. This inference-cache limit does not cover Darkbloom
+  Sandbox writes. When the limit is reached, prompts are still answered, but
+  fewer of them start from a saved prefix; a higher allowance saves more.
 
 ## Steps
 

@@ -543,7 +543,7 @@ An unresolved shortage still fails normally.
 
 macOS also answers a program that asks often with figures up to a second old
 (`host_statistics64`), so any load looks again in the same way for up to two
-seconds after this process unloaded a model or gave up saved prompts it kept
+seconds after this process unloaded a model or gave up checkpoints that waited
 in memory, before it unloads another model or refuses. Within that time a figure
 counts only if the current one agrees (`SystemMemory.currentFreeAndPageCacheBytes`,
 read through `sysctl`), so a load never starts on an old one.

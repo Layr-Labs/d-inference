@@ -49,9 +49,66 @@ public enum CacheStorage {
     public static func dailyWriteBytes(
         settings: CacheSettings, environment: [String: String]
     ) -> Int {
-        // An explicit saved choice wins over a stale launchd environment.
+        chosenDailyWriteBytes(settings: settings, environment: environment)
+            ?? SSDPrefixCachePolicy.writeThroughBytesPerDay
+    }
+
+    /// The limit while new checkpoints can wait in memory, and on Macs too small for that.
+    public static func waitingDailyWriteBytes(settings: CacheSettings, environment: [String: String]) -> Int {
+        chosenDailyWriteBytes(settings: settings, environment: environment)
+            ?? defaultDailyWriteBytes(root: root(for: settings))
+    }
+
+    /// The owner's own limit: an explicit saved choice wins over a stale
+    /// launchd environment. Nil leaves the default for the cache's disk.
+    static func chosenDailyWriteBytes(settings: CacheSettings, environment: [String: String]) -> Int? {
         if let gb = settings.dailyWriteGB { return Int(gb * 1_000_000_000) }
         return SSDPrefixCachePolicy.environmentMaxWriteBytesPerDay(environment: environment)
+    }
+
+    /// What a store may write: `ordinary` as through 0.11.2, `waiting` while new
+    /// checkpoints can wait in memory, and on Macs too small for that. An owner's
+    /// limit is the same in both and keeps its ledger; the default for the disk
+    /// has its own.
+    struct WriteLimits {
+        let bytesPerDay: Int
+        let budget: SSDWriteBudget?
+        let waiting: SSDWriteRootBudget?
+        let waitingApplies: @Sendable () -> Bool
+    }
+
+    static func writeLimits(
+        payloadRoot: URL, isolated: Bool, repeatReserveFraction: Double, heldFiles: SSDHeldFiles?,
+        environment: [String: String], physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory
+    ) throws -> WriteLimits {
+        let chosen = chosenDailyWriteBytes(settings: settings, environment: environment)
+        let bytes = chosen ?? SSDPrefixCachePolicy.writeThroughBytesPerDay
+        let budget = try makeWriteBudget(maxWriteBytesPerDay: bytes, payloadRoot: payloadRoot, isolated: isolated)
+        guard let heldFiles else {
+            let shared = SSDPrefixCachePolicy.sharedWriteBudget(environment: environment)
+                ? SSDWriteSharedBudgetRegistry.shared.account(
+                    root: payloadRoot, capBytesPerDay: bytes, repeatReserveFraction: repeatReserveFraction,
+                    writeBudget: budget)
+                : nil
+            return .init(bytesPerDay: bytes, budget: budget, waiting: shared, waitingApplies: { true })
+        }
+        let waitingBytes = chosen ?? defaultDailyWriteBytes(root: payloadRoot)
+        let waitingBudget = chosen == nil
+            ? try makeWriteBudget(maxWriteBytesPerDay: waitingBytes, payloadRoot: payloadRoot, isolated: isolated,
+                                  fileName: SSDWriteBudget.diskDefaultFileName)
+            : budget
+        let waiting = SSDWriteSharedBudgetRegistry.shared.account(
+            root: payloadRoot, capBytesPerDay: waitingBytes, repeatReserveFraction: repeatReserveFraction,
+            burstFraction: SSDPrefixCachePolicy.burstFraction(environment: environment),
+            ordered: SSDPrefixCachePolicy.writeOrder(environment: environment), writeBudget: waitingBudget)
+        let isSmallMac = physicalMemoryBytes < SSDHeldFilesPolicy.minimumPhysicalBytes
+        return .init(bytesPerDay: bytes, budget: budget, waiting: waiting,
+                     waitingApplies: { [weak heldFiles] in isSmallMac || heldFiles?.isActive == true })
+    }
+
+    static func defaultDailyWriteBytes(root: URL) -> Int {
+        SSDPrefixCachePolicy.defaultMaxWriteBytesPerDay(
+            diskCapacityBytes: SSDPrefixCache.volumeSpace(at: root)?.capacity)
     }
 
     static func validateSelection() throws {

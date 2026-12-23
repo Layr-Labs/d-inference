@@ -32,7 +32,9 @@ struct NemotronSuperDurablePrefixCacheTests {
         let directory: URL
         let environment: [String: String]
 
-        init(checkpointQuantization: String) throws {
+        /// `persistentKey: false` is network serving's kind of key: it ends with
+        /// the process, so new checkpoints may wait in memory.
+        init(checkpointQuantization: String, persistentKey: Bool = true) throws {
             directory = FileManager.default.temporaryDirectory
                 .appendingPathComponent("super-durable-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
@@ -51,7 +53,7 @@ struct NemotronSuperDurablePrefixCacheTests {
                 // The fixture's 256-token chunks: write from the second one up.
                 SSDPrefixCachePolicy.minEffectiveTokensFlag: String(2 * Evidence.chunk),
                 EngineV2KVQuantizationPolicy.checkpointEnvironmentKey: checkpointQuantization,
-            ]
+            ].filter { persistentKey || $0.key != "DARKBLOOM_PREFIX_CACHE_TEST_PERSISTENT_KEY" }
         }
 
         func remove() { try? FileManager.default.removeItem(at: directory) }
@@ -203,6 +205,33 @@ struct NemotronSuperDurablePrefixCacheTests {
         try await second.closeAfterDrain()
         #expect(await budget.reservationBytesSnapshot().isEmpty)
         #expect(await budget.finishPendingLoad(secondLease))
+    }
+
+    /// A model unload closes the store in two steps around the engine's own
+    /// shutdown. What waits in memory and will be continued is written first.
+    @Test(.timeLimit(.minutes(4)), arguments: [false, true])
+    func anUnloadWritesWaitingCheckpoints(speculates: Bool) async throws {
+        let disk = try Disk(checkpointQuantization: "native", persistentKey: false)
+        defer { disk.remove() }
+        let held = SSDHeldFiles(), pool = MemoryOnlyCheckpointPool()
+        held.setBudget(1 << 30)
+        pool.heldFiles = held
+        let budget = Evidence.budget(memoryOnlyPool: pool)
+        let fixture = try SuperMTPInstalledFixture().make()
+        let lease = try await Evidence.lease(fixture, "waiting", budget: budget, speculates: speculates)
+        let owner = try await Evidence.owner(fixture, environment: disk.environment, budget: budget,
+            lease: lease, speculates: speculates, routing: Self.routing, modelID: Self.modelID,
+            completeCheckpointIdentity: Self.disk)
+        #expect(await Self.ready(owner))
+        let store = try #require(owner.bridge.ssdHybridCheckpointStore)
+        let receipts = Evidence.Receipts()
+        _ = try await Evidence.run(owner, prompt: Evidence.donor, scope: "tenant-a", receipts: receipts)
+        #expect(await Evidence.eventually { !receipts.ready.isEmpty })
+        #expect(store.stats().filesWritten == 0 && held.bytesInUse > 0)
+        try await owner.closeAfterDrain()
+        #expect(store.stats().filesWritten > 0 && held.bytesInUse == 0)
+        #expect(await budget.reservationBytesSnapshot().isEmpty)
+        #expect(await budget.finishPendingLoad(lease))
     }
 
     /// Rounds, drafted and accepted tokens of the engine across `body`.

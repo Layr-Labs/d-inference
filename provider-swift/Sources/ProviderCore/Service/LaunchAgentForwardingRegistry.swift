@@ -431,6 +431,11 @@ public enum LaunchAgentForwardingRegistry {
     /// (`0`, `false`, `no` or `off` turns it off); on, a fleet-novel prompt that
     /// declares tools or continues a conversation still writes its complete
     /// checkpoints (`FollowUpCheckpointAdmission`).
+    /// `DARKBLOOM_PREFIX_CACHE_SSD_WRITE_ORDER`: the write budget goes to likely
+    /// reuse first by default; the rollback (`0`) must reach the job.
+    /// `DARKBLOOM_PREFIX_CACHE_SSD_HOLD_NEW`: new checkpoints wait in memory
+    /// (opt-in); the switch, the size (`_HOLD_MAX_MB`) and the smaller minimum
+    /// (`_HOLD_SMALL`) must reach the job.
     /// `DARKBLOOM_PREFIX_CACHE_SSD_COVERED_WRITES`: on by default for Gemma 4
     /// 26B; the rollback (`0`) must reach the job.
     /// `DARKBLOOM_TTFT_GDN_BLOCKED`: the SDK keeps a four-row Qwen GDN prompt
@@ -862,6 +867,10 @@ public enum LaunchAgentForwardingRegistry {
         SSDPrefixCachePolicy.terminalBeforePublicationFlag,
         FollowUpCheckpointAdmission.environmentKey,
         SSDPrefixCachePolicy.coveredWritesFlag,
+        SSDPrefixCachePolicy.writeOrderFlag,
+        SSDHeldFilesPolicy.flag,
+        SSDHeldFilesPolicy.capFlag,
+        SSDHeldFilesPolicy.smallFlag,
         SSDPrefixCachePolicy.ttlModeEnvironmentFlag,
         RequestCachePolicy.localServingEnvironmentKey,
         LocalCacheScope.environmentKey,

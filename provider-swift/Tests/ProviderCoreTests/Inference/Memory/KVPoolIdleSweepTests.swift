@@ -24,6 +24,13 @@ struct KVPoolIdleSweepTests {
             idle: false, reclaimableBytes: 3 * gib, remainingBytes: 4 * gib, thresholdBytes: 2 * gib) == .pressure)
         #expect(KVPoolReclaimer.proactiveWindow(
             idle: false, reclaimableBytes: .max, remainingBytes: 100 * gib, thresholdBytes: 2 * gib) == .pressure)
+        // Checkpoints waiting in memory leave before admission would refuse.
+        #expect(KVPoolReclaimer.proactiveWindow(
+            idle: false, reclaimableBytes: 3 * gib, remainingBytes: 4 * gib, releasableBytes: 2 * gib,
+            thresholdBytes: 2 * gib) == .closed)
+        #expect(KVPoolReclaimer.proactiveWindow(
+            idle: false, reclaimableBytes: 3 * gib, remainingBytes: .max, releasableBytes: 2 * gib,
+            thresholdBytes: 2 * gib) == .closed)
     }
 
     @Test("a closed window keeps the pool; the on-pressure reclaim still flushes")

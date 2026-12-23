@@ -166,6 +166,9 @@ public enum LaunchAgentForwardingRegistry {
             // tail alignment, and each off word holds whenever peers prepare.
             "DARKBLOOM_CBV2_PREP_HOLD_DEFER_TO_TAIL_ALIGN": .exactValues(["0", "1", "false", "no", "off"]),
             "DARKBLOOM_QWEN4_PLANE_HEAD_PAIR8": binary,
+            // `1` keeps the joint attention of long requests while a short one
+            // answers beside them; off unless set.
+            "DARKBLOOM_QWEN4_MIXED_LONG_ROWS": binary,
             // `0` times Qwen4 kernels at load on a Mac whose GPU has a built-in
             // table of kernel choices (M5 Ultra); unset or `1` uses the table.
             "DARKBLOOM_QWEN4_KERNEL_CHOICE_TABLE": binary,

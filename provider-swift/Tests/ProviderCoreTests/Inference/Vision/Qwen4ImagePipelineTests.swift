@@ -275,8 +275,8 @@ struct Qwen4ImagePipelineTests {
             #expect(setting?.value == "1" && setting?.rollback == "0", "\(key)")
             #expect(SDKFeatureDefaults.m5MaxSettings[key] == nil && SDKFeatureDefaults.fasterIn0113.contains(key))
         }
-        for value in ["0", "1"] {
-            #expect(LaunchAgent.passthroughEnvironment(from: [key: value]) == [key: value])
-        }
+        // The profile's own value is never written into the job, its way back is.
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: "0"]) == [key: "0"])
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: "1"]).isEmpty)
     }
 }

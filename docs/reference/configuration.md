@@ -1230,7 +1230,6 @@ A profile value is not operator input: a Qwen4 kill switch forwards only its res
 | `DARKBLOOM_QWEN4_MTP_PAIR_LEAD_WEAVE_EVERY` | `3` | `2` |
 | `DARKBLOOM_QWEN4_MTP_RESCORE_K` | `0` | `8` |
 | `DARKBLOOM_QWEN4_MTP_ROUTE_ONCE` | `1` | `0` |
-| `DARKBLOOM_QWEN4_MTP_SECOND_DRAFT_FIRST` | `1` (not on an M5 Max) | `0` |
 | `DARKBLOOM_QWEN4_PACKED_HEAD_COMPACT` | `1` | `0` |
 | `DARKBLOOM_QWEN4_PACKED_HEAD_GROUPS` | `1` (not on an M5 Max) | `0` |
 | `DARKBLOOM_QWEN4_PACKED_HEAD_R1` | `1` | `0` |
@@ -3309,6 +3308,7 @@ entirely when the SDK checks for absence, then regenerate and reload the plist.
 | `DARKBLOOM_QWEN4_STEP_MASKS_MAKE_WAY` | `1` (default: unset, off): on a Mac that serves both, Qwen4-35B-A3B draws JSON answers after the step instead of under masks in the step (`DARKBLOOM_QWEN4_MTP_GRAMMAR_STEP_MASKS`) while Gemma 4 26B has requests and for half a second after the last one. Gemma then runs in the gaps between Qwen4's steps. Same answers; Qwen4's JSON answers are written more slowly for that time. Does nothing where the masks in the step are off |
 | `DARKBLOOM_CBV2_PREP_HOLD_DEFER_TO_TAIL_ALIGN` | On unless an off word: the idle engine skips the hold when prompt tail alignment already brings the burst into one step (a short final cell), and holds otherwise. `0`, `false`, `no` or `off` (exact spellings forwarded) hold whenever peers are being prepared, the earlier behaviour. Read once per process. |
 | `DARKBLOOM_QWEN4_MIXED_LONG_ROWS` | Off by default: one request under 2,048 tokens beside longer ones sends every request through an attention of its own. `1` keeps the joint attention for the longer ones. Same tokens either way. |
+| `DARKBLOOM_QWEN4_MTP_SECOND_DRAFT_FIRST` | Off by default: the second draft of a request that writes alone is submitted with its round. `1` submits it as soon as the round before is read, ahead of counting and sending its tokens. Same tokens either way. |
 | `DARKBLOOM_QWEN4_MTP_COPY_HEAD_WAIT` | Off by default: a copy draft reads the prefolded first draft only when it has finished. `1` waits for it (debugging, or the measured waiting head); `0` keeps the default. |
 | `DARKBLOOM_QWEN4_MTP_LIST_IDS` | Committed ids a Qwen4 draft list carries past its leading rows. Unset, the SDK sizes each request's list up to 4,096 ids in 64-row blocks (64 with `DARKBLOOM_QWEN4_MTP_LIST_PRUNE`). `64` restores the earlier cap; `2048` caps the list at 2,048 ids. Only these two values are forwarded. Read once per process. |
 | `MLX_ENABLE_TF32` | MLX reads it once per process. `0` keeps float32 math exact (the Qwen4-35B-A3B shipping profile's value); `1` allows TF32, the MLX default. Only these two values are forwarded, and a serving start keeps only these two. |

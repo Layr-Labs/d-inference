@@ -174,6 +174,9 @@ public enum LaunchAgentForwardingRegistry {
             // `1` keeps the joint attention of long requests while a short one
             // answers beside them; off unless set.
             "DARKBLOOM_QWEN4_MIXED_LONG_ROWS": binary,
+            // `1` sends a lone request's second draft before the engine's work
+            // between two rounds; off unless set.
+            "DARKBLOOM_QWEN4_MTP_SECOND_DRAFT_FIRST": binary,
             // `0` times Qwen4 kernels at load on a Mac whose GPU has a built-in
             // table of kernel choices (M5 Ultra); unset or `1` uses the table.
             "DARKBLOOM_QWEN4_KERNEL_CHOICE_TABLE": binary,

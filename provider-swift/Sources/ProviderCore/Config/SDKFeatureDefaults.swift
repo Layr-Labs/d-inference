@@ -448,7 +448,6 @@ public enum SDKFeatureDefaults {
         // restores the overlap measurement's rescoring.
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_RESCORE_K", value: "0", rollback: "8"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_ROUTE_ONCE", value: "1", rollback: "0"),
-        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_SECOND_DRAFT_FIRST", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_PACKED_HEAD_COMPACT", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_PACKED_HEAD_GROUPS", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_PACKED_HEAD_R1", value: "1", rollback: "0"),

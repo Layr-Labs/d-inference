@@ -1145,11 +1145,13 @@ public enum MediaIngest {
     /// recognized type outside the set is unsupported media. Called before any
     /// raster is decoded, wherever encoded image bytes are admitted for decoding,
     /// and so first refuses every request image while a Core Image or ImageIO
-    /// diagnostic is on (`requireImageDiagnosticsOff`).
+    /// diagnostic is on (`requireImageDiagnosticsOff`) or Core Image can't draw
+    /// (`requireCoreImage`).
     static func requireInProcessImageType(
         _ data: Data, enforced: Bool = InProcessImageTypes.enforcedInThisBuild
     ) throws {
         try requireImageDiagnosticsOff()
+        try requireCoreImage()
         switch InProcessImageTypes.refusal(for: data, enforced: enforced) {
         case nil: return
         case .unrecognized: throw MediaError.imageDecodeFailed
@@ -1170,6 +1172,17 @@ public enum MediaIngest {
         let names = violations()
         guard !names.isEmpty else { return }
         mediaLogger.error("Refusing a request image while \(names.joined(separator: ", "), privacy: .public) is on")
+        throw MultiModelBatchSchedulerEngineError.mediaMemoryUnavailable
+    }
+
+    /// Refuses a request image or video while making a Core Image context would
+    /// end this process (`CoreImageProgramFolder`). Like the refusal above it is
+    /// this Mac's state, so it is retryable; text is served meanwhile.
+    static func requireCoreImage(usable: () -> Bool = { CoreImageProgramFolder.isUsable() }) throws {
+        guard !usable() else { return }
+        let folder = CoreImageProgramFolder.folder()?.path ?? "the user's cache folder"
+        mediaLogger.error(
+            "Refusing a request image: macOS can't make \(folder, privacy: .public). Free disk space or repair its permissions")
         throw MultiModelBatchSchedulerEngineError.mediaMemoryUnavailable
     }
 
@@ -1205,6 +1218,7 @@ public enum MediaIngest {
         maxVideoDurationSeconds: Double = Self.maxVideoDurationSeconds,
         maxMediaDecodedBytes: Int = Self.maxMediaDecodedBytes
     ) async throws -> (video: UserInput.Video, framePixels: Int) {
+        try requireCoreImage()
         guard uri.hasPrefix("data:") else {
             throw MediaError.invalidURL(uri)
         }

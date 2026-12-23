@@ -177,6 +177,16 @@ public enum LaunchAgentForwardingRegistry {
             // `1` sends a lone request's second draft before the engine's work
             // between two rounds; off unless set.
             "DARKBLOOM_QWEN4_MTP_SECOND_DRAFT_FIRST": binary,
+            // `1` attends a request's dense window between 1,024 and 2,048
+            // stored tokens in one call; off unless set, M5 Ultra only.
+            "DARKBLOOM_QWEN4_DENSE_WINDOW_1K": binary,
+            // `1` lets a short text answer write its first tokens while image
+            // jobs beside it wait; 16...2048 sets how many. Off unless set.
+            "DARKBLOOM_CBV2_SHORT_ANSWERS_FIRST": .exactValues(Set((16 ... 2_048).map(String.init)).union(["0", "1"])),
+            // Milliseconds after which waiting jobs join one step; `0`: never.
+            "DARKBLOOM_CBV2_SHORT_ANSWERS_FIRST_BREATH_MS": .exactValues(Set((50 ... 1_000).map(String.init)).union(["0"])),
+            // Percent of its writing time a job waits at most.
+            "DARKBLOOM_CBV2_SHORT_ANSWERS_FIRST_JOB_SHARE": .boundedInteger(1...25),
             // `0` times Qwen4 kernels at load on a Mac whose GPU has a built-in
             // table of kernel choices (M5 Ultra); unset or `1` uses the table.
             "DARKBLOOM_QWEN4_KERNEL_CHOICE_TABLE": binary,

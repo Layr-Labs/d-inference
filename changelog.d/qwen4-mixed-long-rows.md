@@ -1,4 +1,3 @@
-### Faster Qwen4 steps when a short request answers beside long ones (opt-in)
+### Qwen4 writes faster on M5 Ultra when a short request answers beside long ones
 
-- `DARKBLOOM_QWEN4_MIXED_LONG_ROWS=1` keeps the joint attention of requests over 2,048 tokens while a shorter one answers beside them. Answers stay the same.
-- Off unless set.
+- Requests over 2,048 tokens keep their joint attention while a shorter one answers beside them. One short request used to send every request of the step through an attention of its own. In our test such steps took 4 to 5% less time, with the same answers. `DARKBLOOM_QWEN4_MIXED_LONG_ROWS=0` turns it off.

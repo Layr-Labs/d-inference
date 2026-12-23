@@ -1201,6 +1201,7 @@ A profile value is not operator input: a Qwen4 kill switch forwards only its res
 | `DARKBLOOM_QWEN4_JOINT_INDEX` | `1` (not on an M5 Max) | `0` |
 | `DARKBLOOM_QWEN4_JOINT_KV` | `1` (not on an M5 Max) | `0` |
 | `DARKBLOOM_QWEN4_MAGIC_PROMPT_EXPERT` | `1` | `0` |
+| `DARKBLOOM_QWEN4_MIXED_LONG_ROWS` | `1` (not on an M5 Max) | `0` |
 | `DARKBLOOM_QWEN4_MOE_DOWN_SB` | `1` | `0` |
 | `DARKBLOOM_QWEN4_MOE_FRONT_WORDS_COMPACT` | `1` | `0` |
 | `DARKBLOOM_QWEN4_MOE_ROUTE_ONCE` | `1` | `0` |
@@ -3312,7 +3313,6 @@ entirely when the SDK checks for absence, then regenerate and reload the plist.
 | `DARKBLOOM_QWEN4_PROMPT_ROOM_MS` | Milliseconds, `1`…`1000` (default: unset, off). On a Mac that serves both, Qwen4-35B-A3B starts no new prompt piece while a Gemma 4 26B prompt waits for its first word: at most this long for each Gemma prompt, counted from its arrival, and at most twice this long in all for any Qwen4 prompt. Answers that are being written go on, and prompts are cut where they always are. Does nothing while no Gemma prompt waits |
 | `DARKBLOOM_QWEN4_STEP_MASKS_MAKE_WAY` | `1` (default: unset, off): on a Mac that serves both, Qwen4-35B-A3B draws JSON answers after the step instead of under masks in the step (`DARKBLOOM_QWEN4_MTP_GRAMMAR_STEP_MASKS`) while Gemma 4 26B has requests and for half a second after the last one. Gemma then runs in the gaps between Qwen4's steps. Same answers; Qwen4's JSON answers are written more slowly for that time. Does nothing where the masks in the step are off |
 | `DARKBLOOM_CBV2_PREP_HOLD_DEFER_TO_TAIL_ALIGN` | On unless an off word: the idle engine skips the hold when prompt tail alignment already brings the burst into one step (a short final cell), and holds otherwise. `0`, `false`, `no` or `off` (exact spellings forwarded) hold whenever peers are being prepared, the earlier behaviour. Read once per process. |
-| `DARKBLOOM_QWEN4_MIXED_LONG_ROWS` | Off by default: one request under 2,048 tokens beside longer ones sends every request through an attention of its own. `1` keeps the joint attention for the longer ones. Same tokens either way. |
 | `DARKBLOOM_QWEN4_MTP_SECOND_DRAFT_FIRST` | Off by default: the second draft of a request that writes alone is submitted with its round. `1` submits it as soon as the round before is read, ahead of counting and sending its tokens. Same tokens either way. |
 | `DARKBLOOM_QWEN4_DENSE_WINDOW_1K` | Off by default, M5 Ultra only: a draft window of a request between 1,024 and 2,048 stored tokens attends one token at a time. `1` attends it in one call. Same tokens either way. |
 | `DARKBLOOM_CBV2_SHORT_ANSWERS_FIRST` | Off by default. `1` lets a text answer write its first 200 tokens while image jobs beside it wait; `16`…`2048` sets the tokens. A job waits only after its own first 64 tokens and at most 1.5 s at a stretch. |

@@ -428,6 +428,7 @@ public enum SDKFeatureDefaults {
         ShippingSetting(key: "DARKBLOOM_QWEN4_JOINT_INDEX", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_JOINT_KV", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MAGIC_PROMPT_EXPERT", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MIXED_LONG_ROWS", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MOE_DOWN_SB", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MOE_FRONT_WORDS_COMPACT", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MOE_ROUTE_ONCE", value: "1", rollback: "0"),

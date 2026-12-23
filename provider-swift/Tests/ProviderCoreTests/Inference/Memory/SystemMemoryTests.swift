@@ -246,3 +246,19 @@ private func reclaimableAvailablePages(_ stats: vm_statistics64) throws -> UInt6
     // Counters are read without a global lock; allow in-flight transitions.
     #expect(abs(pageable - partition) <= 4_096)
 }
+
+@Test("the current figure is macOS's own free pages and page cache")
+func currentFigureMatchesTheMachSample() throws {
+    let pages = Double(getpagesize())
+    // Another program can take or free memory between the two readings.
+    var closest = Double.infinity
+    for _ in 0..<40 where closest > 0.02 {
+        let current = Double(try #require(SystemMemory.currentFreeAndPageCacheBytes(policy: .reclaimable))) / pages
+        let sampled = Double(SystemMemory.freeAndPageCachePages(try #require(SystemMemory.vmStatistics())))
+        closest = min(closest, abs(current - sampled) / sampled)
+        usleep(50_000)
+    }
+    #expect(closest <= 0.02)
+    let free = try #require(SystemMemory.currentFreeAndPageCacheBytes(policy: .freeOnly))
+    #expect(free > 0 && free < ProcessInfo.processInfo.physicalMemory)
+}

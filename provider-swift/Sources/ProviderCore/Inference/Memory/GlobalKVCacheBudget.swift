@@ -23,6 +23,8 @@ public actor GlobalKVCacheBudget {
     /// budget's refused charges. `.shared` outside tests.
     nonisolated let memoryOnlyPool: MemoryOnlyCheckpointPool
     nonisolated let physicalMemoryBytes: UInt64
+    /// What macOS has available at this moment (`SystemMemory.currentFreeAndPageCacheBytes`).
+    nonisolated let currentSystemAvailable: @Sendable () -> UInt64?
     nonisolated let loadReserveBytes: UInt64
     /// The operator's `memory_reserve_gb` this budget honors, in bytes.
     nonisolated let configReserveBytes: UInt64
@@ -154,6 +156,7 @@ public actor GlobalKVCacheBudget {
         }
         let total = ProcessInfo.processInfo.physicalMemory
         self.physicalMemoryBytes = total
+        self.currentSystemAvailable = { SystemMemory.currentFreeAndPageCacheBytes() }
         self.configReserveBytes = configReserveBytes
         self.loadReserveBytes = UnifiedMemoryCap.loadReserveBytes(
             physicalBytes: total, configReserveBytes: configReserveBytes, capFraction: capFraction)
@@ -204,6 +207,7 @@ public actor GlobalKVCacheBudget {
         activationReserveBytes: UInt64? = nil,
         configReserveBytes: UInt64 = 0,
         memorySnapshot: @escaping @Sendable () -> MemorySnapshot,
+        currentSystemAvailable: @escaping @Sendable () -> UInt64? = { nil },
         serviceBudget suppliedServiceBudget: WholeMacServiceBudget? = nil,
         clearCache: @escaping @Sendable () -> Void = {},
         selfHealMinInterval: Duration = GlobalKVCacheBudget.defaultSelfHealMinInterval,
@@ -221,6 +225,7 @@ public actor GlobalKVCacheBudget {
         self.serviceBudget = serviceBudget
         let total = memorySnapshot().total
         self.physicalMemoryBytes = total
+        self.currentSystemAvailable = currentSystemAvailable
         self.configReserveBytes = configReserveBytes
         self.loadReserveBytes = UnifiedMemoryCap.loadReserveBytes(
             physicalBytes: total, configReserveBytes: configReserveBytes, capFraction: capFraction)

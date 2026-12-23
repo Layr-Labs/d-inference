@@ -541,6 +541,13 @@ prove macOS has reclaimed physical pages. This window grants no memory credit,
 does not extend on each retry and does not bypass the final atomic load permit.
 An unresolved shortage still fails normally.
 
+macOS also answers a program that asks often with figures up to a second old
+(`host_statistics64`), so any load looks again in the same way for up to two
+seconds after this process unloaded a model or gave up saved prompts it kept
+in memory, before it unloads another model or refuses. Within that time a figure
+counts only if the current one agrees (`SystemMemory.currentFreeAndPageCacheBytes`,
+read through `sysctl`), so a load never starts on an old one.
+
 ```mermaid
 flowchart TD
     A[load_model / preload] --> B[requiredGb = requiredToLoadGb · available = freeForLoadGb with loadReserveBytes]

@@ -53,6 +53,23 @@ struct Qwen4ReclaimAdmissionTests {
         }
     }
 
+    @Test("any load waits for memory this process just gave back, whatever gave it back")
+    func freedMemoryIsWaitedForByEveryLoad() async throws {
+        let loop = try makeLoop()
+        await loop.setQwenReclaimFixture(available: 0, retiredAt: nil)
+        await loop.setLoadMemoryRetirement(at: .now)
+        let admission = Task { try await loop.evictUntilAvailable(weightsGb: 1, allowEviction: false) }
+        try await Task.sleep(for: .milliseconds(40))
+        await loop.setQwenReclaimFixture(available: 20, retiredAt: nil)
+        try await admission.value
+
+        await loop.setQwenReclaimFixture(available: 0, retiredAt: nil)
+        await loop.setLoadMemoryRetirement(at: .now.advanced(by: .milliseconds(-1950)))
+        await #expect(throws: InferenceError.self) {
+            try await loop.evictUntilAvailable(weightsGb: 1, allowEviction: false)
+        }
+    }
+
     @Test func cancellationInterruptsRealProviderWait() async throws {
         let loop = try makeLoop()
         await loop.setQwenReclaimFixture(available: 0, retiredAt: .now)
@@ -80,5 +97,9 @@ private extension ProviderLoop {
             throw NSError(domain: "unexpected-reclaim-fixture-engine", code: 1)
         })
         qwen4MemoryRetirement = retiredAt.map { NativeMemoryRetirementWindow(retiredAt: $0) }
+    }
+
+    func setLoadMemoryRetirement(at instant: ContinuousClock.Instant) {
+        loadMemoryRetirement = NativeMemoryRetirementWindow(retiredAt: instant)
     }
 }

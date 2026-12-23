@@ -1134,6 +1134,7 @@ extension ProviderLoop {
         // until restart.
         clearCacheAfterConfirmedNativeOwnership()
         if isQwen4 { qwen4MemoryRetirement = NativeMemoryRetirementWindow() }
+        loadMemoryRetirement = NativeMemoryRetirementWindow()
         // The unloaded model can no longer run a step: the serving-set floor
         // (advertised ∪ resident) may relax now — BEFORE the survivors regrow,
         // so their new grants are sized against the reserve they'll live under.
@@ -1203,8 +1204,8 @@ extension ProviderLoop {
     /// `internal` (not `private`): also the admission probe for the startup
     /// preload (`ProviderLoop+StartupPreload`), which must skip — never evict
     /// for — a preload candidate that doesn't fit.
-    internal func availableMemoryGb() async -> Double {
-        engineV2SlotHooks?.availableMemoryGb ?? kvBudget.availableForLoadGb()
+    internal func availableMemoryGb(checkingNow: Bool = false) async -> Double {
+        engineV2SlotHooks?.availableMemoryGb ?? kvBudget.availableForLoadGb(checkingNow: checkingNow)
     }
 
     /// The activation reserve resolved for the CURRENT serving set —
@@ -1336,7 +1337,9 @@ extension ProviderLoop {
     /// waits briefly), then MLX's buffer cache, which device-filled segments
     /// return to.
     func releaseReclaimableMemoryForLoad() async {
+        let releases = kvBudget.memoryOnlyPool.bytesInUse > 0
         kvBudget.memoryOnlyPool.releaseAll(reason: .load)
+        if releases { loadMemoryRetirement = NativeMemoryRetirementWindow() }
         await GlobalKVCacheBudget.releaseRetainedKVSegments()
         clearCacheAfterConfirmedNativeOwnership()
     }
@@ -1379,7 +1382,7 @@ extension ProviderLoop {
             // Sample FIRST, resolve the requirement AFTER that suspension:
             // the exit decision must compare against the floor as it stands
             // when the sample returns, not as it stood before the await.
-            let available = await availableMemoryGb()
+            let available = await availableMemoryGb(checkingNow: loadMemoryRetirement?.nextDelay() != nil)
             let requiredGb = ModelLoadAdmission.requiredToLoadGb(
                 weightsGb: weightsGb, headroomGb: loadHeadroomGb)
             if available >= requiredGb { return }
@@ -1391,6 +1394,8 @@ extension ProviderLoop {
             if waitForQwen4Retirement, let retirement = qwen4MemoryRetirement,
                 try await retirement.pauseForRecheck() { continue }
             if let retirement = nemotronSuperMemoryRetirement,
+                try await retirement.pauseForRecheck() { continue }
+            if let retirement = loadMemoryRetirement,
                 try await retirement.pauseForRecheck() { continue }
             let evictable = evictableModelSlots()
             // Feasibility BEFORE the first eviction: if even evicting every

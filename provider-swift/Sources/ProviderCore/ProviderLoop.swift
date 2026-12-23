@@ -751,6 +751,12 @@ public actor ProviderLoop {
     /// physical pages up to about a second after Metal drops them, so any
     /// load inside the window re-samples instead of refusing.
     internal var nemotronSuperMemoryRetirement: NativeMemoryRetirementWindow?
+    /// Set when this process gave memory back that a load can take: a model it
+    /// unloaded, saved prompts it kept in memory. macOS shows it up to a
+    /// second late (`host_statistics64` repeats its last answer to a program
+    /// that asks often), so a load samples again before it unloads another
+    /// model or refuses, and checks each new figure against macOS's current one.
+    internal var loadMemoryRetirement: NativeMemoryRetirementWindow?
 
     /// Serializes KV-GRANT mutations: the load-side re-slice
     /// (`resliceAndBuildEngineV2Slot` — snapshot grants → shrink → build →

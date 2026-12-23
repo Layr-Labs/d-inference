@@ -342,6 +342,8 @@ public actor StandaloneServer {
     var nativeMiMoTestHooks: StandaloneNativeMiMoTestHooks?
     var nativeMiMoStopWaiters: [CheckedContinuation<Void, Never>] = []
     private var qwen4MemoryRetirement: NativeMemoryRetirementWindow?
+    /// As `ProviderLoop.loadMemoryRetirement`.
+    private var loadMemoryRetirement: NativeMemoryRetirementWindow?
     var modelsLoading: Set<String> = []
     var verifiedLoadTestHooks: VerifiedLocalLoad.TestHooks?
     private var pendingLoadLeases: [String: PendingModelLoadLease] = [:]
@@ -1702,6 +1704,7 @@ public actor StandaloneServer {
             if nativeMiMoReclaimAllowed { MLX.Memory.clearCache() }
         }
         if isQwen4 { qwen4MemoryRetirement = NativeMemoryRetirementWindow() }
+        loadMemoryRetirement = NativeMemoryRetirementWindow()
         // The evicted slot may have been the last carrier of a higher floor
         // (a model `setModels` already removed from the list): the live
         // reserve relaxes with it, and the KV budget actor must follow
@@ -1737,9 +1740,11 @@ public actor StandaloneServer {
         // cached model for room.
         var poolDropped = !GlobalKVCacheBudget.busyEnginesKeepReclaimableMemory()
         var tierReleased = false
-        while await availableMemoryGb() < requiredGb {
+        while await availableMemoryGb(checkingNow: loadMemoryRetirement?.nextDelay() != nil) < requiredGb {
             try Task.checkCancellation()
             if waitForQwen4Retirement, let retirement = qwen4MemoryRetirement,
+                try await retirement.pauseForRecheck() { continue }
+            if let retirement = loadMemoryRetirement,
                 try await retirement.pauseForRecheck() { continue }
             if !poolDropped {
                 poolDropped = true
@@ -1766,7 +1771,9 @@ public actor StandaloneServer {
     /// waits briefly), then MLX's buffer cache, which device-filled segments
     /// return to.
     func releaseReclaimableMemoryForLoad() async {
+        let releases = kvBudget.memoryOnlyPool.bytesInUse > 0
         kvBudget.memoryOnlyPool.releaseAll(reason: .load)
+        if releases { loadMemoryRetirement = NativeMemoryRetirementWindow() }
         await GlobalKVCacheBudget.releaseRetainedKVSegments()
         if nativeMiMoReclaimAllowed { MLX.Memory.clearCache() }
     }
@@ -1775,8 +1782,8 @@ public actor StandaloneServer {
     /// clamped to real OS-available memory (`SystemMemory`) and minus any KV
     /// already promised to in-flight requests (`kvBudget`). See
     /// `ModelLoadAdmission` for the rationale.
-    func availableMemoryGb() async -> Double {
-        kvBudget.availableForLoadGb()
+    func availableMemoryGb(checkingNow: Bool = false) async -> Double {
+        kvBudget.availableForLoadGb(checkingNow: checkingNow)
     }
 
     /// Touch the cached slot's last-used timestamp on access.

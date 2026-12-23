@@ -72,11 +72,15 @@ extension GlobalKVCacheBudget {
             outstandingReservationBytes: sample.unmaterializedCommittedBytes)
     }
 
-    nonisolated func availableForLoadGb() -> Double {
+    /// `checkingNow`: a load that looks again because this process has just
+    /// freed memory also asks what macOS has available at this moment and takes
+    /// the lower answer, so it never starts on an old one.
+    nonisolated func availableForLoadGb(checkingNow: Bool = false) -> Double {
         let sample = memoryHeadroomSnapshot()
+        let current = checkingNow ? currentSystemAvailable() ?? .max : .max
         return ModelLoadAdmission.freeForLoadGb(
             totalBytes: sample.totalBytes,
-            systemAvailableBytes: sample.systemAvailableBytes,
+            systemAvailableBytes: min(sample.systemAvailableBytes, current),
             gpuActiveBytes: sample.activeBytes, gpuCacheBytes: sample.cacheBytes,
             reserveBytes: loadReserveBytes,
             outstandingReservationBytes: sample.unmaterializedCommittedBytes)

@@ -52,6 +52,24 @@ public enum SystemMemory {
         vmStatistics().map { freeAndPageCachePages($0) * UInt64(getpagesize()) }
     }
 
+    /// `freeAndPageCacheBytes` (free pages alone under `free-only`) as it is
+    /// now, read through `sysctl`: `host_statistics64` answers a program that
+    /// asks often with figures up to a second old. Nil when a count can't be
+    /// read. The kernel offers no such count of inactive pages.
+    static func currentFreeAndPageCacheBytes(policy: AvailabilityPolicy = availabilityPolicy) -> UInt64? {
+        func pages(_ name: String) -> UInt64? {
+            var value: UInt32 = 0
+            var size = MemoryLayout<UInt32>.size
+            return sysctlbyname("vm.page_\(name)_count", &value, &size, nil, 0) == 0 && size == 4 ? UInt64(value) : nil
+        }
+        guard let free = pages("free") else { return nil }
+        guard policy == .reclaimable else { return free * UInt64(getpagesize()) }
+        guard let speculative = pages("speculative"), let files = pages("pageable_external"),
+            let purgeable = pages("purgeable")
+        else { return nil }
+        return (free - min(free, speculative) + files + purgeable) * UInt64(getpagesize())
+    }
+
     /// The live Mach `HOST_VM_INFO64` sample, or nil when sampling fails.
     static func vmStatistics() -> vm_statistics64? {
         var stats = vm_statistics64()

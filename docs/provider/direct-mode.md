@@ -359,7 +359,10 @@ next request reads it again, with no restart.
   saved one isn't saved for this coordinator (`darkbloom route key` saves
   one)``. The upstream request attaches the key only when its URL has the
   recorded origin (`LocalRouterConfig.effectiveRoute`,
-  `LocalRouterAccountKey.issued(to:)`).
+  `LocalRouterAccountKey.issued(to:)`). That URL starts with the
+  configured coordinator address's HTTP base, which keeps the address's host and
+  port and changes only its scheme and path (`coordinatorHTTPBaseURL`), or with
+  the build's own coordinator when the address can't be read.
 - **What passes a request on:** only this Mac's own `404` (it doesn't serve
   the model), `429` (its queue is full) or `503` (draining, an add-on hold, a
   refused load, no capacity), before any byte reached the client. A client

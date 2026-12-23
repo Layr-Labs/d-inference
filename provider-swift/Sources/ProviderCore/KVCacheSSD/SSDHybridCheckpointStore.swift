@@ -35,6 +35,9 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
         var incrementalCheckpoints = false
         /// Reads and authenticates chunks ahead of the stage's copy; see `streamChain`.
         var parallelStage = true
+        /// Joins a compressed chunk's byte planes by the element (default off;
+        /// `DARKBLOOM_PREFIX_CACHE_SSD_FAST_PLANES` opts in). Same bytes.
+        var fastPlanes = false
         /// Byte-identical bounded checkpoint prefix digest and token-tensor range paths
         /// (default on; `DARKBLOOM_PREFIX_CACHE_SSD_FAST_CHECKPOINT_CODEC=0` disables).
         var fastCheckpointCodec = true

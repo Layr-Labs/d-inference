@@ -22,6 +22,55 @@ struct SSDLosslessChunkCodecTests {
         #expect(try SSDLosslessChunkCodec.decode(empty, nativeBytes: 0).isEmpty)
     }
 
+    @Test("joining planes by the element gives the bytes joining them by the byte does, and refuses the same frames")
+    func fastPlanesAreTheSame() throws {
+        var state: UInt64 = 0x51ed270b9f2c1a77
+        func random() -> UInt64 {
+            state ^= state << 13; state ^= state >> 7; state ^= state << 17
+            return state
+        }
+        for width in [1, 2, 4] {
+            for elements in [1, 2, 15, 16, 17, 31, 63, 64, 65, 255, 1_000, 4_097, 262_144] {
+                // Random low bytes; high bytes from few values, so LZ4 takes the frame.
+                let native = Data((0..<elements * width).map { index in
+                    index % width == width - 1 ? UInt8(random() % 3) : UInt8(truncatingIfNeeded: random())
+                })
+                let frame = try SSDLosslessChunkCodec.encode(native, elementBytes: width)
+                #expect(try SSDLosslessChunkCodec.decode(frame, nativeBytes: native.count, fastPlanes: true) == native)
+                #expect(try SSDLosslessChunkCodec.decode(frame, nativeBytes: native.count) == native)
+                if width > 1, elements == 262_144 { #expect(frame.first == 1, "a compressed frame is what this is about") }
+                // A slice does not start at index zero.
+                let slice = (Data([7, 7, 7]) + frame).dropFirst(3)
+                #expect(try SSDLosslessChunkCodec.decode(slice, nativeBytes: native.count, fastPlanes: true) == native)
+                guard frame.first == 1 else { continue }
+                for (bad, bytes) in [(Data(frame.dropLast()), native.count), (frame + Data([0]), native.count),
+                                     (frame, native.count + width), (frame, native.count - width)] {
+                    #expect(throws: (any Error).self) {
+                        try SSDLosslessChunkCodec.decode(bad, nativeBytes: bytes, fastPlanes: true)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test("chunks 0.11.2 wrote unpack to their values either way", arguments: [
+        (2, "AQJidjQxBgEAAKkAAAD/GQAlSm+Uud4DKE1yl7zhBitQdZq/5AkuU3idwucMMVZ7oMXqDzRZfqMoAEgYPwEA8Gc/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/YnY0JA=="),
+        (4, "AQRidjQxDAIAANoAAAD/GQAlSm+Uud4DKE1yl7zhBitQdZq/5AkuU3idwucMMVZ7oMXqDzRZfqMoAEj/GQEmS3CVut8EKU5zmL3iByxRdpvA5QovVHmew+gNMld8ocbrEDVaf6QoAEgfPwEAefBqPz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/P2J2NCQ="),
+    ])
+    func chunksOfAnEarlierVersion(width: Int, frame: String) throws {
+        var native = Data()
+        for element in 0..<131 {
+            for byte in 0..<width {
+                native.append(byte >= width / 2 ? 0x3f : UInt8(truncatingIfNeeded: element % 40 * 37 + byte))
+            }
+        }
+        let stored = try #require(Data(base64Encoded: frame))
+        #expect(stored.first == 1, "compressed")
+        for fast in [false, true] {
+            #expect(try SSDLosslessChunkCodec.decode(stored, nativeBytes: native.count, fastPlanes: fast) == native)
+        }
+    }
+
     @Test("uncompressible bytes use a bounded raw fallback")
     func rawFallback() throws {
         var state: UInt64 = 0x8ad725fd943672b1

@@ -53,7 +53,9 @@ enum SSDLosslessChunkCodec {
         }
     }
 
-    static func decode(_ frame: Data, nativeBytes: Int) throws -> Data {
+    /// `fastPlanes` joins the byte planes a whole element at a time; the
+    /// checks and the result are the same.
+    static func decode(_ frame: Data, nativeBytes: Int, fastPlanes: Bool = false) throws -> Data {
         guard nativeBytes >= 0, nativeBytes <= Int.max - frameBytes,
             frame.count >= frameBytes, frame.count <= nativeBytes + frameBytes else {
             throw SSDBlockStoreError.malformedHeader("invalid lossless chunk size")
@@ -107,7 +109,40 @@ enum SSDLosslessChunkCodec {
             }
         }
         decoded.removeLast()
-        return width == 1 ? decoded : transpose(decoded, width: width, inverse: true)
+        guard width > 1 else { return decoded }
+        return fastPlanes ? joinPlanes(decoded, width: width) : transpose(decoded, width: width, inverse: true)
+    }
+
+    /// `transpose(_:width:inverse: true)` for widths 2 and 4. One load per
+    /// plane and one store per element, which the compiler turns into vectors;
+    /// byte by byte this step took most of a restore.
+    static func joinPlanes(_ planar: Data, width: Int) -> Data {
+        let elements = planar.count / width
+        var result = Data(count: planar.count)
+        result.withUnsafeMutableBytes { destination in
+            planar.withUnsafeBytes { source in
+                guard let input = source.bindMemory(to: UInt8.self).baseAddress,
+                    let output = destination.baseAddress else { return }
+                let second = input + elements
+                if width == 2 {
+                    for element in 0..<elements {
+                        let value = UInt16(truncatingIfNeeded: input[element])
+                            | UInt16(truncatingIfNeeded: second[element]) &<< 8
+                        output.storeBytes(of: value.littleEndian, toByteOffset: element * 2, as: UInt16.self)
+                    }
+                } else {
+                    let third = second + elements, fourth = third + elements
+                    for element in 0..<elements {
+                        let value = UInt32(truncatingIfNeeded: input[element])
+                            | UInt32(truncatingIfNeeded: second[element]) &<< 8
+                            | UInt32(truncatingIfNeeded: third[element]) &<< 16
+                            | UInt32(truncatingIfNeeded: fourth[element]) &<< 24
+                        output.storeBytes(of: value.littleEndian, toByteOffset: element * 4, as: UInt32.self)
+                    }
+                }
+            }
+        }
+        return result
     }
 
     private static func transpose(_ bytes: Data, width: Int, inverse: Bool) -> Data {

@@ -385,6 +385,14 @@ enum SSDPrefixCachePolicy {
         !isOptedOut(incrementalCheckpointsFlag, environment: environment)
     }
 
+    /// Opt-in (`1`/`true`/`yes`/`on`): restores join a compressed chunk's byte
+    /// planes by the element instead of by the byte. Same bytes, same checks.
+    static let fastPlanesFlag = "DARKBLOOM_PREFIX_CACHE_SSD_FAST_PLANES"
+
+    static func fastPlanes(environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
+        isOptedIn(fastPlanesFlag, environment: environment)
+    }
+
     /// Complete-checkpoint restores read and authenticate chunks ahead of the
     /// copy into staged memory (`SSDChunkPrefetcher`); a negative value keeps
     /// the sequential stage.

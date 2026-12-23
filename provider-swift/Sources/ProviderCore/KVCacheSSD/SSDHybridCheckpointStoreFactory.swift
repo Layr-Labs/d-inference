@@ -157,6 +157,7 @@ enum SSDHybridCheckpointStoreFactory {
             maintainWholeRoot: maintain,
             incrementalCheckpoints: SSDPrefixCachePolicy.incrementalCheckpoints(environment: environment),
             parallelStage: SSDPrefixCachePolicy.parallelStage(environment: environment),
+            fastPlanes: SSDPrefixCachePolicy.fastPlanes(environment: environment),
             fastCheckpointCodec: SSDPrefixCachePolicy.fastCheckpointCodec(environment: environment),
             memoryOnlyTier: memoryOnlyTier,
             duplicateIdentityCache: SSDPrefixCachePolicy.duplicateIdentityCache(environment: environment),
@@ -179,6 +180,9 @@ enum SSDHybridCheckpointStoreFactory {
             maintain()
         }.value
         SSDPrefixCacheFactory.startWholeRootMaintenance(environment: environment)
+        if cache.config.fastPlanes {
+            FileHandle.standardError.write(Data("[ssd-fast-planes] on for \(modelId)\n".utf8))
+        }
         return .success(cache)
     }
 

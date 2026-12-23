@@ -819,6 +819,7 @@ public enum LaunchAgentForwardingRegistry {
         PrefixCachePolicy.mimoCompletePrefixEnvironmentFlag,
         SSDPrefixCachePolicy.incrementalCheckpointsFlag,
         SSDPrefixCachePolicy.parallelStageFlag,
+        SSDPrefixCachePolicy.fastPlanesFlag,
         SSDPrefixCachePolicy.terminalBeforePublicationFlag,
         FollowUpCheckpointAdmission.environmentKey,
         SSDPrefixCachePolicy.coveredWritesFlag,

@@ -101,6 +101,32 @@ struct SSDParallelStageTests {
         #expect(await f.budget.outstandingReservedBytes() == 0)
     }
 
+    @Test("a compressed chain restores the same bytes with fast planes, and a changed byte is refused", arguments: [true, false])
+    func fastPlanesRestoreTheSame(paged: Bool) async throws {
+        let f = try SSDHybridCheckpointTestFixture(paged: paged, tokenCount: 2305)
+        defer { f.remove() }
+        let writer = try f.makeStore(losslessCompression: true, incrementalCheckpoints: true)
+        try await SSDCheckpointDeltaTests.turn(f, writer, id: 1, restores: nil, donates: 1024)
+        try await SSDCheckpointDeltaTests.turn(f, writer, id: 2, restores: 1024, donates: 2048)
+        await writer.closeAndWait()
+        let stores = try [false, true].map {
+            try f.makeStore(losslessCompression: true, incrementalCheckpoints: true, fastPlanes: $0)
+        }
+        for position in [1024, 2048] {
+            #expect(try SSDBlockStore.readHeaderOnly(from: f.file(stores[0], position: position)).metadata.chunkCodec
+                == SSDLosslessChunkCodec.identity)
+            let expected = try Self.stream(f, stores[0], position: position)
+            #expect(expected.tensors.contains { !$0.isEmpty })
+            #expect(try Self.stream(f, stores[1], position: position) == expected)
+        }
+        let file = f.file(stores[1], position: 2048)
+        var bytes = try Data(contentsOf: file)
+        bytes[bytes.count - 1] ^= 1
+        try bytes.write(to: file)
+        #expect(throws: (any Error).self) { try Self.stream(f, stores[1], position: 2048) }
+        for store in stores { await store.closeAndWait() }
+    }
+
     @Test("a corrupt chunk, an exhausted read budget or a failing importer fail the same way")
     func failures() async throws {
         let f = try SSDHybridCheckpointTestFixture(paged: true, tokenCount: 2305)

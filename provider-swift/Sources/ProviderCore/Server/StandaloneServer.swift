@@ -2189,6 +2189,7 @@ public actor StandaloneServer {
             if glmPlan != nil { glmWeightBytes = pendingLoadBytes }
 
             try await v2TestHooks?.beforeWeightLoad?(modelId)
+            CoreImageProgramFolder.shared.prepare()
             let kernelWarmup = KernelWarmup.start(modelID: modelId, modelType: modelInfo.modelType)
             ImageResizeWarmup.start(modelID: modelId, directory: modelPath)
             defer {

@@ -436,6 +436,7 @@ extension ProviderLoop {
             // here to slot install — covering the weight load, sizing, and
             // engine build the coordinator's cold-load routing pays for.
             let loadStartedAt = ContinuousClock.now
+            CoreImageProgramFolder.shared.prepare()
             let kernelWarmup = KernelWarmup.start(modelID: modelId, modelType: modelInfo.modelType)
             ImageResizeWarmup.start(modelID: modelId, directory: modelPath)
             defer {

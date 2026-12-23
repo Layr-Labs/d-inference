@@ -65,7 +65,7 @@ extension PrefixCachePolicy {
                       EngineV2VisionPrefill.gemmaMediaPrepStreamEnvironmentKey,
                       FastBase64Media.environmentKey, FastImagePreparation.environmentKey, GemmaImageByImage.environmentKey,
                       ImagePromptsInTurn.environmentKey,
-                      ImageResizeWarmup.environmentKey,
+                      ImageResizeWarmup.environmentKey, CoreImageProgramFolder.repairKey,
                       LaunchAgentForwardingRegistry.gemmaVisionFastPathKey,
                       LaunchAgentForwardingRegistry.qwen4ImagePipelineKey,
                       LaunchAgentForwardingRegistry.qwenVisionLayoutKey,

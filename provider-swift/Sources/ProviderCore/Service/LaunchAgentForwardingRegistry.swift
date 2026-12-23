@@ -256,6 +256,9 @@ public enum LaunchAgentForwardingRegistry {
             // On unless exactly `0`, which leaves Core Image's GPU code to be
             // compiled on the first request with an image.
             ImageResizeWarmup.environmentKey: binary,
+            // On unless exactly `0`, which leaves a damaged folder for compiled
+            // GPU programs as it is.
+            CoreImageProgramFolder.repairKey: binary,
             // `1` prepares a Gemma 4 image with tables made once per image, `0`
             // in every block; unset, the GPU decides (on for an M5 Ultra only).
             gemmaVisionFastPathKey: binary,

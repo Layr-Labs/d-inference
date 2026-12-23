@@ -40,12 +40,7 @@ enum ImageResizeWarmup {
             ModelContainerLoading.factorySelection(at: directory, modelID: modelID) == .vision
         else { return }
         // Drawing would end the process (`CoreImageProgramFolder`). A later load asks again.
-        guard CoreImageProgramFolder.shared.isUsable() else {
-            let folder = CoreImageProgramFolder.shared.name
-            FileHandle.standardError.write(Data(
-                "Pictures can't be read for now: macOS can't make \(folder). Free disk space or repair its permissions; text is served.\n".utf8))
-            return
-        }
+        guard CoreImageProgramFolder.shared.isUsable() else { return }
         _ = run
     }
 

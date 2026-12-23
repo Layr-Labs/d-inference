@@ -27,6 +27,10 @@ StartupHardeningGate.scrubServingEnvironmentAtLaunch(Darkbloom.commandLineArgume
 // (`PrefixCacheTestEnvironmentGate`), rather than serving without them.
 PrefixCacheTestEnvironmentGate.enforce(Array(CommandLine.arguments.dropFirst()))
 
+// Before the SDK defaults below ask for the GPU: Metal looks at its folder for compiled programs then, once
+// (`CoreImageProgramFolder`).
+CompiledProgramsFolder.prepareAtLaunch(serving: ProviderAppKitHost.shouldHost(Darkbloom.commandLineArguments))
+
 // Entry point. The long-running serve modes (`ProviderAppKitHost.shouldHost`:
 // start --foreground / --local serving here) are hosted under an
 // NSApplication(.accessory) run loop so the process can

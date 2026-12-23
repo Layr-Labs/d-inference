@@ -59,7 +59,7 @@ struct SharedShippingProfileTests {
             #expect(Defaults.shippingScope(key) == .aloneOnly, "\(key)")
         }
         // Changes with the profile: a new Qwen4 setting is set for the process only if nothing else reads it.
-        #expect(scopes[.process]?.count == 113)
+        #expect(scopes[.process]?.count == 114)
         // Everything a refusal names as process-wide is out of the shared process's environment.
         for key in Defaults.processWideShippingKeys { #expect(Defaults.shippingScope(key) != .process, "\(key)") }
     }

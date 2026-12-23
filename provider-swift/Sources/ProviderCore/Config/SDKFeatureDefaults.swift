@@ -405,6 +405,7 @@ public enum SDKFeatureDefaults {
         // with one, a short request beside a 40,000-token prompt finished later.
         // Beside other models it takes one (`sharedShippingValues`).
         ShippingSetting(key: "DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS", value: "2", rollback: "1"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_DENSE_WINDOW_1K", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_DRAFT_LIST_FUSED", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_DRAFT_RESCORE_FAST", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_DRAFT_RESCORE_FUSED", value: "1", rollback: "0"),

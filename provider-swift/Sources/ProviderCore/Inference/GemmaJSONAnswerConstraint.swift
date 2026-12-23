@@ -275,6 +275,11 @@ final class GemmaJSONAnswerConstraint: CBv2TokenConstraint, @unchecked Sendable 
     private var maskKeys: [Int]
     private var maskKeyIndex: [Node: Int]
     private var broadMasks: [(rejected: Set<Int>, tokens: [Int])] = []
+    /// Positions along the drafts of the step being built (`previewNextState`)
+    /// that no confirmed token has reached, under ids no interned state has.
+    private var previews: [(id: Int, node: Node)] = []
+    private var nextPreviewID = 1 << 40
+    private static let maximumPreviews = 32
 
     init(format: JSONAnswerFormat, vocabulary: GemmaAnswerVocabulary, profile: JSONAnswerProfile = .gemma4,
          initialPhase: GemmaJSONAnswerBoundary.Phase, maxTokens: Int,
@@ -300,8 +305,8 @@ final class GemmaJSONAnswerConstraint: CBv2TokenConstraint, @unchecked Sendable 
 
     func allowedTokenIDs(state: Int, remainingTokens: Int) -> [Int] {
         lock.lock(); defer { lock.unlock() }
-        guard remainingTokens > 0, nodes.indices.contains(state) else { return [] }
-        switch nodes[state] {
+        guard remainingTokens > 0, let node = node(state) else { return [] }
+        switch node {
         case .free:
             return Array(0..<vocabularySize)
         case .bounded(let boundary):
@@ -314,8 +319,57 @@ final class GemmaJSONAnswerConstraint: CBv2TokenConstraint, @unchecked Sendable 
     /// keep one uploaded device mask per key.
     func maskCacheKey(state: Int, remainingTokens: Int) -> Int? {
         lock.lock(); defer { lock.unlock() }
-        guard remainingTokens > 0, maskKeys.indices.contains(state) else { return nil }
-        return maskKeys[state]
+        guard remainingTokens > 0 else { return nil }
+        if maskKeys.indices.contains(state) { return maskKeys[state] }
+        return node(state).flatMap { maskKeyIndex[$0.maskEquivalent(leadingWhitespace: leadingWhitespace)] }
+    }
+
+    /// An interned state's node or a previewed one's.
+    private func node(_ state: Int) -> Node? {
+        nodes.indices.contains(state) ? nodes[state] : previews.last { $0.id == state }?.node
+    }
+
+    /// `allowedTokenIDs` for one token: its own transition, no set.
+    func allows(state: Int, remainingTokens: Int, tokenID: Int) -> Bool? {
+        lock.lock(); defer { lock.unlock() }
+        guard remainingTokens > 0, let node = node(state), (0..<vocabularySize).contains(tokenID) else { return false }
+        guard case .bounded(let position) = node else { return true }
+        let boundary = position.maskEquivalent(leadingWhitespace: leadingWhitespace)
+        if vocabulary.answerEOS.contains(tokenID) {
+            return boundary.phase == .answer && boundary.isComplete(format.grammar)
+        }
+        if vocabulary.stopTokenIDs.contains(tokenID) || boundary.phase == .answer && boundary.isClosed { return false }
+        return transition(boundary, token: tokenID) != nil
+    }
+
+    /// A JSON answer can be masked along its drafts inside a verify step.
+    var allowsSpeculativeGrammarPreview: Bool { true }
+
+    /// `nextState` without interning: a position no confirmed token has
+    /// reached gets an id of its own, valid while the step is built. nil as
+    /// `nextState` returns it, and near the state cap, where the ids still
+    /// free decide what `nextState` answers (the engine then walks serially).
+    func previewNextState(state: Int, tokenID: Int) -> Int? {
+        lock.lock(); defer { lock.unlock() }
+        guard let current = node(state), (0..<vocabularySize).contains(tokenID) else { return nil }
+        guard case .bounded(let boundary) = current else {
+            return vocabulary.stopTokenIDs.contains(tokenID) ? -1 : state
+        }
+        if vocabulary.stopTokenIDs.contains(tokenID) { return stopState(boundary, tokenID: tokenID) }
+        guard let next = transition(boundary, token: tokenID).map(Node.bounded) else { return nil }
+        if let known = nodeIndex[next] { return known }
+        guard nodes.count + Self.maximumPreviews < maximumStates else { return nil }
+        if previews.count == Self.maximumPreviews { previews.removeFirst() }
+        let id = nextPreviewID
+        nextPreviewID += 1
+        previews.append((id, next))
+        return id
+    }
+
+    /// The accepting state behind an answer terminator, which only a complete value has.
+    private func stopState(_ boundary: GemmaJSONAnswerBoundary, tokenID: Int) -> Int? {
+        vocabulary.answerEOS.contains(tokenID) && boundary.phase == .answer
+            && boundary.isComplete(format.grammar) ? -1 : nil
     }
 
     /// `allowedTokenIDs` has no observable effect beyond its result, and
@@ -329,10 +383,7 @@ final class GemmaJSONAnswerConstraint: CBv2TokenConstraint, @unchecked Sendable 
         guard case .bounded(let boundary) = nodes[state] else {
             return vocabulary.stopTokenIDs.contains(tokenID) ? -1 : state
         }
-        if vocabulary.stopTokenIDs.contains(tokenID) {
-            return vocabulary.answerEOS.contains(tokenID) && boundary.phase == .answer
-                && boundary.isComplete(format.grammar) ? -1 : nil
-        }
+        if vocabulary.stopTokenIDs.contains(tokenID) { return stopState(boundary, tokenID: tokenID) }
         guard let next = transition(boundary, token: tokenID) else { return nil }
         let node = Node.bounded(next)
         if let known = nodeIndex[node] { return known }

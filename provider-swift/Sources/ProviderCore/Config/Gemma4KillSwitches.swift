@@ -94,6 +94,7 @@ public enum Gemma4KillSwitches {
         Switch("DARKBLOOM_GEMMA_MTP_TWO_DRAFTS", .offWord, onByDefault: true),
         Switch("DARKBLOOM_GEMMA_MTP_M5_ULTRA_LONE_ROW", .offWord, onByDefault: true),
         Switch("DARKBLOOM_GEMMA_MTP_GROUP_DRAFTS", .oneOf(["0", "1"])),
+        Switch("DARKBLOOM_GEMMA_MTP_JSON_DRAFTS", .oneOf(["0", "1", "2"])),
         Switch("DARKBLOOM_GEMMA_MTP_MAX_PROMPT_TOKENS", .oneOf(["0", "16384"])),
         Switch("DARKBLOOM_GEMMA4_DECODE_STEPS_BETWEEN_CHUNKS", .oneOf(["0", "2"])),
         Switch("DARKBLOOM_GEMMA4_MTP_COUPLED", .offWord),

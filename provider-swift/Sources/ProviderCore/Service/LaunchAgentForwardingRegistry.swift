@@ -986,6 +986,7 @@ public enum LaunchAgentForwardingRegistry {
         MTPAutomaticVerificationPolicy.gemmaTwoDraftsEnvironmentKey,
         MTPAutomaticVerificationPolicy.gemmaM5UltraLoneRowEnvironmentKey,
         MTPAutomaticVerificationPolicy.gemmaGroupDraftsEnvironmentKey,
+        SDKFeatureDefaults.gemmaJSONDraftsKey,
         MTPAutomaticVerificationPolicy.gemmaMaxDraftPromptTokensEnvironmentKey,
         GemmaLayerSubmission.environmentKey,
         EngineV2KVQuantizationPolicy.gemmaNativeRowsBeforeAssistantEnvironmentKey,

@@ -10,7 +10,10 @@ import Testing
 /// the reason why it is not.
 @Suite struct SDKSwitchReachTests {
     /// SDK switches that stay in the lab, each with its reason.
-    static let labOnly: [String: String] = [:]
+    static let labOnly: [String: String] = [
+        "DARKBLOOM_GEMMA4_MTP_GRAMMAR_STEP_MASKS":
+            "the slower way of DARKBLOOM_GEMMA_MTP_JSON_DRAFTS, for comparison; that switch turns both off",
+    ]
 
     /// The switches the SDK had before this rule and the app does not forward,
     /// one a line. The file only gets shorter: to take a line out, forward the

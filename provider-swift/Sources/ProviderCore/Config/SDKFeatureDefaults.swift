@@ -104,6 +104,26 @@ public enum SDKFeatureDefaults {
         return !qwen4StopStringMTPKilled(environment: environment, processEnvironment: processEnvironment)
     }
 
+    /// `DARKBLOOM_GEMMA_MTP_JSON_DRAFTS`: `1` lets the JSON answers of
+    /// `gemma-4-26b-qat-4bit` draft (`GemmaJSONAnswerConstraint`) while two or
+    /// more requests write, their masks drawn in the verify step; `2` lets one
+    /// that writes alone draft too, whose plain step rounds differently from a
+    /// verify step (`CBv2MTPConfig.constrainedRowsDraftOnlyInCompany`). Only
+    /// constraints with a pure preview take part
+    /// (`constrainedSpeculationNeedsPreview`): a tool grammar's row stays
+    /// target-only. An operator's `DARKBLOOM_CBV2_MTP_GRAMMAR` wins. Off by
+    /// default; read once per process.
+    enum GemmaJSONDrafts { case off, inCompany, always }
+    static let gemmaJSONDraftsKey = "DARKBLOOM_GEMMA_MTP_JSON_DRAFTS"
+    static let gemmaJSONDrafts: GemmaJSONDrafts = gemmaJSONDraftsSetting(ProcessInfo.processInfo.environment[gemmaJSONDraftsKey])
+    static func gemmaJSONDraftsSetting(_ value: String?) -> GemmaJSONDrafts {
+        switch value?.trimmingCharacters(in: .whitespaces) {
+        case "1": .inCompany
+        case "2": .always
+        default: .off
+        }
+    }
+
     /// Exact catalog model id for Qwen 3.6 35B-A3B (`qwen3_5_moe` +
     /// `Qwen35InlineMTPAssistant`).
     static let qwen36CatalogModelID = "qwen3.6-35b-a3b-vl-mtp-mxfp8"
@@ -918,6 +938,7 @@ public enum SDKFeatureDefaults {
         logitBiasBuilds: Set<String> = logitBiasRowBuilds,
         inklingGrammarSpans: Bool = InklingAutoToolGrammar.enabled,
         gemmaGrammarSpans: Bool = GemmaAutoToolGrammar.enabled,
+        gemmaJSONDrafts: GemmaJSONDrafts = gemmaJSONDrafts,
         modelType: String? = nil,
         argumentGrammar: ToolArgumentGrammar.Setting = ToolArgumentGrammar.current
     ) -> [String] {
@@ -955,6 +976,12 @@ public enum SDKFeatureDefaults {
                || matches(nativeGrammarBuilds, modelId: modelId) {
             config.constrainedSpeculation = true
             on.append(grammarMTPKey)
+        }
+        if gemmaJSONDrafts != .off, modelId == MTPAcceptancePolicy.gemmaQATModelID, unset(grammarMTPKey) {
+            config.constrainedSpeculation = true
+            config.constrainedSpeculationNeedsPreview = true
+            config.constrainedRowsDraftOnlyInCompany = gemmaJSONDrafts == .inCompany
+            on.append(gemmaJSONDraftsKey)
         }
         if qwen4GrammarKilled { config.constrainedSpeculation = false }
         // Unlike its neighbours this default ignores the operator's value: the

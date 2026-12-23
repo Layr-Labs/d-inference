@@ -14,18 +14,18 @@ no setting.
 
 | Group | Count |
 |---|---|
-| Total entries | 287 |
-| Environment switches | 282 |
+| Total entries | 288 |
+| Environment switches | 283 |
 | `provider.toml` toggles | 5 |
 | Changes capacity | 19 |
 | On by default | 180 |
-| Off or per-model by default | 106 |
+| Off or per-model by default | 107 |
 | Automatic | 1 |
 
 | Family | Environment | `provider.toml` |
 |---|---|---|
 | qwen4 | 215 | 0 |
-| gemma4 | 54 | 2 |
+| gemma4 | 55 | 2 |
 | mtp | 0 | 1 |
 | provider | 0 | 2 |
 | shared | 13 | 0 |
@@ -90,6 +90,7 @@ capacity); `gemma4_serving_profile` classifies reviewed serving profiles;
 | `DARKBLOOM_GEMMA_LENGTH_FINISH_WITH_CALLS` | environment | gemma4 | environment_word | off | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA_MEDIA_PREP_STREAM` | environment | gemma4 | environment_word | off | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA_MTP_GROUP_DRAFTS` | environment | gemma4 | environment_word | off | `0`, `1` | no | gemma4_serving_profile |
+| `DARKBLOOM_GEMMA_MTP_JSON_DRAFTS` | environment | gemma4 | environment_word | off | `0`, `1`, `2` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA_MTP_LONE_ROW` | environment | gemma4 | environment_word | on | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA_MTP_M5_ULTRA_LONE_ROW` | environment | gemma4 | environment_word | on | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA_MTP_MAX_PROMPT_TOKENS` | environment | gemma4 | environment_word | off | `0`, `16384` | no | gemma4_serving_profile |

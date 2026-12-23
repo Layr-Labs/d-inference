@@ -509,6 +509,18 @@ enum EngineV2SlotFactory {
                     : ServingPerformanceProfiles.concurrency(
                         configured: UInt64(max(1, maxConcurrentRequests))),
                 model: servingModel, environment: environment)
+        // Before anything reads the drafter's price: with
+        // `DARKBLOOM_INKLING2_DSPARK_BOUNDED_ROWS` it follows from what this
+        // slot's engine runs in one step.
+        if let drafter = assistantHandle?.drafter as? Inkling2DSparkDrafter,
+            let scheduler = preparedBackend?.schedulerConfig
+        {
+            drafter.stateLimits = .init(
+                promptRows: max(
+                    scheduler.prefillChunkSize, scheduler.soloPrefillStripeTokens ?? 0,
+                    scheduler.maxBatchedTokensPerStep),
+                requests: effectiveMaxConcurrentRequests)
+        }
 
         // SSD staging reserves transient RAM through GlobalKVCacheBudget;
         // refused staging falls back to recomputation. Complete recurrent

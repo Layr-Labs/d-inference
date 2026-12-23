@@ -369,7 +369,7 @@ struct LaunchAgentForwardingRegistryTests {
         "DARKBLOOM_QWEN36_DEMANDED_LATEST_CHECKPOINT", "DARKBLOOM_MTP_LOGPROB_ROWS", "DARKBLOOM_MTP_LOGIT_BIAS_ROWS", "DARKBLOOM_CBV2_MTP_BATCH_DEPTH",
         "DARKBLOOM_INKLING2_MTP_CB_OPS", "DARKBLOOM_PREFIX_CHECKPOINT_STRIDE", "DARKBLOOM_CBV2_TOPK_FIRST", "DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD",
         "DARKBLOOM_QWEN4_PLE_RESIDENCY", "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE", "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE_ON_GRID", "DARKBLOOM_CBV2_LAYER_SUBMIT",
-        "DARKBLOOM_CBV2_LAYER_SUBMIT_PREFILL", "DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS", "DARKBLOOM_NATIVE_SEGMENT_RELEASE", "DARKBLOOM_NATIVE_REASONING_BUDGET",
+        "DARKBLOOM_CBV2_LAYER_SUBMIT_PREFILL", "DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS", "DARKBLOOM_INKLING2_DSPARK_BOUNDED_ROWS", "DARKBLOOM_NATIVE_SEGMENT_RELEASE", "DARKBLOOM_NATIVE_REASONING_BUDGET",
         "DARKBLOOM_GEMMA_SCHEMA_COERCION", "DARKBLOOM_GEMMA_COMPAT_SCHEMA_READING", "DARKBLOOM_GEMMA_QUOTED_LITERALS", "DARKBLOOM_GEMMA_FORMAT_RESAMPLE",
         "DARKBLOOM_GEMMA_CHOSEN_TOOL_RETRY", "DARKBLOOM_GEMMA_RETRY_BESIDE_LOOP_EXIT", "DARKBLOOM_GEMMA_GRAMMAR_TEXT", "DARKBLOOM_TOOL_ARGUMENT_ORDER",
         "DARKBLOOM_TOOL_PARSER_FIXES", "DARKBLOOM_QWEN_VALUE_CLOSE", "DARKBLOOM_FORCED_TOOL_WIDEN", "DARKBLOOM_TOOL_ARGUMENT_GRAMMAR",
@@ -760,7 +760,7 @@ struct LaunchAgentForwardingRegistryTests {
     }
 
     @Test func frozenExpectedKeySnapshotMatchesRegistry() {
-        #expect(Self.expectedInferenceKeys.count == 682)
+        #expect(Self.expectedInferenceKeys.count == 683)
         #expect(Self.expectedServiceOnlyKeys.count == 31)
         #expect(Self.expectedQwen4Keys.count == 225)
         #expect(Self.expectedSpecialKeys.count == 5)
@@ -774,23 +774,23 @@ struct LaunchAgentForwardingRegistryTests {
             .union(Self.expectedNetworkKeys)
         let expectedWatchdog = Set(Self.expectedWatchdogKeys)
         let expectedAll = expectedProvider.union(expectedWatchdog)
-        #expect(expectedAll.count == 948)
+        #expect(expectedAll.count == 949)
         #expect(Set(LaunchAgentForwardingRegistry.providerInferenceKeys) == expectedInference)
-        #expect(LaunchAgentForwardingRegistry.providerInferenceKeys.count == 682)
+        #expect(LaunchAgentForwardingRegistry.providerInferenceKeys.count == 683)
         #expect(Set(LaunchAgent.inferencePassthroughEnvKeys) == expectedInference)
-        #expect(LaunchAgent.inferencePassthroughEnvKeys.count == 682)
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.count == 683)
         #expect(Set(LaunchAgent.passthroughEnvKeys) == expectedInference.union(Self.expectedServiceOnlyKeys))
-        #expect(LaunchAgent.passthroughEnvKeys.count == 713)
+        #expect(LaunchAgent.passthroughEnvKeys.count == 714)
         #expect(Set(LaunchAgentForwardingRegistry.providerServiceKeys)
             == expectedInference.union(Self.expectedServiceOnlyKeys))
-        #expect(LaunchAgentForwardingRegistry.providerServiceKeys.count == 713)
+        #expect(LaunchAgentForwardingRegistry.providerServiceKeys.count == 714)
         #expect(Set(LaunchAgentForwardingRegistry.providerServiceEntries.map(\.key)) == expectedProvider)
-        #expect(LaunchAgentForwardingRegistry.providerServiceEntries.count == 945)
+        #expect(LaunchAgentForwardingRegistry.providerServiceEntries.count == 946)
         #expect(Set(LaunchAgentForwardingRegistry.watchdogKeys) == expectedWatchdog)
         #expect(WatchdogAgent.passthroughEnvKeys == Self.expectedWatchdogKeys)
         #expect(LaunchAgentForwardingRegistry.watchdogEntries.count == 5)
         #expect(Set(LaunchAgentForwardingRegistry.entries.map(\.key)) == expectedAll)
-        #expect(LaunchAgentForwardingRegistry.entries.count == 950)
+        #expect(LaunchAgentForwardingRegistry.entries.count == 951)
         #expect(LaunchAgentForwardingRegistry.providerServiceEntries.filter { $0.rule == .restoringQwen4 }
             .map(\.key).sorted() == Self.expectedQwen4Keys.sorted())
         let specialRuleKeys = Set(LaunchAgentForwardingRegistry.providerServiceEntries.filter {

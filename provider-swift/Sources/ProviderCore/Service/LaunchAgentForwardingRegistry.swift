@@ -1091,6 +1091,10 @@ public enum LaunchAgentForwardingRegistry {
         // process): `1` runs each row's DSpark block over its own context in a
         // multi-row round; off unless set.
         "DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS",
+        // SDK-read (`Inkling2DSparkDrafter.boundedRowsFromEnvironment`, once
+        // per process): `1` bounds the drafter's queued feature rows and
+        // charges its state what it then holds at most; off unless set.
+        "DARKBLOOM_INKLING2_DSPARK_BOUNDED_ROWS",
         // SDK-read (`EngineLoopV2.nativeSegmentReleaseEnvironmentKey`): idle seconds
         // before an issued GLM pool returns its free segments; `0` is the rollback.
         "DARKBLOOM_NATIVE_SEGMENT_RELEASE",

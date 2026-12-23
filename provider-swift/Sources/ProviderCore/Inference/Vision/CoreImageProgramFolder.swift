@@ -5,7 +5,7 @@ import Foundation
 /// Whether macOS can keep this app's GPU programs where Core Image needs them.
 ///
 /// Making a `CIContext` opens Apple's own program archive, and Metal notes its
-/// use in `com.apple.metal` in this app's folder of the user's cache. If that
+/// use in `com.apple.metal`, in this app's folder of the user's cache. If that
 /// folder is missing and can't be made (full disk, no permission, a file in
 /// its place), Metal puts a nil path into an array. The exception is thrown
 /// inside a `dispatch_once`, so nothing can catch it and the process ends
@@ -39,14 +39,13 @@ final class CoreImageProgramFolder: @unchecked Sendable {
         return (try? files.createDirectory(at: folder, withIntermediateDirectories: true)) != nil
     }
 
-    /// Metal's folder for this process: named by its bundle identifier, or by the
-    /// program where it has none.
-    static func folder() -> URL? {
+    /// Metal's folder for this process: in the one named by its bundle identifier, or
+    /// straight in the user's cache for a program without one.
+    static func folder(identifier: String? = Bundle.main.bundleIdentifier) -> URL? {
         var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
         guard confstr(_CS_DARWIN_USER_CACHE_DIR, &buffer, buffer.count) > 0 else { return nil }
-        let name = Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName
-        return URL(fileURLWithPath: String(cString: buffer), isDirectory: true)
-            .appendingPathComponent(name, isDirectory: true)
+        let cache = URL(fileURLWithPath: String(cString: buffer), isDirectory: true)
+        return (identifier.map { cache.appendingPathComponent($0, isDirectory: true) } ?? cache)
             .appendingPathComponent("com.apple.metal", isDirectory: true)
     }
 }

@@ -89,5 +89,8 @@ struct CoreImageProgramFolderTests {
         #expect(CoreImageProgramFolder.shared.isUsable())
         #expect(ImageResizeWarmup.resize(Array(ImageResizeWarmup.photos().prefix(1))) == 2)
         #expect(!(try FileManager.default.contentsOfDirectory(atPath: folder.path)).isEmpty, "\(folder.path)")
+        // The installed app has an identifier, this process may not.
+        let own = try #require(CoreImageProgramFolder.folder(identifier: "io.darkbloom.provider"))
+        #expect(own.path.hasSuffix("/C/io.darkbloom.provider/com.apple.metal"))
     }
 }

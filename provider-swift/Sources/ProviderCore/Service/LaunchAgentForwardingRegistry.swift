@@ -580,6 +580,8 @@ public enum LaunchAgentForwardingRegistry {
     /// `1` sends Gemma 4's next drafts off behind the running round.
     /// `DARKBLOOM_GEMMA4_MTP_WIDE_WINDOWS` (SDK-read, once per process): exact
     /// `1` keeps its verify windows of 8 to 11 rows on the programs of small steps.
+    /// `DARKBLOOM_GEMMA4_MTP_ROUND_COSTS` (SDK-read, once per process): numbers such as
+    /// `1.60,1.83` stand for the measured round costs of a request that decodes alone.
     /// `DARKBLOOM_CERTIFIED_TOKENS` (default on; an off word restores the
     /// parent decoding for every model): the seam-wide certified-token rollback.
     /// `DARKBLOOM_GEMMA4_NAX_GROUP32`: the Gemma 4 row-mapped NAX group32
@@ -954,6 +956,7 @@ public enum LaunchAgentForwardingRegistry {
         "DARKBLOOM_GEMMA4_MTP_ROW_WIDTHS",
         "DARKBLOOM_GEMMA4_MTP_DRAFTS_AHEAD",
         "DARKBLOOM_GEMMA4_MTP_WIDE_WINDOWS",
+        "DARKBLOOM_GEMMA4_MTP_ROUND_COSTS",
         "DARKBLOOM_GEMMA4_PARALLEL_ARGMAX",
         "DARKBLOOM_GEMMA4_IDLE_WAKE",
         "DARKBLOOM_GEMMA4_IDLE_WAKE_LONG_BACKOFF",

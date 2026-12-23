@@ -101,6 +101,7 @@ public enum Gemma4KillSwitches {
         Switch("DARKBLOOM_GEMMA4_MTP_COUPLED", .offWord),
         Switch("DARKBLOOM_GEMMA4_MTP_DRAFTS_AHEAD", .oneOf(["0", "1"])),
         Switch("DARKBLOOM_GEMMA4_MTP_WIDE_WINDOWS", .oneOf(["0", "1"])),
+        Switch("DARKBLOOM_GEMMA4_MTP_ROUND_COSTS", .offWord),
         // Provider-side MTP admission; capacity changes drop the profile.
         Switch("DARKBLOOM_GEMMA_NATIVE_ROWS_BEFORE_ASSISTANT", .offWord, capacity: true, onByDefault: true),
         // Provider-side Gemma prompt/parser switches (pinned to providerVersion).

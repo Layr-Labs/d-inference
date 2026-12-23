@@ -40,6 +40,9 @@ extension SDKFeatureDefaults {
         "DARKBLOOM_QWEN4_MTP_COPY_STEP_MATCH",
         "DARKBLOOM_QWEN4_MTP_DENSE_HISTORY",
         "DARKBLOOM_QWEN4_SHORT_ATTENTION_CODE",
+        "DARKBLOOM_QWEN4_ATTENTION_PLACES",
+        "DARKBLOOM_QWEN4_CACHE_ATTENTION_ALONE",
+        "DARKBLOOM_QWEN4_SELECT_TILES",
     ])
 
     static let m5MaxSettings: [String: String] = shippingSettings

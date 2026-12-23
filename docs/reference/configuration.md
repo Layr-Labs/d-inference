@@ -1167,7 +1167,9 @@ A profile value is not operator input: a Qwen4 kill switch forwards only its res
 | `DARKBLOOM_CBV2_TOPK_ROWS` | `1` (not on an M5 Max) | `0` |
 | `DARKBLOOM_MTP_DEFER_RECURRENT_COMMIT` | `1` | `0` |
 | `DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE` | `2048` | `4096` |
+| `DARKBLOOM_QWEN4_ATTENTION_PLACES` | `1` (not on an M5 Max) | `0` |
 | `DARKBLOOM_QWEN4_CACHE_ATTENTION` | `1` (not on an M5 Max) | `0` |
+| `DARKBLOOM_QWEN4_CACHE_ATTENTION_ALONE` | `1` (not on an M5 Max) | `0` |
 | `DARKBLOOM_QWEN4_COHORT_MIXER_ROWS` | `1` (not on an M5 Max) | `0` |
 | `DARKBLOOM_QWEN4_COHORT_ONE_WINDOW` | `1` (not on an M5 Max) | `0` |
 | `DARKBLOOM_QWEN4_COHORT_WINDOW_ROWS` | `9` (not on an M5 Max) | `4` |
@@ -1256,6 +1258,7 @@ A profile value is not operator input: a Qwen4 kill switch forwards only its res
 | `DARKBLOOM_QWEN4_RESCORE_CONF` | `stock` | `stock` |
 | `DARKBLOOM_QWEN4_RESERVED_TOKEN_MASK` | `1` | `1` |
 | `DARKBLOOM_QWEN4_SELECTED_KV_VIEWS` | `1` (not on an M5 Max) | `0` |
+| `DARKBLOOM_QWEN4_SELECT_TILES` | `1` (not on an M5 Max) | `0` |
 | `DARKBLOOM_QWEN4_SHORT_ATTENTION_CODE` | `1` (not on an M5 Max) | `0` |
 | `DARKBLOOM_QWEN4_SINGLE_DEDUP_FRONT` | `1` | `0` |
 | `DARKBLOOM_QWEN4_SINGLE_TAIL_TGP` | `1` | `0` |

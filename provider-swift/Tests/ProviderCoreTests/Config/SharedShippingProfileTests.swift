@@ -51,14 +51,15 @@ struct SharedShippingProfileTests {
         #expect(Set(scopes[.engine] ?? []) == Defaults.engineShippingKeys)
         #expect(Set(scopes[.aloneOnly] ?? []) == Defaults.aloneOnlyShippingKeys)
         for key in scopes[.process] ?? [] {
-            #expect(key.contains("QWEN4_") || ["DARKBLOOM_CBV2_SHARED_INDEX_RAMP", "DARKBLOOM_CBV2_TOPK_ROWS"].contains(key), "\(key)")
+            let shared = ["DARKBLOOM_CBV2_SHARED_INDEX_RAMP", "DARKBLOOM_CBV2_TOPK_ROWS", "DARKBLOOM_CBV2_FILTERED_DRAW"]
+            #expect(key.contains("QWEN4_") || shared.contains(key), "\(key)")
         }
         // A setting added to the profile later reaches no shared process until it is given a scope.
         for key in ["MLX_NEW_SETTING", "DARKBLOOM_CBV2_NEW_SETTING", "DARKBLOOM_MTP_NEW_SETTING"] {
             #expect(Defaults.shippingScope(key) == .aloneOnly, "\(key)")
         }
         // Changes with the profile: a new Qwen4 setting is set for the process only if nothing else reads it.
-        #expect(scopes[.process]?.count == 108)
+        #expect(scopes[.process]?.count == 113)
         // Everything a refusal names as process-wide is out of the shared process's environment.
         for key in Defaults.processWideShippingKeys { #expect(Defaults.shippingScope(key) != .process, "\(key)") }
     }

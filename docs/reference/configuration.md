@@ -1104,7 +1104,7 @@ A process that may serve other models, and every one on an M5 Max, gives the A3B
 
 | Settings | In a shared process |
 |---|---|
-| Read on Qwen4 model paths only (`DARKBLOOM_QWEN4_*`, `MLXFAST_QWEN4_*`, `DARKBLOOM_CBV2_SHARED_INDEX_RAMP`, `DARKBLOOM_CBV2_TOPK_ROWS`), less the rows below | Set when the process starts. Another family's slot is built without them (`slotEnvironment`), so its saved prefix cache stays valid |
+| Read on Qwen4 model paths only (`DARKBLOOM_QWEN4_*`, `MLXFAST_QWEN4_*`, `DARKBLOOM_CBV2_SHARED_INDEX_RAMP`, `DARKBLOOM_CBV2_TOPK_ROWS`, `DARKBLOOM_CBV2_FILTERED_DRAW`), less the rows below | Set when the process starts. Another family's slot is built without them (`slotEnvironment`), so its saved prefix cache stays valid |
 | `DARKBLOOM_CBV2_STEP_TOKENS`, `DARKBLOOM_CBV2_MAX_PARTIAL_PREFILLS`, `DARKBLOOM_CBV2_ARRIVAL_ORDER_PREFILL`, `DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE`, `DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS` | Given to the A3B's slot, never set in the process. One decode-only step follows each 4,096 prompt tokens, where the A3B served alone has two after each chunk (`DARKBLOOM_QWEN4_SHARED_HOLD_SPAN`, `sharedShippingValues`). `DARKBLOOM_CBV2_STEP_TOKENS` is `4096` and `DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE` `4096` here, `6208` and `2048` where the A3B is served alone: one 4,096-token prompt chunk a step (`DARKBLOOM_QWEN4_SHARED_STEP_TOKENS`) |
 | `DARKBLOOM_CBV2_MTP_ACCOUNTING`, `DARKBLOOM_MTP_DEFER_RECURRENT_COMMIT` | Set on the A3B's engine (`CBv2MTPConfig.countsPlainEmissions`, `defersRecurrentCommits`) |
 | `DARKBLOOM_QWEN4_WIRED_RESIDENCY` | Not one of the profile's settings, but on for the A3B's slot on an M5 Ultra with 256 GB or more unless set otherwise: it holds the memory the wired limit holds for the A3B served alone |
@@ -1159,6 +1159,7 @@ A profile value is not operator input: a Qwen4 kill switch forwards only its res
 | Key | Profile value | Rollback |
 |---|---|---|
 | `DARKBLOOM_CBV2_ARRIVAL_ORDER_PREFILL` | `1` | `0` |
+| `DARKBLOOM_CBV2_FILTERED_DRAW` | `1` (not on an M5 Max) | `0` |
 | `DARKBLOOM_CBV2_MAX_PARTIAL_PREFILLS` | `3` | `1` |
 | `DARKBLOOM_CBV2_MTP_ACCOUNTING` | `1` | `0` |
 | `DARKBLOOM_CBV2_MTP_COLD_REFRESH` | `1` | `0` |
@@ -1210,6 +1211,7 @@ A profile value is not operator input: a Qwen4 kill switch forwards only its res
 | `DARKBLOOM_QWEN4_MTP_COPY_STEP_MATCH` | `4` (not on an M5 Max) | `6` |
 | `DARKBLOOM_QWEN4_MTP_DENSE_HISTORY` | `16384` (not on an M5 Max) | `0` |
 | `DARKBLOOM_QWEN4_MTP_DEPTH_POLICY` | `1` | `0` |
+| `DARKBLOOM_QWEN4_MTP_DRAFTS_SUBMITTED_ONCE` | `1` (not on an M5 Max) | `0` |
 | `DARKBLOOM_QWEN4_MTP_DRAFT_PICK` | `1` | `0` |
 | `DARKBLOOM_QWEN4_MTP_FIXED_DEPTH` | `3` | `0` |
 | `DARKBLOOM_QWEN4_MTP_FUSE_EMBED_NORMS` | `1` | `0` |
@@ -1217,6 +1219,7 @@ A profile value is not operator input: a Qwen4 kill switch forwards only its res
 | `DARKBLOOM_QWEN4_MTP_FUSE_FINAL_HC_RESIDUAL` | `1` | `0` |
 | `DARKBLOOM_QWEN4_MTP_GRAMMAR_GROUPS` | `1` (not on an M5 Max) | `0` |
 | `DARKBLOOM_QWEN4_MTP_GRAMMAR_STEP_MASKS` | `1` (not on an M5 Max) | `0` |
+| `DARKBLOOM_QWEN4_MTP_HISTORY_IN_TURN` | `1` (not on an M5 Max) | `0` |
 | `DARKBLOOM_QWEN4_MTP_NEXT_STATE` | `1` | `0` |
 | `DARKBLOOM_QWEN4_MTP_PAIR_DEDUP_HEAVY_FIRST` | `1` | `0` |
 | `DARKBLOOM_QWEN4_MTP_PAIR_FILL` | `2` | `0` |
@@ -1227,7 +1230,9 @@ A profile value is not operator input: a Qwen4 kill switch forwards only its res
 | `DARKBLOOM_QWEN4_MTP_PAIR_LEAD_WEAVE_EVERY` | `3` | `2` |
 | `DARKBLOOM_QWEN4_MTP_RESCORE_K` | `0` | `8` |
 | `DARKBLOOM_QWEN4_MTP_ROUTE_ONCE` | `1` | `0` |
+| `DARKBLOOM_QWEN4_MTP_SECOND_DRAFT_FIRST` | `1` (not on an M5 Max) | `0` |
 | `DARKBLOOM_QWEN4_PACKED_HEAD_COMPACT` | `1` | `0` |
+| `DARKBLOOM_QWEN4_PACKED_HEAD_GROUPS` | `1` (not on an M5 Max) | `0` |
 | `DARKBLOOM_QWEN4_PACKED_HEAD_R1` | `1` | `0` |
 | `DARKBLOOM_QWEN4_PAIR_QSA_8X3X2` | `1` | `0` |
 | `DARKBLOOM_QWEN4_PAIR_QSA_SUMS` | `1` | `0` |

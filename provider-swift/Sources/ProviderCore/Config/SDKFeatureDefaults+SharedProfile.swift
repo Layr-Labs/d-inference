@@ -87,7 +87,7 @@ extension SDKFeatureDefaults {
         if aloneOnlyShippingKeys.contains(key) { return .aloneOnly }
         let qwen4Only = key.hasPrefix("DARKBLOOM_QWEN4_") || key.hasPrefix("MLXFAST_QWEN4_")
             || key == "DARKBLOOM_CBV2_SHARED_INDEX_RAMP"
-            || key == "DARKBLOOM_CBV2_TOPK_ROWS"
+            || key == "DARKBLOOM_CBV2_TOPK_ROWS" || key == "DARKBLOOM_CBV2_FILTERED_DRAW"
         return qwen4Only ? .process : .aloneOnly
     }
 

@@ -365,6 +365,7 @@ public enum SDKFeatureDefaults {
         // Long prompts one at a time in arrival order, short ones first; `0`
         // reads up to three side by side.
         ShippingSetting(key: "DARKBLOOM_CBV2_ARRIVAL_ORDER_PREFILL", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_CBV2_FILTERED_DRAW", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_CBV2_MAX_PARTIAL_PREFILLS", value: "3", rollback: "1"),
         ShippingSetting(key: "DARKBLOOM_CBV2_MTP_ACCOUNTING", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_CBV2_MTP_COLD_REFRESH", value: "1", rollback: "0"),
@@ -422,6 +423,7 @@ public enum SDKFeatureDefaults {
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_COPY_STEP_MATCH", value: "4", rollback: "6"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_DENSE_HISTORY", value: "16384", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_DEPTH_POLICY", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_DRAFTS_SUBMITTED_ONCE", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_DRAFT_PICK", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_FIXED_DEPTH", value: "3", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_FUSE_EMBED_NORMS", value: "1", rollback: "0"),
@@ -431,6 +433,7 @@ public enum SDKFeatureDefaults {
         // group of three or more too; `0` stops drafts for the whole group.
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_GRAMMAR_GROUPS", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_GRAMMAR_STEP_MASKS", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_HISTORY_IN_TURN", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_NEXT_STATE", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_PAIR_DEDUP_HEAVY_FIRST", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_PAIR_FILL", value: "2", rollback: "0"),
@@ -445,7 +448,9 @@ public enum SDKFeatureDefaults {
         // restores the overlap measurement's rescoring.
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_RESCORE_K", value: "0", rollback: "8"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_ROUTE_ONCE", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_SECOND_DRAFT_FIRST", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_PACKED_HEAD_COMPACT", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_PACKED_HEAD_GROUPS", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_PACKED_HEAD_R1", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_PAIR_QSA_8X3X2", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_PAIR_QSA_SUMS", value: "1", rollback: "0"),

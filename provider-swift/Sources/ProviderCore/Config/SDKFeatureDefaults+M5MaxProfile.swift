@@ -14,6 +14,7 @@ extension SDKFeatureDefaults {
     /// here were measured on the M5 Ultra only.
     static let m5MaxLeftOutKeys: Set<String> = slotShippingKeys.union([
         "DARKBLOOM_QWEN4_MTP_GRAMMAR_GROUPS",
+        "DARKBLOOM_CBV2_FILTERED_DRAW",
         "DARKBLOOM_CBV2_TOPK_ROWS",
         "DARKBLOOM_QWEN4_CACHE_ATTENTION",
         "DARKBLOOM_QWEN4_COHORT_MIXER_ROWS",
@@ -43,6 +44,10 @@ extension SDKFeatureDefaults {
         "DARKBLOOM_QWEN4_ATTENTION_PLACES",
         "DARKBLOOM_QWEN4_CACHE_ATTENTION_ALONE",
         "DARKBLOOM_QWEN4_SELECT_TILES",
+        "DARKBLOOM_QWEN4_MTP_DRAFTS_SUBMITTED_ONCE",
+        "DARKBLOOM_QWEN4_MTP_HISTORY_IN_TURN",
+        "DARKBLOOM_QWEN4_MTP_SECOND_DRAFT_FIRST",
+        "DARKBLOOM_QWEN4_PACKED_HEAD_GROUPS",
     ])
 
     static let m5MaxSettings: [String: String] = shippingSettings

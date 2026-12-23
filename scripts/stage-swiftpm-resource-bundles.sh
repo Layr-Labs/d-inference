@@ -79,6 +79,16 @@ for source in "$common/pagedattention.metal" "$common"/Qwen4Metal/{gemm,quantize
   }
 done
 
+# The license texts of the open-source code in the app (scripts/third-party-notices.py).
+notices="$(cd "$(dirname "$0")/.." && pwd -P)/provider-swift/ThirdPartyNotices"
+[[ -s "$notices/README.md" && -s "$notices/splash.txt" ]] || {
+  echo "Third-party notices are missing: $notices" >&2
+  exit 1
+}
+rm -rf "$resource_root/ThirdPartyNotices"
+/usr/bin/ditto "$notices" "$resource_root/ThirdPartyNotices"
+rm -rf "$resource_root/ThirdPartyNotices/kept"
+
 capability_dir="$resource_root/darkbloom-runtime-capabilities"
 mkdir -p "$capability_dir"
 printf '1\n' > "$capability_dir/paged-kernel-v1"

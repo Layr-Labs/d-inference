@@ -1,0 +1,999 @@
+Notices in single source files of the Swift packages.
+
+Apache License 2.0: splash.txt has the text. MIT License: mlx-swift-lm.txt has the text,
+with the copyright holders named here.
+
+------------------------------------------------------------------------
+swift-argument-parser/Tools/generate-manual/MDoc/MDocMacro.swift
+
+===--------------------------------------------------------*- openbsd -*-===//
+
+This source file contains descriptions of mandoc syntax tree nodes derived
+from their original descriptions in the mandoc source found here:
+https://github.com/openbsd/src/blob/master/share/man/man7/mdoc.7
+
+$Id: LICENSE,v 1.22 2021/09/19 11:02:09 schwarze Exp $
+
+With the exceptions noted below, all non-trivial files contained
+in the mandoc toolkit are protected by the Copyright of the following
+developers:
+
+Copyright (c) 2008-2012, 2014 Kristaps Dzonsons <kristaps@bsd.lv>
+Copyright (c) 2010-2021 Ingo Schwarze <schwarze@openbsd.org>
+Copyright (c) 1999, 2004, 2017 Marc Espie <espie@openbsd.org>
+Copyright (c) 2009, 2010, 2011, 2012 Joerg Sonnenberger <joerg@netbsd.org>
+Copyright (c) 2013 Franco Fichtner <franco@lastsummer.de>
+Copyright (c) 2014 Baptiste Daroussin <bapt@freebsd.org>
+Copyright (c) 2016 Ed Maste <emaste@freebsd.org>
+Copyright (c) 2017 Michael Stapelberg <stapelberg@debian.org>
+Copyright (c) 2017 Anthony Bentley <bentley@openbsd.org>
+Copyright (c) 1998, 2004, 2010, 2015 Todd C. Miller <Todd.Miller@courtesan.com>
+Copyright (c) 2008, 2017 Otto Moerbeek <otto@drijf.net>
+Copyright (c) 2004 Ted Unangst <tedu@openbsd.org>
+Copyright (c) 1994 Christos Zoulas <christos@netbsd.org>
+Copyright (c) 2003, 2007, 2008, 2014 Jason McIntyre <jmc@openbsd.org>
+
+See the individual files for information about who contributed
+to which file during which years.
+
+
+The mandoc distribution as a whole is distributed by its developers
+under the following license:
+
+Permission to use, copy, modify, and distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+
+The following files included from outside sources are protected by
+other people's Copyright and are distributed under various 2-clause
+and 3-clause BSD licenses; see these individual files for details.
+
+soelim.c, soelim.1:
+Copyright (c) 2014 Baptiste Daroussin <bapt@freebsd.org>
+
+compat_err.c, compat_fts.c, compat_fts.h,
+compat_getsubopt.c, compat_strcasestr.c, compat_strsep.c,
+man.1:
+Copyright (c) 1989,1990,1993,1994 The Regents of the University of California
+
+compat_stringlist.c, compat_stringlist.h:
+Copyright (c) 1994 Christos Zoulas <christos@netbsd.org>
+
+See https://mandoc.bsd.lv/LICENSE for license information
+
+===----------------------------------------------------------------------===//
+
+------------------------------------------------------------------------
+swift-certificates/Sources/X509/X509BaseTypes/TimeCalculations.swift
+
+This file contains code derived from the musl implementation at
+https://git.musl-libc.org/cgit/musl/tree/src/time/__secs_to_tm.c and
+https://git.musl-libc.org/cgit/musl/tree/src/time/__tm_to_secs.c.
+
+These implementations have been translated into Swift appropriately for this
+use-case.
+
+The copyright for the original implementation is:
+
+----------------------------------------------------------------------
+Copyright © 2005-2020 Rich Felker, et al.
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+----------------------------------------------------------------------
+
+------------------------------------------------------------------------
+swift-crypto/Sources/CCryptoBoringSSL/crypto/cpu_aarch64_openbsd.cc
+
+Copyright (c) 2022, Robert Nagy <robert.nagy@gmail.com>
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+------------------------------------------------------------------------
+swift-crypto/Sources/CCryptoBoringSSL/crypto/cpu_aarch64_win.cc
+
+Copyright 2018 The BoringSSL Authors
+Copyright (c) 2020, Arm Ltd.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+------------------------------------------------------------------------
+swift-crypto/Sources/CCryptoBoringSSL/crypto/ecdh/ecdh.cc
+swift-crypto/Sources/CCryptoBoringSSL/crypto/fipsmodule/ec/ec_key.cc.inc
+swift-crypto/Sources/CCryptoBoringSSL/crypto/fipsmodule/ecdh/ecdh.cc.inc
+swift-crypto/Sources/CCryptoBoringSSL/include/CCryptoBoringSSL_ecdh.h
+
+Copyright 2002-2016 The OpenSSL Project Authors. All Rights Reserved.
+Copyright (c) 2002, Oracle and/or its affiliates. All rights reserved.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+------------------------------------------------------------------------
+swift-crypto/Sources/CCryptoBoringSSL/crypto/fipsmodule/bn/internal.h
+swift-crypto/Sources/CCryptoBoringSSL/include/CCryptoBoringSSL_bn.h
+swift-crypto/Sources/CCryptoBoringSSL/include/CCryptoBoringSSL_x509.h
+
+Copyright 1995-2016 The OpenSSL Project Authors. All Rights Reserved.
+Copyright (c) 2002, Oracle and/or its affiliates. All rights reserved.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+------------------------------------------------------------------------
+swift-crypto/Sources/CCryptoBoringSSL/crypto/fipsmodule/bn/montgomery_inv.cc.inc
+
+Copyright 2016 Brian Smith.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+------------------------------------------------------------------------
+swift-crypto/Sources/CCryptoBoringSSL/crypto/fipsmodule/bn/rsaz_exp.cc.inc
+swift-crypto/Sources/CCryptoBoringSSL/crypto/fipsmodule/bn/rsaz_exp.h
+
+Copyright 2013-2016 The OpenSSL Project Authors. All Rights Reserved.
+Copyright (c) 2012, Intel Corporation. All Rights Reserved.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+Originally written by Shay Gueron (1, 2), and Vlad Krasnov (1)
+(1) Intel Corporation, Israel Development Center, Haifa, Israel
+(2) University of Haifa, Israel
+
+------------------------------------------------------------------------
+swift-crypto/Sources/CCryptoBoringSSL/crypto/fipsmodule/ec/ec.cc.inc
+swift-crypto/Sources/CCryptoBoringSSL/crypto/fipsmodule/ec/ec_montgomery.cc.inc
+swift-crypto/Sources/CCryptoBoringSSL/crypto/fipsmodule/ec/internal.h
+swift-crypto/Sources/CCryptoBoringSSL/crypto/fipsmodule/ec/simple.cc.inc
+swift-crypto/Sources/CCryptoBoringSSL/crypto/fipsmodule/ec/wnaf.cc.inc
+
+Copyright 2001-2016 The OpenSSL Project Authors. All Rights Reserved.
+Copyright (c) 2002, Oracle and/or its affiliates. All rights reserved.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+------------------------------------------------------------------------
+swift-crypto/Sources/CCryptoBoringSSL/crypto/fipsmodule/ec/oct.cc.inc
+
+Copyright 2011-2016 The OpenSSL Project Authors. All Rights Reserved.
+Copyright (c) 2002, Oracle and/or its affiliates. All rights reserved.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+------------------------------------------------------------------------
+swift-crypto/Sources/CCryptoBoringSSL/crypto/fipsmodule/ec/p256-nistz-table.h
+
+Copyright 2014-2016 The OpenSSL Project Authors. All Rights Reserved.
+Copyright (c) 2015, Intel Inc.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+------------------------------------------------------------------------
+swift-crypto/Sources/CCryptoBoringSSL/crypto/fipsmodule/ec/p256-nistz.cc.inc
+swift-crypto/Sources/CCryptoBoringSSL/crypto/fipsmodule/ec/p256-nistz.h
+
+Copyright 2014-2016 The OpenSSL Project Authors. All Rights Reserved.
+Copyright (c) 2014, Intel Corporation. All Rights Reserved.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+Originally written by Shay Gueron (1, 2), and Vlad Krasnov (1)
+(1) Intel Corporation, Israel Development Center, Haifa, Israel
+(2) University of Haifa, Israel
+
+Reference:
+S.Gueron and V.Krasnov, "Fast Prime Field Elliptic Curve Cryptography with
+                         256 Bit Primes"
+
+------------------------------------------------------------------------
+swift-crypto/Sources/CCryptoBoringSSL/crypto/fipsmodule/service_indicator/internal.h
+swift-crypto/Sources/CCryptoBoringSSL/crypto/fipsmodule/service_indicator/service_indicator.cc.inc
+swift-crypto/Sources/CCryptoBoringSSL/include/CCryptoBoringSSL_service_indicator.h
+
+Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+------------------------------------------------------------------------
+swift-crypto/Sources/CCryptoBoringSSL/include/CCryptoBoringSSL_ec.h
+swift-crypto/Sources/CCryptoBoringSSL/include/CCryptoBoringSSL_ec_key.h
+
+Copyright 2000-2016 The OpenSSL Project Authors. All Rights Reserved.
+Copyright (c) 2002, Oracle and/or its affiliates. All rights reserved.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+------------------------------------------------------------------------
+swift-crypto/Sources/CXKCP/FIPS202-opt64/brg_endian.h
+
+---------------------------------------------------------------------------
+Copyright (c) 1998-2008, Brian Gladman, Worcester, UK. All rights reserved.
+
+LICENSE TERMS
+
+The redistribution and use of this software (with or without changes)
+is allowed without the payment of fees or royalties provided that:
+
+1. source code distributions include the above copyright notice, this
+list of conditions and the following disclaimer;
+
+2. binary distributions include the above copyright notice, this list
+of conditions and the following disclaimer in their documentation;
+
+3. the name of the copyright holder is not used to endorse products
+built using this software without specific written permission.
+
+DISCLAIMER
+
+This software is provided 'as is' with no explicit or implied warranties
+in respect of its properties, including, but not limited to, correctness
+and/or fitness for purpose.
+---------------------------------------------------------------------------
+Issue Date: 20/12/2007
+Changes for ARM 9/9/2010
+
+------------------------------------------------------------------------
+swift-nio-extras/Sources/CNIOExtrasZlib/adler32.c
+
+adler32.c -- compute the Adler-32 checksum of a data stream
+Copyright (C) 1995-2011, 2016 Mark Adler
+For conditions of distribution and use, see copyright notice in zlib.h
+
+------------------------------------------------------------------------
+swift-nio-extras/Sources/CNIOExtrasZlib/crc32.c
+
+crc32.c -- compute the CRC-32 of a data stream
+Copyright (C) 1995-2026 Mark Adler
+For conditions of distribution and use, see copyright notice in zlib.h
+
+This interleaved implementation of a CRC makes use of pipelined multiple
+arithmetic-logic units, commonly found in modern CPU cores. It is due to
+Kadatch and Jenkins (2010). See doc/crc-doc.1.0.pdf in this distribution.
+
+------------------------------------------------------------------------
+swift-nio-extras/Sources/CNIOExtrasZlib/deflate.c
+
+deflate.c -- compress data using the deflation algorithm
+Copyright (C) 1995-2026 Jean-loup Gailly and Mark Adler
+For conditions of distribution and use, see copyright notice in zlib.h
+
+------------------------------------------------------------------------
+swift-nio-extras/Sources/CNIOExtrasZlib/deflate.c
+swift-nio-extras/Sources/CNIOExtrasZlib/inftrees.c
+
+If you use the zlib library in a product, an acknowledgment is welcome
+in the documentation of your product. If for some reason you cannot
+include such an acknowledgment, I would appreciate that you keep this
+copyright string in the executable of your product.
+
+------------------------------------------------------------------------
+swift-nio-extras/Sources/CNIOExtrasZlib/include/nioextras-zconf.h
+
+zconf.h -- configuration of the zlib compression library
+Copyright (C) 1995-2026 Jean-loup Gailly, Mark Adler
+For conditions of distribution and use, see copyright notice in zlib.h
+
+------------------------------------------------------------------------
+swift-nio-extras/Sources/CNIOExtrasZlib/include/nioextras-zlib.h
+
+zlib.h -- interface of the 'zlib' general purpose compression library
+version 1.3.2.1, February xxth, 2026
+
+Copyright (C) 1995-2026 Jean-loup Gailly and Mark Adler
+
+This software is provided 'as-is', without any express or implied
+warranty.  In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not
+claim that you wrote the original software. If you use this software
+in a product, an acknowledgment in the product documentation would be
+appreciated but is not required.
+2. Altered source versions must be plainly marked as such, and must not be
+misrepresented as being the original software.
+3. This notice may not be removed or altered from any source distribution.
+
+Jean-loup Gailly        Mark Adler
+jloup@gzip.org          madler@alumni.caltech.edu
+
+
+The data format used by the zlib library is described by RFCs (Request for
+Comments) 1950 to 1952 at https://datatracker.ietf.org/doc/html/rfc1950
+(zlib format), rfc1951 (deflate format) and rfc1952 (gzip format).
+
+------------------------------------------------------------------------
+swift-nio-extras/Sources/CNIOExtrasZlib/inffast.c
+
+inffast.c -- fast decoding
+Copyright (C) 1995-2026 Mark Adler
+For conditions of distribution and use, see copyright notice in zlib.h
+
+------------------------------------------------------------------------
+swift-nio-extras/Sources/CNIOExtrasZlib/inflate.c
+
+inflate.c -- zlib decompression
+Copyright (C) 1995-2026 Mark Adler
+For conditions of distribution and use, see copyright notice in zlib.h
+
+------------------------------------------------------------------------
+swift-nio-extras/Sources/CNIOExtrasZlib/inftrees.c
+
+inftrees.c -- generate Huffman trees for efficient decoding
+Copyright (C) 1995-2026 Mark Adler
+For conditions of distribution and use, see copyright notice in zlib.h
+
+------------------------------------------------------------------------
+swift-nio-extras/Sources/CNIOExtrasZlib/nioextras-deflate.h
+
+deflate.h -- internal compression state
+Copyright (C) 1995-2026 Jean-loup Gailly
+For conditions of distribution and use, see copyright notice in zlib.h
+
+------------------------------------------------------------------------
+swift-nio-extras/Sources/CNIOExtrasZlib/nioextras-gzguts.h
+
+gzguts.h -- zlib internal header definitions for gz* operations
+Copyright (C) 2004-2026 Mark Adler
+For conditions of distribution and use, see copyright notice in zlib.h
+
+------------------------------------------------------------------------
+swift-nio-extras/Sources/CNIOExtrasZlib/nioextras-inffast.h
+
+inffast.h -- header to use inffast.c
+Copyright (C) 1995-2003, 2010 Mark Adler
+For conditions of distribution and use, see copyright notice in zlib.h
+
+------------------------------------------------------------------------
+swift-nio-extras/Sources/CNIOExtrasZlib/nioextras-inflate.h
+
+inflate.h -- internal inflate state definition
+Copyright (C) 1995-2019 Mark Adler
+For conditions of distribution and use, see copyright notice in zlib.h
+
+------------------------------------------------------------------------
+swift-nio-extras/Sources/CNIOExtrasZlib/nioextras-inftrees.h
+
+inftrees.h -- header to use inftrees.c
+Copyright (C) 1995-2026 Mark Adler
+For conditions of distribution and use, see copyright notice in zlib.h
+
+------------------------------------------------------------------------
+swift-nio-extras/Sources/CNIOExtrasZlib/nioextras-zutil.h
+
+zutil.h -- internal interface and configuration of the compression library
+Copyright (C) 1995-2026 Jean-loup Gailly, Mark Adler
+For conditions of distribution and use, see copyright notice in zlib.h
+
+------------------------------------------------------------------------
+swift-nio-extras/Sources/CNIOExtrasZlib/trees.c
+
+trees.c -- output deflated data using Huffman coding
+Copyright (C) 1995-2026 Jean-loup Gailly
+detect_data_type() function provided freely by Cosmin Truta, 2006
+For conditions of distribution and use, see copyright notice in zlib.h
+
+------------------------------------------------------------------------
+swift-nio-extras/Sources/CNIOExtrasZlib/zutil.c
+
+zutil.c -- target dependent utility functions for the compression library
+Copyright (C) 1995-2026 Jean-loup Gailly
+For conditions of distribution and use, see copyright notice in zlib.h
+
+------------------------------------------------------------------------
+swift-nio-http2/Sources/NIOHPACK/HuffmanTables.swift
+
+This implementation of a Huffman decoding table for HTTP/2 is essentially a
+Swift port of the C tables from nghttp2's Huffman decoding implementation,
+and is thus clearly a derivative work of the nghttp2 file
+``nghttp2_hd_huffman_data.c``, obtained from https://github.com/tatsuhiro-t/nghttp2/.
+That work is also available under the Apache 2.0 license under the following terms:
+
+Copyright (c) 2013 Tatsuhiro Tsujikawa
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+------------------------------------------------------------------------
+swift-nio-http2/Sources/NIOHTTP2/NIOHTTP2ServerConnectionManagementHandler+StateMachine.swift
+swift-nio-http2/Sources/NIOHTTP2/NIOHTTP2ServerConnectionManagementHandler.swift
+swift-nio-http2/Sources/NIOHTTP2/Timer.swift
+
+swift-format-ignore: NoBlockComments
+
+Copyright 2024, gRPC Authors All rights reserved.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+------------------------------------------------------------------------
+swift-nio-ssl/Sources/CNIOBoringSSL/crypto/cpu_aarch64_openbsd.cc
+
+Copyright (c) 2022, Robert Nagy <robert.nagy@gmail.com>
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
+SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION
+OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
+CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+------------------------------------------------------------------------
+swift-nio-ssl/Sources/CNIOBoringSSL/crypto/cpu_aarch64_win.cc
+
+Copyright 2018 The BoringSSL Authors
+Copyright (c) 2020, Arm Ltd.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
+SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION
+OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
+CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+------------------------------------------------------------------------
+swift-nio-ssl/Sources/CNIOBoringSSL/crypto/ecdh/ecdh.cc
+swift-nio-ssl/Sources/CNIOBoringSSL/crypto/fipsmodule/ec/ec_key.cc.inc
+swift-nio-ssl/Sources/CNIOBoringSSL/crypto/fipsmodule/ecdh/ecdh.cc.inc
+swift-nio-ssl/Sources/CNIOBoringSSL/include/CNIOBoringSSL_ecdh.h
+
+Copyright 2002-2016 The OpenSSL Project Authors. All Rights Reserved.
+Copyright (c) 2002, Oracle and/or its affiliates. All rights reserved.
+
+Licensed under the OpenSSL license (the "License").  You may not use
+this file except in compliance with the License.  You can obtain a copy
+in the file LICENSE in the source distribution or at
+https://www.openssl.org/source/license.html
+
+------------------------------------------------------------------------
+swift-nio-ssl/Sources/CNIOBoringSSL/crypto/fipsmodule/bn/internal.h
+swift-nio-ssl/Sources/CNIOBoringSSL/include/CNIOBoringSSL_bn.h
+swift-nio-ssl/Sources/CNIOBoringSSL/include/CNIOBoringSSL_ssl3.h
+swift-nio-ssl/Sources/CNIOBoringSSL/include/CNIOBoringSSL_x509.h
+swift-nio-ssl/Sources/CNIOBoringSSL/ssl/handshake.cc
+swift-nio-ssl/Sources/CNIOBoringSSL/ssl/s3_both.cc
+swift-nio-ssl/Sources/CNIOBoringSSL/ssl/ssl_cert.cc
+
+Copyright 1995-2016 The OpenSSL Project Authors. All Rights Reserved.
+Copyright (c) 2002, Oracle and/or its affiliates. All rights reserved.
+
+Licensed under the OpenSSL license (the "License").  You may not use
+this file except in compliance with the License.  You can obtain a copy
+in the file LICENSE in the source distribution or at
+https://www.openssl.org/source/license.html
+
+------------------------------------------------------------------------
+swift-nio-ssl/Sources/CNIOBoringSSL/crypto/fipsmodule/bn/montgomery_inv.cc.inc
+
+Copyright 2016 Brian Smith.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
+SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION
+OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
+CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+------------------------------------------------------------------------
+swift-nio-ssl/Sources/CNIOBoringSSL/crypto/fipsmodule/bn/rsaz_exp.cc.inc
+swift-nio-ssl/Sources/CNIOBoringSSL/crypto/fipsmodule/bn/rsaz_exp.h
+
+Copyright 2013-2016 The OpenSSL Project Authors. All Rights Reserved.
+Copyright (c) 2012, Intel Corporation. All Rights Reserved.
+
+Licensed under the OpenSSL license (the "License").  You may not use
+this file except in compliance with the License.  You can obtain a copy
+in the file LICENSE in the source distribution or at
+https://www.openssl.org/source/license.html
+
+Originally written by Shay Gueron (1, 2), and Vlad Krasnov (1)
+(1) Intel Corporation, Israel Development Center, Haifa, Israel
+(2) University of Haifa, Israel
+
+------------------------------------------------------------------------
+swift-nio-ssl/Sources/CNIOBoringSSL/crypto/fipsmodule/ec/ec.cc.inc
+swift-nio-ssl/Sources/CNIOBoringSSL/crypto/fipsmodule/ec/ec_montgomery.cc.inc
+swift-nio-ssl/Sources/CNIOBoringSSL/crypto/fipsmodule/ec/internal.h
+swift-nio-ssl/Sources/CNIOBoringSSL/crypto/fipsmodule/ec/simple.cc.inc
+swift-nio-ssl/Sources/CNIOBoringSSL/crypto/fipsmodule/ec/wnaf.cc.inc
+
+Copyright 2001-2016 The OpenSSL Project Authors. All Rights Reserved.
+Copyright (c) 2002, Oracle and/or its affiliates. All rights reserved.
+
+Licensed under the OpenSSL license (the "License").  You may not use
+this file except in compliance with the License.  You can obtain a copy
+in the file LICENSE in the source distribution or at
+https://www.openssl.org/source/license.html
+
+------------------------------------------------------------------------
+swift-nio-ssl/Sources/CNIOBoringSSL/crypto/fipsmodule/ec/oct.cc.inc
+
+Copyright 2011-2016 The OpenSSL Project Authors. All Rights Reserved.
+Copyright (c) 2002, Oracle and/or its affiliates. All rights reserved.
+
+Licensed under the OpenSSL license (the "License").  You may not use
+this file except in compliance with the License.  You can obtain a copy
+in the file LICENSE in the source distribution or at
+https://www.openssl.org/source/license.html
+
+------------------------------------------------------------------------
+swift-nio-ssl/Sources/CNIOBoringSSL/crypto/fipsmodule/ec/p256-nistz-table.h
+
+Copyright 2014-2016 The OpenSSL Project Authors. All Rights Reserved.
+Copyright (c) 2015, Intel Inc.
+
+Licensed under the OpenSSL license (the "License").  You may not use
+this file except in compliance with the License.  You can obtain a copy
+in the file LICENSE in the source distribution or at
+https://www.openssl.org/source/license.html
+
+------------------------------------------------------------------------
+swift-nio-ssl/Sources/CNIOBoringSSL/crypto/fipsmodule/ec/p256-nistz.cc.inc
+swift-nio-ssl/Sources/CNIOBoringSSL/crypto/fipsmodule/ec/p256-nistz.h
+
+Copyright 2014-2016 The OpenSSL Project Authors. All Rights Reserved.
+Copyright (c) 2014, Intel Corporation. All Rights Reserved.
+
+Licensed under the OpenSSL license (the "License").  You may not use
+this file except in compliance with the License.  You can obtain a copy
+in the file LICENSE in the source distribution or at
+https://www.openssl.org/source/license.html
+
+Originally written by Shay Gueron (1, 2), and Vlad Krasnov (1)
+(1) Intel Corporation, Israel Development Center, Haifa, Israel
+(2) University of Haifa, Israel
+
+Reference:
+S.Gueron and V.Krasnov, "Fast Prime Field Elliptic Curve Cryptography with
+                         256 Bit Primes"
+
+------------------------------------------------------------------------
+swift-nio-ssl/Sources/CNIOBoringSSL/crypto/fipsmodule/service_indicator/internal.h
+swift-nio-ssl/Sources/CNIOBoringSSL/crypto/fipsmodule/service_indicator/service_indicator.cc.inc
+swift-nio-ssl/Sources/CNIOBoringSSL/include/CNIOBoringSSL_service_indicator.h
+
+Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
+SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION
+OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
+CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+------------------------------------------------------------------------
+swift-nio-ssl/Sources/CNIOBoringSSL/include/CNIOBoringSSL_ec.h
+swift-nio-ssl/Sources/CNIOBoringSSL/include/CNIOBoringSSL_ec_key.h
+
+Copyright 2000-2016 The OpenSSL Project Authors. All Rights Reserved.
+Copyright (c) 2002, Oracle and/or its affiliates. All rights reserved.
+
+Licensed under the OpenSSL license (the "License").  You may not use
+this file except in compliance with the License.  You can obtain a copy
+in the file LICENSE in the source distribution or at
+https://www.openssl.org/source/license.html
+
+------------------------------------------------------------------------
+swift-nio-ssl/Sources/CNIOBoringSSL/include/CNIOBoringSSL_ssl.h
+swift-nio-ssl/Sources/CNIOBoringSSL/include/CNIOBoringSSL_tls1.h
+swift-nio-ssl/Sources/CNIOBoringSSL/ssl/handshake_client.cc
+swift-nio-ssl/Sources/CNIOBoringSSL/ssl/handshake_server.cc
+swift-nio-ssl/Sources/CNIOBoringSSL/ssl/internal.h
+swift-nio-ssl/Sources/CNIOBoringSSL/ssl/s3_lib.cc
+swift-nio-ssl/Sources/CNIOBoringSSL/ssl/ssl_cipher.cc
+swift-nio-ssl/Sources/CNIOBoringSSL/ssl/ssl_lib.cc
+swift-nio-ssl/Sources/CNIOBoringSSL/ssl/ssl_x509.cc
+
+Copyright 1995-2016 The OpenSSL Project Authors. All Rights Reserved.
+Copyright (c) 2002, Oracle and/or its affiliates. All rights reserved.
+Copyright 2005 Nokia. All rights reserved.
+
+Licensed under the OpenSSL license (the "License").  You may not use
+this file except in compliance with the License.  You can obtain a copy
+in the file LICENSE in the source distribution or at
+https://www.openssl.org/source/license.html
+
+------------------------------------------------------------------------
+swift-nio-ssl/Sources/CNIOBoringSSL/ssl/d1_srtp.cc
+
+DTLS code by Eric Rescorla <ekr@rtfm.com>
+
+Copyright (C) 2006, Network Resonance, Inc.
+Copyright (C) 2011, RTFM, Inc.
+
+------------------------------------------------------------------------
+swift-nio-ssl/Sources/CNIOBoringSSL/ssl/ssl_asn1.cc
+swift-nio-ssl/Sources/CNIOBoringSSL/ssl/ssl_session.cc
+swift-nio-ssl/Sources/CNIOBoringSSL/ssl/ssl_stat.cc
+swift-nio-ssl/Sources/CNIOBoringSSL/ssl/ssl_transcript.cc
+swift-nio-ssl/Sources/CNIOBoringSSL/ssl/t1_enc.cc
+
+Copyright 1995-2016 The OpenSSL Project Authors. All Rights Reserved.
+Copyright 2005 Nokia. All rights reserved.
+
+Licensed under the OpenSSL license (the "License").  You may not use
+this file except in compliance with the License.  You can obtain a copy
+in the file LICENSE in the source distribution or at
+https://www.openssl.org/source/license.html
+
+------------------------------------------------------------------------
+swift-nio/Sources/CNIOSHA1/c_nio_sha1.c
+
+Additional changes for SwiftNIO:
+- prefixed all symbols by 'c_nio_'
+- removed the _KERNEL include guards
+- defined the __min_size macro inline
+- included sys/endian.h on Android
+- use welcoming language (soundness check)
+- ensure BYTE_ORDER is defined
+
+$KAME: sha1.c,v 1.5 2000/11/08 06:13:08 itojun Exp $
+-
+SPDX-License-Identifier: BSD-3-Clause
+
+Copyright (C) 1995, 1996, 1997, and 1998 WIDE Project.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. Neither the name of the project nor the names of its contributors
+   may be used to endorse or promote products derived from this software
+   without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE PROJECT AND CONTRIBUTORS ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE PROJECT OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.
+
+------------------------------------------------------------------------
+swift-nio/Sources/CNIOSHA1/include/CNIOSHA1.h
+
+-
+SPDX-License-Identifier: BSD-3-Clause
+
+Copyright (C) 1995, 1996, 1997, and 1998 WIDE Project.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. Neither the name of the project nor the names of its contributors
+   may be used to endorse or promote products derived from this software
+   without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE PROJECT AND CONTRIBUTORS ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE PROJECT OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.
+
+
+FIPS pub 180-1: Secure Hash Algorithm (SHA-1)
+based on: http://csrc.nist.gov/fips/fip180-1.txt
+implemented by Jun-ichiro itojun Itoh <itojun@itojun.org>
+
+------------------------------------------------------------------------
+swift-sodium/Sodium/Version.swift
+
+Version.swift
+ Sodium
+
+ Created by Frank on 13/07/2021.
+ Copyright © 2021 Frank Denis. All rights reserved.
+
+------------------------------------------------------------------------
+swift-transformers/Sources/Tokenizers/BPETokenizer.swift
+
+BPETokenizer.swift
+ CoreMLBert
+
+ Created by Julien Chaumond on 18/07/2019.
+ Copyright © 2019 Hugging Face. All rights reserved.
+
+------------------------------------------------------------------------
+swift-transformers/Sources/Tokenizers/BertTokenizer.swift
+
+BertTokenizer.swift
+ CoreMLBert
+
+ Created by Julien Chaumond on 27/06/2019.
+ Copyright © 2019 Hugging Face. All rights reserved.
+
+------------------------------------------------------------------------
+swift-transformers/Sources/Tokenizers/ByteEncoder.swift
+
+ByteEncoder.swift
+ CoreMLBert
+
+ Created by Julien Chaumond on 18/07/2019.
+ Copyright © 2019 Hugging Face. All rights reserved.
+
+------------------------------------------------------------------------
+swift-transformers/Sources/Tokenizers/TokenLattice.swift
+
+TokenLattice.swift
+
+
+ Created by Pedro Cuenca on 20240117.
+ Copyright © 2024 Hugging Face. All rights reserved.
+
+------------------------------------------------------------------------
+swift-transformers/Sources/Tokenizers/Trie.swift
+
+Trie.swift
+
+
+ Created by Pedro Cuenca on 20240112.
+ Copyright © 2024 Hugging Face. All rights reserved.
+
+------------------------------------------------------------------------
+swift-transformers/Sources/Tokenizers/UnigramTokenizer.swift
+
+UnigramTokenizer.swift
+
+
+ Created by Pedro Cuenca on 20240131.
+ Copyright © 2024 Hugging Face. All rights reserved.
+
+------------------------------------------------------------------------
+yyjson/misc/jsoninfo.c
+
+==============================================================================
+A command line tool to print JSON info and rewrite JSON.
+Copyright (C) 2020 Yaoyuan <ibireme@gmail.com>.
+
+Released under the MIT License:
+https://github.com/ibireme/yyjson/blob/master/LICENSE
+*============================================================================
+
+------------------------------------------------------------------------
+yyjson/misc/make_tables.c
+
+==============================================================================
+Make look-up tables for yyjson.
+Copyright (C) 2020 Yaoyuan <ibireme@gmail.com>.
+
+Released under the MIT License:
+https://github.com/ibireme/yyjson/blob/master/LICENSE
+*============================================================================
+
+------------------------------------------------------------------------
+yyjson/src/yyjson.c
+yyjson/src/yyjson.h
+
+==============================================================================
+Copyright (c) 2020 YaoYuan <ibireme@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*============================================================================

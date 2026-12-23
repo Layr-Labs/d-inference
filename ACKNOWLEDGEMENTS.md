@@ -1,13 +1,14 @@
 # Third-party acknowledgements
 
-> Last updated: 2026-12-05
+> Last updated: 2026-12-22
 
 Darkbloom builds on the work of third-party library authors, maintainers, and
 contributors. Thank you for the software that makes this project possible.
 
 This page acknowledges our direct library dependencies, the core inference
-stack, and explicitly credited adaptations. Each linked project provides its
-own license information.
+stack, and explicitly credited adaptations. The license texts are in
+[provider-swift/ThirdPartyNotices](provider-swift/ThirdPartyNotices/README.md) and, in the
+installed app, in `Darkbloom.app/Contents/Resources/ThirdPartyNotices`.
 
 ## Inference and provider
 
@@ -96,6 +97,9 @@ original projects and their contributors for the foundations of these forks.
 | [Hummingbird WebSocket](https://github.com/hummingbird-project/hummingbird-websocket) | WebSocket support for provider test servers. |
 
 ## Adapted work
+
+We acknowledge [Splash](https://github.com/incoai/splash) (Apache License 2.0) and its
+contributors for the attention kernels adapted in MLX Swift LM.
 
 We acknowledge [oMLX](https://github.com/jundot/omlx) and its contributors for
 the persistent-residency policy intent adapted in our MiMo provider code. The

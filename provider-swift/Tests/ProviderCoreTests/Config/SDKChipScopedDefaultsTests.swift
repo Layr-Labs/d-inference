@@ -188,6 +188,19 @@ struct SDKChipScopedDefaultsTests {
         }
     }
 
+    @Test func anM3UltrasListReachesNoOtherChip() {
+        let key = "DARKBLOOM_TEST_M3_ULTRA_SWITCH"
+        func on(_ chip: String) -> [String] {
+            SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip, m3Ultra: [key])
+        }
+        #expect(on("Apple M3 Ultra") == SDKFeatureDefaults.onByDefault + [key])
+        for chip in ["Apple M5 Ultra", "Apple M5 Max", "Apple M4 Max", "Apple M3 Max", "Apple M3", "Unknown"] {
+            #expect(!on(chip).contains(key), "\(chip)")
+        }
+        // This release puts nothing on it.
+        #expect(SDKFeatureDefaults.m3UltraOnly.isEmpty)
+    }
+
     @Test(arguments: ["Apple M5 Max", "Apple M5 Ultra"])
     func qwen4CohortRollbackClearsOnlyAParentsMarkedDefault(chip: String) {
         let key = "DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS"

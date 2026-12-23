@@ -348,6 +348,10 @@ public enum SDKFeatureDefaults {
 
     static let m5UltraOnly: [String] = gemmaFusedDecode + [gemmaGroup32Experts] + gemmaFewerLaunches
 
+    /// Process-wide switches on by default only on an M3 Ultra. Empty: nothing
+    /// is on there that is not on everywhere.
+    static let m3UltraOnly: [String] = []
+
     /// One shipping-profile setting: the value the profile sets and the value
     /// an operator sets to roll that one key back, which reaches an installed
     /// service wherever it differs from the value. A rollback reproduces the
@@ -825,9 +829,11 @@ public enum SDKFeatureDefaults {
         "DARKBLOOM_QWEN4_MIRROR_BOUNDED", "DARKBLOOM_QWEN4_SPARSE_VERIFY_BATCH",
     ]
 
-    static func chipScopedOnByDefault(chipName: String) -> [String] {
+    /// `m3Ultra` is `m3UltraOnly` unless a test passes a list.
+    static func chipScopedOnByDefault(chipName: String, m3Ultra: [String] = m3UltraOnly) -> [String] {
         switch parseChipIdentity(chipName) {
         case (.m5, .ultra): return onByDefault + m5UltraOnly
+        case (.m3, .ultra): return onByDefault + m3Ultra
         case (.m5, .max): return onByDefault + m5MaxDefaults
         default: return onByDefault
         }
@@ -875,7 +881,7 @@ public enum SDKFeatureDefaults {
         // or a build with the M5 Ultra row-block default passes it marked.
         qwen4CohortRowsKey,
         "DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS",
-    ]).union(m5UltraOnly).union(m5MaxDefaults).union(providerPromotions.keys)
+    ]).union(m5UltraOnly).union(m3UltraOnly).union(m5MaxDefaults).union(providerPromotions.keys)
 
     /// The keys a parent `darkbloom` injected: named in `environment`'s marker
     /// and still set, injectable at the release value, or a shipping-profile

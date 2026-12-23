@@ -1,0 +1,94 @@
+--- a/Sources/ProviderCore/Service/LaunchAgent.swift
++++ b/Sources/ProviderCore/Service/LaunchAgent.swift
+@@ -909,6 +909,10 @@
+         // next step's cell instead of waiting for a long prompt's whole
+         // prefill; off unless `1`, `true`, `yes` or `on`.
+         "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE_ON_GRID",
++        // SDK-read (`Qwen4ExpWeightRequant.gdnBits`, once per process): W8C
++        // GDN 30-layer weight requant opt-in, exact `6` or `4`; unset, `0` or
++        // any other value keeps the parent 8-bit weights (off by default).
++        "DARKBLOOM_QWEN4_TARGET_GDN_WEIGHT_BITS",
+         // SDK-read (`CBv2LayerSubmission.configuredStride`, once per process):
+         // every CBv2 engine without its own stride submits its decode steps'
+         // graphs every N attention layers; unset or `0` is off.
+--- a/Sources/ProviderCore/Inference/Engine/Bridge/EngineV2Bridge+Submission.swift
++++ b/Sources/ProviderCore/Inference/Engine/Bridge/EngineV2Bridge+Submission.swift
+@@ -2,6 +2,7 @@
+ // Tokenization, cache staging, and engine submission.
+ 
+ import Foundation
++import MLXLLM
+ import MLXLMCommon
+ import ProviderCoreFoundation
+ 
+@@ -491,6 +492,13 @@
+         // The engine is asked for the output resolved above, which the service
+         // allowance was sized for, not the translation's `max_tokens ?? default`.
+         cbv2Request.maxTokens = maxOutputTokens
++        // W8C weight-requant candidate identity: state computed at another
++        // precision is never restored from a prefix cache or checkpoint; unset
++        // leaves the parent cache salt unchanged.
++        if let transform = Qwen4ExpWeightRequant.activeTransformID {
++            let scope = cbv2Request.cacheSalt ?? ""
++            cbv2Request.cacheSalt = scope.isEmpty ? transform : scope + "|" + transform
++        }
+         // 0, but for a loop exit's continuation (`EngineAdmissionPriority`).
+         cbv2Request.priority = EngineAdmissionPriority.current
+         cbv2Request.mimoClusterImages = mimoClusterImages
+--- a/Tests/ProviderCoreTests/Config/KillSwitchForwardingTests.swift
++++ b/Tests/ProviderCoreTests/Config/KillSwitchForwardingTests.swift
+@@ -117,6 +117,8 @@
+         "DARKBLOOM_TTFT_TRACE", "DARKBLOOM_LOCAL_HEAD_HOLD_WAKE",
+         // Only me's lifecycle loop writes its state files on change.
+         "DARKBLOOM_LIFECYCLE_WRITE_ON_CHANGE",
++        // GDN weight requant opt-in (exact `6` or `4`).
++        "DARKBLOOM_QWEN4_TARGET_GDN_WEIGHT_BITS",
+     ]
+ 
+     @Test func eachOptInIsForwardedOn() {
+@@ -127,6 +129,23 @@
+         }
+     }
+ 
++    /// The GDN weight-requant opt-in forwards every non-empty value verbatim;
++    /// a near name does not.
++    @Test func theGDNWeightRequantSwitchIsForwardedAndANearNameIsNot() {
++        let key = "DARKBLOOM_QWEN4_TARGET_GDN_WEIGHT_BITS"
++        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
++        for value in ["0", "4", "6", "8", "bogus"] {
++            #expect(Self.forwarded(key, value) == value, "\(value)")
++        }
++        for unlisted in [
++            "DARKBLOOM_QWEN4_TARGET_GDN_WEIGHT", "DARKBLOOM_QWEN4_TARGET_GDN_WEIGHT_BITS2",
++            "DARKBLOOM_QWEN4_TARGET_GDN_WEIGHT_BITS_MIN", "darkbloom_qwen4_target_gdn_weight_bits",
++        ] {
++            #expect(!LaunchAgent.inferencePassthroughEnvKeys.contains(unlisted), "\(unlisted)")
++            #expect(Self.forwarded(unlisted, "6") == nil, "\(unlisted)")
++        }
++    }
++
+     /// The rate floor adds exactly one name, matched exactly: the switch is forwarded at
+     /// any value, and a near name (a prefix or an extension of it) is not.
+     @Test func theRateFloorSwitchIsForwardedAndANearNameIsNot() {
+--- a/Tests/ProviderCoreTests/Config/SDKOptInSpeedSwitchesTests.swift
++++ b/Tests/ProviderCoreTests/Config/SDKOptInSpeedSwitchesTests.swift
+@@ -13,7 +13,8 @@
+ 
+     @Test func everySwitchReachesTheInstalledService() {
+         let forwardedOptIns = ["DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS",
+-                               "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE_ON_GRID"]
++                               "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE_ON_GRID",
++                               "DARKBLOOM_QWEN4_TARGET_GDN_WEIGHT_BITS"]
+         for key in Self.onKeys + forwardedOptIns {
+             #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key), "\(key)")
+             #expect(LaunchAgent.passthroughEnvironment(from: [key: "0"], injected: [])[key] == "0", "\(key)")
+@@ -45,7 +46,8 @@
+                     "DARKBLOOM_INKLING2_DSPARK_COMPILED_CHAIN", "DARKBLOOM_INKLING2_DSPARK_CERTIFIED",
+                     "DARKBLOOM_INKLING_MTP_COUPLED", "DARKBLOOM_GEMMA4_MTP_COUPLED", "DARKBLOOM_GEMMA4_CB_OPS",
+                     "DARKBLOOM_INKLING2_MTP_CB_OPS",
+-                    "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE_ON_GRID"] {
++                    "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE_ON_GRID",
++                    "DARKBLOOM_QWEN4_TARGET_GDN_WEIGHT_BITS"] {
+             #expect(!SDKFeatureDefaults.onByDefault.contains(key), "\(key)")
+             #expect(SDKFeatureDefaults.plan(environment: [:]).set[key] == nil, "\(key)")
+         }

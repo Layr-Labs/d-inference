@@ -1,0 +1,613 @@
+diff --git a/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2Qwen4CausalSoftmax.swift b/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2Qwen4CausalSoftmax.swift
+--- a/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2Qwen4CausalSoftmax.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2Qwen4CausalSoftmax.swift
+@@ -40,6 +40,28 @@
+     /// Set by `preCheck` when every probe matched MLX's call bit for bit.
+     nonisolated(unsafe) private static var verified = false
+     public static var isVerified: Bool { enabled && lock.withLock { verified } }
++    nonisolated(unsafe) private static var fusedGatedVerified = false
++    public static var isFusedGatedVerified: Bool {
++        enabled && fusedGatedMode != "off" && lock.withLock { fusedGatedVerified }
++    }
++    /// Strict parser: off unless race/1/true/on/yes/auto or force.
++    public static func parseFusedGatedMode(_ raw: String?) -> String {
++        let r = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
++        if r == "force" { return "force" }
++        if ["1", "true", "on", "yes", "race", "auto"].contains(r) { return "race" }
++        return "off"
++    }
++    /// `DARKBLOOM_QWEN4_QSA_FUSED_GATED=0|race|force` (default 0/off).
++    static let fusedGatedMode = parseFusedGatedMode(
++        Qwen4ExpEnvironment.snapshot["DARKBLOOM_QWEN4_QSA_FUSED_GATED"])
++    public static let fusedGatedEnabled = fusedGatedMode != "off"
++    private static let naxAvailable: Bool = {
++        #if os(macOS) || os(iOS) || os(tvOS) || os(visionOS)
++        return GPU.gemma4ExpertQMMDiagnostics().naxAvailable
++        #else
++        return false
++        #endif
++    }()
+ 
+     public static let headDim = 256
+     public static let maxKeys = 4096
+@@ -73,6 +95,49 @@
+         else { return nil }
+         return composed(
+             queries: queries, keys: keys, values: values, scale: scale, prescaled: prescaled)
++    }
++
++    public static func canAttendPrefillGated(
++        queries: MLXArray, keys: MLXArray, values: MLXArray, gate: MLXArray,
++        historyCount: Int, blockSize: Int
++    ) -> Bool {
++        guard enabled, fusedGatedMode != "off", lock.withLock({ fusedGatedVerified }),
++            blockSize == 128, queries.ndim == 4, keys.ndim == 4, values.ndim == 4,
++            gate.ndim == 4, queries.dtype == .bfloat16, keys.dtype == .bfloat16,
++            values.dtype == .bfloat16, gate.dtype == .bfloat16, queries.dim(0) == 1,
++            keys.dim(0) == 1, values.dim(0) == 1, gate.dim(0) == 1, queries.dim(1) == 16,
++            keys.dim(1) == 2, values.dim(1) == 2, gate.dim(2) == 16,
++            queries.dim(3) == headDim, keys.dim(3) == headDim, values.dim(3) == headDim,
++            gate.dim(3) == headDim
++        else { return false }
++        let qL = queries.dim(2), kL = historyCount + keys.dim(2)
++        return qL > 0 && qL <= 512 && qL % blockSize == 0 && kL >= qL && kL <= 512
++            && kL % blockSize == 0 && values.dim(2) == keys.dim(2) && gate.dim(1) == qL
++    }
++
++    public static func attendPrefillGated(
++        queries: MLXArray, keys: MLXArray, values: MLXArray, gate: MLXArray, scale: Float,
++        blockSize: Int
++    ) -> MLXArray? {
++        guard canAttendPrefillGated(
++            queries: queries, keys: keys, values: values, gate: gate, historyCount: 0,
++            blockSize: blockSize)
++        else { return nil }
++        return runFusedGated(
++            queries: queries, keys: keys, values: values, gate: gate, scale: scale,
++            blockSize: blockSize)
++    }
++
++    private static func runFusedGated(
++        queries: MLXArray, keys: MLXArray, values: MLXArray, gate: MLXArray, scale: Float,
++        blockSize: Int
++    ) -> MLXArray? {
++        let qL = queries.dim(2)
++        return fusedGatedKernel(
++            [contiguous(queries), contiguous(keys), contiguous(values), gate, MLXArray([scale])],
++            template: [("T", DType.bfloat16), ("H", 16), ("REPEATS", 8), ("BLOCK", blockSize)],
++            grid: (16 * 128, qL / 16, 1), threadGroup: (128, 1, 1),
++            outputShapes: [[1, qL, 16 * headDim]], outputDTypes: [.bfloat16]).first
+     }
+ 
+     /// The fallback's ops (mlx/fast.cpp) with the mask and softmax fused.
+@@ -153,6 +218,7 @@
+         let passed = ok == true
+         lock.withLock { verified = passed }
+         let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
++        let fgNote = passed && fusedGatedEnabled ? preCheckFusedGated(heads: heads, kvHeads: kvHeads) : ""
+         FileHandle.standardError.write(
+             Data(
+                 ("[qwen4-qsa-masked-softmax] load-time check: "
+@@ -160,9 +226,228 @@
+                         ? "\(shapes.count * 2) probes matched"
+                         : (ok == nil ? "launch error" : "\(failed) probes mismatched")
+                             + ", MLX's call kept")
++                    + fgNote
+                     + String(format: ", %.0f ms\n", ms)).utf8))
+         return passed
+     }
++
++    private static func preCheckFusedGated(heads: Int, kvHeads: Int) -> String {
++        lock.withLock { fusedGatedVerified = false }
++        guard naxAvailable, fusedGatedMode != "off", heads == 16, kvHeads == 2 else { return "" }
++        let sc = 1 / Float(headDim).squareRoot()
++        func ref(_ q: MLXArray, _ k: MLXArray, _ v: MLXArray, _ g: MLXArray) -> MLXArray {
++            let qL = q.dim(2), h = k.dim(2) - qL
++            let outs = stride(from: 0, to: qL, by: 128).map { o in
++                composed(
++                    queries: q[0..., 0..., o ..< (o + 128), 0...],
++                    keys: k[0..., 0..., 0 ..< (h + o + 128), 0...],
++                    values: v[0..., 0..., 0 ..< (h + o + 128), 0...], scale: sc)
++            }
++            let att = outs.count == 1 ? outs[0] : concatenated(outs, axis: 2)
++            return (att.transposed(0, 2, 1, 3) * sigmoid(g)).reshaped(1, qL, 16 * headDim)
++        }
++        let ok = (try? withError { e -> Bool in
++            for (i, (qL, kL)) in [(512, 512), (256, 256), (128, 128), (128, 512)].enumerated() {
++                for (tr, m) in [Float(1), 6].enumerated() {
++                    let ks = MLXRandom.split(
++                        key: MLXRandom.key(UInt64(0x52A0_0000 + i * 16 + tr)), into: 4)
++                    let q = (MLXRandom.normal([1, 16, qL, headDim], key: ks[0]) * m)
++                        .asType(.bfloat16)
++                    let k = (MLXRandom.normal([1, 2, kL, headDim], key: ks[1]) * m)
++                        .asType(.bfloat16)
++                    let v = MLXRandom.normal([1, 2, kL, headDim], key: ks[2]).asType(.bfloat16)
++                    let g =
++                        (MLXRandom.normal([1, qL, 16, 2 * headDim], key: ks[3]) * m)
++                        .asType(.bfloat16).split(parts: 2, axis: -1)[1]
++                    guard
++                        let got = runFusedGated(
++                            queries: q, keys: k, values: v, gate: g, scale: sc, blockSize: 128)
++                    else { return false }
++                    let want = ref(q, k, v, g)
++                    try e.check()
++                    let same =
++                        got.shape == want.shape && got.dtype == want.dtype
++                        ? all(got.view(dtype: .uint16) .== want.view(dtype: .uint16))
++                        : MLXArray(false)
++                    CBv2DeferredHostFill.resolveBeforeEvaluation()
++                    try checkedEval(same)
++                    guard same.item(Bool.self) else { return false }
++                }
++            }
++            return true
++        }) ?? false
++        guard ok else { return "; fused-gated=DIFFERENT" }
++        if fusedGatedMode == "force" {
++            lock.withLock { fusedGatedVerified = true }
++            return "; fused-gated=forced"
++        }
++        let res = try? withError { e -> (Bool, Double) in
++            let probes = try (0 ..< 10).map { idx -> (MLXArray, MLXArray, MLXArray, MLXArray) in
++                let ks = MLXRandom.split(key: MLXRandom.key(UInt64(0x52B0_0000 + idx)), into: 4)
++                let q = MLXRandom.normal([1, 16, 512, headDim], key: ks[0]).asType(.bfloat16)
++                let k = MLXRandom.normal([1, 2, 512, headDim], key: ks[1]).asType(.bfloat16)
++                let v = MLXRandom.normal([1, 2, 512, headDim], key: ks[2]).asType(.bfloat16)
++                let qg = MLXRandom.normal([1, 512, 16, 2 * headDim], key: ks[3]).asType(.bfloat16)
++                try checkedEval(q, k, v, qg)
++                return (q, k, v, qg.split(parts: 2, axis: -1)[1])
++            }
++            func run(_ alt: Bool) throws -> [MLXArray] {
++                let o = probes.map {
++                    alt
++                        ? runFusedGated(
++                            queries: $0.0, keys: $0.1, values: $0.2, gate: $0.3, scale: sc,
++                            blockSize: 128)!
++                        : ref($0.0, $0.1, $0.2, $0.3)
++                }
++                try e.check()
++                return o
++            }
++            for _ in 0 ..< 2 {
++                try checkedEval(try run(false))
++                try checkedEval(try run(true))
++            }
++            var rn = [UInt64](), an = [UInt64]()
++            for p in 0 ..< 10 {
++                for alt in ((p & 1) == 0 ? [false, true] : [true, false]) {
++                    let t0 = DispatchTime.now().uptimeNanoseconds
++                    try checkedEval(try run(alt))
++                    let dt = DispatchTime.now().uptimeNanoseconds &- t0
++                    if alt { an.append(dt) } else { rn.append(dt) }
++                }
++            }
++            rn.sort()
++            an.sort()
++            let r = rn[5] > 0 ? Double(an[5]) / Double(rn[5]) : 1.0
++            try e.check()
++            return (r <= 0.985, r)
++        }
++        let won = res?.0 ?? false
++        lock.withLock { fusedGatedVerified = won }
++        return res.map {
++            String(format: "; fused-gated=%@(10 cold, %.4f)", won ? "on" : "off", $0.1)
++        } ?? "; fused-gated=off"
++    }
++
++    private static let fusedGatedKernel = MLXFast.metalKernel(
++        name: "cbv2_qwen4_qsa_prefill_gated_nax",
++        inputNames: ["q", "k", "v", "gate", "scale_buf"], outputNames: ["out"],
++        source: """
++constexpr int D = 256, SK = 512, BM = 16;
++threadgroup T S[BM * SK];
++const int q_head = int(threadgroup_position_in_grid.x), q_row0 = int(threadgroup_position_in_grid.y) * BM;
++const int kv_head = q_head / REPEATS;
++const uint sg = simdgroup_index_in_threadgroup, lane = thread_index_in_simdgroup;
++const short2 sc = BaseNAXFrag::get_coord();
++const int q_total = int(q_shape[2]), k_total = int(k_shape[2]), history = k_total - q_total;
++const int kL = history + min(q_total, ((q_row0 / BLOCK) + 1) * BLOCK);
++const int simds_ref = ((kL + 3) / 4 + 31) / 32;
++const T scale_t = T(scale_buf[0]), masked_t = as_type<T>(ushort(0xFF7F));
++using frag_t = typename BaseNAXFrag::template dtype_frag_t<T>;
++const device T* qb = q + (size_t(q_head) * size_t(q_total) + q_row0) * D;
++const device T* kb = k + (size_t(kv_head) * size_t(k_total)) * D;
++const int r0 = int(sc.y), r1 = r0 + 8, qp0 = history + q_row0 + r0, qp1 = history + q_row0 + r1;
++_Pragma("clang loop unroll(disable)")
++for (int kc = int(sg) * 32; kc < kL; kc += 128) {
++  typename BaseNAXFrag::template dtype_frag_t<float> d0(0.0f), d1(0.0f);
++  const device T* kp = kb + size_t(kc + r0) * D + sc.x;
++  _Pragma("clang loop unroll(disable)")
++  for (int kk = 0; kk < D; kk += 16) {
++    frag_t a, b0, b1;
++    const vec<T, 4> u0 = *(const device vec<T, 4>*)(qb + r0 * D + kk + sc.x), u1 = *(const device vec<T, 4>*)(qb + r1 * D + kk + sc.x);
++    const vec<T, 4> v0 = *(const device vec<T, 4>*)(kp + kk), v1 = *(const device vec<T, 4>*)(kp + 8 * D + kk);
++    const vec<T, 4> v2 = *(const device vec<T, 4>*)(kp + 16 * D + kk), v3 = *(const device vec<T, 4>*)(kp + 24 * D + kk);
++    _Pragma("clang loop unroll(full)")
++    for (short c = 0; c < 4; c++) { a[c] = scale_t * u0[c]; a[4 + c] = scale_t * u1[c]; b0[c] = v0[c]; b0[4 + c] = v1[c]; b1[c] = v2[c]; b1[4 + c] = v3[c]; }
++    BaseNAXFrag::mma(d0, d1, a, metal::bool_constant<false>{}, b0, b1, metal::bool_constant<true>{});
++  }
++  _Pragma("clang loop unroll(full)")
++  for (short j = 0; j < 2; j++) {
++    const int col0 = kc + j * 16 + int(sc.x);
++    const thread auto& f = (j == 0) ? d0 : d1;
++    vec<T, 4> o0, o1;
++    _Pragma("clang loop unroll(full)")
++    for (short c = 0; c < 4; c++) { o0[c] = (qp0 >= col0 + c) ? static_cast<T>(f[c]) : masked_t; o1[c] = (qp1 >= col0 + c) ? static_cast<T>(f[4 + c]) : masked_t; }
++    *(threadgroup vec<T, 4>*)(S + r0 * SK + col0) = o0;
++    *(threadgroup vec<T, 4>*)(S + r1 * SK + col0) = o1;
++  }
++}
++threadgroup_barrier(mem_flags::mem_threadgroup);
++_Pragma("clang loop unroll(disable)")
++for (int rr = 0; rr < 4; rr++) {
++  threadgroup T* sr = S + (int(sg) * 4 + rr) * SK;
++  float maxval = Limits<float>::finite_min;
++  for (int s = 0; s < simds_ref; s++) {
++    const int j0 = (s * 32 + int(lane)) * 4;
++    if (j0 < kL) {
++      const vec<T, 4> sv = *(const threadgroup vec<T, 4>*)(sr + j0);
++      float mx = Limits<float>::finite_min;
++      _Pragma("clang loop unroll(full)") for (short i = 0; i < 4; i++) { float x = float(sv[i]); mx = (mx < x) ? x : mx; }
++      mx = simd_max(mx); maxval = (maxval < mx) ? mx : maxval;
++    }
++  }
++  float norm_lanes = 0.0f;
++  for (int s = 0; s < simds_ref; s++) {
++    const int j0 = (s * 32 + int(lane)) * 4; float sm = 0.0f;
++    if (j0 < kL) {
++      const vec<T, 4> sv = *(const threadgroup vec<T, 4>*)(sr + j0);
++      _Pragma("clang loop unroll(full)") for (short i = 0; i < 4; i++) sm += fast::exp(float(sv[i]) - maxval);
++    }
++    sm = simd_sum(sm); if (int(lane) == s) norm_lanes = sm;
++  }
++  const float inv_norm = 1.0f / simd_sum(norm_lanes);
++  for (int s = 0; s < simds_ref; s++) {
++    const int j0 = (s * 32 + int(lane)) * 4;
++    if (j0 < kL) {
++      const vec<T, 4> sv = *(const threadgroup vec<T, 4>*)(sr + j0); vec<T, 4> pv;
++      _Pragma("clang loop unroll(full)") for (short i = 0; i < 4; i++) pv[i] = static_cast<T>(fast::exp(float(sv[i]) - maxval) * inv_norm);
++      *(threadgroup vec<T, 4>*)(sr + j0) = pv;
++    }
++  }
++}
++threadgroup_barrier(mem_flags::mem_threadgroup);
++const int col0 = int(sg) * 64;
++NAXTile<float, 1, 4> Dt; Dt.clear();
++const device T* vb = v + (size_t(kv_head) * size_t(k_total)) * D + col0;
++_Pragma("clang loop unroll(disable)")
++for (int kk = 0; kk < kL; kk += 16) {
++  frag_t a;
++  const vec<T, 4> p0 = *(const threadgroup vec<T, 4>*)(S + r0 * SK + kk + sc.x), p1 = *(const threadgroup vec<T, 4>*)(S + r1 * SK + kk + sc.x);
++  _Pragma("clang loop unroll(full)") for (short c = 0; c < 4; c++) { a[c] = p0[c]; a[4 + c] = p1[c]; }
++  NAXTile<T, 1, 4> Bt; Bt.load(vb + size_t(kk) * D, D);
++  BaseNAXFrag::mma(Dt.frag_at(0, 0), Dt.frag_at(0, 1), a, metal::bool_constant<false>{}, Bt.frag_at(0, 0), Bt.frag_at(0, 1), metal::bool_constant<false>{});
++  BaseNAXFrag::mma(Dt.frag_at(0, 2), Dt.frag_at(0, 3), a, metal::bool_constant<false>{}, Bt.frag_at(0, 2), Bt.frag_at(0, 3), metal::bool_constant<false>{});
++}
++const int rr0 = q_row0 + r0, rr1 = q_row0 + r1;
++const int64_t gs1 = gate_strides[1], gs2 = gate_strides[2], gs3 = gate_strides[3];
++const device T* gb = gate + int64_t(q_head) * gs2 + int64_t(col0 + sc.x) * gs3;
++const bool gvec = (gs3 == 1 && ((gs1 | gs2) & 3) == 0 && ((reinterpret_cast<ulong>(gb) & 7ul) == 0));
++device T* ob = out + size_t(q_head) * D + col0 + sc.x;
++_Pragma("clang loop unroll(full)")
++for (short j = 0; j < 4; j++) {
++  const thread auto& f = Dt.frag_at(0, j);
++  vec<T, 4> gv0, gv1, y0, y1;
++  if (gvec) {
++    gv0 = *(const device vec<T, 4>*)(gb + int64_t(rr0) * gs1 + j * 16);
++    gv1 = *(const device vec<T, 4>*)(gb + int64_t(rr1) * gs1 + j * 16);
++  } else {
++    _Pragma("clang loop unroll(full)")
++    for (short c = 0; c < 4; c++) {
++      gv0[c] = gb[int64_t(rr0) * gs1 + int64_t(j * 16 + c) * gs3];
++      gv1[c] = gb[int64_t(rr1) * gs1 + int64_t(j * 16 + c) * gs3];
++    }
++  }
++  _Pragma("clang loop unroll(full)")
++  for (short c = 0; c < 4; c++) {
++    T g0 = gv0[c], g1 = gv1[c];
++    auto e0 = 1 / (1 + metal::precise::exp(metal::abs(g0))); y0[c] = static_cast<T>(f[c]) * ((g0 < 0) ? e0 : 1 - e0);
++    auto e1 = 1 / (1 + metal::precise::exp(metal::abs(g1))); y1[c] = static_cast<T>(f[4 + c]) * ((g1 < 0) ? e1 : 1 - e1);
++  }
++  *(device vec<T, 4>*)(ob + size_t(rr0) * (H * D) + j * 16) = y0;
++  *(device vec<T, 4>*)(ob + size_t(rr1) * (H * D) + j * 16) = y1;
++}
++""",
++        header: MiMoV26NAXMetalSources.mlxHeader + "\nusing namespace metal;\nusing namespace mlx::steel;\n",
++        ensureRowContiguous: false)
+ 
+     // `softmax_single_row<T, float, 4>` with each score read through the
+     // causal mask: key j of query row r (r = gid % QL) is visible when
+diff --git a/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/Paged/PagedLayerCache.swift b/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/Paged/PagedLayerCache.swift
+--- a/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/Paged/PagedLayerCache.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/Paged/PagedLayerCache.swift
+@@ -969,6 +969,52 @@
+         return finishAttentionCall(output)
+     }
+ 
++    /// Commit a B1 full-attention prompt chunk (`history + L <= 512`) and run
++    /// fused NAX attention + gate (`[1, L, 4096]`). Returns nil before any state
++    /// change when ineligible; caller then keeps the parent path.
++    public func qwen4AttendDensePrefillGated(
++        queries: MLXArray, keys: MLXArray, values: MLXArray, gate: MLXArray, scale: Float
++    ) -> MLXArray? {
++        guard pagedRows.count == 1, kind.qwen4IndexerCompressRatio != nil,
++            kind.attention == .full, !kind.isBidirectional, kind.headDim == 256,
++            kind.valueHeadDim == 256, kind.sharesKVWithLayer == nil,
++            attentionSoftcap == nil, boundSpanContext == nil, attentionMetadata == nil,
++            attentionPacket == nil, !pool.usesStepOwnedAttention,
++            !pool.writeValidation.isFaulted,
++            pool.groupKey(forLayer: layerIndex).quantization == nil,
++            queries.dim(2) >= 128, queries.dim(2) == keys.dim(2),
++            !pagedRows[0].isReleased, pagedRows[0].windowSize == nil,
++            pagedRows[0].frozenHighWater <= pagedRows[0].absoluteOffset,
++            CBv2Qwen4CausalSoftmax.canAttendPrefillGated(
++                queries: queries, keys: keys, values: values, gate: gate,
++                historyCount: pagedRows[0].absoluteOffset - pagedRows[0].baseOffset,
++                blockSize: CBv2AttentionV1.queryBlockSize),
++            pool.writeValidation.validate(
++                keys: keys, values: values, expected: pool.layerDTypes[layerIndex],
++                layerIndex: layerIndex)
++        else { return nil }
++        CBv2LayerSubmission.layerBoundary(layer: layerIndex, [queries, keys, values])
++        guard
++            pool.writeValidation.validateShape(
++                keys: keys, values: values, group: pool.groupKey(forLayer: layerIndex),
++                rank: 4, batch: 1, tokens: queries.dim(2), layerIndex: layerIndex),
++            validateGatheredCall(queries: queries, rows: pagedRows, writing: true, sinks: nil),
++            beginAttentionWork(queries: queries, rows: pagedRows)
++        else { return nil }
++        let kv = prefillKVWritingChunk(
++            row: pagedRows[0], chunkKeys: keys, chunkValues: values, dtype: queries.dtype)
++        let fused =
++            CBv2Qwen4CausalSoftmax.attendPrefillGated(
++                queries: queries, keys: cast(kv.keys, to: queries.dtype),
++                values: cast(kv.values, to: queries.dtype), gate: gate, scale: scale,
++                blockSize: CBv2AttentionV1.queryBlockSize)
++            ?? (prefillAttend(queries: queries, kv: kv, scale: scale, sinks: nil)
++                .transposed(0, 2, 1, 3) * sigmoid(gate)).reshaped(1, queries.dim(2), -1)
++        retainedPrefillKV = []
++        advancePositionOffsets(by: queries.dim(2))
++        return finishAttentionCall(fused)
++    }
++
+     /// Write K/V without leftover dense SDPA so gathered QSA can attend the
+     /// selected blocks only. B1 full-attention rows only.
+     public func updateKVAndAdvanceOffsets(
+diff --git a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpPrefillFusions.swift b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpPrefillFusions.swift
+--- a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpPrefillFusions.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpPrefillFusions.swift
+@@ -34,6 +34,17 @@
+ 
+     private static let lock = NSLock()
+     nonisolated(unsafe) private static var verifiedFlag = false
++    nonisolated(unsafe) private static var useVec8 = false
++    /// Strict parser: off unless race/1/true/on/yes/auto or force.
++    static func parseMode(_ raw: String?) -> String {
++        let r = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
++        if r == "force" { return "force" }
++        if ["1", "true", "on", "yes", "race", "auto"].contains(r) { return "race" }
++        return "off"
++    }
++    /// `DARKBLOOM_QWEN4_MOE_COMBINE_VEC8=0|race|force` (default 0/off).
++    static let vec8Mode = parseMode(
++        Qwen4ExpEnvironment.snapshot["DARKBLOOM_QWEN4_MOE_COMBINE_VEC8"])
+     /// Set by `preCheck` only.
+     static var verified: Bool { lock.withLock { verifiedFlag } }
+ 
+@@ -75,17 +86,20 @@
+ 
+     private static func launch(
+         sortedOutputs: MLXArray, inverseOrder: MLXArray, weights: MLXArray,
+-        sharedGate: MLXArray, sharedY: MLXArray
++        sharedGate: MLXArray, sharedY: MLXArray, vec8: Bool? = nil
+     ) -> MLXArray {
+         let hidden = sortedOutputs.dim(1)
+         let tokens = weights.dim(0)
+-        return kernel(
++        let topK = weights.dim(1)
++        let v8 = (vec8 ?? lock.withLock { useVec8 }) && topK == 8
++        let kObj = v8 ? kernelVec8 : kernel
++        return kObj(
+             [
+                 sortedOutputs, inverseOrder, weights, sharedGate.reshaped([tokens]),
+                 sharedY.reshaped([tokens, hidden]),
+             ],
+-            template: [("T", sortedOutputs.dtype), ("K", weights.dim(1))],
+-            grid: (hidden, tokens, 1), threadGroup: (64, 4, 1),
++            template: [("T", sortedOutputs.dtype), ("K", topK)],
++            grid: (v8 ? hidden / 8 : hidden, tokens, 1), threadGroup: (64, 4, 1),
+             outputShapes: [[tokens, hidden]], outputDTypes: [.bfloat16])[0]
+     }
+ 
+@@ -98,14 +112,15 @@
+         else { return (0, 0) }
+         var checked = 0
+         var failed = 0
++        var vec8Failed = 0
+         for (index, tokens) in [17, 128, 512].enumerated() {
+             for (m, magnitude) in [Float(0.05), 1, 30].enumerated() {
+                 let seed = UInt64(12_000 + index * 10 + m)
+                 let assignments = tokens * topK
+                 let sorted = qwen4Shot4Noise([assignments, hidden], seed: seed, scale: magnitude)
+-                // A real permutation: the order of random keys.
+-                let inverse = argSort(MLXRandom.normal([assignments], key: MLXRandom.key(seed + 1)))
+-                    .asType(.uint32)
++                let inverse = argSort(
++                    MLXRandom.normal([assignments], key: MLXRandom.key(seed + 1))
++                ).asType(.uint32)
+                 let weights = MLX.softmax(
+                     MLXRandom.normal([tokens, topK], key: MLXRandom.key(seed + 2)), axis: -1
+                 ).asType(.bfloat16)
+@@ -118,22 +133,82 @@
+                 else { return (checked, checked) }
+                 let got = launch(
+                     sortedOutputs: sorted, inverseOrder: inverse, weights: weights,
+-                    sharedGate: gate, sharedY: shared
++                    sharedGate: gate, sharedY: shared, vec8: false
+                 ).reshaped([1, tokens, hidden])
+                 let want = Qwen4ExpFusions.sharedExpertCombine(
+                     weightedExpertUnsort(
+                         sortedOutputs: sorted, inverseOrder: inverse, weights: weights
+                     ).reshaped([1, tokens, hidden]), gate, shared)
+                 CBv2DeferredHostFill.resolveBeforeEvaluation()
+-                eval(got, want)
++                if topK == 8 && vec8Mode != "off" {
++                    let gotV8 = launch(
++                        sortedOutputs: sorted, inverseOrder: inverse, weights: weights,
++                        sharedGate: gate, sharedY: shared, vec8: true
++                    ).reshaped([1, tokens, hidden])
++                    eval(got, gotV8, want)
++                    if qwen4Shot4Mismatches(gotV8, want) != 0 { vec8Failed += 1 }
++                } else {
++                    eval(got, want)
++                }
+                 checked += 1
+                 if qwen4Shot4Mismatches(got, want) != 0 { failed += 1 }
+             }
+         }
+-        lock.withLock { verifiedFlag = checked > 0 && failed == 0 }
++        var wonVec8 = false
++        var v8Note = ""
++        if checked > 0 && failed == 0 && topK == 8 && vec8Mode != "off" {
++            if vec8Failed != 0 {
++                v8Note = ", vec8=DIFFERENT(\(vec8Failed))"
++            } else if vec8Mode == "force" {
++                wonVec8 = true
++                v8Note = ", vec8=forced"
++            } else {
++                let tokens = 512, n = tokens * topK
++                var ps = [(so: MLXArray, inv: MLXArray, w: MLXArray, g: MLXArray, sh: MLXArray)]()
++                ps.reserveCapacity(8)
++                for li in 0 ..< 8 {
++                    let s = UInt64(12_500 + li * 10)
++                    let so = qwen4Shot4Noise([n, hidden], seed: s, scale: 1)
++                    let inv = argSort(MLXRandom.normal([n], key: MLXRandom.key(s + 1)))
++                        .asType(.uint32)
++                    let w = MLX.softmax(
++                        MLXRandom.normal([tokens, topK], key: MLXRandom.key(s + 2)), axis: -1
++                    ).asType(.bfloat16)
++                    let g = qwen4Shot4Noise([1, tokens, 1], seed: s + 3, scale: 4)
++                    let sh = qwen4Shot4Noise([1, tokens, hidden], seed: s + 4, scale: 1)
++                    ps.append((so, inv, w, g, sh))
++                    let _ = try? checkedEval(so, inv, w, g, sh)
++                }
++                if let res = try? withError({ err -> (won: Bool, ratio: Double) in
++                    let r = try Qwen4ExpHCPrefillNax.coldRace(pairs: 12, warmup: 2, cutoff: 0.985) {
++                        alt in
++                        var outs = [MLXArray]()
++                        outs.reserveCapacity(ps.count)
++                        for p in ps {
++                            outs.append(
++                                launch(
++                                    sortedOutputs: p.so, inverseOrder: p.inv, weights: p.w,
++                                    sharedGate: p.g, sharedY: p.sh, vec8: alt))
++                        }
++                        try err.check()
++                        return outs
++                    }
++                    try err.check()
++                    return r
++                }) {
++                    wonVec8 = res.won
++                    v8Note = String(
++                        format: ", vec8=%@(8 cold, %.4f)", res.won ? "on" : "off", res.ratio)
++                }
++            }
++        }
++        lock.withLock {
++            verifiedFlag = checked > 0 && failed == 0
++            useVec8 = wonVec8
++        }
+         qwen4Shot4Log(
+             "moe-prefill-combine self-check: \(checked) probes, \(failed) mismatched"
+-                + (failed == 0 ? "" : " (keeps the two-launch path)"))
++                + (failed == 0 ? "" : " (keeps the two-launch path)") + v8Note)
+         return (checked, failed)
+     }
+ 
+@@ -162,14 +237,46 @@
+             const T weighted_shared = s * shared[token * threads_per_grid.x + feature];
+             output[token * threads_per_grid.x + feature] = accumulator + weighted_shared;
+             """,
+-        header: """
+-            struct Qwen4PrefillCombineSigmoid {
+-              template <typename U>
+-              U operator()(U x) thread {
+-                auto y = 1 / (1 + metal::precise::exp(metal::abs(x)));
+-                return (x < 0) ? y : 1 - y;
+-              }
+-            };
++        header: combineSigmoidHeader,
++        ensureRowContiguous: true)
++
++    /// `uint4` 8x BF16/thread, 8x MLP gather issue, 0-ULP split FMA.
++    private static let kernelVec8 = MLXFast.metalKernel(
++        name: "qwen4_moe_prefill_unsort_combine_shared_vec8",
++        inputNames: ["sorted_outputs", "inverse_order", "weights", "gate", "shared"],
++        outputNames: ["output"],
++        source: """
++            const uint vi = thread_position_in_grid.x, tok = thread_position_in_grid.y, H8 = threads_per_grid.x, ab = tok * (uint)K;
++            const device uint4* so4 = (const device uint4*)sorted_outputs;
++            uint sr[K]; float w[K]; uint4 raw[K];
++            #pragma clang loop unroll(full)
++            for (uint s = 0; s < (uint)K; ++s) { sr[s] = (uint)inverse_order[ab + s]; w[s] = (float)weights[ab + s]; }
++            #pragma clang loop unroll(full)
++            for (uint s = 0; s < (uint)K; ++s) raw[s] = so4[size_t(sr[s]) * H8 + vi];
++            vec<T, 8> acc = vec<T, 8>((T)0);
++            #pragma clang loop unroll(full)
++            for (uint s = 0; s < (uint)K; ++s) {
++              const vec<T, 8> v = as_type<vec<T, 8>>(raw[s]); const float ws = w[s];
++              #pragma clang loop unroll(full)
++              for (uint i = 0; i < 8u; ++i) { const T wt = (T)((float)v[i] * ws); acc[i] = acc[i] + wt; }
++            }
++            const T g = Qwen4PrefillCombineSigmoid()(gate[tok]);
++            const vec<T, 8> sh = as_type<vec<T, 8>>(((const device uint4*)shared)[size_t(tok) * H8 + vi]);
++            vec<T, 8> out;
++            #pragma clang loop unroll(full)
++            for (uint i = 0; i < 8u; ++i) { const T wg = g * sh[i]; out[i] = acc[i] + wg; }
++            ((device uint4*)output)[size_t(tok) * H8 + vi] = as_type<uint4>(out);
+             """,
++        header: combineSigmoidHeader,
+         ensureRowContiguous: true)
+-}
++
++    private static let combineSigmoidHeader = """
++        struct Qwen4PrefillCombineSigmoid {
++          template <typename U>
++          U operator()(U x) thread {
++            auto y = 1 / (1 + metal::precise::exp(metal::abs(x)));
++            return (x < 0) ? y : 1 - y;
++          }
++        };
++        """
++}
+diff --git a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4Exp.swift b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4Exp.swift
+--- a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4Exp.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4Exp.swift
+@@ -2259,6 +2259,14 @@
+             let result = Qwen4ExpDecodeProfile.substage(
+                 "qsa.dense",
+                 { () -> (output: MLXArray, gated: Bool) in
++                    if L >= 128, CBv2Qwen4CausalSoftmax.fusedGatedEnabled,
++                        queries.dtype == x.dtype, fusedGate.dtype == x.dtype,
++                        let fg = paged.qwen4AttendDensePrefillGated(
++                            queries: queries, keys: keys, values: values, gate: fusedGate,
++                            scale: scale)
++                    {
++                        return (fg, true)
++                    }
+                     if let res = paged.qwen4AttendDenseGated(
+                         queries: queries, keys: keys, values: values, gate: fusedGate, scale: scale,
+                         prework: roped && positionIds == nil ? prework : nil)
+@@ -5645,6 +5653,11 @@
+         }
+         Qwen4ExpPromptTailHead.prepare(lmHead)
+         let firstAttention = model.layers.lazy.compactMap { $0.selfAttn }.first
++        if CBv2Qwen4CausalSoftmax.fusedGatedEnabled {
++            _ = CBv2Qwen4CausalSoftmax.preCheck(
++                heads: firstAttention?.attentionHeads ?? 16,
++                kvHeads: firstAttention?.kvHeads ?? 2)
++        }
+         Qwen4ExpQSAQKLanes.preCheck(firstAttention)
+         Qwen4ExpQSAQKKernel.preCheckPair(firstAttention)
+         if configuration.modelType.hasPrefix("qwen4_moe"), Qwen4ExpIndexCapacity.inPlaceEnabled {

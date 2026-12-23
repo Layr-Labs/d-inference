@@ -1,0 +1,2799 @@
+--- a/docs/reference/configuration.md
++++ b/docs/reference/configuration.md
+@@ -689,6 +689,17 @@
+ | `DARKBLOOM_CBV2_TOPK_FIRST` | trimmed, case-insensitive `1`, `true`, `yes`, `on` enable; any other set value disables | **on** (provider default since 0.10.20, `SDKFeatureDefaults`, process-wide); `0` restores the full sort | `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/LogitsPipelineV2.swift` (`topKFirstEnabled`, `applyTopKFirst`) | A sampled row whose `top_k` is at most 1,024 takes its `top_k` largest logits and sorts only those for top-k, top-p and min-p, instead of sorting the whole vocabulary (262,144 logits for Gemma 4, about 201K for Inkling 2 Mini) at every sampled position, in plain decode and at each MTP verify position. Top-p and min-p are read against the whole row's mass, so the kept tokens are the full sort's; a token exactly on the top-p or min-p edge, or an exact tie at the k-th logit, can fall the other way. Greedy rows, rows without such a `top_k` and rows beside them keep their own filter. Measured on M5 Ultra: Gemma 4 sampled decode +1.7 % with identical greedy and seeded output; Inkling 2 Mini +1-2 %. Read once per process by the SDK. Forwarded to the LaunchAgent. |
+ | `DARKBLOOM_CBV2_FINISHING_PROMPT_LANE` | trimmed, case-insensitive `1`, `true`, `yes`, `on` enable; any other set value disables | **on** (provider default since 0.10.20, `SDKFeatureDefaults`, process-wide); `0` restores serialized admission | `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2Contracts.swift` (`CBv2SchedulerConfig.finishingPromptsPassPartialCap`); `SchedulerV2.swift` (`plan`); `FirstTokenDeadlineAdmissionV2.swift` | While `DARKBLOOM_CBV2_MAX_PARTIAL_PREFILLS` prompts are mid-prefill (`1` by default), a waiting text prompt whose whole remainder fits the step's chunk is admitted beside them instead of waiting for all of their chunks, so a short request that arrives during a long prompt's prefill gets its first token in the next step. A waiter that would stay mid-prompt still waits, and the long prompt's first token comes later by the short prompts' share of each step. Media requests and engines on a fixed prefill chunk grid keep serialized admission; the first-token deadline projection follows the same rule. Measured on Gemma 4 (M5 Ultra): a ~1.6K-token prompt sent 2 s into a ~35K-token prefill got its first token at 0.80 s instead of 4.26 s, and the long prompt's came 1.6 % later. Greedy output can differ at near-ties when the two prompts share a step (2 of 17 greedy outputs in that bench), the same class as today's variation with arrival timing. Read once per process by the SDK. Forwarded to the LaunchAgent. |
+ | `DARKBLOOM_CBV2_FINISHING_PROMPT_LANE_ON_GRID` | trimmed, case-insensitive `1`, `true`, `yes`, `on` enable; any other set value disables | off | `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2Contracts.swift` (`finishingPromptsClaimUnderFixedGrid`), `SchedulerV2.swift` (`admitFixedGridFinishingClaim`) | The finishing lane's counterpart under a fixed prefill chunk grid (Qwen4-35B-A3B), where the lane above does not apply. A waiting text prompt at the head of the queue whose whole remainder fits one grid cell, behind a prompt that is mid-prefill, takes the next step's cell, finishes its prompt there and gets its first token, instead of waiting for the long prompt's whole remainder. The long prompt's next cell waits one step; each long prompt is passed at most twice, one claim at a time. The short prompt is computed alone in its own cell and every prompt keeps the grid cuts it has without the claim, so it is designed to leave tokens unchanged (SDK test `CBv2FixedGridFinishingClaimTests.testTheClaimLeavesEveryPromptsCutsAsWithoutIt`). Read once per process by the SDK; forwarded to the launchd provider job. Setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_CBV2_` override does). |
++| `DARKBLOOM_QWEN4_QSA_HEADPACK_SCORE` | trimmed, case-insensitive `32`, `1`, `true`, `yes`, `on` select BN=32/SGS=4; `64` selects BN=64/SGS=8; unset or empty/whitespace falls through to the profiling aliases (stock wide if they are unset); non-empty `0`/off words or other values are an explicit off overriding the aliases | off | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpDecodeSelector.swift` (`headpackScoreVariant`) | Qwen4 decode/verify (`queryTokens` 1…8) indexer score kernel that packs the four query heads into MMA rows 0..3 (rows 4..7 zero) and stages pooled key rows in threadgroup memory with coalesced `uint4` loads. Same MMA chain, head-order ReLU sum, mask and scale as the stock wide kernel: exact score bits. With the switch off no headpack branch is taken; multi-row/verify and non-v2 paths are untouched. Profiling aliases `W7F_SCORE_HEADPACK4=1` / `W7F_SCORE_HEADPACK4_64=1`; empty/whitespace clean key falls through to them; an explicit non-empty clean-key off wins. Read once per process by the SDK; forwarded to the launchd provider job at any non-empty value. Setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_QWEN4_` override does). |
++| `DARKBLOOM_QWEN4_QSA_POOLED_OVERLAY` | trimmed, case-insensitive `1`, `true`, `yes`, `on` enable; unset/off keeps the base bank path; explicit clean-key off overrides the alias | off | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/W7FDiagnostics.swift`, `Qwen4ExpQSA.swift` (`Qwen4ExpPooledIndex.overlayUpdate`) | Plain B1 compact decode (`Qwen4ExpCompactQSA.attend`, `width == 1`, v2 selector, native score kernel, no Steel scorer/packed-score, no batched deferral collector) keeps the prefill base pooled-index bank unmodified and writes each completed pooled block into a 256-block overlay; `Qwen4ExpDecodeSelector.scores` reads base plus overlay through the head-packed overlay kernel (BN=32). Active only with `DARKBLOOM_QWEN4_QSA_HEADPACK_SCORE=32`; incompatible/non-plain paths clear the overlay and use the original incremental bank; incompatible score-resolution fallbacks merge base+overlay so no block is dropped. When the overlay exceeds 256 new blocks it flushes into the grown base bank. Plain-only experimental cut (MTP verify/snapshots not certified). Read once per process; forwarded to the launchd provider job at any non-empty value. Setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_QWEN4_` override does). |
++| `DARKBLOOM_QWEN4_QSA_DIAG_SKIP_SELECTOR` | on word enables; unset/off disables | off | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/W7FDiagnostics.swift` | Profiling-only attribution switch: reuse the previous width-1 token's selected blocks when cached; outputs are diagnostic, not parity. Forwarded at any non-empty value. Setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_QWEN4_` override does). |
++| `DARKBLOOM_QWEN4_QSA_DIAG_SKIP_SCORE` | on word enables; unset/off disables | off | same | Profiling-only: reuse the previous token's block scores padded to the current block count; not a parity path. Forwarded at any non-empty value. Setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_QWEN4_` override does). |
++| `DARKBLOOM_QWEN4_QSA_DIAG_SKIP_TOPK` | on word enables; unset/off disables | off | same | Profiling-only: reuse the previous token's ascending top-k blocks; not a parity path. Forwarded at any non-empty value. Setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_QWEN4_` override does). |
++| `DARKBLOOM_QWEN4_QSA_DIAG_SKIP_ATTEND` | on word enables; unset/off disables | off | `W7FDiagnostics.swift`, `Qwen4ExpCompactQSA.swift` | Profiling-only: skip the selected-KV attention launch and return zeros with a dependency; not a parity path. Forwarded at any non-empty value. Setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_QWEN4_` override does). |
++| `DARKBLOOM_QWEN4_QSA_DIAG_GATHER_PIN` | on word enables; unset/off disables | off | `W7FDiagnostics.swift`, `Qwen4ExpCompactQSA.swift` | Profiling-only: pin the selected-block gather to block zero; not a parity path. Forwarded at any non-empty value. Setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_QWEN4_` override does). |
++| `DARKBLOOM_QWEN4_QSA_DIAG_TOPK_PARTS` | positive decimal integer caps the two-stage top-k partition count; unset/malformed keeps the default | off | `W7FDiagnostics.swift`, `Qwen4ExpDecodeSelector.swift` | Profiling-only: cap two-stage top-k partitions at N for attribution; not a parity path. Forwarded at any non-empty value. Setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_QWEN4_` override does). |
++| `DARKBLOOM_QWEN4_QSA_DIAG_TOPK_SINGLE` | on word enables; unset/off disables | off | `W7FDiagnostics.swift`, `Qwen4ExpDecodeSelector.swift` | Profiling-only: force single-partition top-k; not a parity path. Forwarded at any non-empty value. Setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_QWEN4_` override does). |
++| `DARKBLOOM_QWEN4_PLAIN_SINGLE_CB` | trimmed, case-insensitive `1`, `true`, `yes`, `on` enable; unset or anything else disables | off | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpLayerSubmission.swift` (`plainSingleCBProcessEnabled`, `plainSingleCBSkipsPlan`, `plan`); `Qwen4ExpDecodeCommandBuffers.swift` (`plainSingleCB`, `decodeOperations`) | Plain B=1 decode only: skips per-layer early layer submission so the width-1 decode step runs as one final evaluation, and, when `DARKBLOOM_QWEN4_DECODE_CB_OPS` is unset, allows up to 100000 operations per plain decode command buffer instead of the default 400. MTP verify widths 2–6 keep the existing per-layer schedule, and `DARKBLOOM_QWEN4_MTP_CB_OPS` is unchanged; explicit `DARKBLOOM_QWEN4_DECODE_CB_OPS` remains authoritative. Scheduling only: the same kernels and arithmetic compute the same tokens. Read once per process at load by the SDK; forwarded to the launchd provider job at any non-empty value. Setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_QWEN4_` override does). Expected gain is small (~0.1 ms/token at 4K, ~0.07 ms/token at 300K from the global single-CB A/B); not a standalone >=200 lever. |
++| `DARKBLOOM_QWEN4_QSA_POOLED_INPLACE` | trimmed, case-insensitive `1`, `true`, `yes`, `on` enable; unset/off keeps the stock copy path | off | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpQSA.swift` (`Qwen4ExpPooledIndex.extend`, `appendPooledInPlaceOrCopy`, `preCheckPooledInPlace`) | Incremental decode and MTP-verify windows append newly completed pooled index blocks in place into the retained capacity bank with a `mutableInputs` Metal kernel (`qwen4_qsa_pooled_index_append_inplace`) and a `depends` fence; same bytes as the stock slice-update write, load-time bit self-check against the copy path, falls back to stock on growth, guard or self-check mismatch. Scoped to `qwen4_moe` on M5 family; prefill chunks and other models/chips keep the parent path. Read once per process; forwarded to the launchd provider job at any non-empty value. Setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_QWEN4_` override does). |
+ | `DARKBLOOM_CBV2_MULTI_DECODE_HOLD_CAP` | trimmed non-negative decimal integer 0...1,000,000; unset, negative, >1,000,000 or malformed leaves it off | off | `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2Contracts.swift` (`CBv2SchedulerConfig.multiDecodeHoldCap`), `SchedulerV2.swift` (`plan`), `EngineV2.swift` (startup log) | Process-wide opt-in scheduler lever: when a plan assigns prompt work beside two or more schedulable decode-ready RUNNING rows, the decode-only hold burst owed after that step is capped at `min(decodeStepsBetweenPrefillChunks, cap)` instead of the full configured hold. 0 or 1 decoders, paused/cancelled rows and `layerSlicedPrefillEnabled` keep the existing holds; chunk geometry is unchanged and the first-token projection still charges the full configured holds. Read once per process at first config use; default OFF executes no new hold-cap computation and leaves the historical interleave bit-identical. Forwarded to the launchd provider job at any non-empty value. Setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_CBV2_` override does). |
+ | `DARKBLOOM_QWEN4_MTP_COHORT_ROW_BUDGET` | trimmed positive decimal integer (surrounding whitespace ignored); unset, 0, negative, non-numeric or empty leaves it off | off | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpMTP.swift` (`cohortRowBudget`, `cohortMaximumDraftDepth`) | Process-wide opt-in Qwen4 cohort verify-row budget: for exact multirow plans of three or more decode rows, the drafter's shared depth cap is additionally limited so every cohort verify round fits at most N token rows, `decodeRows * (1 + depth) <= N` with depth `max(0, N / decodeRows - 1)`; it combines with `DARKBLOOM_QWEN4_MTP_COHORT_MAX_DEPTH` by the tighter cap and reaches the depth controller's fixed-depth hold, adaptive ceiling and the scheduler's speculation ceiling through `cohortMaximumDraftDepth(decodeRows:)`. One and two decode rows are untouched. Policy only: every token remains the target's own greedy token at any depth; default OFF returns nil and executes no new cap computation. Read once per process by the SDK; forwarded to the launchd provider job at any non-empty value. Setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_QWEN4_` override does). |
+ | `DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS` | case-insensitive `1`, `true`, `yes`, `on` enable (not trimmed); any other set value disables | off on every chip (not in `SDKFeatureDefaults.m5UltraOnly`); `1` turns it on | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Inkling2/Inkling2DSparkDrafter.swift` (`rowBlocksFromEnvironment`) | Inkling 2 Mini only: a DSpark drafting round of several rows runs each row's draft block over its own context instead of padding every row's context to the longest. Drafts can differ across bf16 near-ties; under exact acceptance tokens cannot. Read once per process by the SDK. Forwarded to the LaunchAgent. |
+@@ -731,6 +742,9 @@
+ | `DARKBLOOM_FLINT_SURROGATE_PAIRS` | `0`, `false`, `no`, `off` disable (trimmed, case-insensitive) | on | `provider-swift/Sources/ProviderCore/Inference/FlintJSONContentAutomaton.swift` (`FlintJSONSurrogatePairs`, `FlintJSONGrammar.pairsSurrogates`) | Flint's JSON string grammar (constrained `json_schema`/`json_object` answers and Flint-held tool arguments) admits a `\uXXXX` escape exactly as `JSONDecoder` reads one: a high surrogate only with its low surrogate right after, never a lone surrogate. Off admits any four hex digits, so a lone surrogate escape could make the answer check's decoder refuse the grammar's own output (a 422). Read once per process; each grammar keeps the setting it was built with. Forwarded to the launchd job. |
+ | `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD` | `0`, `off`, `false`, `no` disable (trimmed, case-insensitive); unset and other values enable | on | `provider-swift/Sources/ProviderCore/Inference/Streaming/InklingToolReasoningHold.swift` (`InklingToolReasoningHold.gemmaEnabled`, `Mode.gemmaThoughtText`) | A Gemma 4 (`gemma4`, `gemma4_text`) `tool_choice` `auto` request that declares tools holds its thought (`<|channel>` … `<channel|>`, which reaches the engine's stream as answer text) until the first byte past it, so the thought does not start the response and a call that `DARKBLOOM_GEMMA_AUTO_CALL_CHECK` refuses leaves nothing sent; this Mac serves it once more (`DARKBLOOM_GEMMA_AUTO_CALL_RETRY`) where Gemma's tool grammar can hold the schema, and otherwise Darkbloom retries the request on another Mac. The held thought then leaves in one piece, just before the call or answer. The hold ends 4 s before the request's first-content deadline, or 5 s after the stream starts (`InklingToolReasoningHold.gemmaFallbackHold`; Inkling 2's waits up to 8 s), whichever is sooner, so a refusal at its end and the same-Mac retry still send a first byte within OpenRouter's no-byte cut; the thought then streams on as before. A response that opens no thought is not held. Coordinator requests only; requests with logprobs, forced or no tool choice, or the auto-call check off are unchanged. The cost: a held thought moves its response's first byte to the end of the thought. On by default; off streams the thought at once, as in 0.10.25, and a call after the thought then leaves unchecked. A dev-channel build with `DARKBLOOM_LAB_REASONING_HOLD_LOCAL=1` holds local requests too, for measurement. Forwarded to the launchd job. |
+ | `DARKBLOOM_TOOL_REASONING_HOLD_QWEN4` | `1`, `on`, `true`, `yes` enable (trimmed, case-insensitive); other values and unset disable | off | `provider-swift/Sources/ProviderCore/Inference/Streaming/InklingToolReasoningHold.swift` (`InklingToolReasoningHold.qwen4Enabled`, `appliesToQwen4`) | A Qwen4-35B-A3B `tool_choice` `auto` request that declares tools and shows its reasoning holds its visible thought until the first byte past it, so the thought does not start the response and a call that `DARKBLOOM_QWEN4_AUTO_CALL_CHECK` refuses leaves nothing sent; this Mac can then serve it once more (`DARKBLOOM_QWEN4_AUTO_CALL_RETRY`) or Darkbloom on another Mac. The hold ends as `DARKBLOOM_INKLING_TOOL_REASONING_HOLD`'s does: 4 s before the request's first-content deadline, or 8 s after the stream starts, whichever is sooner. Coordinator requests only; requests with logprobs, forced or no tool choice, or the auto-call check off are unchanged. The cost: a held thought moves its response's first byte to the end of the thought. Off (the default) streams the thought at once. An opt-in, not a kill switch: forwarded to the launchd job at any value. |
++| `DARKBLOOM_QWEN4_QSA_POOLED_BANK_KEEP` | trimmed, case-insensitive `1`, `true`, `yes`, `on` enable; unset, `0`/off words or other values keep the original paths | off | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpQSA.swift` (`Qwen4ExpPooledBankPolicy`, `Qwen4ExpPooledIndex.reconcileCommittedFrontier`), `Qwen4ExpMTP.swift` (`trim`) | In the non-V2 pooled path (`DARKBLOOM_QWEN4_INDEX_CAPACITY_V2` off), speculative rollback keeps the padded pooled capacity bank and rewinds only `qwen4PooledIndexBlocks`, and MTP trim keeps raw and pooled capacity under the initialized-frontier guard; with capacity V2 on, those paths already retain capacity, so KEEP is a no-op there. Avoids storing a slice view and the full realloc/copy on the next append after rejected verify columns. Exact values: blocks past the committed frontier are never read and the next append overwrites them. Read once per process; forwarded to the LaunchAgent at any non-empty value. Setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_QWEN4_` override does). |
++| `DARKBLOOM_QWEN4_QSA_POOLED_BANK_TIGHT` | trimmed, case-insensitive `1`, `true`, `yes`, `on` enable; unset, `0`/off words or other values keep the original growth | off | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpQSA.swift` (`Qwen4ExpPooledBankPolicy`, `Qwen4ExpPooledIndex.extend`) | When capacity V2 is off, pooled bank growth uses the same bounded slack rule V2 applies: at 300K about 75,776 blocks (~194 MB over 10 layers) instead of unbounded 131,072 (~335 MB), cutting a non-donated `SliceUpdate` copy about 41%; with capacity V2 on, bounded growth already applies, so TIGHT is a no-op there. Values and logical shapes are unchanged; only allocated capacity changes. Read once per process; forwarded to the LaunchAgent at any non-empty value. Setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_QWEN4_` override does). |
++| `DARKBLOOM_QWEN4_QSA_POOLED_APPEND_EVAL` | trimmed, case-insensitive `1`, `true`, `yes`, `on` enable; unset or other values keep the lazy append | off | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpQSA.swift` (`Qwen4ExpPooledBankPolicy`, `Qwen4ExpPooledIndex.extend`) | Diagnostic only, in `Qwen4ExpQSA.extend` for both V2 and non-V2: evaluates the appended pooled bank before `update` builds the logical slice view, probing whether the intra-token view or deferred raw append graph blocks MLX SliceUpdate donation. Exact values, but may add per-boundary/per-layer host evaluation overhead; not a throughput or parity promotion. Read once per process; forwarded to the LaunchAgent at any non-empty value. Setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_QWEN4_` override does). |
+ | `DARKBLOOM_TOOL_SCHEMA_PASSTHROUGH` | exactly `1` enables; any other value and unset disable | off | `provider-swift/Sources/ProviderCore/Inference/Tools/ToolSchemaNormalization.swift` (`ToolSchemaNormalization.ensureParameterTypes`, `sameJSON`) | A request body whose tool schemas the provider's ingress repair leaves the same JSON (already typed, the common case) is passed on as the caller's own bytes instead of being re-encoded after the repair's parse, so its decode reads the same JSON without a second serialization of the whole body. A body the repair changes is re-encoded as before. Booleans and numbers are compared strictly (`1` is not `true`). Off (the default), every tool-bearing body under the size and node bounds is re-encoded, as before. Read once per process. Forwarded to the launchd job. |
+ | `DARKBLOOM_GEMMA4_PREFILL_CHUNK_EVAL` | integer layers | projected from `provider.toml` (`18`) | `provider-swift/Sources/ProviderCore/Config/GemmaOptimizationEnvironment.swift` | Gemma-4 prefill chunk-eval layers; the provider sets it for the engine, `scripts/install.sh` sets `18` for the smoke test. |
+ | `DARKBLOOM_TTFT_GDN_BLOCKED` | `0`, `false`, `no`, `off` keep the stock kernel; `packed` or `rows` force that kernel; unset or any other value probes. Case-insensitive; surrounding whitespace is ignored | probe | `libs/mlx-swift-lm/Libraries/MLXLMCommon/GatedDelta.swift` (`GatedDeltaPrefill.mode`, `GatedDeltaPrefill.kernel`) | Selects the Gated DeltaNet prompt-window kernel of `qwen3_5`, `qwen3_5_moe` and `prism_hadamard_qwen35` models ([mechanism](../architecture/inference.md#context)). The default probe keeps a four-row kernel only where it reproduces `gated_delta_step` bit for bit on the GPU; it does not compare speed, so `0` is the rollback where a kept kernel is slower. Forced kernels skip that check and are for A/B measurement only. Decode, MTP verification and masked updates always use the stock kernel. Read once per process. Forwarded to the LaunchAgent. |
+@@ -2435,3 +2449,4 @@
+ | Variable | Values | Default | Reader | Scope |
+ |---|---|---|---|---|
+ | `DARKBLOOM_QWEN_ABSORB_STRAY_THINK_CLOSE` | an off word (`off`, `false`, `0`, `none`, `no`, `disabled`; any case, surrounding whitespace ignored) turns it off; unset or any other value leaves it on | on (an off word restores 0.10.12: the close stays literal) | `QwenStrayThinkClose.enabled` | [Qwen stray thinking-close markers](../architecture/inference.md#qwen-stray-thinking-close-markers); forwarded by `LaunchAgent` |
++
+--- a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4Exp.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4Exp.swift
+@@ -1199,6 +1199,8 @@
+     /// Decode and verification windows extend the pooled index bank
+     /// (`Qwen4ExpPooledIndex.decodeEnabled`: `qwen4_moe` by default).
+     let pooledIncrementalDecode: Bool
++    /// Default-OFF pooled-bank in-place append (`Qwen4ExpPooledIndex.pooledInPlaceApplies`).
++    let pooledInPlace: Bool
+     /// Decode and verification windows end their rows' prefill mirrors
+     /// (`Qwen4ExpPrefillMirror.releaseApplies`: `qwen4_moe` by default).
+     let releasesPrefillMirror: Bool
+@@ -1305,6 +1307,7 @@
+         self.decodeCore = Qwen4ExpDecodePV.applies(modelType: args.modelType)
+         self.decodeQK = Qwen4ExpDecodePV.qkApplies(modelType: args.modelType)
+         self.pooledIncrementalDecode = Qwen4ExpPooledIndex.decodeEnabled(modelType: args.modelType)
++        self.pooledInPlace = Qwen4ExpPooledIndex.pooledInPlaceApplies(modelType: args.modelType)
+         self.releasesPrefillMirror = Qwen4ExpPrefillMirror.releaseApplies(modelType: args.modelType)
+         self.scoreTile = Qwen4ExpGatheredQSA.scoreTileApplies(modelType: args.modelType)
+         self.inexactPrefill = Qwen4ExpInexactOptIn.qualified(modelType: args.modelType)
+@@ -2069,7 +2072,8 @@
+                 decodeSelector: decodeSelector, selectorV2: selectorV2, fusedGather: fusedGather,
+                 decodeCore: Qwen4ExpDecodePV.coreApplies(decodeCore, batchedRow: batchedRow),
+                 decodeQK: Qwen4ExpDecodePV.coreApplies(decodeQK, batchedRow: batchedRow),
+-                incrementalDecode: pooledIncrementalDecode, compactVerify: compactVerify)
++                incrementalDecode: pooledIncrementalDecode, compactVerify: compactVerify,
++                pooledInPlace: pooledInPlace)
+         {
+             return output.reshaped(B, L, -1).asType(x.dtype)
+         }
+@@ -2095,7 +2099,8 @@
+                 logicalTokens: kvLen,
+                 indexKeyNorm: indexKeyNorm,
+                 applyIndexRope: applyIndexRope,
+-                incrementalDecode: pooledIncrementalDecode)
++                incrementalDecode: pooledIncrementalDecode,
++                pooledInPlace: pooledInPlace)
+             let output = Qwen4ExpGatheredQSA.attendVerify(
+                 queries: queries,
+                 keys: views[0].keys,
+@@ -2152,7 +2157,8 @@
+                         indexKeyNorm: indexKeyNorm,
+                         applyIndexRope: applyIndexRope,
+                         promptRows: L,
+-                        incrementalDecode: pooledIncrementalDecode)
++                        incrementalDecode: pooledIncrementalDecode,
++                        pooledInPlace: pooledInPlace)
+                 }, arrays: { [$0] })
+             guard
+                 let indexKeys = Qwen4ExpIndexCapacity.logicalTokens(
+@@ -2213,7 +2219,8 @@
+                     logicalTokens: kvLen,
+                     indexKeyNorm: indexKeyNorm,
+                     applyIndexRope: applyIndexRope,
+-                    incrementalDecode: pooledIncrementalDecode)
++                    incrementalDecode: pooledIncrementalDecode,
++                    pooledInPlace: pooledInPlace)
+             }
+             let output = Qwen4ExpDecodeProfile.stage("qsa.attend") {
+                 Qwen4ExpGatheredQSA.attendDecode(
+--- a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpCanonicalVerifyQSA.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpCanonicalVerifyQSA.swift
+@@ -14,7 +14,8 @@
+         compressRatio: Int, tokenBudget: Int,
+         indexKeyNorm: (MLXArray) -> MLXArray,
+         applyIndexRope: (MLXArray, MLXArray) -> MLXArray,
+-        incrementalDecode: Bool = false
++        incrementalDecode: Bool = false,
++        pooledInPlace: Bool = false
+     ) -> MLXArray {
+         let length = queries.dim(2)
+         let offset = keys.dim(2) - length
+@@ -30,7 +31,7 @@
+             let pooled = Qwen4ExpPooledIndex.reuseOrCompute(
+                 cache: cache, compressRatio: compressRatio, logicalTokens: visible,
+                 indexKeyNorm: indexKeyNorm, applyIndexRope: applyIndexRope,
+-                incrementalDecode: incrementalDecode)
++                incrementalDecode: incrementalDecode, pooledInPlace: pooledInPlace)
+             columns.append(
+                 attendDecode(
+                     queries: queries[0..., 0..., range, 0...],
+--- a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpCompactQSA.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpCompactQSA.swift
+@@ -133,6 +133,7 @@
+         decodeQK: Bool = false,
+         incrementalDecode: Bool = false,
+         compactVerify: Bool = false,
++        pooledInPlace: Bool = false,
+         environment: [String: String] = Qwen4ExpEnvironment.snapshot
+     ) -> MLXArray? {
+         let width = queries.dim(2)
+@@ -154,10 +155,25 @@
+                 queries: queries, keys: keys, values: values, selectedWidth: 512),
+             cache.qwen4CanGatherSelectedKV(keys: keys, values: values)
+         else { return nil }
++        let overlayEligible: Bool
++        if W7FDiagnostics.pooledOverlayActive {
++            overlayEligible = Qwen4ExpPooledIndex.overlayEligible(
++                width: width, selectorV2: selectorV2, decodeSelector: decodeSelector,
++                matchesScoreGeometry: Qwen4ExpNativeIndexer.matchesScoreGeometry(
++                    queryHeads: indexQueries.dim(2), headDim: indexerHeadDim),
++                scoresEnabled: Qwen4ExpNativeIndexer.scoresEnabled(environment: environment),
++                steelEnabled: Qwen4ExpSteelIndexer.isEnabled(environment: environment),
++                packedScoreEnabled: Qwen4ExpDecodeSelector.packedScoreEnabled(
++                    environment: environment),
++                batchedDeferralActive: Qwen4ExpBatchedSparseQSA.pending != nil)
++        } else {
++            overlayEligible = false
++        }
+         let pooled = Qwen4ExpPooledIndex.reuseOrCompute(
+             cache: cache, compressRatio: 4, logicalTokens: keyTokens,
+             indexKeyNorm: indexKeyNorm, applyIndexRope: applyIndexRope,
+-            incrementalDecode: incrementalDecode)
++            incrementalDecode: incrementalDecode, overlayEligible: overlayEligible,
++            pooledInPlace: pooledInPlace)
+         // An exact multirow decode or MTP verify row (`Qwen4ExpBatchedSparseQSA`,
+         // A3B, width 1 ... 6) defers its attention to the step's batch; under
+         // stage B (`Qwen4ExpBatchedSparseSelect`) its selection, write and
+@@ -184,12 +200,27 @@
+             Qwen4ExpSelectedKVInvocation.record(width: width, logicalTokens: keyTokens)
+             return placeholder
+         }
++        let diagOwner: AnyObject? =
++            (width == 1 && W7FDiagnostics.anyDiagnostic) ? (cache as AnyObject) : nil
++        let diagKey: ObjectIdentifier? =
++            diagOwner != nil ? W7FDiagnostics.key(cache) : nil
+         let selected: MLXArray
+         if width == 1 {
+-            selected = Qwen4ExpGatheredQSA.decodeSelectedBlocks(
+-                indexQueries: indexQueries, pooledIndexKeys: pooled, keyTokens: keyTokens,
+-                indexerHeadDim: indexerHeadDim, maxBlocks: keyTokens / 4, blockBudget: 512,
+-                decodeSelector: decodeSelector, selectorV2: selectorV2)
++            if let key = diagKey, let owner = diagOwner, W7FDiagnostics.skipSelector,
++                let cached = W7FDiagnostics.cachedSelected(key, owner: owner)
++            {
++                selected = cached
++            } else {
++                let fresh = Qwen4ExpGatheredQSA.decodeSelectedBlocks(
++                    indexQueries: indexQueries, pooledIndexKeys: pooled, keyTokens: keyTokens,
++                    indexerHeadDim: indexerHeadDim, maxBlocks: keyTokens / 4, blockBudget: 512,
++                    decodeSelector: decodeSelector, selectorV2: selectorV2,
++                    diagKey: diagKey, diagOwner: diagOwner)
++                if let key = diagKey, let owner = diagOwner, W7FDiagnostics.diagSelector {
++                    W7FDiagnostics.storeSelected(key, owner: owner, fresh)
++                }
++                selected = fresh
++            }
+         } else {
+             selected = Qwen4ExpGatheredQSA.verifySelectedBlocks(
+                 indexQueries: indexQueries, pooledIndexKeys: pooled, keyTokens: keyTokens,
+@@ -211,15 +242,24 @@
+             return placeholder
+         }
+         let compact: (keys: MLXArray, values: MLXArray)
++        let gatherSelected: MLXArray = (diagKey != nil && W7FDiagnostics.gatherPin)
++            ? MLXArray.zeros([1, width, 512], dtype: .int32) : selected.asType(.int32)
+         if fusedGather, cache.qwen4CanGatherSelectedBlocks(keys: keys, values: values) {
+             compact = cache.qwen4UpdateAndGatherSelectedBlocks(
+-                keys: keys, values: values, selectedBlocks: selected.asType(.int32),
++                keys: keys, values: values, selectedBlocks: gatherSelected,
+                 queryOffset: offset)
+         } else {
+             let indices = tokenIndices(selected: selected, offset: offset, keyTokens: keyTokens)
+             compact = cache.qwen4UpdateAndGatherSelectedKV(
+                 keys: keys, values: values, tokenIndices: indices)
+         }
++        if diagKey != nil, W7FDiagnostics.skipAttend {
++            let dep =
++                (compact.keys.reshaped([-1])[0 ..< 1].sum()
++                + compact.values.reshaped([-1])[0 ..< 1].sum()) * Float(0)
++            return MLXArray.zeros(queries.shape, dtype: queries.dtype)
++                + dep.asType(queries.dtype)
++        }
+         // All optional checks preceded the write. A nil here is a programming
+         // error, never permission to write/advance this row a second time.
+         guard
+--- a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpDecodeCommandBuffers.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpDecodeCommandBuffers.swift
+@@ -19,7 +19,23 @@
+ enum Qwen4ExpDecodeCommandBuffers {
+     static let decodeKey = "DARKBLOOM_QWEN4_DECODE_CB_OPS"
+     static let mtpKey = "DARKBLOOM_QWEN4_MTP_CB_OPS"
++    /// Plain B=1 single-command-buffer opt-in: when
++    /// `DARKBLOOM_QWEN4_PLAIN_SINGLE_CB=1` and `DARKBLOOM_QWEN4_DECODE_CB_OPS`
++    /// is unset, plain decode uses one large command buffer (100000
++    /// operations). MTP rounds keep `DARKBLOOM_QWEN4_MTP_CB_OPS` unchanged.
++    static let plainSingleCBKey = "DARKBLOOM_QWEN4_PLAIN_SINGLE_CB"
++    static let plainSingleCBOperations = 100_000
+ 
++    static func plainSingleCB(_ raw: String?) -> Bool {
++        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
++        else { return false }
++        return raw == "1" || raw == "true" || raw == "yes" || raw == "on"
++    }
++
++    static func plainSingleCB(environment: [String: String]) -> Bool {
++        plainSingleCB(environment[plainSingleCBKey])
++    }
++
+     /// Dispatches per command buffer unless overridden: Inkling2's measured
+     /// value for a hybrid model whose expert banks pass MLX's input bound.
+     static let defaultOperations = 400
+@@ -39,7 +55,17 @@
+ 
+     /// Read once per process. `DARKBLOOM_QWEN4_DECODE_CB_OPS=0` restores MLX's
+     /// defaults for plain decode; `DARKBLOOM_QWEN4_MTP_CB_OPS=0` for MTP rounds.
+-    static let decode = limits(ProcessInfo.processInfo.environment[decodeKey])
++    static func decodeOperations(environment: [String: String]) -> Int? {
++        if let raw = environment[decodeKey] { return operations(raw) }
++        if plainSingleCB(environment: environment) { return plainSingleCBOperations }
++        return operations(nil)
++    }
++
++    static let decode: GPU.CommandBufferLimits? = {
++        decodeOperations(environment: ProcessInfo.processInfo.environment).map {
++            GPU.CommandBufferLimits(operations: $0, megabytes: 1 << 20)
++        }
++    }()
+     static let mtp = limits(ProcessInfo.processInfo.environment[mtpKey])
+ 
+     /// Tests only: replaces the environment's choice for both kinds of step
+--- a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpDecodeSelector.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpDecodeSelector.swift
+@@ -93,6 +93,47 @@
+         return true
+     }
+ 
++    /// `DARKBLOOM_QWEN4_QSA_HEADPACK_SCORE=32|64` (also `1`/`true`/`yes`/`on`
++    /// for 32; profiling aliases `W7F_SCORE_HEADPACK4=1` -> 32 and
++    /// `W7F_SCORE_HEADPACK4_64=1` -> 64): head-packed score kernel for 1..8
++    /// query rows (decode and MTP verify windows). Each pair of queries packs
++    /// its four query heads into MMA rows 0..3 and 4..7, and `bn` pooled key
++    /// rows are staged into threadgroup memory with coalesced `uint4` loads
++    /// (8.7 KB for BN=32/SGS=4, 17.4 KB for BN=64/SGS=8). One 8x8 MMA chain
++    /// per pair and d-step, the same head-order ReLU sum (0,1,2,3), mask and
++    /// scale as the stock wide kernel preserve every score bit. Default OFF;
++    /// unset/0/false/off returns nil and leaves the stock wide kernel path
++    /// unchanged (an explicit clean-key off also overrides the aliases).
++    /// Variants: 32 (4 SIMD groups / 128 threads) and 64 (8 SIMD groups / 256
++    /// threads); other values count as OFF.
++    static let headpackScoreEnvFlag = "DARKBLOOM_QWEN4_QSA_HEADPACK_SCORE"
++    static let w7fHeadpack4EnvFlag = "W7F_SCORE_HEADPACK4"
++    static let w7fHeadpack64EnvFlag = "W7F_SCORE_HEADPACK4_64"
++
++    static func headpackScoreVariant(
++        environment: [String: String] = Qwen4ExpEnvironment.snapshot
++    ) -> Int? {
++        func normalized(_ key: String) -> String? {
++            environment[key]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
++        }
++        func flagOn(_ key: String) -> Bool {
++            ["1", "true", "yes", "on"].contains(normalized(key) ?? "")
++        }
++        if let raw = normalized(headpackScoreEnvFlag), !raw.isEmpty {
++            if raw == "64" { return 64 }
++            if ["32", "1", "true", "yes", "on"].contains(raw) { return 32 }
++            return nil
++        }
++        if flagOn(w7fHeadpack64EnvFlag) { return 64 }
++        if flagOn(w7fHeadpack4EnvFlag) { return 32 }
++        return nil
++    }
++
++    /// Parsed once from the process environment; the default decode path never
++    /// re-reads or trims env strings per call when all switches are OFF.
++    static let headpackVariantInProcess: Int? = headpackScoreVariant(
++        environment: Qwen4ExpEnvironment.snapshot)
++
+     static func topKPartitions(blocks: Int, maxPartitions: Int? = nil) -> Int {
+         guard blocks > twoStageTopKThreshold else { return 1 }
+         let cap = max(1, min(maxTopKPartitions, maxPartitions ?? maxTopKPartitions))
+@@ -216,7 +257,9 @@
+     static func scores(
+         queries: MLXArray, pooledKeys: MLXArray, maskQOffset: Int,
+         v2: Bool = false,
+-        environment: [String: String] = Qwen4ExpEnvironment.snapshot
++        environment: [String: String] = Qwen4ExpEnvironment.snapshot,
++        overlay: MLXArray? = nil, overlayStart: Int = 0, totalBlocks: Int? = nil,
++        headpackVariant resolvedHeadpack: Int? = headpackVariantInProcess
+     ) -> MLXArray? {
+         guard Qwen4ExpNativeIndexer.scoresEnabled(environment: environment),
+             !Qwen4ExpSteelIndexer.isEnabled(environment: environment)
+@@ -228,7 +271,7 @@
+             pooledKeys.dim(2) == Qwen4ExpNativeIndexer.headDim
+         else { return nil }
+         let queryTokens = queries.dim(1)
+-        let blocks = pooledKeys.dim(1)
++        let blocks = totalBlocks ?? pooledKeys.dim(1)
+         guard (1 ... maxQueries).contains(queryTokens), blocks > 0 else { return nil }
+         let dtype = Qwen4ExpNativeSparseGQA.activationType(queries.dtype)
+         guard Qwen4ExpNativeSparseGQA.matchesDtype(dtype),
+@@ -237,8 +280,15 @@
+         else { return nil }
+         // The JIT path's operands exactly (`Qwen4ExpNativeIndexer.scores`).
+         let q = queries.transposed(0, 2, 1, 3).asType(dtype)
+-        let k = pooledKeys.reshaped([1, 1, blocks, Qwen4ExpNativeIndexer.headDim]).asType(dtype)
++        let k = pooledKeys.reshaped([1, 1, pooledKeys.dim(1), Qwen4ExpNativeIndexer.headDim])
++            .asType(dtype)
+         let offset = MLXArray([Int32(clamping: maskQOffset)])
++        if overlay != nil {
++            guard queryTokens == 1, v2,
++                !packedScoreEnabled(environment: environment),
++                pooledKeys.dim(1) == overlayStart
++            else { return nil }
++        }
+         if !v2 {
+             let tiles = (blocks + scoreBlocksPerThreadgroup - 1) / scoreBlocksPerThreadgroup
+             return narrowScoreKernel(
+@@ -258,6 +308,27 @@
+                 outputShapes: [[1, queryTokens, blocks]],
+                 outputDTypes: [.float32])[0]
+         }
++        if let overlay, queryTokens == 1 {
++            let tiles = (blocks + 31) / 32
++            let layout = MLXArray([
++                Int32(clamping: overlayStart), Int32(clamping: overlay.dim(1)),
++                Int32(clamping: blocks),
++            ])
++            let ov4 = overlay.asType(dtype).reshaped([1, 1, overlay.dim(1), 128])
++            return decodeHeadpackOverlayKernel(
++                [q, k, ov4, offset, layout], template: [("T", dtype)],
++                grid: (tiles * 128, 1, 1), threadGroup: (128, 1, 1),
++                outputShapes: [[1, 1, blocks]], outputDTypes: [.float32])[0]
++        }
++        if let variant = resolvedHeadpack, (1 ... 8).contains(queryTokens) {
++            let threads = variant == 64 ? 256 : 128
++            let tiles = (blocks + variant - 1) / variant
++            let kernel = variant == 64 ? decodeHeadpack4WideKernel : decodeHeadpack4Kernel
++            return kernel(
++                [q, k, offset], template: [("T", dtype)],
++                grid: (tiles * threads, 1, 1), threadGroup: (threads, 1, 1),
++                outputShapes: [[1, queryTokens, blocks]], outputDTypes: [.float32])[0]
++        }
+         let bn = wideBlocks(environment: environment)
+         let subtiles = (blocks + bn - 1) / bn
+         let groupsOne = (subtiles + wideScoreSimdgroups - 1) / wideScoreSimdgroups
+@@ -291,7 +362,15 @@
+                 [scores], grid: (topKThreads * rows, 1, 1), threadGroup: (topKThreads, 1, 1),
+                 outputShapes: [[1, rows, topK]], outputDTypes: [.int32])[0]
+         }
+-        let partitions = topKPartitions(blocks: blocks, maxPartitions: maxPartitions)
++        let partitions: Int
++        if W7FDiagnostics.topkSingle {
++            partitions = 1
++        } else if let override = W7FDiagnostics.topkPartsOverride {
++            let cap = max(1, min(override, blocks / topK))
++            partitions = min(cap, max(1, (blocks + topKPartitionBlocks - 1) / topKPartitionBlocks))
++        } else {
++            partitions = topKPartitions(blocks: blocks, maxPartitions: maxPartitions)
++        }
+         if partitions == 1 {
+             return wideAscendingTopKKernel(
+                 [scores],
+@@ -879,6 +958,265 @@
+         """,
+     header: qwen4IndexerScoreHeader,
+     ensureRowContiguous: true
++)
++
++/// Head-packed decode/verify score kernel (`DARKBLOOM_QWEN4_QSA_HEADPACK_SCORE`
++/// =32 BN=32 SGS=4, =64 BN=64 SGS=8; W7F aliases): each threadgroup stages the
++/// `bn` pooled key rows with coalesced uint4 loads into threadgroup memory and
++/// processes pairs of query rows (`(M+1)/2` pairs, M <= 8). Rows 0..3 carry
++/// query 2p's four heads and rows 4..7 carry query 2p+1's (zeros past M); one
++/// 8-row/8-key MMA chain per pair and d-step. Head-order ReLU sum, mask and
++/// scale match the parent wide kernel, so every score keeps the same bits.
++private func decodeHeadpackSource(bn: Int, sgs: Int) -> String {
++    """
++            constexpr int BN = \(bn);
++            constexpr int SGS = \(sgs);
++            constexpr int THREADS = 32 * SGS;
++            constexpr int H = 4;
++            constexpr int D = 128;
++            constexpr int LDA = D + 8;
++            constexpr int LDB = D + 8;
++            constexpr int MAX_PAIRS = 4;
++            constexpr float kInvSqrtD = 0.08838834764831845f;
++            const float kSentinel = as_type<float>(uint(0xFF7FFFFF));
++
++            const uint tid = thread_position_in_threadgroup.x;
++            const uint sg = simdgroup_index_in_threadgroup;
++            const uint lane = thread_index_in_simdgroup;
++            const uint tile_n = threadgroup_position_in_grid.x;
++            const int M = int(queries_shape[2]);
++            const int N = int(pooled_shape[2]);
++            const int mask_off = int(mask_q_offset[0]);
++            const int tiles_n = (N + BN - 1) / BN;
++            if (int(tile_n) >= tiles_n || int(tid) >= THREADS) {
++                return;
++            }
++
++            const ulong q_h = ulong(queries_strides[1]);
++            const ulong q_m = ulong(queries_strides[2]);
++            const ulong q_d = ulong(queries_strides[3]);
++            const ulong k_n = ulong(pooled_strides[2]);
++            const ulong k_d = ulong(pooled_strides[3]);
++            const int c_col = int(tile_n) * BN;
++            const int pairs = (M + 1) / 2;
++
++            alignas(16) threadgroup T As[MAX_PAIRS * 8 * LDA];
++            for (int i = int(tid); i < pairs * 8 * D; i += THREADS) {
++                const int rowall = i / D;
++                const int d = i - rowall * D;
++                const int p = rowall / 8;
++                const int r = rowall - p * 8;
++                const int qrow = p * 2 + (r >= 4 ? 1 : 0);
++                const int h = r & 3;
++                As[rowall * LDA + d] = qrow < M
++                    ? queries[ulong(h) * q_h + ulong(qrow) * q_m + ulong(d) * q_d]
++                    : T(0);
++            }
++            alignas(16) threadgroup T Bs[BN * LDB];
++            if (c_col + BN <= N && k_d == 1 && k_n == ulong(D)) {
++                for (int i = int(tid); i < BN * (D / 8); i += THREADS) {
++                    const int r = i / (D / 8);
++                    const int d8 = i - r * (D / 8);
++                    *((threadgroup uint4*)(Bs + r * LDB) + d8) =
++                        *((const device uint4*)(pooled + ulong(c_col + r) * k_n) + d8);
++                }
++            } else {
++                for (int i = int(tid); i < BN * D; i += THREADS) {
++                    const int r = i / D;
++                    const int d = i - r * D;
++                    const int gn = c_col + r;
++                    Bs[r * LDB + d] = gn < N
++                        ? pooled[ulong(gn) * k_n + ulong(d) * k_d]
++                        : T(0);
++                }
++            }
++            threadgroup float red[SGS * 8 * 8];
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++
++            using Frag = QsaBaseMMAFrag<float>;
++            const short2 coord = Frag::get_coord(ushort(lane));
++            const int sm = int(coord.y);
++            const int sn = int(coord.x);
++            const int col_base = c_col + int(sg) * 8;
++            for (int p = 0; p < pairs; ++p) {
++                QsaMMATile<float, 1, 1> C;
++                C.clear();
++                STEEL_PRAGMA_UNROLL
++                for (int d = 0; d < D; d += 8) {
++                    QsaMMATile<float, 1, 1> Atile;
++                    Atile.template load<T, 1, 1, LDA, 1>(
++                        &As[(p * 8 + sm) * LDA + d + sn]);
++                    QsaMMATile<float, 1, 1> Btile;
++                    Btile.template load<T, 1, 1, 1, LDB>(
++                        &Bs[(int(sg) * 8 + sn) * LDB + d + sm]);
++                    qsa_tile_matmad<float, 1, 1, 1>(C, Atile, Btile, C);
++                }
++                threadgroup float* scratch = &red[int(sg) * (8 * 8)];
++                const thread auto& frag = C.frag_at(0, 0);
++                STEEL_PRAGMA_UNROLL
++                for (int e = 0; e < 2; ++e) {
++                    scratch[sm * 8 + sn + e] = frag[e];
++                }
++                threadgroup_barrier(mem_flags::mem_threadgroup);
++                if (int(lane) < 8) {
++                    const int col = col_base + int(lane);
++                    const int q0 = p * 2;
++                    const int q1 = p * 2 + 1;
++                    if (col < N && q0 < M) {
++                        float acc = 0.0f;
++                        acc += metal::max(scratch[0 * 8 + int(lane)], 0.0f);
++                        acc += metal::max(scratch[1 * 8 + int(lane)], 0.0f);
++                        acc += metal::max(scratch[2 * 8 + int(lane)], 0.0f);
++                        acc += metal::max(scratch[3 * 8 + int(lane)], 0.0f);
++                        const bool masked = col >= (mask_off + q0 + 1) / 4;
++                        scores[size_t(q0) * size_t(N) + size_t(col)] =
++                            masked ? kSentinel : acc * kInvSqrtD;
++                    }
++                    if (col < N && q1 < M) {
++                        float acc = 0.0f;
++                        acc += metal::max(scratch[4 * 8 + int(lane)], 0.0f);
++                        acc += metal::max(scratch[5 * 8 + int(lane)], 0.0f);
++                        acc += metal::max(scratch[6 * 8 + int(lane)], 0.0f);
++                        acc += metal::max(scratch[7 * 8 + int(lane)], 0.0f);
++                        const bool masked = col >= (mask_off + q1 + 1) / 4;
++                        scores[size_t(q1) * size_t(N) + size_t(col)] =
++                            masked ? kSentinel : acc * kInvSqrtD;
++                    }
++                }
++                threadgroup_barrier(mem_flags::mem_threadgroup);
++            }
++        """
++}
++
++private let decodeHeadpack4Kernel = MLXFast.metalKernel(
++    name: "darkbloom_qwen4_qsa_indexer_score_decode_headpack4",
++    inputNames: ["queries", "pooled", "mask_q_offset"],
++    outputNames: ["scores"],
++    source: decodeHeadpackSource(bn: 32, sgs: 4),
++    header: qwen4IndexerScoreHeader,
++    ensureRowContiguous: false
++)
++
++private let decodeHeadpack4WideKernel = MLXFast.metalKernel(
++    name: "darkbloom_qwen4_qsa_indexer_score_decode_headpack4_64",
++    inputNames: ["queries", "pooled", "mask_q_offset"],
++    outputNames: ["scores"],
++    source: decodeHeadpackSource(bn: 64, sgs: 8),
++    header: qwen4IndexerScoreHeader,
++    ensureRowContiguous: false
++)
++
++
++private let decodeHeadpackOverlayKernel = MLXFast.metalKernel(
++    name: "darkbloom_qwen4_qsa_indexer_score_decode_headpack4_overlay",
++    inputNames: ["queries", "pooled", "overlay", "mask_q_offset", "layout"],
++    outputNames: ["scores"],
++    source: """
++            constexpr int BN = 32;
++            constexpr int SGS = 4;
++            constexpr int THREADS = 32 * SGS;
++            constexpr int H = 4;
++            constexpr int D = 128;
++            constexpr int LDA = D + 8;
++            constexpr int LDB = D + 8;
++            constexpr float kInvSqrtD = 0.08838834764831845f;
++            const float kSentinel = as_type<float>(uint(0xFF7FFFFF));
++
++            const uint tid = thread_position_in_threadgroup.x;
++            const uint sg = simdgroup_index_in_threadgroup;
++            const uint lane = thread_index_in_simdgroup;
++            const uint tile_n = threadgroup_position_in_grid.x;
++            const int recent_start = int(layout[0]);
++            const int N = int(layout[2]);
++            const int mask_off = int(mask_q_offset[0]);
++            const int tiles_n = (N + BN - 1) / BN;
++            if (int(tile_n) >= tiles_n || int(tid) >= THREADS) {
++                return;
++            }
++
++            const ulong q_h = ulong(queries_strides[1]);
++            const ulong q_d = ulong(queries_strides[3]);
++            const ulong k_n = ulong(pooled_strides[2]);
++            const ulong k_d = ulong(pooled_strides[3]);
++            const ulong o_n = ulong(overlay_strides[2]);
++            const ulong o_d = ulong(overlay_strides[3]);
++            const int c_col = int(tile_n) * BN;
++
++            alignas(16) threadgroup T As[8 * LDA];
++            for (int i = int(tid); i < 8 * D; i += THREADS) {
++                const int r = i / D;
++                const int d = i - r * D;
++                As[r * LDA + d] = r < H
++                    ? queries[ulong(r) * q_h + ulong(d) * q_d]
++                    : T(0);
++            }
++            alignas(16) threadgroup T Bs[BN * LDB];
++            if (c_col + BN <= N && k_d == 1 && o_d == 1 && k_n == ulong(D) && o_n == ulong(D)) {
++                for (int i = int(tid); i < BN * (D / 8); i += THREADS) {
++                    const int r = i / (D / 8);
++                    const int d8 = i - r * (D / 8);
++                    const int gn = c_col + r;
++                    const device T* src = gn < recent_start
++                        ? pooled + ulong(gn) * k_n
++                        : overlay + ulong(gn - recent_start) * o_n;
++                    *((threadgroup uint4*)(Bs + r * LDB) + d8) =
++                        *((const device uint4*)src + d8);
++                }
++            } else {
++                for (int i = int(tid); i < BN * D; i += THREADS) {
++                    const int r = i / D;
++                    const int d = i - r * D;
++                    const int gn = c_col + r;
++                    T v = T(0);
++                    if (gn < N) {
++                        v = gn < recent_start
++                            ? pooled[ulong(gn) * k_n + ulong(d) * k_d]
++                            : overlay[ulong(gn - recent_start) * o_n + ulong(d) * o_d];
++                    }
++                    Bs[r * LDB + d] = v;
++                }
++            }
++            threadgroup float red[SGS * 8 * 8];
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++
++            using Frag = QsaBaseMMAFrag<float>;
++            const short2 coord = Frag::get_coord(ushort(lane));
++            const int sm = int(coord.y);
++            const int sn = int(coord.x);
++            const int col_base = c_col + int(sg) * 8;
++            QsaMMATile<float, 1, 1> C;
++            C.clear();
++            STEEL_PRAGMA_UNROLL
++            for (int d = 0; d < D; d += 8) {
++                QsaMMATile<float, 1, 1> Atile;
++                Atile.template load<T, 1, 1, LDA, 1>(&As[sm * LDA + d + sn]);
++                QsaMMATile<float, 1, 1> Btile;
++                Btile.template load<T, 1, 1, 1, LDB>(
++                    &Bs[(int(sg) * 8 + sn) * LDB + d + sm]);
++                qsa_tile_matmad<float, 1, 1, 1>(C, Atile, Btile, C);
++            }
++            threadgroup float* scratch = &red[int(sg) * (8 * 8)];
++            const thread auto& frag = C.frag_at(0, 0);
++            STEEL_PRAGMA_UNROLL
++            for (int e = 0; e < 2; ++e) {
++                scratch[sm * 8 + sn + e] = frag[e];
++            }
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++            if (int(lane) < 8) {
++                const int col = col_base + int(lane);
++                if (col < N) {
++                    float acc = 0.0f;
++                    acc += metal::max(scratch[0 * 8 + int(lane)], 0.0f);
++                    acc += metal::max(scratch[1 * 8 + int(lane)], 0.0f);
++                    acc += metal::max(scratch[2 * 8 + int(lane)], 0.0f);
++                    acc += metal::max(scratch[3 * 8 + int(lane)], 0.0f);
++                    const bool masked = col >= (mask_off + 1) / 4;
++                    scores[size_t(col)] = masked ? kSentinel : acc * kInvSqrtD;
++                }
++            }
++        """,
++    header: qwen4IndexerScoreHeader,
++    ensureRowContiguous: false
+ )
+ 
+ /// Threadgroup scans, radix bin selection, and 512-element ascending bitonic
+--- a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpLayerSubmission.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpLayerSubmission.swift
+@@ -16,6 +16,33 @@
+     /// final evaluation.
+     static let multirowFlag = "DARKBLOOM_QWEN4_MULTIROW_LAYER_ASYNC"
+ 
++    /// Plain B=1 decode only: `DARKBLOOM_QWEN4_PLAIN_SINGLE_CB=1` keeps the
++    /// width-1 decode step on one final evaluation (no per-layer early
++    /// submission) while MTP verify widths keep their existing schedule.
++    /// Off by default; with it off the parent plan expression is unchanged.
++    static let plainSingleCBFlag = "DARKBLOOM_QWEN4_PLAIN_SINGLE_CB"
++
++    static func plainSingleCBEnabled(
++        environment: [String: String] = Qwen4ExpEnvironment.snapshot
++    ) -> Bool {
++        let raw = environment[plainSingleCBFlag]?.trimmingCharacters(
++            in: .whitespacesAndNewlines
++        ).lowercased()
++        return raw == "1" || raw == "true" || raw == "yes" || raw == "on"
++    }
++
++    static func plainSingleCBSkipsPlan(
++        batchSize: Int, sequenceWidth: Int,
++        environment: [String: String] = Qwen4ExpEnvironment.snapshot
++    ) -> Bool {
++        batchSize == 1 && sequenceWidth == 1 && plainSingleCBEnabled(environment: environment)
++    }
++
++    /// Process snapshot read once at load; `plan` checks this cached value so
++    /// the default-OFF path does no per-step env lookup or string parsing.
++    static let plainSingleCBProcessEnabled: Bool =
++        plainSingleCBEnabled(environment: Qwen4ExpEnvironment.snapshot)
++
+     static func enabled(environment: [String: String] = Qwen4ExpEnvironment.snapshot) -> Bool {
+         environment[flag, default: "1"] == "1"
+     }
+@@ -54,6 +81,9 @@
+         guard native.count == caches.count,
+             native.allSatisfy({ $0.rows.count == batchSize && !$0.qwen4HasWriteFault })
+         else { return nil }
++        guard !(batchSize == 1 && sequenceWidth == 1 && plainSingleCBProcessEnabled) else {
++            return nil
++        }
+         let coalesce = verifyLayers > 4 && batchSize == 1 && (2 ... 4).contains(sequenceWidth)
+             && environment[everyFlag] == nil && environment[coalesceFlag, default: "1"] == "1"
+             && CBv2DeferredHostFill.current == nil && Device.defaultDevice().deviceType == .gpu
+--- a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpMTP.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpMTP.swift
+@@ -4508,6 +4508,35 @@
+             }
+             layer.setRows(layer.rows)
+             if !layer.qwen4IndexCapacityV2 {
++                if Qwen4ExpPooledBankPolicy.keepCapacity, offset > 0 {
++                    let effectiveCount: Int? =
++                        previousTokenCount
++                        ?? (keys?.dim(1) == preRollbackOffset
++                            && positions?.dim(-1) == preRollbackOffset
++                            ? preRollbackOffset : nil)
++                    let hasCapacity = CBv2Qwen4IndexerFrontier.covers(
++                        offset, count: effectiveCount, keys: keys, positions: positions)
++                    let committedBlocks = min(pooledBlocks, offset / ratio)
++                    let pooledFits =
++                        committedBlocks == 0
++                        || (pooled?.ndim == 3 && (pooled?.dim(1) ?? 0) >= committedBlocks)
++                    if hasCapacity, pooledFits {
++                        layer.qwen4IndexKeys = keys
++                        layer.qwen4IndexPositionIds = positions
++                        layer.qwen4IndexTokenCount = offset
++                        if committedBlocks > 0, let pooled {
++                            layer.qwen4PooledIndexKeys = pooled
++                            layer.qwen4PooledIndexBlocks = committedBlocks
++                        } else {
++                            layer.qwen4PooledIndexKeys = nil
++                            layer.qwen4PooledIndexBlocks = 0
++                        }
++                        if layer.rows.count == 1 {
++                            CBv2Qwen4IndexerBind.harvest(layer, into: layer.rows[0])
++                        }
++                        continue
++                    }
++                }
+                 if offset > 0 {
+                     layer.qwen4IndexKeys = Qwen4ExpIndexCapacity.logicalTokens(keys, length: offset)
+                     layer.qwen4IndexPositionIds = Qwen4ExpIndexCapacity.logicalPositions(
+--- a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpQSA.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpQSA.swift
+@@ -686,26 +686,76 @@
+     static func decodeSelectedBlocks(
+         indexQueries: MLXArray, pooledIndexKeys: MLXArray, keyTokens: Int,
+         indexerHeadDim: Int, maxBlocks: Int, blockBudget: Int,
+-        decodeSelector: Bool = false, selectorV2: Bool = false
++        decodeSelector: Bool = false, selectorV2: Bool = false,
++        diagKey: ObjectIdentifier? = nil, diagOwner: AnyObject? = nil
+     ) -> MLXArray {
++        let ov: (overlay: MLXArray, baseBlocks: Int, count: Int)? =
++            W7FDiagnostics.pooledOverlayActive
++            ? W7FDiagnostics.overlayArgs(diagKey, owner: diagOwner) : nil
++        let matchesGeometry = Qwen4ExpNativeIndexer.matchesScoreGeometry(
++            queryHeads: indexQueries.dim(2), headDim: indexerHeadDim)
++        func fallbackScores(_ keys: MLXArray) -> MLXArray {
++            if matchesGeometry,
++                let nativeScores = Qwen4ExpNativeIndexer.scores(
++                    queries: indexQueries, pooledKeys: keys, maskQOffset: keyTokens - 1)
++            {
++                return nativeScores
++            }
++            return portableIndexerScores(
++                queries: indexQueries, pooledKeys: keys, headDim: indexerHeadDim)
++        }
++        func mergedKeys(_ overlay: MLXArray, _ count: Int) -> MLXArray {
++            concatenated(
++                [pooledIndexKeys, overlay[0..., 0 ..< count, 0...]], axis: 1)
++        }
+         var blockScores: MLXArray
+-        if decodeSelector,
+-            Qwen4ExpNativeIndexer.matchesScoreGeometry(
+-                queryHeads: indexQueries.dim(2), headDim: indexerHeadDim),
+-            let narrowScores = Qwen4ExpDecodeSelector.scores(
+-                queries: indexQueries, pooledKeys: pooledIndexKeys, maskQOffset: keyTokens - 1,
+-                v2: selectorV2)
++        if let key = diagKey, let owner = diagOwner, W7FDiagnostics.skipScore,
++            let cachedScores = W7FDiagnostics.cachedScores(key, owner: owner),
++            cachedScores.dim(2) <= maxBlocks
+         {
+-            blockScores = narrowScores
+-        } else if Qwen4ExpNativeIndexer.matchesScoreGeometry(
+-            queryHeads: indexQueries.dim(2), headDim: indexerHeadDim),
+-            let nativeScores = Qwen4ExpNativeIndexer.scores(
+-                queries: indexQueries, pooledKeys: pooledIndexKeys, maskQOffset: keyTokens - 1)
+-        {
+-            blockScores = nativeScores
++            let oldBlocks = cachedScores.dim(2)
++            if oldBlocks == maxBlocks {
++                blockScores = cachedScores
++            } else {
++                let rows = indexQueries.dim(1)
++                let pad = broadcast(
++                    MLXArray(-Float.greatestFiniteMagnitude)
++                        .reshaped([1, 1, 1]),
++                    to: [1, rows, maxBlocks - oldBlocks])
++                blockScores = concatenated([cachedScores, pad], axis: -1)
++            }
+         } else {
+-            blockScores = portableIndexerScores(
+-                queries: indexQueries, pooledKeys: pooledIndexKeys, headDim: indexerHeadDim)
++            var resolved: MLXArray?
++            if decodeSelector, matchesGeometry {
++                resolved = Qwen4ExpDecodeSelector.scores(
++                    queries: indexQueries, pooledKeys: pooledIndexKeys,
++                    maskQOffset: keyTokens - 1, v2: selectorV2,
++                    overlay: ov?.overlay, overlayStart: ov?.baseBlocks ?? 0,
++                    totalBlocks: ov.map { $0.baseBlocks + $0.count })
++                if resolved == nil, let ov {
++                    let merged = mergedKeys(ov.overlay, ov.count)
++                    resolved = Qwen4ExpDecodeSelector.scores(
++                        queries: indexQueries, pooledKeys: merged,
++                        maskQOffset: keyTokens - 1, v2: selectorV2)
++                }
++            }
++            if let resolved {
++                blockScores = resolved
++            } else if let ov {
++                blockScores = fallbackScores(mergedKeys(ov.overlay, ov.count))
++            } else {
++                blockScores = fallbackScores(pooledIndexKeys)
++            }
++        }
++        if let key = diagKey, let owner = diagOwner, W7FDiagnostics.skipScore {
++            W7FDiagnostics.storeScores(key, owner: owner, blockScores)
++        }
++        if decodeSelector, blockBudget == Qwen4ExpDecodeSelector.topK,
++            let key = diagKey, let owner = diagOwner, W7FDiagnostics.skipTopK,
++            let cachedSel = W7FDiagnostics.cachedSelected(key, owner: owner)
++        {
++            let dep = (blockScores[0..., 0..., 0 ..< 1].sum() * Float(0)).asType(.int32)
++            return cachedSel + dep
+         }
+         if decodeSelector, blockBudget == Qwen4ExpDecodeSelector.topK,
+             let ascending = Qwen4ExpDecodeSelector.ascendingTopK(blockScores, v2: selectorV2)
+@@ -1290,7 +1340,30 @@
+         let causal = tokRow .<= pos
+         let vis = (member .|| tailvis) .&& causal
+         return (tokInt, vis)
++    }
++}
++
++/// W8E default-OFF pooled-bank capacity policy. All three switches are
++/// opt-in (`1/true/yes/on`); unset or any other value keeps today's paths
++/// byte-for-byte. `keepCapacity` preserves padded capacity buffers across
++/// speculative rollback, `tightCapacity` bounds pooled growth slack, and
++/// `appendEval` separately materializes the appended bank before a logical
++/// slice view is built.
++enum Qwen4ExpPooledBankPolicy: Sendable {
++    static let keepFlag = "DARKBLOOM_QWEN4_QSA_POOLED_BANK_KEEP"
++    static let tightFlag = "DARKBLOOM_QWEN4_QSA_POOLED_BANK_TIGHT"
++    static let appendEvalFlag = "DARKBLOOM_QWEN4_QSA_POOLED_APPEND_EVAL"
++
++    static func enabled(
++        _ flag: String, environment: [String: String] = Qwen4ExpEnvironment.snapshot
++    ) -> Bool {
++        let raw = environment[flag]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
++        return raw == "1" || raw == "true" || raw == "yes" || raw == "on"
+     }
++
++    static let keepCapacity = enabled(keepFlag)
++    static let tightCapacity = enabled(tightFlag)
++    static let appendEval = enabled(appendEvalFlag)
+ }
+ 
+ /// Fusion `QSAKVCache.pooled_indexer_keys`: keep completed pooled blocks in
+@@ -1351,6 +1424,205 @@
+         return !["0", "false", "no", "off"].contains(raw ?? "")
+     }
+ 
++
++    /// Default-OFF pooled-bank in-place append (`DARKBLOOM_QWEN4_QSA_POOLED_INPLACE`):
++    /// incremental decode and verification windows write completed pooled
++    /// blocks into the retained capacity bank through a `mutableInputs` Metal
++    /// kernel plus a `depends` fence instead of the slice-update copy. The
++    /// bytes written are identical; load-time self-check against the copy path
++    /// disables the kernel on any mismatch. Unset/off leaves `extend` on the
++    /// parent path with no precheck, lock or allocation.
++    static let pooledInPlaceFlag = "DARKBLOOM_QWEN4_QSA_POOLED_INPLACE"
++
++    static func pooledInPlaceEnabled(
++        environment: [String: String] = Qwen4ExpEnvironment.snapshot
++    ) -> Bool {
++        let raw = environment[pooledInPlaceFlag]?
++            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
++        return raw == "1" || raw == "true" || raw == "yes" || raw == "on"
++    }
++
++    static let pooledInPlaceProcessEnabled: Bool = pooledInPlaceEnabled(
++        environment: Qwen4ExpEnvironment.snapshot)
++
++    /// Scope gate: `qwen4_moe` / `qwen4_moe_text` on M5 family only. Unknown
++    /// chips and other model types keep the parent path unchanged.
++    static func pooledInPlaceApplies(
++        modelType: String,
++        gpu: String = Qwen4ExpInexactOptIn.gpuName,
++        enabled: Bool = pooledInPlaceProcessEnabled
++    ) -> Bool {
++        enabled && modelType.hasPrefix("qwen4_moe")
++            && ["Apple M5", "Apple M5 Pro", "Apple M5 Max", "Apple M5 Ultra"].contains(gpu)
++    }
++
++    private struct PooledInPlaceKey: Hashable {
++        let d: Int
++        let length: Int
++    }
++    private static let pooledInPlaceLock = NSLock()
++    nonisolated(unsafe) private static var pooledInPlaceChecked = false
++    nonisolated(unsafe) private static var pooledInPlaceActive = false
++    nonisolated(unsafe) private static var pooledInPlaceLaunches:
++        [PooledInPlaceKey: MLXFast.MLXFastKernel.Launch] = [:]
++
++    private static let pooledInPlaceKernel = MLXFast.metalKernel(
++        name: "qwen4_qsa_pooled_index_append_inplace",
++        inputNames: ["pooled_bank", "suffix", "meta"],
++        outputNames: ["fence"],
++        source: """
++const int start = meta[0], stop = meta[1], D = meta[2];
++const int d = int(thread_position_in_grid.x), b = int(thread_position_in_grid.y);
++if (b >= stop - start) return;
++if (d < D) {
++  pooled_bank[int64_t(start + b) * pooled_bank_strides[1] + int64_t(d) * pooled_bank_strides[2]] =
++      suffix[int64_t(b) * suffix_strides[1] + int64_t(d) * suffix_strides[2]];
++}
++if (d == 0 && b == 0) {
++  fence[0] = stop;
++}
++""",
++        ensureRowContiguous: false,
++        mutableInputs: ["pooled_bank"])
++
++    private static func runPooledInPlaceUnchecked(
++        pooledBank: MLXArray, suffix: MLXArray, startBlock: Int, stopBlock: Int
++    ) -> (bank: MLXArray, fence: MLXArray) {
++        let length = stopBlock - startBlock
++        let d = suffix.dim(2)
++        let key = PooledInPlaceKey(d: d, length: length)
++        let launch: MLXFast.MLXFastKernel.Launch = pooledInPlaceLock.withLock {
++            if let hit = pooledInPlaceLaunches[key] { return hit }
++            let cols = ((d + 127) / 128) * 128
++            let built = pooledInPlaceKernel.prepare(
++                grid: (cols, length, 1), threadGroup: (128, 1, 1),
++                outputShapes: [[1]], outputDTypes: [.int32])
++            if pooledInPlaceLaunches.count < 64 { pooledInPlaceLaunches[key] = built }
++            return built
++        }
++        let meta = MLXArray([Int32(startBlock), Int32(stopBlock), Int32(d)])
++        let fence = launch([pooledBank, suffix, meta])[0]
++        let dep = depends(inputs: [pooledBank], dependencies: [fence])
++        return (dep[0], fence)
++    }
++
++    /// Load-time bit self-check against the stock slice-update copy path for
++    /// both activation dtypes and blocks 8..64 with 1- and 2-block suffixes.
++    /// Any mismatch leaves the candidate OFF for the process.
++    @discardableResult
++    static func preCheckPooledInPlace() -> Bool {
++        guard Device.defaultDevice().deviceType == .gpu else { return false }
++        let status: (checked: Bool, active: Bool) = pooledInPlaceLock.withLock {
++            (pooledInPlaceChecked, pooledInPlaceActive)
++        }
++        if status.checked { return status.active }
++        let d = 128
++        var ok = true
++        var seed: UInt64 = 0x5049_4E01
++        outer: for dtype in [DType.bfloat16, .float16] {
++            for capacity in [8, 32, 64] {
++                for start in [1, capacity / 2] where start < capacity {
++                    for added in [1, 2] where start + added <= capacity {
++                        seed &+= 1
++                        let base =
++                            (MLXRandom.normal([1, capacity, d], key: MLXRandom.key(seed)) * 0.5)
++                            .asType(dtype)
++                        seed &+= 1
++                        let suffix =
++                            (MLXRandom.normal([1, added, d], key: MLXRandom.key(seed)) * 0.7)
++                            .asType(dtype)
++                        let refBank = base + 0
++                        let altBank = base + 0
++                        eval(refBank, altBank, suffix)
++                        var ref = refBank
++                        ref[0..., start ..< (start + added), 0...] = suffix
++                        let (candidate, _) = runPooledInPlaceUnchecked(
++                            pooledBank: altBank, suffix: suffix,
++                            startBlock: start, stopBlock: start + added)
++                        let same = all(
++                            ref.view(dtype: .uint16) .== candidate.view(dtype: .uint16))
++                        eval(same)
++                        if !same.item(Bool.self) {
++                            ok = false
++                            break outer
++                        }
++                    }
++                }
++            }
++        }
++        pooledInPlaceLock.withLock {
++            if ok {
++                for dWidth in [d] {
++                    for length in [1, 2, 3, 4, 8] {
++                        let key = PooledInPlaceKey(d: dWidth, length: length)
++                        if pooledInPlaceLaunches[key] == nil {
++                            pooledInPlaceLaunches[key] = pooledInPlaceKernel.prepare(
++                                grid: (((dWidth + 127) / 128) * 128, length, 1),
++                                threadGroup: (128, 1, 1),
++                                outputShapes: [[1]], outputDTypes: [.int32])
++                        }
++                    }
++                }
++            }
++            pooledInPlaceChecked = true
++            pooledInPlaceActive = ok
++        }
++        FileHandle.standardError.write(
++            Data(
++                "[qwen4-qsa-pooled-inplace] load-time self-check: \(ok ? "ok (active=true)" : "mismatched (off)")\n"
++                    .utf8))
++        return ok
++    }
++
++    static func appendPooledInPlaceOrCopy(
++        cache: CBv2Qwen4GatheredCache?,
++        bank: MLXArray,
++        startBlock: Int,
++        stopBlock: Int,
++        suffix: MLXArray
++    ) -> MLXArray? {
++        guard startBlock > 0, stopBlock > startBlock,
++            bank.ndim == 3, bank.dim(0) == 1, bank.dim(1) >= stopBlock,
++            suffix.ndim == 3, suffix.dim(0) == 1,
++            suffix.dim(1) == stopBlock - startBlock,
++            suffix.dim(2) == bank.dim(2),
++            bank.dtype == suffix.dtype,
++            [.bfloat16, .float16, .float32].contains(bank.dtype),
++            let cache = cache, singleRowCache(cache),
++            preCheckPooledInPlace()
++        else { return nil }
++        let (updated, fence) = runPooledInPlaceUnchecked(
++            pooledBank: bank, suffix: suffix,
++            startBlock: startBlock, stopBlock: stopBlock)
++        cache.qwen4PooledWriteFence = fence
++        return updated
++    }
++
++    static func singleRowCache(_ cache: CBv2Qwen4GatheredCache) -> Bool {
++        if let layer = cache as? CBv2LayerCache { return layer.rows.count == 1 }
++        if let layer = cache as? PagedLayerCache { return layer.rows.count == 1 }
++        return false
++    }
++
++    /// Test hook: run the in-place append path on a synthetic capacity bank
++    /// (same guards and self-check as the product path; no cache required).
++    static func appendPooledInPlaceForTesting(
++        bank: MLXArray, startBlock: Int, stopBlock: Int, suffix: MLXArray
++    ) -> MLXArray? {
++        guard startBlock > 0, stopBlock > startBlock,
++            bank.ndim == 3, bank.dim(0) == 1, bank.dim(1) >= stopBlock,
++            suffix.ndim == 3, suffix.dim(0) == 1,
++            suffix.dim(1) == stopBlock - startBlock,
++            suffix.dim(2) == bank.dim(2),
++            bank.dtype == suffix.dtype,
++            [.bfloat16, .float16, .float32].contains(bank.dtype),
++            preCheckPooledInPlace()
++        else { return nil }
++        return runPooledInPlaceUnchecked(
++            pooledBank: bank, suffix: suffix,
++            startBlock: startBlock, stopBlock: stopBlock).bank
++    }
++
+     /// Grow geometrically up to `4 * step` (8,192 blocks = 32K tokens), then in
+     /// bounded `2 * step` (4,096 blocks = 16K tokens) increments instead of
+     /// doubling 32K -> 65K blocks.
+@@ -1399,13 +1671,41 @@
+     /// Preserve the capacity buffer when `committedBlocks > 0` (rewinding only
+     /// `qwen4PooledIndexBlocks`) so subsequent `extend` calls overwrite in
+     /// place without reallocating and copying the whole pooled history.
++    /// Invalidate overlay state only when the committed frontier actually
++    /// rewinds below the state's base+overlay frontier or below the cached
++    /// base bank. Called every forward, so a steady decode step (frontier
++    /// unchanged or advanced) must keep the stateful overlay intact.
++    static func reconcileOverlayState(
++        cache: CBv2Qwen4GatheredCache,
++        committedBlocks: Int
++    ) {
++        let key = W7FDiagnostics.keyGathered(cache)
++        let owner = cache as AnyObject
++        guard let st = W7FDiagnostics.overlayState(key, owner: owner) else { return }
++        if committedBlocks < st.baseBlocks + st.count
++            || cache.qwen4PooledIndexBlocks > committedBlocks
++        {
++            W7FDiagnostics.clearOverlayState(key)
++        }
++    }
++
+     static func reconcileCommittedFrontier(
+         cache: CBv2Qwen4GatheredCache,
+         committedTokens: Int,
+         compressRatio: Int
+     ) {
+         let committedBlocks = max(0, committedTokens) / max(1, compressRatio)
++        if W7FDiagnostics.pooledOverlayActive {
++            reconcileOverlayState(cache: cache, committedBlocks: committedBlocks)
++        }
+         guard cache.qwen4PooledIndexBlocks > committedBlocks else { return }
++        if Qwen4ExpPooledBankPolicy.keepCapacity {
++            if committedBlocks == 0 {
++                cache.qwen4PooledIndexKeys = nil
++            }
++            cache.qwen4PooledIndexBlocks = committedBlocks
++            return
++        }
+         if !cache.keepsIndexCapacity {
+             cache.qwen4PooledIndexKeys = logicalKeys(
+                 cache.qwen4PooledIndexKeys, blocks: committedBlocks)
+@@ -1426,7 +1726,9 @@
+         indexPositionIds: MLXArray,
+         compressRatio: Int,
+         indexKeyNorm: (MLXArray) -> MLXArray,
+-        applyIndexRope: (MLXArray, MLXArray) -> MLXArray
++        applyIndexRope: (MLXArray, MLXArray) -> MLXArray,
++        pooledInPlace: Bool = false,
++        cache: CBv2Qwen4GatheredCache? = nil
+     ) -> (keys: MLXArray?, blocks: Int) {
+         let completeBlocks = indexKeys.dim(1) / compressRatio
+         guard completeBlocks > 0 else { return (nil, 0) }
+@@ -1452,18 +1754,35 @@
+             stopBlock: completeBlocks)
+         var bank: MLXArray
+         if let buffer, buffer.dim(1) >= completeBlocks {
++            if pooledInPlace,
++                let updated = appendPooledInPlaceOrCopy(
++                    cache: cache, bank: buffer, startBlock: start,
++                    stopBlock: completeBlocks, suffix: suffix)
++            {
++                if Qwen4ExpPooledBankPolicy.appendEval {
++                    eval(updated)
++                }
++                return (updated, completeBlocks)
++            }
+             bank = buffer
+         } else {
+             let step = max(1, tokenStep / max(1, compressRatio))
+             let grown = growthCapacity(
+-                current: buffer?.dim(1) ?? 0, needed: completeBlocks, step: step, bounded: bounded)
++                current: buffer?.dim(1) ?? 0, needed: completeBlocks, step: step,
++                bounded: bounded || Qwen4ExpPooledBankPolicy.tightCapacity)
+             bank = MLXArray.zeros(
+                 [suffix.dim(0), grown, suffix.dim(-1)], dtype: suffix.dtype)
+             if let buffer, start > 0 {
+                 bank[0..., 0 ..< start, 0...] = buffer[0..., 0 ..< start, 0...]
+             }
+         }
++        if pooledInPlace {
++            cache?.qwen4PooledWriteFence = nil
++        }
+         bank[0..., start ..< completeBlocks, 0...] = suffix
++        if Qwen4ExpPooledBankPolicy.appendEval {
++            eval(bank)
++        }
+         return (bank, completeBlocks)
+     }
+ 
+@@ -1475,6 +1794,9 @@
+         applyIndexRope: (MLXArray, MLXArray) -> MLXArray,
+         promptRows: Int = 0,
+         incrementalDecode: Bool = false,
++        overlayEligible: Bool = false,
++        overlayActive: Bool = W7FDiagnostics.pooledOverlayActive,
++        pooledInPlace: Bool = false,
+         environment: [String: String] = Qwen4ExpEnvironment.snapshot
+     ) -> MLXArray? {
+         let prefill =
+@@ -1486,7 +1808,18 @@
+             let positions = Qwen4ExpIndexCapacity.logicalPositions(
+                 cache.qwen4IndexPositionIds, length: logicalTokens)
+         else { return nil }
++        if overlayActive, !window || !overlayEligible {
++            W7FDiagnostics.clearOverlayState(W7FDiagnostics.keyGathered(cache))
++        }
+         Qwen4ExpQsaRowRefs.drop(cache: cache, pooled: true)
++        if window, overlayEligible, overlayActive,
++            let overlayed = overlayUpdate(
++                cache: cache, compressRatio: compressRatio, logicalTokens: logicalTokens,
++                indexKeys: indexKeys, positions: positions, indexKeyNorm: indexKeyNorm,
++                applyIndexRope: applyIndexRope)
++        {
++            return overlayed
++        }
+         let (keys, blocks) = extend(
+             stored: cache.qwen4PooledIndexKeys,
+             storedBlocks: cache.qwen4PooledIndexBlocks,
+@@ -1495,7 +1828,9 @@
+             indexPositionIds: positions,
+             compressRatio: compressRatio,
+             indexKeyNorm: indexKeyNorm,
+-            applyIndexRope: applyIndexRope)
++            applyIndexRope: applyIndexRope,
++            pooledInPlace: pooledInPlace && window,
++            cache: cache)
+         cache.qwen4PooledIndexKeys = keys
+         cache.qwen4PooledIndexBlocks = blocks
+         if let keys {
+@@ -1506,6 +1841,113 @@
+                 logicalTokens: logicalTokens, blocks: blocks, capacity: keys.dim(1))
+         }
+         return logicalKeys(keys, blocks: blocks)
++    }
++
++    /// Overlay is plain width-1 v2 compact decode only: any other window
++    /// (MTP verify width > 1, batched deferral, packed/Steel/incompatible
++    /// score paths) must keep the original incremental pooled bank and clear
++    /// overlay state, because the overlay score kernel reads a single query.
++    static func overlayEligible(
++        width: Int,
++        selectorV2: Bool,
++        decodeSelector: Bool,
++        matchesScoreGeometry: Bool,
++        scoresEnabled: Bool,
++        steelEnabled: Bool,
++        packedScoreEnabled: Bool,
++        batchedDeferralActive: Bool
++    ) -> Bool {
++        width == 1 && selectorV2 && decodeSelector && matchesScoreGeometry
++            && scoresEnabled && !steelEnabled && !packedScoreEnabled
++            && !batchedDeferralActive
++    }
++
++    static func overlayUpdate(
++        cache: CBv2Qwen4GatheredCache,
++        compressRatio: Int,
++        logicalTokens: Int,
++        indexKeys: MLXArray,
++        positions: MLXArray,
++        indexKeyNorm: (MLXArray) -> MLXArray,
++        applyIndexRope: (MLXArray, MLXArray) -> MLXArray
++    ) -> MLXArray? {
++        let owner = cache as AnyObject
++        let key = W7FDiagnostics.keyGathered(cache)
++        let completeBlocks = logicalTokens / max(compressRatio, 1)
++        guard let stored = cache.qwen4PooledIndexKeys else {
++            W7FDiagnostics.clearOverlayState(key)
++            return nil
++        }
++        var state = W7FDiagnostics.overlayState(key, owner: owner)
++        if state == nil {
++            let baseBlocks = cache.qwen4PooledIndexBlocks
++            guard baseBlocks > 0, stored.dim(1) >= baseBlocks else { return nil }
++            let fresh = W7FDiagnostics.OverlayState(
++                owner: owner, baseBlocks: baseBlocks, overlay: nil, count: 0,
++                last: logicalTokens - 1)
++            W7FDiagnostics.setOverlayState(key, fresh)
++            state = fresh
++        }
++        guard let st = state else { return nil }
++        let K = W7FDiagnostics.pooledOverlayK
++        guard st.baseBlocks == cache.qwen4PooledIndexBlocks,
++            stored.dim(1) >= st.baseBlocks,
++            st.count >= 0, st.count <= K,
++            completeBlocks >= st.baseBlocks,
++            completeBlocks >= st.baseBlocks + st.count,
++            logicalTokens > st.lastLogicalTokens
++        else {
++            W7FDiagnostics.clearOverlayState(key)
++            return nil
++        }
++        if completeBlocks > st.baseBlocks + st.count {
++            let startBlock = st.baseBlocks + st.count
++            let stopBlock = completeBlocks
++            let suffix = Qwen4ExpGatheredQSA.poolCompletedIndexKeys(
++                indexKeys: indexKeys, indexPositionIds: positions,
++                compressRatio: compressRatio, indexKeyNorm: indexKeyNorm,
++                applyIndexRope: applyIndexRope, startBlock: startBlock, stopBlock: stopBlock)
++            var ov = st.overlay
++            if ov == nil {
++                ov = MLXArray.zeros([1, K, suffix.dim(-1)], dtype: suffix.dtype)
++            }
++            let add = stopBlock - startBlock
++            let count = st.count
++            let newCount = count + add
++            if newCount <= K {
++                ov![0..., count ..< newCount, 0...] = suffix
++                st.overlay = ov
++                st.count = newCount
++            } else {
++                var base = stored
++                let baseBlocks = st.baseBlocks
++                let flushBlocks = count + add
++                if base.dim(1) < baseBlocks + flushBlocks {
++                    let grown = growthCapacity(
++                        current: base.dim(1), needed: baseBlocks + flushBlocks,
++                        step: tokenStep / max(1, compressRatio), bounded: cache.keepsIndexCapacity)
++                    let nb = MLXArray.zeros([1, grown, suffix.dim(-1)], dtype: suffix.dtype)
++                    nb[0..., 0 ..< baseBlocks, 0...] = base[0..., 0 ..< baseBlocks, 0...]
++                    base = nb
++                }
++                if count > 0 {
++                    base[0..., baseBlocks ..< baseBlocks + count, 0...] =
++                        ov![0..., 0 ..< count, 0...]
++                }
++                base[0..., baseBlocks + count ..< baseBlocks + flushBlocks, 0...] = suffix
++                cache.qwen4PooledIndexKeys = base
++                cache.qwen4PooledIndexBlocks = baseBlocks + flushBlocks
++                st.baseBlocks = baseBlocks + flushBlocks
++                st.overlay = nil
++                st.count = 0
++            }
++        }
++        st.lastLogicalTokens = logicalTokens
++        cache.qwen4PooledIndexBlocks = st.baseBlocks
++        guard let base = cache.qwen4PooledIndexKeys else { return nil }
++        Qwen4ExpPooledIndexInvocation.record(
++            logicalTokens: logicalTokens, blocks: completeBlocks, capacity: base.dim(1))
++        return logicalKeys(base, blocks: st.baseBlocks)
+     }
+ 
+     /// Prefill already pooled the completed blocks. L=1 decode (and S=2..15
+@@ -1523,7 +1965,10 @@
+         indexKeyNorm: (MLXArray) -> MLXArray,
+         applyIndexRope: (MLXArray, MLXArray) -> MLXArray,
+         promptRows: Int = 0,
+-        incrementalDecode: Bool = false
++        incrementalDecode: Bool = false,
++        overlayEligible: Bool = false,
++        overlayActive: Bool = W7FDiagnostics.pooledOverlayActive,
++        pooledInPlace: Bool = false
+     ) -> MLXArray {
+         if let incremental = update(
+             cache: cache,
+@@ -1532,7 +1977,10 @@
+             indexKeyNorm: indexKeyNorm,
+             applyIndexRope: applyIndexRope,
+             promptRows: promptRows,
+-            incrementalDecode: incrementalDecode)
++            incrementalDecode: incrementalDecode,
++            overlayEligible: overlayEligible,
++            overlayActive: overlayActive,
++            pooledInPlace: pooledInPlace)
+         {
+             return incremental
+         }
+@@ -1560,6 +2008,7 @@
+             applyIndexRope: applyIndexRope)
+         cache.qwen4PooledIndexKeys = pooled
+         cache.qwen4PooledIndexBlocks = completeBlocks
++        cache.qwen4PooledWriteFence = nil
+         return pooled
+     }
+ }
+--- a/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2Qwen4Gathered.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2Qwen4Gathered.swift
+@@ -75,11 +75,61 @@
+     func clearQwen4IndexerState()
+ }
+ 
++/// Default-OFF Qwen4 pooled-bank in-place append fence (`DARKBLOOM_QWEN4_QSA_POOLED_INPLACE`).
++/// The last `mutableInputs` append's `depends` fence is tracked weakly per
++/// cache so `innerState()` keeps async evaluation/readback ordered after the
++/// in-place write while existing cache types keep their storage layout. When
++/// the switch is OFF or no in-place append ran, the entry is absent and the
++/// parent path is unchanged.
++public enum CBv2Qwen4PooledWriteFence: Sendable {
++    private struct Entry {
++        weak var owner: AnyObject?
++        let fence: MLXArray
++    }
++    private static let lock = NSLock()
++    nonisolated(unsafe) private static var entries: [ObjectIdentifier: Entry] = [:]
++    /// Monotonic fast path: false until the first non-nil fence is stored, so
++    /// with `DARKBLOOM_QWEN4_QSA_POOLED_INPLACE` OFF neither getter nor setter
++    /// takes the lock or touches the map.
++    nonisolated(unsafe) private static var hasAnyFence = false
++
++    public static func fence(for owner: AnyObject) -> MLXArray? {
++        guard hasAnyFence else { return nil }
++        return lock.withLock {
++            entries = entries.filter { $0.value.owner != nil }
++            let key = ObjectIdentifier(owner)
++            guard let entry = entries[key], entry.owner === owner else {
++                entries.removeValue(forKey: key)
++                return nil
++            }
++            return entry.fence
++        }
++    }
++
++    public static func set(_ fence: MLXArray?, for owner: AnyObject) {
++        if fence == nil, !hasAnyFence { return }
++        lock.withLock {
++            entries = entries.filter { $0.value.owner != nil }
++            let key = ObjectIdentifier(owner)
++            if let fence {
++                entries[key] = Entry(owner: owner, fence: fence)
++                hasAnyFence = true
++            } else {
++                entries.removeValue(forKey: key)
++            }
++        }
++    }
++}
++
+ extension CBv2Qwen4GatheredCache {
+     package var keepsIndexCapacity: Bool {
+         (self as? CBv2LayerCache)?.qwen4IndexCapacityV2
+             ?? (self as? PagedLayerCache)?.qwen4IndexCapacityV2 ?? false
+     }
++    public var qwen4PooledWriteFence: MLXArray? {
++        get { CBv2Qwen4PooledWriteFence.fence(for: self as AnyObject) }
++        set { CBv2Qwen4PooledWriteFence.set(newValue, for: self as AnyObject) }
++    }
+     public var qwen4HasWriteFault: Bool { false }
+     public func qwen4ValidateProjectedKV(keys: MLXArray, values: MLXArray) -> Bool {
+         !qwen4HasWriteFault
+@@ -92,6 +142,7 @@
+         qwen4IndexPositionIds = nil
+         qwen4PooledIndexKeys = nil
+         qwen4PooledIndexBlocks = 0
++        qwen4PooledWriteFence = nil
+     }
+ }
+ 
+--- a/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/LayerCacheV2.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/LayerCacheV2.swift
+@@ -320,6 +320,9 @@
+                 arrays.append(contentsOf: CBv2Qwen4IndexerFrontier.evaluationState(rows[0]))
+             }
+         }
++        if let fence = qwen4PooledWriteFence {
++            arrays.append(fence)
++        }
+         return arrays
+     }
+ 
+--- a/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/Paged/PagedLayerCache.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/Paged/PagedLayerCache.swift
+@@ -2687,6 +2687,9 @@
+                 arrays.append(contentsOf: CBv2Qwen4IndexerFrontier.evaluationState(pagedRows[0]))
+             }
+         }
++        if let fence = qwen4PooledWriteFence {
++            arrays.append(fence)
++        }
+         arrays.append(contentsOf: pagedRows.flatMap(\.nativeRecentEvaluationRoots))
+         return arrays
+     }
+--- a/libs/mlx-swift-lm/docs/qwen4-kill-switches.md
++++ b/libs/mlx-swift-lm/docs/qwen4-kill-switches.md
+@@ -252,9 +252,23 @@
+ | `DARKBLOOM_QWEN4_QSA_POOLED_INCREMENTAL` | on for `qwen4_moe` decode and verify windows, off for the other Qwen4 targets (full row under "Rows added with the prefill lane's merges") | an `off` word: full re-pool; an `on` word: the incremental bank for every Qwen4 target | `tri` |
+ | `DARKBLOOM_QWEN4_QSA_INDEXER_STEEL` | off | an `on` word: the Steel indexer port instead of the JIT MMA port | `on` |
+ | `DARKBLOOM_QWEN4_QSA_STEEL_BK128` | off | an `on` word: Steel BK=128 tiles (Fusion production is BK=64) | `on` |
++| `DARKBLOOM_QWEN4_QSA_POOLED_BANK_KEEP` | off | an `on` word: in the non-V2 pooled path (`DARKBLOOM_QWEN4_INDEX_CAPACITY_V2` off), speculative rollback keeps the padded pooled capacity bank and only rewinds the committed block count, and MTP trim keeps raw and pooled capacity under the initialized-frontier guard. With capacity V2 on, those paths already retain capacity, so KEEP is a no-op there. Exact values; avoids slice-view storage and the full realloc/copy after rejected verify columns. Unset/off keeps the original paths | `on` |
++| `DARKBLOOM_QWEN4_QSA_POOLED_BANK_TIGHT` | off | an `on` word: pooled bank growth uses the bounded slack rule even when `DARKBLOOM_QWEN4_INDEX_CAPACITY_V2` is off (300K about 75,776 blocks vs unbounded 131,072), cutting a non-donated SliceUpdate copy; with capacity V2 on, bounded growth already applies, so TIGHT is a no-op there. Exact values, only capacity changes | `on` |
++| `DARKBLOOM_QWEN4_QSA_POOLED_APPEND_EVAL` | off | diagnostic only: in `Qwen4ExpQSA.extend` (both V2 and non-V2), evaluate the appended pooled bank before the logical slice view is built, probing the SliceUpdate donation blocker; exact values but may add host/per-layer eval overhead, not a throughput or parity promotion | `on` |
+ | `DARKBLOOM_QWEN4_QSA_LAYER_SYNC` | off | an `on` word: `eval` every gathered layer and clear the cache past 32K keys (the early SIGKILL workaround) | `on` |
+ | `DARKBLOOM_QWEN4_QSA_DECODE_GATHER` | off | an `on` word: singleton decode gathers selected tokens into SDPA. **DEBUG-only** (failed exact parity) | `on` |
+ | `DARKBLOOM_QWEN4_QSA_DECODE_OUTPUT_PARTITIONS`, `DARKBLOOM_QWEN4_QSA_VERIFY_OUTPUT_PARTITIONS` | 1 | `2` or `4` output partitions for singleton decode / verify (lab arms) | `1`, `2`, `4` |
++| `DARKBLOOM_QWEN4_PLAIN_SINGLE_CB` | off | an `on` word: plain B=1 decode skips per-layer early layer submission (one final evaluation) and allows up to 100000 operations per plain decode command buffer; MTP verify widths 2–6 keep the existing per-layer schedule and MTP command-buffer limits. Read once per process at load; forwarded by the LaunchAgent at any non-empty value. Scheduling only (no token or numeric change) | `on` / other |
++| `DARKBLOOM_QWEN4_QSA_POOLED_INPLACE` | off | an `on` word: incremental decode and MTP-verify windows append newly completed pooled index blocks in place into the retained capacity bank via a `mutableInputs` Metal kernel plus `depends` fence, instead of the slice-update copy; falls back to the stock copy on growth, guard or self-check mismatch. Exact same bytes; `qwen4_moe` on M5 family only; unset/off leaves `extend` byte-for-byte on the parent path. Read once per process; forwarded by the LaunchAgent at any non-empty value | `on` / other |
++| `DARKBLOOM_QWEN4_QSA_HEADPACK_SCORE` | off | `32` or `64`: head-packed QSA indexer score kernel for `queryTokens` 1…8 (decode and MTP verify rows) with BN=32/SGS=4 or BN=64/SGS=8; pairs `(M+1)/2` pack two queries per 8-row MMA tile (rows 0..3 query 2p heads, rows 4..7 query 2p+1 heads; zero when past M); `1`/`true`/`yes`/`on` selects 32; unset or empty/whitespace falls through to the profiling aliases (stock wide if those are unset); non-empty `0`/off words or other values are an explicit off that overrides the aliases. The four query heads occupy MMA rows 0..3 (rows 4..7 zero), pooled keys are staged with coalesced `uint4` loads, and the same MMA chain, head-order ReLU sum, mask and scale preserve every score bit. Profiling aliases `W7F_SCORE_HEADPACK4=1` (32) and `W7F_SCORE_HEADPACK4_64=1` (64). Forwarded by the LaunchAgent at any non-empty value | 32 / 64 |
++| `DARKBLOOM_QWEN4_QSA_POOLED_OVERLAY` | off | on word: plain B1 compact decode appends completed pooled index blocks to a 256-block overlay instead of writing into the capacity-sized base pooled bank, and the head-packed decode score kernel reads base plus overlay; active only with `DARKBLOOM_QWEN4_QSA_HEADPACK_SCORE=32`; unset/off keeps the base bank path. Flushes to the grown base bank when the overlay exceeds 256 blocks; plain B1 only (MTP verify and snapshots keep the base path). Profiling alias `W7F_POOLED_OVERLAY=1`; an explicit clean-key off overrides it. Forwarded by the LaunchAgent at any non-empty value | on / other |
++| `DARKBLOOM_QWEN4_QSA_DIAG_SKIP_SELECTOR` | off | profiling-only: reuse the previous token's selected blocks when the selector cache exists; output is not a parity path. Forwarded at any non-empty value | on / other |
++| `DARKBLOOM_QWEN4_QSA_DIAG_SKIP_SCORE` | off | profiling-only: reuse the previous token's block scores (padded to the current block count); not a parity path. Forwarded at any non-empty value | on / other |
++| `DARKBLOOM_QWEN4_QSA_DIAG_SKIP_TOPK` | off | profiling-only: reuse the previous token's ascending top-k blocks; not a parity path. Forwarded at any non-empty value | on / other |
++| `DARKBLOOM_QWEN4_QSA_DIAG_SKIP_ATTEND` | off | profiling-only: skip the selected-KV attention launch and return zeros with a dependency; not a parity path. Forwarded at any non-empty value | on / other |
++| `DARKBLOOM_QWEN4_QSA_DIAG_GATHER_PIN` | off | profiling-only: pin the selected-block gather to block zero; not a parity path. Forwarded at any non-empty value | on / other |
++| `DARKBLOOM_QWEN4_QSA_DIAG_TOPK_PARTS` | off | profiling-only: cap the two-stage top-k partition count to at most this positive integer; not a parity path. Forwarded at any non-empty value | integer |
++| `DARKBLOOM_QWEN4_QSA_DIAG_TOPK_SINGLE` | off | profiling-only: force single-partition top-k; not a parity path. Forwarded at any non-empty value | on / other |
+ 
+ ### Tuning numbers
+ 
+--- a/provider-swift/Sources/ProviderCore/Service/LaunchAgent.swift
++++ b/provider-swift/Sources/ProviderCore/Service/LaunchAgent.swift
+@@ -909,6 +909,35 @@
+         // next step's cell instead of waiting for a long prompt's whole
+         // prefill; off unless `1`, `true`, `yes` or `on`.
+         "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE_ON_GRID",
++        // SDK-read (`Qwen4ExpLayerSubmission.plainSingleCBProcessEnabled` and
++        // `Qwen4ExpDecodeCommandBuffers.decodeOperations`, once per process):
++        // plain B=1 single-command-buffer opt-in; off unless 1/true/yes/on.
++        // MTP verify widths keep per-layer submission and MTP CB limits.
++        "DARKBLOOM_QWEN4_PLAIN_SINGLE_CB",
++        // SDK-read (`Qwen4ExpDecodeSelector.headpackScoreVariant`, once per
++        // process): head-packed QSA score kernel for 1..8 query rows; 32 or 64
++        // selects the BN=32/SGS=4 or BN=64/SGS=8 variant, off/unset/other
++        // keeps the stock wide kernel.
++        "DARKBLOOM_QWEN4_QSA_HEADPACK_SCORE",
++        // SDK-read (`W7FDiagnostics.pooledOverlayEnabled`, once per process):
++        // default-OFF pooled-key overlay for plain B1 decode, active only with
++        // a head-packed score variant; unset/off keeps the base pooled bank.
++        "DARKBLOOM_QWEN4_QSA_POOLED_OVERLAY",
++        // SDK-read (`Qwen4ExpPooledIndex.pooledInPlaceEnabled`, once per
++        // process): default-OFF in-place append of completed pooled index
++        // blocks into the retained capacity bank; unset/off keeps the stock
++        // slice-update copy path.
++        "DARKBLOOM_QWEN4_QSA_POOLED_INPLACE",
++        // SDK-read (`W7FDiagnostics`, once per process) profiling-only
++        // attribution switches; unset/off executes none of the diagnostic
++        // caches or skipped stages.
++        "DARKBLOOM_QWEN4_QSA_DIAG_SKIP_SELECTOR",
++        "DARKBLOOM_QWEN4_QSA_DIAG_SKIP_SCORE",
++        "DARKBLOOM_QWEN4_QSA_DIAG_SKIP_TOPK",
++        "DARKBLOOM_QWEN4_QSA_DIAG_SKIP_ATTEND",
++        "DARKBLOOM_QWEN4_QSA_DIAG_GATHER_PIN",
++        "DARKBLOOM_QWEN4_QSA_DIAG_TOPK_PARTS",
++        "DARKBLOOM_QWEN4_QSA_DIAG_TOPK_SINGLE",
+         // SDK-read (`CBv2SchedulerConfig.envMultiDecodeHoldCap`, once per
+         // process): while a plan assigns prompt work beside two or more
+         // schedulable decode-ready rows, cap the decode-only hold burst at
+@@ -1117,6 +1146,12 @@
+         DecodeRateIdleAge.environmentKey,
+         // The sub-floor rule's off switch (`EngineV2Bridge.subFloorRefusalKey`).
+         EngineV2Bridge.subFloorRefusalKey,
++        // SDK-read (`Qwen4ExpPooledBankPolicy`, once per process): W8E
++        // default-OFF pooled capacity-bank switches; unset/off preserves the
++        // original reconcile, trim, growth and append paths.
++        "DARKBLOOM_QWEN4_QSA_POOLED_BANK_KEEP",
++        "DARKBLOOM_QWEN4_QSA_POOLED_BANK_TIGHT",
++        "DARKBLOOM_QWEN4_QSA_POOLED_APPEND_EVAL",
+     ] + MiMoV26DecodeDefaults.environmentKeys + MiMoV26DecodeDefaults.verifyEnvironmentKeys
+ 
+     static let passthroughEnvKeys = [
+--- a/provider-swift/Tests/ProviderCoreTests/Config/KillSwitchForwardingTests.swift
++++ b/provider-swift/Tests/ProviderCoreTests/Config/KillSwitchForwardingTests.swift
+@@ -163,6 +163,45 @@
+         }
+     }
+ 
++    /// The W7F QSA headpack/overlay and profiling switches are forwarded at
++    /// any non-empty value; near names are not.
++    @Test func theQwen4QSAHeadpackAndOverlaySwitchesAreForwardedAndNearNamesAreNot() {
++        let keys = [
++            "DARKBLOOM_QWEN4_QSA_HEADPACK_SCORE", "DARKBLOOM_QWEN4_QSA_POOLED_OVERLAY",
++            "DARKBLOOM_QWEN4_QSA_POOLED_INPLACE",
++            "DARKBLOOM_QWEN4_QSA_DIAG_SKIP_SELECTOR", "DARKBLOOM_QWEN4_QSA_DIAG_SKIP_SCORE",
++            "DARKBLOOM_QWEN4_QSA_DIAG_SKIP_TOPK", "DARKBLOOM_QWEN4_QSA_DIAG_SKIP_ATTEND",
++            "DARKBLOOM_QWEN4_QSA_DIAG_GATHER_PIN", "DARKBLOOM_QWEN4_QSA_DIAG_TOPK_PARTS",
++            "DARKBLOOM_QWEN4_QSA_DIAG_TOPK_SINGLE",
++        ]
++        for key in keys {
++            #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key), "\(key)")
++            for value in ["0", "1", "32", "64", "bogus"] {
++                #expect(Self.forwarded(key, value) == value, "\(key)=\(value)")
++            }
++            #expect(!LaunchAgent.inferencePassthroughEnvKeys.contains(key + "_MAX"), "\(key)")
++            #expect(Self.forwarded(key + "2", "1") == nil, "\(key)")
++            #expect(Self.forwarded(key.lowercased(), "1") == nil, key)
++        }
++    }
++
++    /// The W11A plain B=1 single-command-buffer opt-in is forwarded at any
++    /// non-empty value; near names are not.
++    @Test func theQwen4PlainSingleCBSwitchIsForwardedAndANearNameIsNot() {
++        let key = "DARKBLOOM_QWEN4_PLAIN_SINGLE_CB"
++        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
++        for value in ["0", "1", "true", "yes", "on", "off", "bogus"] {
++            #expect(Self.forwarded(key, value) == value, "\(value)")
++        }
++        for unlisted in [
++            "DARKBLOOM_QWEN4_PLAIN_SINGLE_CB_MAX", "DARKBLOOM_QWEN4_PLAIN_SINGLE_CB2",
++            "DARKBLOOM_QWEN4_PLAIN_SINGLE", "darkbloom_qwen4_plain_single_cb",
++        ] {
++            #expect(!LaunchAgent.inferencePassthroughEnvKeys.contains(unlisted), "\(unlisted)")
++            #expect(Self.forwarded(unlisted, "1") == nil, "\(unlisted)")
++        }
++    }
++
+     /// The rate floor adds exactly one name, matched exactly: the switch is forwarded at
+     /// any value, and a near name (a prefix or an extension of it) is not.
+     @Test func theRateFloorSwitchIsForwardedAndANearNameIsNot() {
+--- a/provider-swift/Tests/ProviderCoreTests/Config/SDKOptInSpeedSwitchesTests.swift
++++ b/provider-swift/Tests/ProviderCoreTests/Config/SDKOptInSpeedSwitchesTests.swift
+@@ -11,11 +11,27 @@
+ struct SDKOptInSpeedSwitchesTests {
+     static let onKeys = ["DARKBLOOM_CBV2_TOPK_FIRST", "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE"]
+ 
++    static let qwen4PlainForwardedOptIns = [
++        "DARKBLOOM_QWEN4_PLAIN_SINGLE_CB",
++        "DARKBLOOM_QWEN4_QSA_HEADPACK_SCORE",
++        "DARKBLOOM_QWEN4_QSA_POOLED_OVERLAY",
++        "DARKBLOOM_QWEN4_QSA_POOLED_INPLACE",
++        "DARKBLOOM_QWEN4_QSA_DIAG_SKIP_SELECTOR",
++        "DARKBLOOM_QWEN4_QSA_DIAG_SKIP_SCORE",
++        "DARKBLOOM_QWEN4_QSA_DIAG_SKIP_TOPK",
++        "DARKBLOOM_QWEN4_QSA_DIAG_SKIP_ATTEND",
++        "DARKBLOOM_QWEN4_QSA_DIAG_GATHER_PIN",
++        "DARKBLOOM_QWEN4_QSA_DIAG_TOPK_PARTS",
++        "DARKBLOOM_QWEN4_QSA_DIAG_TOPK_SINGLE",
++    ]
++
+     @Test func everySwitchReachesTheInstalledService() {
+-        let forwardedOptIns = ["DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS",
+-                               "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE_ON_GRID",
+-                               "DARKBLOOM_QWEN4_MTP_COHORT_ROW_BUDGET",
+-                               "DARKBLOOM_CBV2_MULTI_DECODE_HOLD_CAP"]
++        let forwardedOptIns = [
++            "DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS",
++            "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE_ON_GRID",
++            "DARKBLOOM_QWEN4_MTP_COHORT_ROW_BUDGET",
++            "DARKBLOOM_CBV2_MULTI_DECODE_HOLD_CAP",
++        ] + Self.qwen4PlainForwardedOptIns
+         for key in Self.onKeys + forwardedOptIns {
+             #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key), "\(key)")
+             #expect(LaunchAgent.passthroughEnvironment(from: [key: "0"], injected: [])[key] == "0", "\(key)")
+@@ -43,13 +59,16 @@
+     }
+ 
+     @Test func theUnmeasuredOrSlowerSwitchesStayOff() {
+-        for key in ["DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS", "DARKBLOOM_INKLING2_DSPARK_PIPELINED",
+-                    "DARKBLOOM_INKLING2_DSPARK_COMPILED_CHAIN", "DARKBLOOM_INKLING2_DSPARK_CERTIFIED",
+-                    "DARKBLOOM_INKLING_MTP_COUPLED", "DARKBLOOM_GEMMA4_MTP_COUPLED", "DARKBLOOM_GEMMA4_CB_OPS",
+-                    "DARKBLOOM_INKLING2_MTP_CB_OPS",
+-                    "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE_ON_GRID",
+-                    "DARKBLOOM_QWEN4_MTP_COHORT_ROW_BUDGET",
+-                    "DARKBLOOM_CBV2_MULTI_DECODE_HOLD_CAP"] {
++        let offKeys = [
++            "DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS", "DARKBLOOM_INKLING2_DSPARK_PIPELINED",
++            "DARKBLOOM_INKLING2_DSPARK_COMPILED_CHAIN", "DARKBLOOM_INKLING2_DSPARK_CERTIFIED",
++            "DARKBLOOM_INKLING_MTP_COUPLED", "DARKBLOOM_GEMMA4_MTP_COUPLED", "DARKBLOOM_GEMMA4_CB_OPS",
++            "DARKBLOOM_INKLING2_MTP_CB_OPS",
++            "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE_ON_GRID",
++            "DARKBLOOM_QWEN4_MTP_COHORT_ROW_BUDGET",
++            "DARKBLOOM_CBV2_MULTI_DECODE_HOLD_CAP",
++        ] + Self.qwen4PlainForwardedOptIns
++        for key in offKeys {
+             #expect(!SDKFeatureDefaults.onByDefault.contains(key), "\(key)")
+             #expect(SDKFeatureDefaults.plan(environment: [:]).set[key] == nil, "\(key)")
+         }
+--- /dev/null
++++ b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/W7FDiagnostics.swift
+@@ -0,0 +1,174 @@
++import Foundation
++import MLX
++import MLXLMCommon
++
++/// W7F default-OFF profiling switches for attributing plain B1 context taper
++/// and the two candidate cuts:
++/// - `DARKBLOOM_QWEN4_QSA_HEADPACK_SCORE=32|64` (plus profiling aliases
++///   `W7F_SCORE_HEADPACK4=1` / `W7F_SCORE_HEADPACK4_64=1`), parsed by
++///   `Qwen4ExpDecodeSelector.headpackScoreVariant(environment:)`;
++/// - `DARKBLOOM_QWEN4_QSA_POOLED_OVERLAY=1` (alias `W7F_POOLED_OVERLAY=1`),
++///   active only together with a head-packed score variant.
++/// Diagnostic switches (`DARKBLOOM_QWEN4_QSA_DIAG_*`, aliases `W7F_DIAG_*` /
++/// `W7F_TOPK_*`) are profiling-only and never enabled by default. Every switch
++/// is read once from the process environment; when all are unset/OFF no lock,
++/// cache, overlay state or key lookup runs on the decode path.
++enum W7FDiagnostics {
++    static let env = Qwen4ExpEnvironment.snapshot
++
++    private static func normalized(_ key: String) -> String? {
++        env[key]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
++    }
++
++    /// Clean key wins when present (even an OFF value); otherwise the legacy
++    /// profiling alias is consulted.
++    private static func flag(_ clean: String, alias: String) -> Bool {
++        if let raw = normalized(clean), !raw.isEmpty {
++            return ["1", "true", "yes", "on"].contains(raw)
++        }
++        return ["1", "true", "yes", "on"].contains(normalized(alias) ?? "")
++    }
++
++    static let skipSelector = flag(
++        "DARKBLOOM_QWEN4_QSA_DIAG_SKIP_SELECTOR", alias: "W7F_DIAG_SKIP_SELECTOR")
++    static let skipScore = flag(
++        "DARKBLOOM_QWEN4_QSA_DIAG_SKIP_SCORE", alias: "W7F_DIAG_SKIP_SCORE")
++    static let skipTopK = flag(
++        "DARKBLOOM_QWEN4_QSA_DIAG_SKIP_TOPK", alias: "W7F_DIAG_SKIP_TOPK")
++    static let skipAttend = flag(
++        "DARKBLOOM_QWEN4_QSA_DIAG_SKIP_ATTEND", alias: "W7F_DIAG_SKIP_ATTEND")
++    static let gatherPin = flag(
++        "DARKBLOOM_QWEN4_QSA_DIAG_GATHER_PIN", alias: "W7F_DIAG_GATHER_PIN")
++    static let diagSelector = skipSelector || skipScore || skipTopK
++
++    static let topkPartsOverride: Int? = {
++        let raw = normalized("DARKBLOOM_QWEN4_QSA_DIAG_TOPK_PARTS")
++            ?? normalized("W7F_TOPK_PARTS")
++        guard let raw, let v = Int(raw), v >= 1 else { return nil }
++        return v
++    }()
++    static let topkSingle = flag(
++        "DARKBLOOM_QWEN4_QSA_DIAG_TOPK_SINGLE", alias: "W7F_TOPK_SINGLE")
++
++    static let headpackVariant: Int? = Qwen4ExpDecodeSelector.headpackVariantInProcess
++
++    static func pooledOverlayEnabled(environment: [String: String]) -> Bool {
++        func norm(_ key: String) -> String? {
++            environment[key]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
++        }
++        if let raw = norm("DARKBLOOM_QWEN4_QSA_POOLED_OVERLAY"), !raw.isEmpty {
++            return ["1", "true", "yes", "on"].contains(raw)
++        }
++        return ["1", "true", "yes", "on"].contains(norm("W7F_POOLED_OVERLAY") ?? "")
++    }
++    static let pooledOverlay = pooledOverlayEnabled(environment: env)
++    static let pooledOverlayActive = pooledOverlay && headpackVariant == 32
++    static let pooledOverlayK = 256
++
++    /// True when any profiling/candidate switch can require per-cache keyed
++    /// state. With every switch OFF this is a constant false and the decode
++    /// paths skip all key computation, lock acquisition and map lookups.
++    static let anyDiagnostic =
++        skipSelector || skipScore || skipTopK || skipAttend || gatherPin
++        || topkPartsOverride != nil || topkSingle || pooledOverlayActive
++
++    private static let lock = NSLock()
++    final class ArrayEntry {
++        weak var owner: AnyObject?
++        let array: MLXArray
++        init(owner: AnyObject, array: MLXArray) {
++            self.owner = owner
++            self.array = array
++        }
++    }
++    nonisolated(unsafe) private static var selectedCache: [ObjectIdentifier: ArrayEntry] = [:]
++    nonisolated(unsafe) private static var scoreCache: [ObjectIdentifier: ArrayEntry] = [:]
++
++    static func key(_ cache: any CBv2Qwen4SelectedKVCache) -> ObjectIdentifier {
++        ObjectIdentifier(cache as AnyObject)
++    }
++    static func keyGathered(_ cache: any CBv2Qwen4GatheredCache) -> ObjectIdentifier {
++        ObjectIdentifier(cache as AnyObject)
++    }
++
++    final class OverlayState {
++        weak var owner: AnyObject?
++        var baseBlocks: Int
++        var overlay: MLXArray?
++        var count: Int
++        var lastLogicalTokens: Int
++        init(
++            owner: AnyObject, baseBlocks: Int, overlay: MLXArray?, count: Int, last: Int
++        ) {
++            self.owner = owner
++            self.baseBlocks = baseBlocks
++            self.overlay = overlay
++            self.count = count
++            self.lastLogicalTokens = last
++        }
++    }
++    nonisolated(unsafe) private static var overlayStates: [ObjectIdentifier: OverlayState] = [:]
++
++    static func overlayState(_ k: ObjectIdentifier, owner: AnyObject) -> OverlayState? {
++        lock.withLock {
++            overlayStates = overlayStates.filter { $0.value.owner != nil }
++            guard let s = overlayStates[k] else { return nil }
++            guard s.owner === owner else {
++                overlayStates.removeValue(forKey: k)
++                return nil
++            }
++            return s
++        }
++    }
++    static func setOverlayState(_ k: ObjectIdentifier, _ s: OverlayState) {
++        lock.withLock {
++            overlayStates = overlayStates.filter { $0.value.owner != nil }
++            overlayStates[k] = s
++        }
++    }
++    static func clearOverlayState(_ k: ObjectIdentifier) {
++        lock.withLock { _ = overlayStates.removeValue(forKey: k) }
++    }
++    static func overlayArgs(_ k: ObjectIdentifier?, owner: AnyObject?)
++        -> (overlay: MLXArray, baseBlocks: Int, count: Int)?
++    {
++        guard let k, let owner, let s = overlayState(k, owner: owner),
++            let ov = s.overlay, s.count > 0
++        else { return nil }
++        return (ov, s.baseBlocks, s.count)
++    }
++    static func cachedSelected(_ k: ObjectIdentifier, owner: AnyObject) -> MLXArray? {
++        lock.withLock {
++            selectedCache = selectedCache.filter { $0.value.owner != nil }
++            guard let e = selectedCache[k] else { return nil }
++            guard e.owner === owner else {
++                selectedCache.removeValue(forKey: k)
++                return nil
++            }
++            return e.array
++        }
++    }
++    static func storeSelected(_ k: ObjectIdentifier, owner: AnyObject, _ a: MLXArray) {
++        lock.withLock {
++            selectedCache = selectedCache.filter { $0.value.owner != nil }
++            selectedCache[k] = ArrayEntry(owner: owner, array: a)
++        }
++    }
++    static func cachedScores(_ k: ObjectIdentifier, owner: AnyObject) -> MLXArray? {
++        lock.withLock {
++            scoreCache = scoreCache.filter { $0.value.owner != nil }
++            guard let e = scoreCache[k] else { return nil }
++            guard e.owner === owner else {
++                scoreCache.removeValue(forKey: k)
++                return nil
++            }
++            return e.array
++        }
++    }
++    static func storeScores(_ k: ObjectIdentifier, owner: AnyObject, _ a: MLXArray) {
++        lock.withLock {
++            scoreCache = scoreCache.filter { $0.value.owner != nil }
++            scoreCache[k] = ArrayEntry(owner: owner, array: a)
++        }
++    }
++}
+--- /dev/null
++++ b/libs/mlx-swift-lm/Tests/MLXLMTests/Kernel/Qwen4Exp/Qwen4ExpHeadpackScoreTests.swift
+@@ -0,0 +1,191 @@
++import Foundation
++import MLX
++import Testing
++
++@testable import MLXLLM
++@testable import MLXLMCommon
++
++extension KernelTests {
++
++    /// W9C head-packed decode score kernels (`DARKBLOOM_QWEN4_QSA_HEADPACK_SCORE`
++    /// BN=32/SGS=4 and BN=64/SGS=8, plus W7F profiling aliases). Default OFF;
++    /// when enabled for a single query row, every fp32 score must be bit-for-bit
++    /// the stock wide selector kernel's score (same MMA chain, head-order ReLU
++    /// sum, mask and scale) across ragged tails, masked tails, both activation
++    /// dtypes and strided queries. Multi-row windows keep the stock path.
++    @Suite(.serialized)
++    struct Qwen4ExpHeadpackScoreTests {
++        typealias Support = Qwen4ExpKernelSupport
++        static let key = Qwen4ExpDecodeSelector.headpackScoreEnvFlag
++        static let w7f4 = Qwen4ExpDecodeSelector.w7fHeadpack4EnvFlag
++        static let w7f64 = Qwen4ExpDecodeSelector.w7fHeadpack64EnvFlag
++
++        @Test func headpackVariantIsDefaultOffAndSelectsOnlyKnownVariants() {
++            #expect(Self.key == "DARKBLOOM_QWEN4_QSA_HEADPACK_SCORE")
++            #expect(Self.w7f4 == "W7F_SCORE_HEADPACK4")
++            #expect(Self.w7f64 == "W7F_SCORE_HEADPACK4_64")
++            #expect(Qwen4ExpDecodeSelector.headpackScoreVariant(environment: [:]) == nil)
++            for off in ["", "0", "false", "no", "off", " OFF "] {
++                #expect(
++                    Qwen4ExpDecodeSelector.headpackScoreVariant(
++                        environment: [Self.key: off]) == nil, "clean=\(off)")
++            }
++            for on in ["32", " 32 ", "1", "true", "yes", "on"] {
++                #expect(
++                    Qwen4ExpDecodeSelector.headpackScoreVariant(
++                        environment: [Self.key: on]) == 32, "clean=\(on)")
++            }
++            for on in ["64", " 64 "] {
++                #expect(
++                    Qwen4ExpDecodeSelector.headpackScoreVariant(
++                        environment: [Self.key: on]) == 64, "clean=\(on)")
++            }
++            #expect(
++                Qwen4ExpDecodeSelector.headpackScoreVariant(
++                    environment: [Self.key: "bogus"]) == nil)
++            #expect(
++                Qwen4ExpDecodeSelector.headpackScoreVariant(
++                    environment: [Self.w7f4: "1"]) == 32)
++            #expect(
++                Qwen4ExpDecodeSelector.headpackScoreVariant(
++                    environment: [Self.w7f64: "1"]) == 64)
++            #expect(
++                Qwen4ExpDecodeSelector.headpackScoreVariant(
++                    environment: [Self.w7f4: "1", Self.w7f64: "1"]) == 64)
++            // Unset or empty/whitespace clean key falls through to aliases.
++            #expect(
++                Qwen4ExpDecodeSelector.headpackScoreVariant(
++                    environment: [Self.key: "", Self.w7f4: "1"]) == 32)
++            #expect(
++                Qwen4ExpDecodeSelector.headpackScoreVariant(
++                    environment: [Self.key: "   ", Self.w7f64: "1"]) == 64)
++            // Explicit clean-key off wins over aliases; unknown clean value is OFF.
++            #expect(
++                Qwen4ExpDecodeSelector.headpackScoreVariant(
++                    environment: [Self.key: "0", Self.w7f4: "1"]) == nil)
++            #expect(
++                Qwen4ExpDecodeSelector.headpackScoreVariant(
++                    environment: [Self.key: "bogus", Self.w7f4: "1"]) == nil)
++        }
++
++        @Test func headpackScoresKeepTheStockWideKernelBits() throws {
++            var mismatches = 0
++            let variants: [(String, [String: String])] = [
++                ("bn32", [Self.key: "32"]),
++                ("bn64", [Self.key: "64"]),
++                ("w7f4", [Self.w7f4: "1"]),
++                ("w7f64", [Self.w7f64: "1"]),
++            ]
++            let blockCases = [1, 7, 31, 32, 33, 63, 64, 65, 513, 1109, 15_305, 75_001]
++            for dtype in [DType.bfloat16, .float16] {
++                for (n, blocks) in blockCases.enumerated() {
++                    let seed = UInt64(0x9C00 + 37 * n + (dtype == .float16 ? 1 : 0))
++                    let queries = Support.input([1, 1, 4, 128], dtype: dtype, seed: seed)
++                    let pooled = Support.input([1, blocks, 128], dtype: dtype, seed: seed + 101)
++                    var offsets = [4 * blocks - 1]
++                    if blocks > 40 { offsets.append(4 * blocks - 149) }
++                    for offset in offsets {
++                        let stock = try #require(
++                            Qwen4ExpDecodeSelector.scores(
++                                queries: queries, pooledKeys: pooled, maskQOffset: offset,
++                                v2: true, environment: [:], headpackVariant: nil))
++                        #expect(stock.shape == [1, 1, blocks])
++                        let stockBits = Support.bitPatterns(stock)
++                        for (label, env) in variants {
++                            let packed = try #require(
++                                Qwen4ExpDecodeSelector.scores(
++                                    queries: queries, pooledKeys: pooled, maskQOffset: offset,
++                                    v2: true, environment: env,
++                                    headpackVariant: Qwen4ExpDecodeSelector
++                                        .headpackScoreVariant(environment: env)))
++                            #expect(packed.shape == [1, 1, blocks])
++                            let packedBits = Support.bitPatterns(packed)
++                            if packedBits != stockBits {
++                                mismatches += 1
++                                var diffs = 0
++                                for i in 0 ..< min(packedBits.count, stockBits.count)
++                                where packedBits[i] != stockBits[i] {
++                                    diffs += 1
++                                }
++                                Issue.record(
++                                    "\(label) dtype=\(dtype) blocks=\(blocks) offset=\(offset): \(diffs) bit diffs, max abs \(Support.maxAbsDifference(packed, stock))"
++                                )
++                            }
++                        }
++                    }
++                    Memory.clearCache()
++                }
++            }
++            #expect(mismatches == 0)
++        }
++
++        @Test func headpackHandlesStridedQueriesLikeTheStockWideKernel() throws {
++            let dtype = DType.bfloat16
++            let blocks = 513
++            let bank = Support.input([1, 1, 6, 128], dtype: dtype, seed: 0x9C51)
++            let queries = bank[0..., 0..., 1 ..< 5, 0...]
++            let pooled = Support.input([1, blocks, 128], dtype: dtype, seed: 0x9C52)
++            for offset in [4 * blocks - 1, 4 * blocks - 149] {
++                let stock = try #require(
++                    Qwen4ExpDecodeSelector.scores(
++                        queries: queries, pooledKeys: pooled, maskQOffset: offset,
++                        v2: true, environment: [:], headpackVariant: nil))
++                let stockBits = Support.bitPatterns(stock)
++                for (label, env) in [
++                    ("bn32", [Self.key: "32"]), ("bn64", [Self.key: "64"]),
++                ] {
++                    let packed = try #require(
++                        Qwen4ExpDecodeSelector.scores(
++                            queries: queries, pooledKeys: pooled, maskQOffset: offset,
++                            v2: true, environment: env,
++                            headpackVariant: Qwen4ExpDecodeSelector
++                                .headpackScoreVariant(environment: env)))
++                    #expect(
++                        Support.bitPatterns(packed) == stockBits,
++                        "\(label) offset=\(offset)")
++                }
++            }
++        }
++
++        @Test func headpackLeavesMultiRowAndNonV2PathsUnchanged() throws {
++            let dtype = DType.bfloat16
++            let blocks = 513
++            let pooled = Support.input([1, blocks, 128], dtype: dtype, seed: 0x9C61)
++            for rows in [2, 4, 8] {
++                let queries = Support.input([1, rows, 4, 128], dtype: dtype, seed: UInt64(0x9C70 + rows))
++                let stock = try #require(
++                    Qwen4ExpDecodeSelector.scores(
++                        queries: queries, pooledKeys: pooled, maskQOffset: 4 * blocks - 1,
++                        v2: true, environment: [:], headpackVariant: nil))
++                for env in [
++                    [Self.key: "32"], [Self.key: "64"],
++                    [Self.w7f4: "1"], [Self.w7f64: "1"],
++                ] {
++                    let selected = try #require(
++                        Qwen4ExpDecodeSelector.scores(
++                            queries: queries, pooledKeys: pooled,
++                            maskQOffset: 4 * blocks - 1, v2: true, environment: env,
++                            headpackVariant: Qwen4ExpDecodeSelector
++                                .headpackScoreVariant(environment: env)))
++                    #expect(
++                        Support.bitPatterns(selected) == Support.bitPatterns(stock),
++                        "rows=\(rows)")
++                }
++            }
++            let queries = Support.input([1, 1, 4, 128], dtype: dtype, seed: 0x9C71)
++            let stockV1 = try #require(
++                Qwen4ExpDecodeSelector.scores(
++                    queries: queries, pooledKeys: pooled, maskQOffset: 4 * blocks - 1,
++                    v2: false, environment: [:], headpackVariant: nil))
++            for env in [[Self.key: "32"], [Self.key: "64"]] {
++                let selectedV1 = try #require(
++                    Qwen4ExpDecodeSelector.scores(
++                        queries: queries, pooledKeys: pooled, maskQOffset: 4 * blocks - 1,
++                        v2: false, environment: env,
++                        headpackVariant: Qwen4ExpDecodeSelector
++                            .headpackScoreVariant(environment: env)))
++                #expect(Support.bitPatterns(selectedV1) == Support.bitPatterns(stockV1))
++            }
++        }
++    }
++}
+--- /dev/null
++++ b/libs/mlx-swift-lm/Tests/MLXLMTests/Kernel/Qwen4Exp/Qwen4ExpPooledOverlayTests.swift
+@@ -0,0 +1,311 @@
++import Foundation
++import MLX
++import Testing
++
++@testable import MLXLLM
++@testable import MLXLMCommon
++
++extension KernelTests {
++
++    /// W7F pooled-key overlay (`DARKBLOOM_QWEN4_QSA_POOLED_OVERLAY`, profiling
++    /// alias `W7F_POOLED_OVERLAY`): default OFF, clean key overrides its alias,
++    /// and the decode score kernel reads base blocks plus overlay blocks with
++    /// the same bits as the stock wide kernel over their concatenation.
++    @Suite(.serialized)
++    struct Qwen4ExpPooledOverlayTests {
++        typealias Support = Qwen4ExpKernelSupport
++        static let clean = "DARKBLOOM_QWEN4_QSA_POOLED_OVERLAY"
++        static let alias = "W7F_POOLED_OVERLAY"
++        static let headpack = Qwen4ExpDecodeSelector.headpackScoreEnvFlag
++        static let headpackAlias = Qwen4ExpDecodeSelector.w7fHeadpack4EnvFlag
++
++        @Test func pooledOverlayParserIsDefaultOffAndCleanKeyWins() {
++            #expect(!W7FDiagnostics.pooledOverlayEnabled(environment: [:]))
++            for off in ["", "0", "false", "no", "off", " OFF "] {
++                #expect(!W7FDiagnostics.pooledOverlayEnabled(
++                    environment: [Self.clean: off]), "clean=\(off)")
++            }
++            for on in ["1", " 1 ", "true", "yes", "on", " TRUE "] {
++                #expect(W7FDiagnostics.pooledOverlayEnabled(
++                    environment: [Self.clean: on]), "clean=\(on)")
++            }
++            #expect(W7FDiagnostics.pooledOverlayEnabled(
++                environment: [Self.alias: "1"]))
++            #expect(!W7FDiagnostics.pooledOverlayEnabled(
++                environment: [Self.clean: "0", Self.alias: "1"]))
++            #expect(!W7FDiagnostics.pooledOverlayEnabled(
++                environment: [Self.clean: "bogus", Self.alias: "1"]))
++            #expect(!W7FDiagnostics.pooledOverlayEnabled(
++                environment: [Self.alias: "bogus"]))
++        }
++
++        @Test func overlayIsWidthOnePlainDecodeOnly() {
++            func eligible(
++                width: Int = 1, selectorV2: Bool = true, decodeSelector: Bool = true,
++                matchesGeometry: Bool = true, scoresEnabled: Bool = true,
++                steelEnabled: Bool = false, packedScoreEnabled: Bool = false,
++                batchedDeferralActive: Bool = false
++            ) -> Bool {
++                Qwen4ExpPooledIndex.overlayEligible(
++                    width: width, selectorV2: selectorV2,
++                    decodeSelector: decodeSelector,
++                    matchesScoreGeometry: matchesGeometry,
++                    scoresEnabled: scoresEnabled, steelEnabled: steelEnabled,
++                    packedScoreEnabled: packedScoreEnabled,
++                    batchedDeferralActive: batchedDeferralActive)
++            }
++            #expect(eligible())
++            // Verify windows (width > 1), batched deferral, non-v2, Steel,
++            // packed score and incompatible geometry never use the overlay.
++            #expect(!eligible(width: 2))
++            #expect(!eligible(width: 4))
++            #expect(!eligible(batchedDeferralActive: true))
++            #expect(!eligible(selectorV2: false))
++            #expect(!eligible(decodeSelector: false))
++            #expect(!eligible(matchesGeometry: false))
++            #expect(!eligible(scoresEnabled: false))
++            #expect(!eligible(steelEnabled: true))
++            #expect(!eligible(packedScoreEnabled: true))
++        }
++
++        @Test func overlayScoresRejectIncompatiblePathsForMergedFallback() throws {
++            let dtype = DType.bfloat16
++            let queries = Support.input([1, 1, 4, 128], dtype: dtype, seed: 0x0FA1)
++            let pooled = Support.input([1, 65, 128], dtype: dtype, seed: 0x0FA2)
++            let overlay = Support.input([1, 33, 128], dtype: dtype, seed: 0x0FA3)
++            let offset = 4 * 98 - 1
++            // Non-v2, packed-score and mismatched base shape must return nil so
++            // decodeSelectedBlocks concatenates base+overlay and recomputes.
++            for env in [[String: String](), [Qwen4ExpDecodeSelector.packedScoreEnvFlag: "1"]] {
++                #expect(Qwen4ExpDecodeSelector.scores(
++                    queries: queries, pooledKeys: pooled, maskQOffset: offset,
++                    v2: false, environment: env, overlay: overlay,
++                    overlayStart: 65, totalBlocks: 98, headpackVariant: 32) == nil)
++            }
++            #expect(Qwen4ExpDecodeSelector.scores(
++                queries: queries, pooledKeys: pooled, maskQOffset: offset,
++                v2: true, environment: [Self.headpack: "32"], overlay: overlay,
++                overlayStart: 65, totalBlocks: 98, headpackVariant: 32) != nil)
++            #expect(Qwen4ExpDecodeSelector.scores(
++                queries: queries, pooledKeys: pooled, maskQOffset: offset,
++                v2: true, environment: [Self.headpack: "32"], overlay: overlay,
++                overlayStart: 64, totalBlocks: 98, headpackVariant: 32) == nil)
++            let multi = Support.input([1, 4, 4, 128], dtype: dtype, seed: 0x0FA4)
++            #expect(Qwen4ExpDecodeSelector.scores(
++                queries: multi, pooledKeys: pooled, maskQOffset: offset,
++                v2: true, environment: [Self.headpack: "32"], overlay: overlay,
++                overlayStart: 65, totalBlocks: 98, headpackVariant: 32) == nil)
++            // The merged fallback reproduces stock bits.
++            let merged = concatenated([pooled, overlay], axis: 1)
++            let stock = try #require(Qwen4ExpDecodeSelector.scores(
++                queries: queries, pooledKeys: merged, maskQOffset: offset,
++                v2: true, environment: [:], headpackVariant: nil))
++            let fallback = try #require(Qwen4ExpDecodeSelector.scores(
++                queries: queries, pooledKeys: merged, maskQOffset: offset,
++                v2: true, environment: [Self.headpack: "32"],
++                headpackVariant: 32))
++            #expect(Support.bitPatterns(fallback) == Support.bitPatterns(stock))
++        }
++
++        @Test func overlayLifecycleGrowsFlushesRewindsAndClears() throws {
++            let ratio = 4
++            let width = 128
++            let total = 1_400
++            let raw = (MLXRandom.normal([1, total, width], key: MLXRandom.key(0x0F10)) * 0.7)
++                .asType(.bfloat16)
++            let positions = MLXArray((0 ..< Int32(total)).map { $0 + 7 }).reshaped([1, total])
++            let weight =
++                (MLXRandom.uniform(low: 0.5, high: 1.5, [width], key: MLXRandom.key(0x0F11)))
++                .asType(.bfloat16)
++            let bias =
++                (MLXRandom.normal([width], key: MLXRandom.key(0x0F12)) * 0.1)
++                .asType(.bfloat16)
++            eval(raw, positions, weight, bias)
++            let norm: (MLXArray) -> MLXArray = {
++                MLXFast.layerNorm($0, weight: weight, bias: bias, eps: 1e-6)
++            }
++            let rope: (MLXArray, MLXArray) -> MLXArray = { states, pos in
++                let angle =
++                    pos.asType(.float32).reshaped([1, 1, -1, 1])
++                    * MLXArray((0 ..< width).map { Float($0 + 1) * 1e-3 })
++                        .reshaped([1, 1, 1, width])
++                return (states.asType(.float32) * cos(angle)).asType(states.dtype)
++            }
++            let cache = CBv2LayerCache(
++                layerIndex: 0,
++                kind: CBv2LayerKind(
++                    attention: .full, headDim: width, kvHeads: 1, queryHeads: 1))
++            let key = W7FDiagnostics.keyGathered(cache)
++            let owner = cache as AnyObject
++            var written = 0
++            func write(to tokens: Int) {
++                if tokens > written {
++                    cache.qwen4IndexKeys = Qwen4ExpIndexCapacity.appendTokens(
++                        buffer: cache.qwen4IndexKeys, offset: written,
++                        rows: raw[0..., written ..< tokens, 0...])
++                    cache.qwen4IndexPositionIds = Qwen4ExpIndexCapacity.appendPositions(
++                        buffer: cache.qwen4IndexPositionIds, offset: written,
++                        rows: positions[0..., written ..< tokens])
++                    cache.qwen4IndexTokenCount = tokens
++                    written = tokens
++                }
++            }
++            func full(_ tokens: Int) -> MLXArray {
++                Qwen4ExpGatheredQSA.poolCompletedIndexKeys(
++                    indexKeys: raw[0..., 0 ..< tokens, 0...],
++                    indexPositionIds: positions[0..., 0 ..< tokens],
++                    compressRatio: ratio, indexKeyNorm: norm, applyIndexRope: rope)
++            }
++            func merged(_ returned: MLXArray) -> MLXArray {
++                guard let args = W7FDiagnostics.overlayArgs(key, owner: owner) else {
++                    return returned
++                }
++                return concatenated(
++                    [returned, args.overlay[0..., 0 ..< args.count, 0...]], axis: 1)
++            }
++            func check(_ tokens: Int, _ label: String) {
++                let expected = full(tokens)
++                let returned = Qwen4ExpPooledIndex.reuseOrCompute(
++                    cache: cache, compressRatio: ratio, logicalTokens: tokens,
++                    indexKeyNorm: norm, applyIndexRope: rope,
++                    promptRows: 0, incrementalDecode: true,
++                    overlayEligible: true, overlayActive: true)
++                let actual = merged(returned)
++                eval(actual, expected)
++                let blocks = cache.qwen4PooledIndexBlocks
++                let state = W7FDiagnostics.overlayState(key, owner: owner)
++                if let state {
++                    if state.count > 0 {
++                        let args = W7FDiagnostics.overlayArgs(key, owner: owner)
++                        #expect(args?.count == state.count && state.overlay != nil, label)
++                    } else {
++                        #expect(W7FDiagnostics.overlayArgs(key, owner: owner) == nil, label)
++                    }
++                    #expect(actual.dim(1) == state.baseBlocks + state.count, label)
++                    #expect(expected.dim(1) == state.baseBlocks + state.count, label)
++                } else {
++                    #expect(actual.dim(1) == blocks, label)
++                }
++                #expect(
++                    Qwen4ExpKernelSupport.bitPatterns(actual)
++                        == Qwen4ExpKernelSupport.bitPatterns(expected), label)
++            }
++            write(to: 42)
++            check(42, "prompt base 10 blocks")
++            for t in 43 ... 60 {
++                write(to: t)
++                check(t, "decode \(t)")
++            }
++            var state = try #require(W7FDiagnostics.overlayState(key, owner: owner))
++            #expect(state.baseBlocks == 10)
++            #expect(state.count == 60 / ratio - 10)
++            #expect(state.overlay != nil)
++            // A jump adding >256 blocks flushes the overlay into the grown base.
++            write(to: 1_080)
++            check(1_080, "flush over 256")
++            state = try #require(W7FDiagnostics.overlayState(key, owner: owner))
++            #expect(state.baseBlocks == 1_080 / ratio)
++            #expect(state.count == 0)
++            #expect(state.overlay == nil)
++            #expect(W7FDiagnostics.overlayArgs(key, owner: owner) == nil)
++            // Normal incremental append resumes after the flush.
++            for t in 1_081 ... 1_088 {
++                write(to: t)
++                check(t, "post-flush \(t)")
++            }
++            state = try #require(W7FDiagnostics.overlayState(key, owner: owner))
++            #expect(state.baseBlocks == 1_080 / ratio)
++            #expect(state.count == 1_088 / ratio - 1_080 / ratio)
++            // A verify/non-eligible step clears the overlay and rebuilds the
++            // original incremental bank exactly.
++            write(to: 1_092)
++            let nonEligible = Qwen4ExpPooledIndex.reuseOrCompute(
++                cache: cache, compressRatio: ratio, logicalTokens: 1_092,
++                indexKeyNorm: norm, applyIndexRope: rope,
++                promptRows: 0, incrementalDecode: true,
++                overlayEligible: false, overlayActive: true)
++            let expectedNonEligible = full(1_092)
++            eval(nonEligible, expectedNonEligible)
++            #expect(W7FDiagnostics.overlayState(key, owner: owner) == nil)
++            #expect(cache.qwen4PooledIndexBlocks == 1_092 / ratio)
++            #expect(
++                Qwen4ExpKernelSupport.bitPatterns(nonEligible)
++                    == Qwen4ExpKernelSupport.bitPatterns(expectedNonEligible))
++            // Re-enter overlay mode, then rewind: update clears stale state.
++            check(1_092, "re-enter overlay")
++            check(1_088, "rewind clears overlay")
++            #expect(W7FDiagnostics.overlayState(key, owner: owner) == nil)
++            // Normal forward reconcile keeps state; rewind helper only clears
++            // when committedBlocks is below base+count.
++            check(1_092, "rebuild overlay one block")
++            state = try #require(W7FDiagnostics.overlayState(key, owner: owner))
++            #expect(state.baseBlocks == 1_088 / ratio)
++            #expect(state.count == 1)
++            Qwen4ExpPooledIndex.reconcileOverlayState(
++                cache: cache, committedBlocks: state.baseBlocks + state.count)
++            #expect(W7FDiagnostics.overlayState(key, owner: owner) != nil)
++            Qwen4ExpPooledIndex.reconcileOverlayState(
++                cache: cache, committedBlocks: state.baseBlocks + state.count - 1)
++            #expect(W7FDiagnostics.overlayState(key, owner: owner) == nil)
++            // Snapshot/MTP reset clears the base cache; next update clears
++            // stale overlay state and recomputes the full bank from raw keys.
++            check(1_092, "restore overlay before reset")
++            cache.qwen4PooledIndexKeys = nil
++            cache.qwen4PooledIndexBlocks = 0
++            cache.qwen4IndexKeys = nil
++            cache.qwen4IndexPositionIds = nil
++            cache.qwen4IndexTokenCount = nil
++            written = 0
++            write(to: 1_096)
++            check(1_096, "post-reset full recompute")
++            #expect(W7FDiagnostics.overlayState(key, owner: owner) == nil)
++            #expect(cache.qwen4PooledIndexBlocks == 1_096 / ratio)
++        }
++
++        @Test func overlayScoresKeepTheStockWideKernelBits() throws {
++            var mismatches = 0
++            let cases: [(base: Int, overlay: Int)] = [
++                (1, 1), (7, 7), (31, 31), (32, 32), (33, 64),
++                (63, 129), (64, 255), (65, 1), (513, 17), (1109, 128),
++                (15_305, 256), (75_001, 128),
++            ]
++            for dtype in [DType.bfloat16, .float16] {
++                for (n, pair) in cases.enumerated() {
++                    let seed = UInt64(0x0F00 + 41 * n + (dtype == .float16 ? 1 : 0))
++                    let queries = Support.input([1, 1, 4, 128], dtype: dtype, seed: seed)
++                    let pooled = Support.input(
++                        [1, pair.base, 128], dtype: dtype, seed: seed + 101)
++                    let overlay = Support.input(
++                        [1, pair.overlay, 128], dtype: dtype, seed: seed + 211)
++                    let merged = concatenated([pooled, overlay], axis: 1)
++                    let total = pair.base + pair.overlay
++                    for offset in [4 * total - 1, 4 * total - 149] {
++                        let stock = try #require(
++                            Qwen4ExpDecodeSelector.scores(
++                                queries: queries, pooledKeys: merged, maskQOffset: offset,
++                                v2: true, environment: [:], headpackVariant: nil))
++                        let overlayed = try #require(
++                            Qwen4ExpDecodeSelector.scores(
++                                queries: queries, pooledKeys: pooled, maskQOffset: offset,
++                                v2: true,
++                                environment: [
++                                    Self.headpack: "32", Self.clean: "1",
++                                ],
++                                overlay: overlay, overlayStart: pair.base,
++                                totalBlocks: total, headpackVariant: 32))
++                        #expect(stock.shape == [1, 1, total])
++                        #expect(overlayed.shape == [1, 1, total])
++                        if Support.bitPatterns(stock) != Support.bitPatterns(overlayed) {
++                            mismatches += 1
++                            Issue.record(
++                                "overlay dtype=\(dtype) base=\(pair.base) overlay=\(pair.overlay) offset=\(offset): max abs \(Support.maxAbsDifference(overlayed, stock))"
++                            )
++                        }
++                    }
++                    Memory.clearCache()
++                }
++            }
++            #expect(mismatches == 0)
++        }
++    }
++}
+--- /dev/null
++++ b/libs/mlx-swift-lm/Tests/MLXLMTests/Kernel/Qwen4Exp/Qwen4ExpW11BTaperTests.swift
+@@ -0,0 +1,230 @@
++import Foundation
++import MLX
++import Testing
++
++@testable import MLXLLM
++@testable import MLXLMCommon
++
++/// W11B plain/MTP taper candidates (default OFF, exact):
++/// - `DARKBLOOM_QWEN4_QSA_HEADPACK_SCORE` extended from M=1 to M=1..8 so MTP
++///   verify windows use the coalesced head-packed score kernel with the same
++///   bits as the stock wide kernel;
++/// - `DARKBLOOM_QWEN4_QSA_POOLED_INPLACE` appends completed pooled blocks in
++///   place into the retained capacity bank with identical bytes and falls back
++///   to the stock copy on every guard, growth or self-check mismatch.
++@Suite("W11B 300K taper candidates (default OFF)")
++struct Qwen4ExpW11BTaperTests {
++    typealias Support = Qwen4ExpKernelSupport
++    static let headpackKey = Qwen4ExpDecodeSelector.headpackScoreEnvFlag
++    static let policyFlag = Qwen4ExpPooledIndex.pooledInPlaceFlag
++    static let d = 128
++
++    @Test func flagsDefaultOffAndKnownValuesOnly() {
++        #expect(Qwen4ExpDecodeSelector.headpackScoreVariant(environment: [:]) == nil)
++        #expect(Qwen4ExpDecodeSelector.headpackScoreVariant(
++            environment: [Self.headpackKey: "0"]) == nil)
++        #expect(Qwen4ExpDecodeSelector.headpackScoreVariant(
++            environment: [Self.headpackKey: "off"]) == nil)
++        #expect(Qwen4ExpDecodeSelector.headpackScoreVariant(
++            environment: [Self.headpackKey: "32"]) == 32)
++        #expect(Qwen4ExpDecodeSelector.headpackScoreVariant(
++            environment: [Self.headpackKey: "64"]) == 64)
++        #expect(Qwen4ExpDecodeSelector.headpackScoreVariant(
++            environment: [Self.headpackKey: "1"]) == 32)
++        #expect(Qwen4ExpDecodeSelector.headpackScoreVariant(
++            environment: [Self.headpackKey: "37"]) == nil)
++        #expect(Qwen4ExpDecodeSelector.headpackScoreVariant(
++            environment: ["W7F_SCORE_HEADPACK4": "1"]) == 32)
++        #expect(Qwen4ExpDecodeSelector.headpackScoreVariant(
++            environment: ["W7F_SCORE_HEADPACK4_64": "1"]) == 64)
++        #expect(Qwen4ExpDecodeSelector.headpackScoreVariant(environment: [
++            Self.headpackKey: "0", "W7F_SCORE_HEADPACK4": "1",
++        ]) == nil)
++
++        #expect(Qwen4ExpPooledIndex.pooledInPlaceEnabled(environment: [:]) == false)
++        #expect(Qwen4ExpPooledIndex.pooledInPlaceEnabled(
++            environment: [Self.policyFlag: "1"]) == true)
++        for raw in ["0", "false", "no", "off", "bogus", ""] {
++            #expect(Qwen4ExpPooledIndex.pooledInPlaceEnabled(
++                environment: [Self.policyFlag: raw]) == false, "raw=\(raw)")
++        }
++        #expect(Qwen4ExpPooledIndex.pooledInPlaceApplies(
++            modelType: "qwen4_moe", gpu: "Apple M5 Ultra", enabled: false) == false)
++        #expect(Qwen4ExpPooledIndex.pooledInPlaceApplies(
++            modelType: "qwen4_moe", gpu: "Apple M5 Ultra", enabled: true) == true)
++        #expect(Qwen4ExpPooledIndex.pooledInPlaceApplies(
++            modelType: "qwen4_moe_text", gpu: "Apple M5 Max", enabled: true) == true)
++        #expect(Qwen4ExpPooledIndex.pooledInPlaceApplies(
++            modelType: "gemma4", gpu: "Apple M5 Ultra", enabled: true) == false)
++        #expect(Qwen4ExpPooledIndex.pooledInPlaceApplies(
++            modelType: "qwen4_moe", gpu: "Apple M3 Ultra", enabled: true) == false)
++    }
++
++    @Test func headpackM2to8MatchesStockWideBits() throws {
++        let blockCases = [1, 7, 31, 32, 33, 63, 64, 65, 513, 1109, 15_305]
++        var mismatches = 0
++        for dtype in [DType.float16, .bfloat16] {
++            for rows in [1, 2, 3, 4, 5, 6, 8] {
++                for blocks in blockCases {
++                    let queries = Support.input(
++                        [1, rows, 4, 128], dtype: dtype,
++                        seed: UInt64(0x11B0 + rows * 97 + blocks))
++                    let pooled = Support.input(
++                        [1, blocks, 128], dtype: dtype, seed: UInt64(0x11B1 + blocks))
++                    var offsets = [4 * blocks - 1]
++                    if blocks > 40 { offsets.append(4 * blocks - 149) }
++                    for offset in offsets {
++                        let stock = try #require(
++                            Qwen4ExpDecodeSelector.scores(
++                                queries: queries, pooledKeys: pooled, maskQOffset: offset, v2: true,
++                                environment: [:], headpackVariant: nil))
++                        #expect(stock.shape == [1, rows, blocks])
++                        let stockBits = Support.bitPatterns(stock)
++                        for variant in [32, 64] {
++                            let env = [Self.headpackKey: "\(variant)"]
++                            let headpack = try #require(
++                                Qwen4ExpDecodeSelector.scores(
++                                    queries: queries, pooledKeys: pooled, maskQOffset: offset,
++                                    v2: true, environment: env,
++                                    headpackVariant: Qwen4ExpDecodeSelector
++                                        .headpackScoreVariant(environment: env)))
++                            #expect(headpack.shape == stock.shape)
++                            if Support.bitPatterns(headpack) != stockBits {
++                                mismatches += 1
++                                Issue.record(
++                                    "M=\(rows) v=\(variant) blocks=\(blocks) offset=\(offset)")
++                            }
++                        }
++                    }
++                    Memory.clearCache()
++                }
++            }
++        }
++        #expect(mismatches == 0)
++    }
++
++    @Test func headpackHandlesStridedMultiRowQueries() throws {
++        let dtype = DType.bfloat16
++        let blocks = 513
++        let bank = Support.input([1, 6, 4, 128], dtype: dtype, seed: 0x11B51)
++        let queries = bank[0..., 1 ..< 5, 0..., 0...]
++        let pooled = Support.input([1, blocks, 128], dtype: dtype, seed: 0x11B52)
++        for offset in [4 * blocks - 1, 4 * blocks - 149] {
++            let stock = try #require(
++                Qwen4ExpDecodeSelector.scores(
++                    queries: queries, pooledKeys: pooled, maskQOffset: offset, v2: true,
++                    environment: [:], headpackVariant: nil))
++            let stockBits = Support.bitPatterns(stock)
++            for variant in [32, 64] {
++                let env = [Self.headpackKey: "\(variant)"]
++                let packed = try #require(
++                    Qwen4ExpDecodeSelector.scores(
++                        queries: queries, pooledKeys: pooled, maskQOffset: offset, v2: true,
++                        environment: env,
++                        headpackVariant: Qwen4ExpDecodeSelector.headpackScoreVariant(
++                            environment: env)))
++                #expect(Support.bitPatterns(packed) == stockBits, "v=\(variant) offset=\(offset)")
++            }
++        }
++    }
++
++    @Test func pooledInPlaceMatchesCopyPathBits() throws {
++        let capacities = [8, 32, 64, 2048]
++        var mismatches = 0
++        for dtype in [DType.float16, .bfloat16] {
++            for addedBlocks in [1, 2] {
++                for capacity in capacities {
++                    let bank = Support.input(
++                        [1, capacity, Self.d], dtype: dtype, seed: UInt64(0x9200 + capacity))
++                    let steps = stride(
++                        from: 1, through: capacity - addedBlocks, by: max(1, capacity / 17))
++                    for start in steps {
++                        let suffix = Support.input(
++                            [1, addedBlocks, Self.d], dtype: dtype,
++                            seed: UInt64(0x9300 + start * 13 + addedBlocks))
++                        let refBank = bank + 0
++                        let altBank = bank + 0
++                        eval(refBank, altBank, suffix)
++                        var ref = refBank
++                        ref[0..., start ..< (start + addedBlocks), 0...] = suffix
++                        let candidate = try #require(
++                            Qwen4ExpPooledIndex.appendPooledInPlaceForTesting(
++                                bank: altBank, startBlock: start, stopBlock: start + addedBlocks,
++                                suffix: suffix))
++                        eval(ref, candidate)
++                        if !all(
++                            ref.view(dtype: .uint16) .== candidate.view(dtype: .uint16)
++                        ).item(Bool.self) {
++                            mismatches += 1
++                            Issue.record(
++                                "dtype=\(dtype) capacity=\(capacity) start=\(start) added=\(addedBlocks)")
++                        }
++                    }
++                    Memory.clearCache()
++                }
++            }
++        }
++        #expect(mismatches == 0)
++    }
++
++    @Test func pooledInPlaceChainsLazyAppendsAndRewrittenFrontier() throws {
++        let dtype = DType.bfloat16
++        let capacity = 64
++        let base = Support.input([1, capacity, Self.d], dtype: dtype, seed: 0x9401)
++        let s1 = Support.input([1, 2, Self.d], dtype: dtype, seed: 0x9402)
++        let s2 = Support.input([1, 1, Self.d], dtype: dtype, seed: 0x9403)
++        let s3 = Support.input([1, 2, Self.d], dtype: dtype, seed: 0x9404)
++        let refBank = base + 0
++        let altBank = base + 0
++        eval(refBank, altBank, s1, s2, s3)
++        var ref = refBank
++        ref[0..., 4 ..< 6, 0...] = s1
++        ref[0..., 6 ..< 7, 0...] = s2
++        var alt = try #require(
++            Qwen4ExpPooledIndex.appendPooledInPlaceForTesting(
++                bank: altBank, startBlock: 4, stopBlock: 6, suffix: s1))
++        alt = try #require(
++            Qwen4ExpPooledIndex.appendPooledInPlaceForTesting(
++                bank: alt, startBlock: 6, stopBlock: 7, suffix: s2))
++        // Rewind the logical frontier to block 6 and overwrite only the tail.
++        ref = refBank
++        ref[0..., 4 ..< 6, 0...] = s1
++        ref[0..., 6 ..< 8, 0...] = s3
++        alt = try #require(
++            Qwen4ExpPooledIndex.appendPooledInPlaceForTesting(
++                bank: alt, startBlock: 4, stopBlock: 6, suffix: s1))
++        alt = try #require(
++            Qwen4ExpPooledIndex.appendPooledInPlaceForTesting(
++                bank: alt, startBlock: 6, stopBlock: 8, suffix: s3))
++        eval(ref, alt)
++        #expect(all(ref.view(dtype: .uint16) .== alt.view(dtype: .uint16)).item(Bool.self))
++        // The untouched prefix stays bit-identical.
++        #expect(
++            all(
++                ref[0..., 0 ..< 4, 0...].view(dtype: .uint16)
++                    .== base[0..., 0 ..< 4, 0...].view(dtype: .uint16)
++            ).item(Bool.self))
++    }
++
++    @Test func pooledInPlaceFallbackGuards() {
++        let dtype = DType.bfloat16
++        let bank = Support.input([1, 8, Self.d], dtype: dtype, seed: 0x9501)
++        let suffix = Support.input([1, 1, Self.d], dtype: dtype, seed: 0x9502)
++        // start == 0 (prefill/first block), growth (capacity too small),
++        // shape mismatch and dtype mismatch all fall back to the copy path.
++        #expect(Qwen4ExpPooledIndex.appendPooledInPlaceForTesting(
++            bank: bank, startBlock: 0, stopBlock: 1, suffix: suffix) == nil)
++        #expect(Qwen4ExpPooledIndex.appendPooledInPlaceForTesting(
++            bank: bank, startBlock: 8, stopBlock: 9, suffix: suffix) == nil)
++        #expect(Qwen4ExpPooledIndex.appendPooledInPlaceForTesting(
++            bank: bank, startBlock: 2, stopBlock: 4, suffix: suffix) == nil)
++        #expect(Qwen4ExpPooledIndex.appendPooledInPlaceForTesting(
++            bank: bank, startBlock: 2, stopBlock: 3, suffix: suffix.asType(.float16)) == nil)
++    }
++
++    @Test func offPathDoesNotEnableCandidateScope() {
++        #expect(Qwen4ExpPooledIndex.pooledInPlaceEnabled(environment: [:]) == false)
++        #expect(Qwen4ExpPooledIndex.pooledInPlaceApplies(
++            modelType: "qwen4_moe", gpu: "Apple M5 Ultra", enabled: false) == false)
++    }
++}
+--- /dev/null
++++ b/libs/mlx-swift-lm/Tests/MLXLMTests/Qwen4PlainSingleCBTests.swift
+@@ -0,0 +1,62 @@
++import Foundation
++import Testing
++
++@testable import MLXLLM
++
++@Suite("Qwen4 plain B=1 single-command-buffer scope")
++struct Qwen4ExpPlainSingleCBTests {
++    static let flag = "DARKBLOOM_QWEN4_PLAIN_SINGLE_CB"
++
++    @Test func flagParsesDefaultOffAndExplicitOn() {
++        for raw in [nil, "", " ", "0", "false", "no", "off", "OFF", "2"] {
++            var environment: [String: String] = [:]
++            if let raw { environment[Self.flag] = raw }
++            #expect(!Qwen4ExpLayerSubmission.plainSingleCBEnabled(environment: environment))
++            #expect(!Qwen4ExpDecodeCommandBuffers.plainSingleCB(environment[Self.flag]))
++        }
++        for raw in ["1", " true ", "YES", "On", "\ton\n"] {
++            let environment = [Self.flag: raw]
++            #expect(Qwen4ExpLayerSubmission.plainSingleCBEnabled(environment: environment))
++            #expect(Qwen4ExpDecodeCommandBuffers.plainSingleCB(environment[Self.flag]))
++        }
++    }
++
++    @Test func planSkipIsPlainWidthOneOnly() {
++        let on = [Self.flag: "1"]
++        let off: [String: String] = [:]
++        #expect(
++            Qwen4ExpLayerSubmission.plainSingleCBSkipsPlan(
++                batchSize: 1, sequenceWidth: 1, environment: on))
++        #expect(
++            !Qwen4ExpLayerSubmission.plainSingleCBSkipsPlan(
++                batchSize: 1, sequenceWidth: 1, environment: off))
++        for width in 2 ... 6 {
++            #expect(
++                !Qwen4ExpLayerSubmission.plainSingleCBSkipsPlan(
++                    batchSize: 1, sequenceWidth: width, environment: on))
++        }
++        for batchSize in 2 ... 4 {
++            #expect(
++                !Qwen4ExpLayerSubmission.plainSingleCBSkipsPlan(
++                    batchSize: batchSize, sequenceWidth: 1, environment: on))
++        }
++    }
++
++    @Test func decodeCommandBufferOperationsPrecedence() {
++        let flag = Self.flag
++        let decode = Qwen4ExpDecodeCommandBuffers.decodeKey
++        #expect(Qwen4ExpDecodeCommandBuffers.decodeOperations(environment: [:]) == 400)
++        #expect(Qwen4ExpDecodeCommandBuffers.decodeOperations(environment: [flag: "1"]) == 100_000)
++        #expect(Qwen4ExpDecodeCommandBuffers.decodeOperations(environment: [flag: "off"]) == 400)
++        #expect(
++            Qwen4ExpDecodeCommandBuffers.decodeOperations(
++                environment: [flag: "1", decode: "50"]) == 50)
++        #expect(
++            Qwen4ExpDecodeCommandBuffers.decodeOperations(
++                environment: [flag: "1", decode: "0"]) == nil)
++        #expect(Qwen4ExpDecodeCommandBuffers.decodeOperations(environment: [decode: "0"]) == nil)
++        #expect(
++            Qwen4ExpDecodeCommandBuffers.decodeOperations(environment: [decode: "100000"])
++                == 100_000)
++    }
++}
+--- /dev/null
++++ b/libs/mlx-swift-lm/Tests/MLXLMTests/Unit/Qwen4ExpPooledBankPolicyTests.swift
+@@ -0,0 +1,47 @@
++import Testing
++
++@testable import MLXLLM
++
++extension UnitTests {
++    /// W8E pooled-bank policy switches are opt-in on words only; unset and
++    /// any other value keep the original pooled append/rollback paths.
++    @Suite("Qwen4 pooled bank policy")
++    struct Qwen4ExpPooledBankPolicyTests {
++        static let flags = [
++            Qwen4ExpPooledBankPolicy.keepFlag,
++            Qwen4ExpPooledBankPolicy.tightFlag,
++            Qwen4ExpPooledBankPolicy.appendEvalFlag,
++        ]
++
++        @Test func flagsUseTheW8ECleanNames() {
++            #expect(Self.flags == [
++                "DARKBLOOM_QWEN4_QSA_POOLED_BANK_KEEP",
++                "DARKBLOOM_QWEN4_QSA_POOLED_BANK_TIGHT",
++                "DARKBLOOM_QWEN4_QSA_POOLED_APPEND_EVAL",
++            ])
++        }
++
++        @Test func defaultOffAndOnlyOnWordsEnable() {
++            for flag in Self.flags {
++                for env in [
++                    [String: String](),
++                    [flag: ""],
++                    [flag: "0"],
++                    [flag: "false"],
++                    [flag: "no"],
++                    [flag: "off"],
++                    [flag: "2"],
++                    [flag: "on1"],
++                    [flag: "bogus"],
++                ] {
++                    #expect(!Qwen4ExpPooledBankPolicy.enabled(flag, environment: env), "\(env)")
++                }
++                for word in ["1", "true", "yes", "on", " TRUE ", "On"] {
++                    #expect(
++                        Qwen4ExpPooledBankPolicy.enabled(flag, environment: [flag: word]),
++                        "\(flag)=\(word)")
++                }
++            }
++        }
++    }
++}
+--- /dev/null
++++ b/libs/mlx-swift-lm/changelog.d/qwen4-plain-single-cb.md
+@@ -0,0 +1,19 @@
++### Qwen4 plain B=1 single-command-buffer opt-in (default OFF)
++
++- Adds `DARKBLOOM_QWEN4_PLAIN_SINGLE_CB` (trimmed, case-insensitive
++  `1`/`true`/`yes`/`on`; unset or anything else keeps the parent path). For
++  plain B=1 decode only, `Qwen4ExpLayerSubmission.plan` returns no per-layer
++  early-submission plan, so the width-1 step runs as one final evaluation;
++  MTP verify widths 2–6 keep their existing per-layer schedule. The flag is
++  parsed once at load into `plainSingleCBProcessEnabled`; when off, `plan`
++  does no per-step environment lookup or string parsing.
++- When the flag is on and `DARKBLOOM_QWEN4_DECODE_CB_OPS` is unset,
++  `Qwen4ExpDecodeCommandBuffers` allows up to 100000 operations per plain
++  decode command buffer instead of the default 400. An explicit
++  `DARKBLOOM_QWEN4_DECODE_CB_OPS` stays authoritative, and
++  `DARKBLOOM_QWEN4_MTP_CB_OPS` is unchanged.
++- Scheduling only: the same kernels and arithmetic compute the same tokens.
++  Forwarded by the LaunchAgent at any non-empty value; setting it drops the
++  Mac's reviewed serving profile (any `DARKBLOOM_QWEN4_` override does).
++  Expected small gain (~0.1 ms/token at 4K, ~0.07 ms/token at 300K from the
++  global single-CB A/B); not a standalone >=200 tok/s lever.
+--- /dev/null
++++ b/libs/mlx-swift-lm/changelog.d/qwen4-qsa-headpack-pooled-overlay.md
+@@ -0,0 +1,28 @@
++### Qwen4 QSA head-packed decode score + pooled-key overlay (both default OFF)
++
++- Adds `DARKBLOOM_QWEN4_QSA_HEADPACK_SCORE=32|64` (also `1`/`true`/`yes`/`on`
++  for 32; profiling aliases `W7F_SCORE_HEADPACK4=1`, `W7F_SCORE_HEADPACK4_64=1`),
++  a head-packed indexer score kernel for `queryTokens` 1..8 (decode and MTP
++  verify): each query pair packs its four heads into MMA rows 0..3 (query 2p)
++  and 4..7 (query 2p+1, zero past M), pooled key rows are staged into
++  threadgroup memory with coalesced `uint4` loads (BN=32/SGS=4 or BN=64/SGS=8),
++  and the same MMA chain, head-order ReLU sum, mask and scale preserve every
++  score bit. Unset/off keeps the stock wide kernel; non-v2 paths are untouched.
++- Adds `DARKBLOOM_QWEN4_QSA_POOLED_OVERLAY=1` (alias `W7F_POOLED_OVERLAY=1`),
++  active only with `DARKBLOOM_QWEN4_QSA_HEADPACK_SCORE=32`: plain B1 compact
++  decode appends completed pooled blocks to a 256-block overlay instead of
++  writing into the capacity-sized base bank, and the head-packed overlay score
++  kernel reads base plus overlay. Incompatible paths (non-v2, packed score,
++  Steel/native fallback, batched deferral, MTP verify) clear the overlay and
++  use the original incremental bank; score-resolution fallbacks merge base plus
++  overlay so no block is dropped. Flushes into the grown base bank past 256 new
++  blocks. Default OFF executes no overlay state, lock or key lookup.
++- Adds profiling-only default-OFF attribution switches
++  `DARKBLOOM_QWEN4_QSA_DIAG_{SKIP_SELECTOR,SKIP_SCORE,SKIP_TOPK,SKIP_ATTEND,GATHER_PIN,TOPK_PARTS,TOPK_SINGLE}`
++  (not parity paths). All keys are forwarded by the LaunchAgent at any
++  non-empty value; docs/qwen4-kill-switches.md and docs/reference/configuration.md
++  record them. Tests: `Qwen4ExpHeadpackScoreTests` (parser/default off, bit-exact
++  stock wide across ragged/masked tails and both activation dtypes, strided
++  queries, multi-row/non-v2 fallback), `Qwen4ExpPooledOverlayTests` (parser and
++  bit-exact base+overlay score parity), `KillSwitchForwardingTests` and
++  `SDKOptInSpeedSwitchesTests` (forwarding and default-OFF reachability).
+--- /dev/null
++++ b/libs/mlx-swift-lm/changelog.d/qwen4-qsa-headpack-verify-pooled-inplace.md
+@@ -0,0 +1,21 @@
++### Qwen4 headpack M=2..8 and pooled-bank in-place append (default OFF)
++
++- Extends `DARKBLOOM_QWEN4_QSA_HEADPACK_SCORE=32|64` from `queryTokens == 1`
++  to `queryTokens` 1..8 so MTP verify windows use the coalesced head-packed
++  wide-selector score kernel. Pairs of query rows share one 8-row MMA chain
++  (rows 0..3 query 2p heads, rows 4..7 query 2p+1 heads, zero past M), with the
++  same MMA chain, head-order ReLU sum, mask and scale as the stock wide kernel;
++  standalone Metal harness 532 cases (M 1..8, half/bf16, blocks 1..75,001)
++  matched the stock kernel bit-for-bit. Unset/off keeps the stock wide path.
++- Adds `DARKBLOOM_QWEN4_QSA_POOLED_INPLACE` (default OFF, `qwen4_moe` on M5
++  family only): incremental decode and MTP verify windows append completed
++  pooled index blocks in place into the retained capacity bank through a
++  `mutableInputs` Metal kernel and a `depends` fence, replacing the
++  slice-update copy with the same bytes. Falls back to the stock copy on
++  growth, guard or load-time self-check mismatch; prefill chunks, other model
++  types/chips and OFF leave `extend` on the parent path with no precheck, lock
++  or allocation.
++- Forwarded by the LaunchAgent at any non-empty value; docs
++  `qwen4-kill-switches.md` and `docs/reference/configuration.md` updated.
++  Tests: `Qwen4ExpW11BTaperTests` (parser/scope, M=1..8 bit parity, in-place
++  copy parity, chained/rewritten-frontier parity, fallback guards).
+--- /dev/null
++++ b/libs/mlx-swift-lm/changelog.d/qwen4-qsa-pooled-bank-cut.md
+@@ -0,0 +1,22 @@
++### Qwen4 pooled-bank SliceUpdate spike: complementary default-OFF switches
++
++- Adds `DARKBLOOM_QWEN4_QSA_POOLED_BANK_KEEP=1` (default OFF): in the non-V2
++  pooled path (`DARKBLOOM_QWEN4_INDEX_CAPACITY_V2` off), speculative rollback
++  keeps the padded pooled capacity bank and rewinds only
++  `qwen4PooledIndexBlocks`, and `Qwen4ExpMTP.trim` keeps raw and pooled
++  capacity under the initialized-frontier guard; capacity V2 already retains
++  capacity and is unchanged. Avoids storing a slice view and the full
++  realloc/copy on the next append after rejected verify columns. Exact values;
++  unset/off keeps the original paths.
++- Adds `DARKBLOOM_QWEN4_QSA_POOLED_BANK_TIGHT=1` (default OFF): pooled bank
++  growth uses the bounded slack rule when capacity V2 is off, reducing a
++  non-donated SliceUpdate copy at 300K from ~335 MB to ~194 MB over 10 layers
++  (bounded ~75,776 blocks vs unbounded 131,072); capacity V2 is already bounded
++  and unchanged. Exact values; only capacity changes.
++- Adds `DARKBLOOM_QWEN4_QSA_POOLED_APPEND_EVAL=1` (default OFF, diagnostic
++  only): evaluates the appended pooled bank in `Qwen4ExpQSA.extend` (both V2
++  and non-V2) before the logical slice view is built, probing the SliceUpdate
++  donation blocker. Exact values but may add host overhead; not a throughput
++  or parity promotion.
++- All three keys are forwarded by `LaunchAgent` at any non-empty value,
++  documented in `libs/mlx-swift-lm/docs/qwen4-kill-switches.md` and
+--- /dev/null
++++ b/provider-swift/Tests/ProviderCoreTests/Config/Qwen4PooledBankForwardingTests.swift
+@@ -0,0 +1,37 @@
++import Testing
++
++@testable import ProviderCore
++
++/// The W8E Qwen4 pooled-bank switches are default OFF, forwarded at any
++/// non-empty value, and near names are not forwarded.
++@Suite("Qwen4 pooled bank switches reach the LaunchAgent")
++struct Qwen4PooledBankForwardingTests {
++    static let keys = [
++        "DARKBLOOM_QWEN4_QSA_POOLED_BANK_KEEP",
++        "DARKBLOOM_QWEN4_QSA_POOLED_BANK_TIGHT",
++        "DARKBLOOM_QWEN4_QSA_POOLED_APPEND_EVAL",
++    ]
++
++    static func forwarded(_ key: String, _ value: String) -> String? {
++        LaunchAgent.passthroughEnvironment(from: [key: value], injected: [])[key]
++    }
++
++    @Test func theW8EPooledBankSwitchesAreForwardedAndNearNamesAreNot() {
++        for key in Self.keys {
++            #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key), "\(key)")
++            for value in ["0", "1", "true", "bogus"] {
++                #expect(Self.forwarded(key, value) == value, "\(key)=\(value)")
++            }
++            #expect(!LaunchAgent.inferencePassthroughEnvKeys.contains(key + "_MAX"), "\(key)")
++            #expect(Self.forwarded(key + "2", "1") == nil, "\(key)")
++            #expect(Self.forwarded(key.lowercased(), "1") == nil, key)
++        }
++    }
++
++    @Test func theW8EPooledBankSwitchesAreOffByDefault() {
++        for key in Self.keys {
++            #expect(!SDKFeatureDefaults.onByDefault.contains(key), "\(key)")
++            #expect(SDKFeatureDefaults.plan(environment: [:]).set[key] == nil, "\(key)")
++        }
++    }
++}

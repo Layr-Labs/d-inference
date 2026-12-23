@@ -1289,6 +1289,7 @@ A profile value is not operator input: a Qwen4 kill switch forwards only its res
 | `DARKBLOOM_QWEN4_VISION_ROTATED_QKV` | `1` (not on an M5 Max) | `0` |
 | `DARKBLOOM_QWEN4_WAVE6_KERNEL_PINS` | `1` | `0` |
 | `DARKBLOOM_QWEN4_WAVE6_PREFOLD_HEAD_SKIP` | `1` | `0` |
+| `DARKBLOOM_QWEN4_WEIGHT_WARM_FOUR_ONLY` | `1` (not on an M5 Max) | `0` |
 | `DARKBLOOM_QWEN4_WIRED_LIMIT` | `1` | `0` |
 | `MLXFAST_QWEN4_HC_PAIRS` | `1` | `1` |
 | `MLXFAST_QWEN4_HC_SHORT_HOST` | `1` | `1` |
@@ -3326,7 +3327,6 @@ entirely when the SDK checks for absence, then regenerate and reload the plist.
 | `DARKBLOOM_QWEN4_STEP_MASKS_MAKE_WAY` | `1` (default: unset, off): on a Mac that serves both, Qwen4-35B-A3B draws JSON answers after the step instead of under masks in the step (`DARKBLOOM_QWEN4_MTP_GRAMMAR_STEP_MASKS`) while Gemma 4 26B has requests and for half a second after the last one. Gemma then runs in the gaps between Qwen4's steps. Same answers; Qwen4's JSON answers are written more slowly for that time. Does nothing where the masks in the step are off |
 | `DARKBLOOM_CBV2_PREP_HOLD_DEFER_TO_TAIL_ALIGN` | On unless an off word: the idle engine skips the hold when prompt tail alignment already brings the burst into one step (a short final cell), and holds otherwise. `0`, `false`, `no` or `off` (exact spellings forwarded) hold whenever peers are being prepared, the earlier behaviour. Read once per process. |
 | `DARKBLOOM_QWEN4_MTP_SECOND_DRAFT_FIRST` | Off by default: the second draft of a request that writes alone is submitted with its round. `1` submits it as soon as the round before is read, ahead of counting and sending its tokens. Same tokens either way. |
-| `DARKBLOOM_QWEN4_WEIGHT_WARM_FOUR_ONLY` | Off by default: a step of one to four tokens reads the next weights ahead while the layer before still runs. `1` leaves that out of steps of one to three tokens, which one request alone mostly takes, and keeps it for four. Same tokens either way. |
 | `DARKBLOOM_CBV2_SHORT_ANSWERS_FIRST` | Off by default. `1` lets a text answer write its first 200 tokens while image jobs beside it wait; `16`…`2048` sets the tokens. A job waits only after its own first 64 tokens and at most 1.5 s at a stretch. |
 | `DARKBLOOM_CBV2_SHORT_ANSWERS_FIRST_BREATH_MS` | Milliseconds after which waiting image jobs take part in one step, `50`…`1000` (default 80); `0`: they wait without a break. Needs `DARKBLOOM_CBV2_SHORT_ANSWERS_FIRST`. |
 | `DARKBLOOM_CBV2_SHORT_ANSWERS_FIRST_JOB_SHARE` | `1`…`25`: percent of its writing time an image job waits at most; no limit unless set. Needs `DARKBLOOM_CBV2_SHORT_ANSWERS_FIRST`. |

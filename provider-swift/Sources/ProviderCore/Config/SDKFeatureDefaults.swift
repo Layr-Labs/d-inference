@@ -527,6 +527,7 @@ public enum SDKFeatureDefaults {
         ShippingSetting(key: "DARKBLOOM_QWEN4_VISION_ROTATED_QKV", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_WAVE6_KERNEL_PINS", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_WAVE6_PREFOLD_HEAD_SKIP", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_WEIGHT_WARM_FOUR_ONLY", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_WIRED_LIMIT", value: "1", rollback: "0"),
         ShippingSetting(key: "MLXFAST_QWEN4_HC_PAIRS", value: "1", rollback: "1"),
         ShippingSetting(key: "MLXFAST_QWEN4_HC_SHORT_HOST", value: "1", rollback: "1"),

@@ -175,9 +175,6 @@ public enum LaunchAgentForwardingRegistry {
             // `1` sends a lone request's second draft before the engine's work
             // between two rounds; off unless set.
             "DARKBLOOM_QWEN4_MTP_SECOND_DRAFT_FIRST": binary,
-            // `1` reads weights ahead only in Qwen4 windows of four rows, not
-            // in those of one to three; off unless set.
-            "DARKBLOOM_QWEN4_WEIGHT_WARM_FOUR_ONLY": binary,
             // `1` lets a short text answer write its first tokens while image
             // jobs beside it wait; 16...2048 sets how many. Off unless set.
             "DARKBLOOM_CBV2_SHORT_ANSWERS_FIRST": .exactValues(Set((16 ... 2_048).map(String.init)).union(["0", "1"])),

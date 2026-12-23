@@ -55,15 +55,30 @@ struct CoreImageProgramFolderTests {
         }
     }
 
-    @Test("A picture is then refused in a way that lets another Mac take it, before anything is drawn")
-    func refusal() throws {
-        try MediaIngest.requireCoreImage(usable: { true })
-        #expect {
-            try MediaIngest.requireCoreImage(usable: { false })
-        } throws: { error in
-            guard case MultiModelBatchSchedulerEngineError.mediaMemoryUnavailable = error else { return false }
-            return true
+    @Test("Pictures are refused so that another Mac takes them, and come back without a restart once the folder does")
+    func picturesComeBack() throws {
+        try Self.withFolder { app, metal in
+            try Data("x".utf8).write(to: app)
+            let folder = CoreImageProgramFolder(metal)
+            for _ in 0 ..< 2 {
+                #expect {
+                    try MediaIngest.requireCoreImage(folder)
+                } throws: { error in
+                    guard case MultiModelBatchSchedulerEngineError.mediaMemoryUnavailable = error else { return false }
+                    // What the coordinator is told: retryable, and nothing against this Mac's text or health.
+                    return ProviderLoop.mapInferenceErrorToStatus(error) == 503
+                        && ProviderLoop.boundedInferenceErrorReason(from: error, terminalCause: nil, qwen4MoE: true)
+                            == .mediaMemoryUnavailable
+                }
+            }
+            try FileManager.default.removeItem(at: app)
+            try MediaIngest.requireCoreImage(folder)
+            // Core Image has its folder open by now; losing it later refuses nothing.
+            try FileManager.default.removeItem(at: app)
+            try Data("x".utf8).write(to: app)
+            try MediaIngest.requireCoreImage(folder)
         }
+        #expect(!CoreImageProgramFolder(nil).isUsable())
     }
 
     /// Should a macOS update move the folder, the question would be about the wrong one.
@@ -71,7 +86,7 @@ struct CoreImageProgramFolderTests {
     func metalUsesThisFolder() throws {
         _ = LiveInferenceFixtures.ensureMetallibColocated()
         let folder = try #require(CoreImageProgramFolder.folder())
-        #expect(CoreImageProgramFolder.isUsable())
+        #expect(CoreImageProgramFolder.shared.isUsable())
         #expect(ImageResizeWarmup.resize(Array(ImageResizeWarmup.photos().prefix(1))) == 2)
         #expect(!(try FileManager.default.contentsOfDirectory(atPath: folder.path)).isEmpty, "\(folder.path)")
     }

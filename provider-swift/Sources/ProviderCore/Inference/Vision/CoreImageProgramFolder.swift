@@ -11,15 +11,24 @@ import Foundation
 /// inside a `dispatch_once`, so nothing can catch it and the process ends
 /// (macOS 27.2). A folder that exists is enough, also on a full disk or without
 /// write permission. So the app looks before anything draws with Core Image.
-enum CoreImageProgramFolder {
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var ready = false
+final class CoreImageProgramFolder: @unchecked Sendable {
+    /// Of this process.
+    static let shared = CoreImageProgramFolder(folder())
+
+    let url: URL?
+    private let lock = NSLock()
+    private var ready = false
+
+    init(_ url: URL?) { self.url = url }
+
+    var name: String { url?.path ?? "the user's cache folder" }
 
     /// Makes the folder if it is missing, as Metal would. Asked again at every
-    /// request until it once answers yes: from then on Core Image has what it needs.
-    static func isUsable() -> Bool {
+    /// request until it once answers yes, so pictures come back without a restart;
+    /// from then on Core Image has what it needs.
+    func isUsable() -> Bool {
         lock.withLock {
-            if !ready { ready = folder().map(isUsable) ?? false }
+            if !ready { ready = url.map(Self.isUsable) ?? false }
             return ready
         }
     }

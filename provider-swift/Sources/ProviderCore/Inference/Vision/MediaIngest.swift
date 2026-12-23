@@ -1178,11 +1178,10 @@ public enum MediaIngest {
     /// Refuses a request image or video while making a Core Image context would
     /// end this process (`CoreImageProgramFolder`). Like the refusal above it is
     /// this Mac's state, so it is retryable; text is served meanwhile.
-    static func requireCoreImage(usable: () -> Bool = { CoreImageProgramFolder.isUsable() }) throws {
-        guard !usable() else { return }
-        let folder = CoreImageProgramFolder.folder()?.path ?? "the user's cache folder"
+    static func requireCoreImage(_ folder: CoreImageProgramFolder = .shared) throws {
+        guard !folder.isUsable() else { return }
         mediaLogger.error(
-            "Refusing a request image: macOS can't make \(folder, privacy: .public). Free disk space or repair its permissions")
+            "Refusing a request image: macOS can't make \(folder.name, privacy: .public). Free disk space or repair its permissions")
         throw MultiModelBatchSchedulerEngineError.mediaMemoryUnavailable
     }
 

@@ -995,6 +995,7 @@ public enum LaunchAgentForwardingRegistry {
         // or `off` keeps them target-only.
         MTPStopStringRows.environmentKey,
         Inkling2MTPProfilePolicy.maxDraftKey,
+        Inkling2MTPProfilePolicy.fixedDraftKey,
         Inkling2MTPProfilePolicy.coupledKey,
         Gemma4MTPCoupledPolicy.coupledKey,
         // Qwen 3.6 per-build MTP opt-ins (`SDKFeatureDefaults`, default off).

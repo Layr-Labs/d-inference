@@ -35,6 +35,30 @@ public enum Inkling2MTPProfilePolicy {
         return MaxDraft(tokens: min(max(value, 1), defaultMaxDraftTokens), unrecognized: nil)
     }
 
+    /// `DARKBLOOM_INKLING_MTP_FIXED_DRAFT`: every round proposes this many
+    /// drafts instead of the depth the adaptive policy picks. A fixed depth is
+    /// also what the engine's work on the next round during a verify asks for.
+    public static let fixedDraftKey = "DARKBLOOM_INKLING_MTP_FIXED_DRAFT"
+
+    public struct FixedDraft: Equatable, Sendable {
+        /// Nil: the adaptive policy picks each round's depth.
+        public let tokens: Int?
+        /// The raw value when it was not a whole number (adaptive applies).
+        public let unrecognized: String?
+    }
+
+    /// Unset, blank or 0: adaptive. A whole number is clamped to 1 and the cap
+    /// (`maxDraftTokens`). Anything else stays adaptive and is reported.
+    public static func fixedDraftTokens(
+        cap: MaxDraft, environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> FixedDraft {
+        guard let raw = environment[fixedDraftKey]?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !raw.isEmpty
+        else { return FixedDraft(tokens: nil, unrecognized: nil) }
+        guard let value = Int(raw), value >= 0 else { return FixedDraft(tokens: nil, unrecognized: raw) }
+        return FixedDraft(tokens: value == 0 ? nil : min(value, cap.tokens), unrecognized: nil)
+    }
+
     /// `DARKBLOOM_INKLING_MTP_COUPLED`: coupled drafting
     /// (`CBv2MTPConfig.coupledProposals`) for the served Inkling 2 identities.
     /// A sampled row under exact acceptance proposes the keyed race its verify
@@ -63,11 +87,11 @@ public enum Inkling2MTPProfilePolicy {
     /// Inkling's engine profile with the operator's cap and coupling, through
     /// the drafter's own profile (`Inkling2DSparkDrafter.defaultMTPConfig`).
     public static func engineConfig(
-        maxDraft: MaxDraft, coupled: Bool = false, adaptive: Bool = true,
+        maxDraft: MaxDraft, fixedDraft: Int? = nil, coupled: Bool = false, adaptive: Bool = true,
         maxSpeculativeRows: Int = 8
     ) -> CBv2MTPConfig {
         Inkling2DSparkDrafter.defaultMTPConfig(
-            maxDraftTokens: maxDraft.tokens, adaptive: adaptive,
+            maxDraftTokens: fixedDraft ?? maxDraft.tokens, adaptive: adaptive && fixedDraft == nil,
             maxSpeculativeRows: maxSpeculativeRows, coupledProposals: coupled)
     }
 }

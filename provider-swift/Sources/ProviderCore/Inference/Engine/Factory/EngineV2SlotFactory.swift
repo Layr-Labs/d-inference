@@ -336,7 +336,8 @@ enum EngineV2SlotFactory {
             // The drafter's own engine profile: up to 7 drafts, up to 8
             // speculating rows, adaptive depth down to plain decode. The
             // operator's acceptance setting still applies,
-            // DARKBLOOM_INKLING_MTP_MAX_DRAFT may lower the cap and
+            // DARKBLOOM_INKLING_MTP_MAX_DRAFT may lower the cap,
+            // DARKBLOOM_INKLING_MTP_FIXED_DRAFT fixes the depth and
             // DARKBLOOM_INKLING_MTP_COUPLED sets coupled drafting.
             let maxDraft = Inkling2MTPProfilePolicy.maxDraftTokens(environment: environment)
             if let unrecognized = maxDraft.unrecognized {
@@ -346,12 +347,21 @@ enum EngineV2SlotFactory {
             } else if maxDraft.tokens != Inkling2MTPProfilePolicy.defaultMaxDraftTokens {
                 logInfo("engine_v2: \(modelId) MTP max draft tokens \(maxDraft.tokens)")
             }
+            let fixedDraft = Inkling2MTPProfilePolicy.fixedDraftTokens(cap: maxDraft, environment: environment)
+            if let unrecognized = fixedDraft.unrecognized {
+                logWarning(
+                    "engine_v2: unrecognized \(Inkling2MTPProfilePolicy.fixedDraftKey) value "
+                        + "\"\(unrecognized)\" for \(modelId) — drafting stays adaptive")
+            } else if let tokens = fixedDraft.tokens {
+                logInfo("engine_v2: \(modelId) MTP fixed draft tokens \(tokens)")
+            }
             let coupled = Inkling2MTPProfilePolicy.coupledProposals(
                 modelID: modelId, environment: environment)
             if coupled {
                 logInfo("engine_v2: \(modelId) MTP coupled drafting on")
             }
-            mtpConfig = Inkling2MTPProfilePolicy.engineConfig(maxDraft: maxDraft, coupled: coupled)
+            mtpConfig = Inkling2MTPProfilePolicy.engineConfig(
+                maxDraft: maxDraft, fixedDraft: fixedDraft.tokens, coupled: coupled)
             mtpConfig.acceptance = mtpAcceptance.acceptance
         }
         // DARKBLOOM_GEMMA4_MTP_COUPLED sets Gemma 4's coupled drafting (off by default).

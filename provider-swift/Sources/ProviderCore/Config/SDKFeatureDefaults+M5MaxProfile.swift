@@ -13,7 +13,7 @@ extension SDKFeatureDefaults {
     /// token of a request that would have started alone. The settings named
     /// here were measured on the M5 Ultra only.
     static let m5MaxLeftOutKeys: Set<String> = slotShippingKeys.union([
-        "DARKBLOOM_QWEN4_MTP_GRAMMAR_ALONE",
+        "DARKBLOOM_QWEN4_MTP_GRAMMAR_GROUPS",
         "DARKBLOOM_CBV2_TOPK_ROWS",
         "DARKBLOOM_QWEN4_CACHE_ATTENTION",
         "DARKBLOOM_QWEN4_COHORT_MIXER_ROWS",

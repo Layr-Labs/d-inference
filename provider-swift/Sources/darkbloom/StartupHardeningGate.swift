@@ -53,6 +53,9 @@ enum StartupHardeningGate {
     static func scrubServingEnvironmentAtLaunch(_ arguments: [String]) {
         guard scrubsServingEnvironment(arguments) else { return }
         ServingProcessEnvironment.scrubAtLaunch()
+        if let ignored = ServingProcessEnvironment.ignoredAtLaunchLine {
+            FileHandle.standardError.write(Data((ignored + "\n").utf8))
+        }
     }
 
     /// Exits with the refusal unless `admits`; returns otherwise.

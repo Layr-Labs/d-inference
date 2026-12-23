@@ -190,6 +190,8 @@ public enum LaunchAgentForwardingRegistry {
             // Read by the provider at process start: `0` applies no shipping
             // profile (`SDKFeatureDefaults.shippingProfileKey`).
             SDKFeatureDefaults.shippingProfileKey: binary,
+            // And `0` turns off every speed setting that 0.11.3 added.
+            SDKFeatureDefaults.faster0113Key: binary,
             // Prompt tokens between Qwen4-35B-A3B's decode-only steps beside
             // other models.
             SDKFeatureDefaults.sharedHoldSpanKey: .exactValues(SDKFeatureDefaults.sharedHoldSpanValues),
@@ -1436,6 +1438,28 @@ public enum LaunchAgentForwardingRegistry {
         return rules
     }()
 
+    /// What `0` stands for where a profile setting's way back is another value,
+    /// as `32` for a width: `0` turns every profile setting off that has an
+    /// off. One that only pins what the SDK does anyway has none, so its `0` is
+    /// left out and the start says so (`ServingProcessEnvironment.ignoredLine`).
+    static let zeroStandsFor: [String: String] = shippingProfileRules.keys.reduce(into: [:]) { out, key in
+        guard let setting = SDKFeatureDefaults.shippingSettings[key], setting.rollback != "0",
+              setting.rollback != setting.value else { return }
+        out[key] = setting.rollback
+    }
+
+    /// The values of `key` the service takes, for a line its owner reads.
+    static func allowedValues(_ key: String) -> String {
+        var values = Set(Qwen4KillSwitches.byKey[key]?.restoringValues ?? [])
+        if zeroStandsFor[key] != nil { values.insert("0") }
+        switch entry(for: key)?.rule {
+        case .exactValues(let accepted): values.formUnion(accepted)
+        case .boundedInteger(let range): return "\(range.lowerBound) to \(range.upperBound)"
+        default: break
+        }
+        return values.isEmpty ? "see its documentation" : values.sorted().joined(separator: " or ")
+    }
+
     static let providerInferenceKeys = listedInferenceKeys + shippingProfileRules.keys.sorted()
 
     static let providerServiceKeys = [
@@ -1496,7 +1520,7 @@ public enum LaunchAgentForwardingRegistry {
             guard let value = environment[key] else { continue }
             switch sweepRules[key] ?? shippingProfileRules[key] {
             case .exactValues(let values):
-                if values.contains(value) { out[key] = value }
+                if values.contains(value) { out[key] = value } else if value == "0" { out[key] = zeroStandsFor[key] }
             case .boundedInteger(let range):
                 if let number = Int(value.trimmingCharacters(in: .whitespacesAndNewlines)), range.contains(number) {
                     out[key] = String(number)

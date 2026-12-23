@@ -53,8 +53,8 @@ struct SDKChipScopedDefaultsTests {
         #expect(installed["DARKBLOOM_QWEN4_QSA_B3_K_FIRST"] == "1")
         #expect(rollbacks["DARKBLOOM_QWEN4_QSA_B3_K_FIRST"] == "0")
         #expect(installed["DARKBLOOM_MTP_DEFER_RECURRENT_COMMIT"] == "1")
-        #expect(installed["DARKBLOOM_QWEN4_MTP_GRAMMAR_ALONE"] == "0")
-        #expect(rollbacks["DARKBLOOM_QWEN4_MTP_GRAMMAR_ALONE"] == "1")
+        #expect(installed["DARKBLOOM_QWEN4_MTP_GRAMMAR_GROUPS"] == "1")
+        #expect(rollbacks["DARKBLOOM_QWEN4_MTP_GRAMMAR_GROUPS"] == "0")
         // The copy head and the n-gram table residency keep the SDK defaults.
         #expect(installed["DARKBLOOM_QWEN4_MTP_COPY_HEAD_WAIT"] == nil)
         #expect(installed[Qwen4NgramResidency.residencyEnvironmentKey] == nil)

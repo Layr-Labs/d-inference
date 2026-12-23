@@ -569,6 +569,7 @@ struct Start: AsyncParsableCommand {
         // Applied in main.swift (process-wide) and per engine; name what is on.
         if let sdkDefaults = SDKFeatureDefaults.summary() { print(sdkDefaults) }
         if let shippingProfile = SDKFeatureDefaults.appliedShippingProfileLine { print(shippingProfile) }
+        if let back = SDKFeatureDefaults.backTo0112Line { print(back) }
 
         // These controls are process-start latches in MLX/MLXLM. Project the
         // authoritative TOML, bind the immutable default runtime metallib, and

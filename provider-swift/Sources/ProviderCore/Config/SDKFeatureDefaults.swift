@@ -405,8 +405,8 @@ public enum SDKFeatureDefaults {
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_FUSE_FC_LOWGPR", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_FUSE_FINAL_HC_RESIDUAL", value: "1", rollback: "0"),
         // A request that follows a grammar (tool call, JSON answer) drafts in a
-        // group of three or more too; `1` stops drafts for the whole group.
-        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_GRAMMAR_ALONE", value: "0", rollback: "1"),
+        // group of three or more too; `0` stops drafts for the whole group.
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_GRAMMAR_GROUPS", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_GRAMMAR_STEP_MASKS", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_NEXT_STATE", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_PAIR_DEDUP_HEAVY_FIRST", value: "1", rollback: "0"),
@@ -677,8 +677,9 @@ public enum SDKFeatureDefaults {
         default: return nil
         }
         let isMax = gpu.name == "Apple M5 Max"
-        guard let settings = profiles[gpu.architecture], !settings.isEmpty,
+        guard let profile = profiles[gpu.architecture], !profile.isEmpty,
               !isMax || environment[m5MaxProfileKey] != "0" else { return nil }
+        let settings = puttingBack(profile, in: environment)
         guard let model = served.only, !isMax else {
             // An open start may take in any model on this Mac, a saved Autopilot set's included.
             return unprovenFlashNextLoads || servesOtherQwen4(served.isOpen ? [] : served.named) ? nil
@@ -1008,7 +1009,8 @@ public enum SDKFeatureDefaults {
         let fromParent = inherited(environment, profileKeys: profileKeys)
         var operatorEnvironment = environment
         for key in fromParent { operatorEnvironment[key] = nil }
-        var changes = Plan(set: projection(onByDefault: onByDefault, environment: operatorEnvironment))
+        var changes = Plan(set: projection(
+            onByDefault: leavingOut(onByDefault, in: operatorEnvironment), environment: operatorEnvironment))
         for (key, value) in shippingProfile {
             if operatorEnvironment[key]?.isEmpty ?? true {
                 changes.set[key] = value

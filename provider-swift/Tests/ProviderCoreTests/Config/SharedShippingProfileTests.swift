@@ -156,7 +156,7 @@ struct SharedShippingProfileTests {
         #expect(Set(settings.keys).isDisjoint(with: Defaults.m5MaxLeftOutKeys))
         #expect(settings[EngineV2Factory.qwen4A3BStripeKey] == nil)
         // Not measured on an M5 Max.
-        #expect(settings["DARKBLOOM_QWEN4_MTP_GRAMMAR_ALONE"] == nil)
+        #expect(settings["DARKBLOOM_QWEN4_MTP_GRAMMAR_GROUPS"] == nil)
         // The switch changes no other chip.
         let off = [Defaults.m5MaxProfileKey: "0"]
         #expect(Self.profile(environment: off) == Self.profile())

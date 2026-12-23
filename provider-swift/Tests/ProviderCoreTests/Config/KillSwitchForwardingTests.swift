@@ -578,8 +578,9 @@ struct KillSwitchForwardingTests {
     }
 
     /// The M5 Ultra's profile lets a request that follows a grammar draft in
-    /// larger groups. An installed service can bring the rule back with `1`,
-    /// and every word that lifted it before the profile did still lifts it.
+    /// larger groups (`DARKBLOOM_QWEN4_MTP_GRAMMAR_GROUPS`, whose `0` brings the
+    /// rule back). This older key wins over it: `1` brings the rule back in an
+    /// installed service too, and every word that lifted it still lifts it.
     @Test func grammarAloneIsForwardedBothWays() {
         let key = "DARKBLOOM_QWEN4_MTP_GRAMMAR_ALONE"
         let entry = Qwen4KillSwitches.byKey[key]

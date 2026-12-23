@@ -234,14 +234,25 @@ struct TruthfulCapacityTests {
         if unit == 4 {
             #expect(Self.inklingKVBytesPerToken + Self.sparkBytesPerToken + charge.bytesPerToken == 155_648)
         }
-        // The engine's projection over the same envelope.
+        // The engine's ledger with the same envelope, and without.
         let envelope = CBv2AuxiliaryAllocationSpec(
             bytesPerToken: 1, allocationCount: Self.sparkBytesPerToken, tokenGranularity: Self.mtpGranularity,
             tokenPadding: Self.sparkPadding, partitioned: true)
-        let engine = try #require(CBv2AuxiliaryAllocationProjection(policy: policy, buffers: [envelope]))
+        func ledger(_ auxiliary: Bool) throws -> AdmissionV2 {
+            var config = AdmissionV2.Config(
+                watermarkFraction: 0, elementBytes: 2, layerElementBytes: nil, fixedBytesPerRequest: 0,
+                auxiliaryBytesPerToken: auxiliary ? Self.sparkBytesPerToken : 0)
+            if auxiliary {
+                config.auxiliaryAllocationProjection = try #require(
+                    CBv2AuxiliaryAllocationProjection(policy: policy, buffers: [envelope]))
+            }
+            return AdmissionV2(layerKinds: Self.qwen4Kinds, bytesCapacity: 1 << 50, config: config)
+        }
+        let charged = try ledger(true)
+        let bare = try ledger(false)
         let overhead = Self.sparkBytesPerToken * (Self.mtpGranularity - 1 + Self.sparkPadding)
         for tokens in [1, 248, 249, 4_096, 5_930, 71_036, 131_072] {
-            let bytes = try #require(engine.bytes(forTokens: tokens))
+            let bytes = charged.allocatedBytes(forTokens: tokens) - bare.allocatedBytes(forTokens: tokens)
             let reported = (charge.bytesPerToken + Self.sparkBytesPerToken) * tokens + charge.slackBytes + overhead
             #expect(bytes <= reported && bytes > reported - (charge.bytesPerToken + Self.sparkBytesPerToken) * 512,
                     "\(tokens) tokens: engine \(bytes), reported \(reported)")

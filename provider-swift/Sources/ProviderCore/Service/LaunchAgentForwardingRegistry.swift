@@ -578,6 +578,11 @@ public enum LaunchAgentForwardingRegistry {
     /// `DARKBLOOM_GEMMA4_FUSED_ROUTING`, `DARKBLOOM_EXACT_GEGLU` and
     /// `DARKBLOOM_GEMMA4_FUSED_EXPERT_SUM` (SDK-read): exact `0` keeps that one
     /// component unfused while the opt-in is on.
+    /// `DARKBLOOM_GEMMA4_JOINED_READS`, `DARKBLOOM_GEMMA4_EXPERT_FRONT`,
+    /// `DARKBLOOM_GEMMA4_EXPERT_DOWN` and `DARKBLOOM_CBV2_TOPP_DRAW` (SDK-read,
+    /// once per process): exact `1` runs Gemma 4's decode layers in fewer launches
+    /// and draws under top-p without sorting the vocabulary; off otherwise.
+    /// Outputs keep their bits.
     /// `DARKBLOOM_QWEN_MTP_MAX_BATCH` (SDK-read, at model load): Qwen 3.5-family
     /// decode rows that may speculate together, 1 to 8 (unset = 1, today's
     /// path). `DARKBLOOM_QWEN_MTP_ROW_WIDTHS`, `DARKBLOOM_QWEN_MTP_COHORT_DRAFTS`
@@ -938,6 +943,10 @@ public enum LaunchAgentForwardingRegistry {
         "DARKBLOOM_GEMMA4_FUSED_ROUTING",
         "DARKBLOOM_EXACT_GEGLU",
         "DARKBLOOM_GEMMA4_FUSED_EXPERT_SUM",
+        "DARKBLOOM_GEMMA4_JOINED_READS",
+        "DARKBLOOM_GEMMA4_EXPERT_FRONT",
+        "DARKBLOOM_GEMMA4_EXPERT_DOWN",
+        "DARKBLOOM_CBV2_TOPP_DRAW",
         // SDK-read (`Qwen35InlineMTPAssistant`, at model load): Qwen 3.5-family decode
         // rows that may speculate together (unset = one row, today's path) and the
         // cohort rollbacks.

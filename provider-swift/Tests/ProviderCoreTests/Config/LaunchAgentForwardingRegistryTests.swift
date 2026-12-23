@@ -173,6 +173,8 @@ struct LaunchAgentForwardingRegistryTests {
         "DARKBLOOM_GEMMA_IMAGE_BY_IMAGE",
         "DARKBLOOM_IMAGE_RESIZE_WARMUP",
         "DARKBLOOM_GEMMA_VISION_FAST_PATH",
+        "DARKBLOOM_QWEN4_IMAGE_PIPELINE",
+        "DARKBLOOM_QWEN4_VISION_ROTATED_QKV",
         "DARKBLOOM_QWEN4_GDN_PREFILL_SLIDE",
         "DARKBLOOM_QWEN4_M5_MAX_PROFILE",
         "DARKBLOOM_QWEN4_PREFILL_ROW_OWNED_ROUTE",
@@ -736,7 +738,7 @@ struct LaunchAgentForwardingRegistryTests {
     }
 
     @Test func frozenExpectedKeySnapshotMatchesRegistry() {
-        #expect(Self.expectedInferenceKeys.count == 645)
+        #expect(Self.expectedInferenceKeys.count == 647)
         #expect(Self.expectedServiceOnlyKeys.count == 30)
         #expect(Self.expectedQwen4Keys.count == 225)
         #expect(Self.expectedSpecialKeys.count == 5)
@@ -750,23 +752,23 @@ struct LaunchAgentForwardingRegistryTests {
             .union(Self.expectedNetworkKeys)
         let expectedWatchdog = Set(Self.expectedWatchdogKeys)
         let expectedAll = expectedProvider.union(expectedWatchdog)
-        #expect(expectedAll.count == 910)
+        #expect(expectedAll.count == 912)
         #expect(Set(LaunchAgentForwardingRegistry.providerInferenceKeys) == expectedInference)
-        #expect(LaunchAgentForwardingRegistry.providerInferenceKeys.count == 645)
+        #expect(LaunchAgentForwardingRegistry.providerInferenceKeys.count == 647)
         #expect(Set(LaunchAgent.inferencePassthroughEnvKeys) == expectedInference)
-        #expect(LaunchAgent.inferencePassthroughEnvKeys.count == 645)
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.count == 647)
         #expect(Set(LaunchAgent.passthroughEnvKeys) == expectedInference.union(Self.expectedServiceOnlyKeys))
-        #expect(LaunchAgent.passthroughEnvKeys.count == 675)
+        #expect(LaunchAgent.passthroughEnvKeys.count == 677)
         #expect(Set(LaunchAgentForwardingRegistry.providerServiceKeys)
             == expectedInference.union(Self.expectedServiceOnlyKeys))
-        #expect(LaunchAgentForwardingRegistry.providerServiceKeys.count == 675)
+        #expect(LaunchAgentForwardingRegistry.providerServiceKeys.count == 677)
         #expect(Set(LaunchAgentForwardingRegistry.providerServiceEntries.map(\.key)) == expectedProvider)
-        #expect(LaunchAgentForwardingRegistry.providerServiceEntries.count == 907)
+        #expect(LaunchAgentForwardingRegistry.providerServiceEntries.count == 909)
         #expect(Set(LaunchAgentForwardingRegistry.watchdogKeys) == expectedWatchdog)
         #expect(WatchdogAgent.passthroughEnvKeys == Self.expectedWatchdogKeys)
         #expect(LaunchAgentForwardingRegistry.watchdogEntries.count == 5)
         #expect(Set(LaunchAgentForwardingRegistry.entries.map(\.key)) == expectedAll)
-        #expect(LaunchAgentForwardingRegistry.entries.count == 912)
+        #expect(LaunchAgentForwardingRegistry.entries.count == 914)
         #expect(LaunchAgentForwardingRegistry.providerServiceEntries.filter { $0.rule == .restoringQwen4 }
             .map(\.key).sorted() == Self.expectedQwen4Keys.sorted())
         let specialRuleKeys = Set(LaunchAgentForwardingRegistry.providerServiceEntries.filter {

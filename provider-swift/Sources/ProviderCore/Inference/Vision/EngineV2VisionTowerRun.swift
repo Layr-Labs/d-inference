@@ -218,6 +218,69 @@ extension EngineV2VisionPrefill {
         return features
     }
 
+    /// Patches above which an image is not submitted behind another one, nor another behind it
+    /// (a 640 x 640 image has 1,600). Two larger ones in the GPU's queue held up text written
+    /// beside them for up to half a second, and queuing them saves only 1 to 2% of their time.
+    static let mostPatchesQueued = 1_600
+
+    static func submitsBehind(_ previous: THW, _ next: THW) -> Bool {
+        max(previous.product, next.product) <= mostPatchesQueued
+    }
+
+    /// `qwenPerImageVisionFeatures` over images whose pixels are still on their way: the same
+    /// admission and the same tower graph for each image, in prompt order. A small image is
+    /// submitted while the one before it runs (`submitsBehind`), so the GPU doesn't wait for the
+    /// next graph; a large one only once that one is done, as without the pipeline. Never more
+    /// than two are live, so the attention peak stays at the two largest neighbours.
+    static func qwenPipelinedVisionFeatures(
+        wrapper: any QwenVisionSeamModel,
+        images: [QwenPendingImage],
+        towerLimits: VisionTowerBudget.Limits,
+        mlxErrors: MLX.ErrorBox
+    ) throws -> [MLXArray] {
+        guard !images.isEmpty else {
+            throw EngineV2VisionPrefillError.emptyVisionFeatures(kind: .image)
+        }
+        let limits = towerLimits.withHeadFactor(qwenAttentionHeadFactor(wrapper))
+        var features: [MLXArray] = []
+        features.reserveCapacity(images.count)
+        for (index, image) in images.enumerated() {
+            try Task.checkCancellation()
+            switch VisionTowerBudget.admit(
+                grids: [image.grid],
+                subject: Self.imageSubject(index: index, of: images.count),
+                limits: limits)
+            {
+            case .admit:
+                break
+            case .reject(let owner, let reason):
+                throw EngineV2VisionPrefillError.towerBudgetExceeded(owner, reason)
+            }
+            let single = try wrapper.visionFeatures(
+                imagePixels: try image.patchRows(), imageGrids: [image.grid],
+                videoPixels: nil, videoGrids: nil)
+            guard single.ordered.count == 1 else {
+                throw EngineV2VisionPrefillError.emptyVisionFeatures(kind: .image)
+            }
+            features.append(single.ordered[0].features)
+            let behind = index == 0 || submitsBehind(images[index - 1].grid, image.grid)
+            if !behind {
+                eval(features[index - 1])
+                try EngineV2VisionPrefill.throwIfMLXFaulted(mlxErrors)
+            }
+            asyncEval(features[index])
+            try EngineV2VisionPrefill.throwIfMLXFaulted(mlxErrors)
+            if behind, index > 0 {
+                eval(features[index - 1])
+                try EngineV2VisionPrefill.throwIfMLXFaulted(mlxErrors)
+            }
+        }
+        eval(features)
+        try EngineV2VisionPrefill.throwIfMLXFaulted(mlxErrors)
+        CBv2WayCounts.took(.imagePipeline, images.count)
+        return features
+    }
+
     /// One `[1, softTokens, textHidden]` embedding per temporal group (frame
     /// pair), produced by driving the Qwen3.5/Qwen3.8 tower once per VIDEO
     /// (the full T×H×W grid). The seam splits that one tower output into T

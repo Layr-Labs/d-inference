@@ -549,7 +549,9 @@ public enum EngineV2VisionPrefill {
             tools: nativeToolMessages ? request.tools?.map { $0.toolSpec() } : nil,
             preserveTemplateFields: nativeToolMessages,
             keepNonUserMedia: everyRole,
-            modelType: nativeToolModelType, imageIdentity: imageIdentity)
+            modelType: nativeToolModelType, imageIdentity: imageIdentity,
+            imagesSideBySide: QwenImagePipeline.enabled
+                && nativeToolModelType?.hasPrefix("qwen4") == true)
         // The pair's Qwen media path keeps its contract's single-block clips.
         if let video = MediaIngest.videoProcessing(for: request) {
             userInput.processing.video = video
@@ -743,8 +745,19 @@ public enum EngineV2VisionPrefill {
         }
         try Task.checkCancellation()
         let lmInput: LMInput
+        // Qwen4's still images on their way while the prompt is built
+        // (`QwenImagePipeline`, off by default); nil keeps every step in turn.
+        var pendingImages: [QwenPendingImage]?
         do {
-            lmInput = try await ctx.processor.prepare(input: userInput)
+            if QwenImagePipeline.enabled, ctx.model is MLXVLM.Qwen4Exp,
+                let processor = ctx.processor as? Qwen4ExpProcessor,
+                let pieces = try processor.prepareInPieces(input: userInput)
+            {
+                lmInput = pieces.input
+                pendingImages = pieces.images
+            } else {
+                lmInput = try await ctx.processor.prepare(input: userInput)
+            }
         } catch let error where placementCheck && isTemplatePlacementRefusal(error) {
             throw EngineV2VisionPrefillError.mediaRoleNotRendered
         }
@@ -785,8 +798,8 @@ public enum EngineV2VisionPrefill {
         }
         if let wrapper = ctx.model as? any QwenVisionSeamModel {
             return try buildQwenSubmission(
-                wrapper: wrapper, lmInput: lmInput, promptTokens: promptTokens,
-                towerLimits: towerLimits, mlxErrors: mlxErrors)
+                wrapper: wrapper, lmInput: lmInput, pendingImages: pendingImages,
+                promptTokens: promptTokens, towerLimits: towerLimits, mlxErrors: mlxErrors)
         }
         guard let wrapper = ctx.model as? MLXVLM.Gemma4 else {
             throw EngineV2VisionPrefillError.unsupportedVLM(
@@ -949,6 +962,7 @@ public enum EngineV2VisionPrefill {
     private static func buildQwenSubmission(
         wrapper: any QwenVisionSeamModel,
         lmInput: LMInput,
+        pendingImages: [QwenPendingImage]? = nil,
         promptTokens: [Int],
         towerLimits: VisionTowerBudget.Limits,
         mlxErrors: MLX.ErrorBox
@@ -965,9 +979,15 @@ public enum EngineV2VisionPrefill {
                 throw EngineV2VisionPrefillError.emptyVisionFeatures(kind: .image)
             }
             imageGrids = grids
-            imageFeatures = try qwenPerImageVisionFeatures(
-                wrapper: wrapper, pixels: image.pixels, grids: grids,
-                towerLimits: towerLimits, mlxErrors: mlxErrors)
+            if let pendingImages {
+                imageFeatures = try qwenPipelinedVisionFeatures(
+                    wrapper: wrapper, images: pendingImages, towerLimits: towerLimits,
+                    mlxErrors: mlxErrors)
+            } else {
+                imageFeatures = try qwenPerImageVisionFeatures(
+                    wrapper: wrapper, pixels: image.pixels, grids: grids,
+                    towerLimits: towerLimits, mlxErrors: mlxErrors)
+            }
         }
 
         var videoFeatures: [MLXArray] = []

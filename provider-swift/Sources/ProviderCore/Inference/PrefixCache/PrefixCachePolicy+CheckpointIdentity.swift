@@ -67,11 +67,16 @@ extension PrefixCachePolicy {
                       ImagePromptsInTurn.environmentKey,
                       ImageResizeWarmup.environmentKey,
                       LaunchAgentForwardingRegistry.gemmaVisionFastPathKey,
+                      LaunchAgentForwardingRegistry.qwen4ImagePipelineKey,
+                      LaunchAgentForwardingRegistry.qwenVisionLayoutKey,
                       SSDPrefixCachePolicy.terminalGeneratedCheckpointFlag])
 
-    /// Whether memory stays resident for the GPU changes no number.
-    private static let residencyKeys: Set<String> = [
+    /// Whether memory stays resident for the GPU changes no number, and neither
+    /// does the order in which Qwen4's images are prepared.
+    private static let resultNeutralKeys: Set<String> = [
         Qwen4WiredResidency.environmentKey, Qwen4WiredResidency.heartbeatEnvironmentKey,
+        LaunchAgentForwardingRegistry.qwen4ImagePipelineKey,
+        LaunchAgentForwardingRegistry.qwenVisionLayoutKey,
     ]
 
     private static func bindCheckpointSettings(
@@ -87,7 +92,7 @@ extension PrefixCachePolicy {
                     || key.hasPrefix("DARKBLOOM_NEMOTRON35_")
                     || key.hasPrefix("DARKBLOOM_GPTOSS_") || key.hasPrefix("DARKBLOOM_GEMMA4_")
                     || key.hasPrefix("DARKBLOOM_DIFFUSION_") {
-                if residencyKeys.contains(key) { continue }
+                if resultNeutralKeys.contains(key) { continue }
                 numerics[scope + "." + key] = value
             }
             if nativeModelType == "mimo_v2" {

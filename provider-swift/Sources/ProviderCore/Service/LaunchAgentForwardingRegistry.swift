@@ -66,6 +66,10 @@ public enum LaunchAgentForwardingRegistry {
 
     /// An SDK switch that changes no result, so it is not part of a checkpoint identity.
     static let gemmaVisionFastPathKey = "DARKBLOOM_GEMMA_VISION_FAST_PATH"
+    /// Another one (`QwenImagePipeline.environmentKey`): the order of the work, not its results.
+    static let qwen4ImagePipelineKey = "DARKBLOOM_QWEN4_IMAGE_PIPELINE"
+    /// And one for Qwen4's vision tower (`QwenVisionRotatedQKV` in the SDK).
+    static let qwenVisionLayoutKey = "DARKBLOOM_QWEN4_VISION_ROTATED_QKV"
 
     // Preserve even an explicit empty value: SDK parsing and serving profile
     // selection must see the same environment as a foreground launch.
@@ -228,6 +232,11 @@ public enum LaunchAgentForwardingRegistry {
             // `1` evaluates the images of a Gemma 4 request one at a time, `0`
             // in one run; unset, the GPU decides (on for an M5 Ultra only).
             GemmaImageByImage.environmentKey: binary,
+            // `1` resizes the images of a Qwen4 request side by side and overlaps
+            // them with the vision tower; anything else does one after the other.
+            qwen4ImagePipelineKey: binary,
+            // `1` rotates and lays out a vision block's Q, K and V in one kernel.
+            qwenVisionLayoutKey: binary,
             // On unless exactly `0`, which leaves Core Image's GPU code to be
             // compiled on the first request with an image.
             ImageResizeWarmup.environmentKey: binary,

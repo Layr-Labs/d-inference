@@ -249,16 +249,31 @@ private func reclaimableAvailablePages(_ stats: vm_statistics64) throws -> UInt6
 
 @Test("the current figure is macOS's own free pages and page cache")
 func currentFigureMatchesTheMachSample() throws {
-    let pages = Double(getpagesize())
-    // Another program can take or free memory between the two readings.
-    var closest = Double.infinity
-    for _ in 0..<40 where closest > 0.02 {
-        let current = Double(try #require(SystemMemory.currentFreeAndPageCacheBytes(policy: .reclaimable))) / pages
-        let sampled = Double(SystemMemory.freeAndPageCachePages(try #require(SystemMemory.vmStatistics())))
-        closest = min(closest, abs(current - sampled) / sampled)
-        usleep(50_000)
+    let counts: [String: UInt64] = [
+        "vm.page_free_count": 100, "vm.page_speculative_count": 40, "vm.page_pageable_external_count": 60,
+        "vm.page_purgeable_count": 7]
+    let page = UInt64(getpagesize())
+    #expect(SystemMemory.currentFreeAndPageCacheBytes(policy: .reclaimable) { counts[$0] } == 167 * page)
+    #expect(SystemMemory.currentFreeAndPageCacheBytes(policy: .freeOnly) { counts[$0] } == 100 * page)
+    for missing in ["vm.page_free_count", "vm.page_pageable_external_count", "vm.page_purgeable_count"] {
+        #expect(SystemMemory.currentFreeAndPageCacheBytes(policy: .reclaimable) { $0 == missing ? nil : counts[$0] } == nil)
     }
-    #expect(closest <= 0.02)
-    let free = try #require(SystemMemory.currentFreeAndPageCacheBytes(policy: .freeOnly))
-    #expect(free > 0 && free < ProcessInfo.processInfo.physicalMemory)
+    #expect(SystemMemory.currentPageCount("vm.no_such_count") == nil)
+
+    // Live, each part alone: another program can take or free memory between two readings.
+    func near(_ name: String, _ sampled: (vm_statistics64) -> UInt32) throws {
+        let tolerance = ProcessInfo.processInfo.physicalMemory / page / 100
+        var off = UInt64.max
+        for _ in 0..<40 where off > tolerance {
+            let expected = UInt64(sampled(try #require(SystemMemory.vmStatistics())))
+            let current = try #require(SystemMemory.currentPageCount(name))
+            off = min(off, current > expected ? current - expected : expected - current)
+            usleep(50_000)
+        }
+        #expect(off <= tolerance, "\(name)")
+    }
+    try near("vm.page_free_count") { $0.free_count - min($0.free_count, $0.speculative_count) }
+    try near("vm.page_pageable_external_count") { $0.external_page_count }
+    try near("vm.page_purgeable_count") { $0.purgeable_count }
+    #expect(try #require(SystemMemory.currentFreeAndPageCacheBytes(policy: .reclaimable)) > 0)
 }

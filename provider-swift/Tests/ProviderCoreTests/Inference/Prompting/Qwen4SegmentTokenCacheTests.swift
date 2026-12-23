@@ -174,6 +174,16 @@ struct Qwen4SegmentTokenCacheTests {
                     #expect(actual.prefix(256) == expected.prefix(256))
                     #expect(actual == expected)
                 }
+                // Token IDs the coordinator sent, which match this prompt's digest and are wrong:
+                // another model would take them, Qwen4 always encodes the prompt itself.
+                let prompt = String(String.UnicodeScalarView(expected.compactMap { UnicodeScalar($0) }))
+                let sent = SealedPromptTokenCarry(
+                    promptContractID: String(repeating: "c", count: 64),
+                    promptTokenSHA256: SealedPromptTokenCarry.sha256Hex(prompt), tokenIDs: [65, 66])
+                #expect(sent.verifies(renderedPrompt: prompt) { (0...126).contains($0) })
+                let own = try scoped.applyChatTemplate(messages: messages, tools: tools, additionalContext: context,
+                    promptCacheScope: "sent", carriedPromptTokens: sent)
+                #expect(own == expected)
             }
         }
     }

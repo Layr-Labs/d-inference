@@ -53,7 +53,7 @@ extension ProviderLoop {
             let (activeModelHash, loadedModelHashes) = challengeModelHashes()
             // Only a coordinator that asks verifies them: signing them for
             // one that does not would change the status it rebuilds.
-            let modelArtifactHashes = modelArtifactProtocol == ModelArtifactProtocol.v1
+            let modelArtifactHashes = ModelArtifactProtocol.answers(modelArtifactProtocol)
                 ? loadedModelArtifactHashesSnapshot() : [:]
 
             let response = try builder.buildChallengeResponse(

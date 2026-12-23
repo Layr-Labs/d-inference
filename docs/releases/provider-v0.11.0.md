@@ -79,7 +79,7 @@ improvements, token-ID embedding bounds, and cluster/desktop hardening.
 
 ## SDK pin
 
-- `libs/mlx-swift-lm`: `6ba46bac439876f3bef082d18ac03567075ef48a` ([Layr-Labs/mlx-swift-lm#680](https://github.com/Layr-Labs/mlx-swift-lm/pull/680)).
+- `libs/mlx-swift-lm`: `4d63a7363848fe379e39a39be368c4934a1bcd97` ([Layr-Labs/mlx-swift-lm#690](https://github.com/Layr-Labs/mlx-swift-lm/pull/690)).
 
 ## Operator controls and rollback
 

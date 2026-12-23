@@ -2015,7 +2015,10 @@ standard input in its own process, and prints what it did.
 Foundation's parser reads as negative infinity and its writer raises on, and
 the same body with a large finite number. A rewrite that writes the infinity
 ends the child, not the test run, and the test fails; `WritableJSONTests`
-checks the writer's guard directly.
+checks the writer's guard directly. The same fixture reads a generated call in
+every SDK tool-call format (GPT-OSS's as Harmony frames), whole and streamed,
+with numbers past the double range, `NaN` and infinities, and must exit
+normally on each.
 
 The `metal-capture-guard-fixture` executable target
 (`provider-swift/Tests/MetalCaptureGuardFixture/`) runs the live Metal capture

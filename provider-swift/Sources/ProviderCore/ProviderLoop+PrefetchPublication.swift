@@ -86,7 +86,7 @@ extension ProviderLoop {
         } else {
             computed = await Task.detached(priority: .utility) { () -> (ModelInfo, String?)? in
                 guard let info = Self.scanVerifiedModelInfo(modelId: modelId),
-                      !FlashNextLoadRefusal.blocks(modelId, type: info.modelType) else { return nil }
+                      !FlashNextLoadRefusal.blocks(info) else { return nil }
                 let hash = WeightHasher.computeHash(for: modelId)
                 var withHash = info
                 withHash.weightHash = hash
@@ -146,7 +146,7 @@ extension ProviderLoop {
         // whose family has no CBv2 adapter can never serve — advertising it
         // would invite requests that always refuse. Keep the previous build
         // serving; the catalog entry is the thing that needs fixing.
-        guard !FlashNextLoadRefusal.blocks(info.id, type: info.modelType), EngineV2SupportedModels.isSupported(model: info) else {
+        guard !FlashNextLoadRefusal.blocks(info), EngineV2SupportedModels.isSupported(model: info) else {
             desiredSwapDrop.removeValue(forKey: modelId)
             logger.error(
                 "Prefetch verified \(modelId) but model_type '\(info.modelType ?? "unknown")' "

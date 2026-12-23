@@ -1225,6 +1225,8 @@ public actor ProviderLoop {
     internal var lastPublishedPressure: ProviderPressureSignal?
     internal var pressureShedRefusals: UInt64 = 0
     internal var pressureDrainDeadlineMs: Int64?
+    /// What the last memory-protection event heartbeat said (`announceMemoryRefusalChange`).
+    internal var memoryRefusalAnnounced = false
     internal var pressureInputsForTesting: (() -> ProviderPressurePolicy.Inputs)?
     internal var kernelMemoryPressureProbeForTesting: (() -> MemoryPressureLevel?)?
 
@@ -1271,7 +1273,7 @@ public actor ProviderLoop {
             ? nil : Set(enabledModels).union(config.models.map(\.id))
         self.savedEnabledModels = enabledModels
         self.autopilotInventoryModels = Dictionary(config.autopilotInventory.filter {
-            $0.weightHash?.isEmpty == false && EngineV2SupportedModels.isSupported(model: $0)
+            !FlashNextLoadRefusal.blocks($0) && $0.weightHash?.isEmpty == false && EngineV2SupportedModels.isSupported(model: $0)
                 && ModelRuntimeRequirements.isNetworkEligible(
                     modelID: $0.id, modelType: $0.modelType,
                     localOnlyModelIDs: config.localOnlyModelIDs, available: config.runtimeCapabilities)
@@ -1293,7 +1295,7 @@ public actor ProviderLoop {
         var unsupportedModelIds: [String] = []
         var ineligibleModelIds: [String] = []
         for model in config.models where advertised[model.id] == nil {
-            guard config.admitsModel(model.id, modelType: model.modelType)
+            guard !FlashNextLoadRefusal.blocks(model), config.admitsModel(model.id, modelType: model.modelType)
             else {
                 ineligibleModelIds.append(model.id)
                 continue

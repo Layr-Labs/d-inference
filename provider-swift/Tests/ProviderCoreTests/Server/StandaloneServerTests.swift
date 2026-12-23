@@ -445,6 +445,27 @@ private final class CollectedResponseBody: ResponseBodyWriter, @unchecked Sendab
     #expect(refusal["code"] == nil)
 }
 
+@Test func corsResponderNamesAToolSchemaTheTemplateCannotRender() async throws {
+    let context = BasicRequestContext(
+        source: ApplicationRequestContextSource(
+            channel: EmbeddedChannel(), logger: Logger(label: #function)))
+    let request = Request(
+        head: .init(method: .post, scheme: "http", authority: "localhost", path: "/v1/chat/completions"),
+        body: .init(buffer: ByteBuffer()))
+    let response = try await CORSResponder(inner: ThrowingResponder(error: Gemma4UnsupportedToolSchema()))
+        .respond(to: request, context: context)
+    let body = CollectedResponseBody()
+    try await response.body.write(body)
+    let envelope = try #require(
+        JSONSerialization.jsonObject(with: Data(String(buffer: body.bytes).utf8)) as? [String: Any])
+    let refusal = try #require(envelope["error"] as? [String: Any])
+    #expect(response.status == .unprocessableContent)
+    #expect(refusal["type"] as? String == "invalid_request_error")
+    #expect(refusal["code"] as? String == "tool_schema_unsupported")
+    #expect(refusal["param"] as? String == "tools")
+    #expect((refusal["message"] as? String)?.hasPrefix("Tool schema not supported") == true)
+}
+
 private func standaloneTestServer(models: [ModelInfo] = []) -> StandaloneServer {
     StandaloneServer(
         models: models

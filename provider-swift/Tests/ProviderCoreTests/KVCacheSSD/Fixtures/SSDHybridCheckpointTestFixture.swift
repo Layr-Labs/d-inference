@@ -9,7 +9,7 @@ final class SSDHybridCheckpointTestFixture: @unchecked Sendable {
     let modelRoot: URL
     let key = SymmetricKey(size: .bits256)
     let identity: CBv2CompleteCheckpointIdentity
-    let tokens: [Int]
+    var tokens: [Int]
     let codec: CBv2CompleteCheckpointCodec
     let budget: GlobalKVCacheBudget
     let backend: PagedKVBackend?
@@ -80,6 +80,7 @@ final class SSDHybridCheckpointTestFixture: @unchecked Sendable {
                    exactBudgetAdmission: Bool = false,
                    fullReadyAnchors: Bool = false,
                    fastCheckpointCodec: Bool = false,
+                   coveredWritesOnly: Bool = false,
                    writeNowSeconds: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 },
                    maintainWholeRoot: @escaping @Sendable () -> Void = {}) throws -> SSDHybridCheckpointStore {
         let storeIdentity = overrideIdentity ?? identity
@@ -100,7 +101,7 @@ final class SSDHybridCheckpointTestFixture: @unchecked Sendable {
             memoryOnlyTier: memoryOnlyTier, duplicateIdentityCache: duplicateIdentityCache,
             terminalGeneratedCheckpoint: terminalGeneratedCheckpoint,
             exactBudgetAdmission: exactBudgetAdmission, fullReadyAnchors: fullReadyAnchors,
-            utilityRetentionEnabled: utilityRetentionEnabled),
+            utilityRetentionEnabled: utilityRetentionEnabled, coveredWritesOnly: coveredWritesOnly),
             kekKey: key, kvBudget: useGlobalBudget ? budget : nil, diskBudget: diskBudget,
             maxWriteBytesPerDay: maxWriteBytesPerDay, writeBudget: writeBudget,
             donationRecorder: donationRecorder, writeNowSeconds: writeNowSeconds)

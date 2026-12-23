@@ -8,6 +8,397 @@ or console deployment, feature activation, model promotion or hardware
 qualification. Sections marked historical retain the original candidate's
 qualification, opt-in and deployment limits rather than claiming activation.
 
+## v0.11.2 — candidate (unpublished)
+
+Prepared on 2026-12-22; tagging and publication are separate steps.
+
+### Upgrade and rollout notes
+
+- Builds on `v0.11.1`, which is `v0.11.0` plus the Gemma 4 `#` fix.
+- Saved prompts start over once, as after every update.
+- Every change that could need it has a switch; the [release notes](docs/releases/provider-v0.11.2.md) list them.
+
+### Pins
+
+- MLX Swift LM SDK `44a9929b`, MLX Swift `b44b8989`, MLX `62b02d87`.
+
+### Read long Qwen4 prompts one after another
+
+- Adds `DARKBLOOM_CBV2_ARRIVAL_ORDER_PREFILL` (off by default, forwarded to an
+  installed service). When several long Qwen4-35B-A3B prompts overlap, it reads
+  them one after another instead of side by side. A shorter prompt can still
+  wait until the long ones before it are read, as in 0.11.0. Prompt chunks, and
+  so answers, don't change. `0` turns it off.
+
+### Long Qwen4 prompts one after another on M5 Ultra
+
+- Turns `DARKBLOOM_CBV2_ARRIVAL_ORDER_PREFILL` on in the M5 Ultra profile for
+  Qwen4-35B-A3B, served alone or beside other models. Served alone, requests
+  that are already writing keep the two steps of their own that 0.11.0 gives
+  them per 2,048-token prompt chunk; beside other models they get one per 4,096
+  prompt tokens. `DARKBLOOM_CBV2_ARRIVAL_ORDER_PREFILL=0` brings back the order
+  0.11.0 used, up to three long prompts side by side.
+
+### A load prepares its engine while the weights are read
+
+- Two steps of an engine build that need no weights now run while the weights
+  load: the text decoder's vocabulary, for every model, and the kernel test in
+  a separate process, for Qwen4-35B-A3B. Before, a load waited for them at its
+  end.
+- `DARKBLOOM_EARLY_ENGINE_PREPARATION=0` runs them at the end again. Installed
+  services accept `0` and `1`.
+
+### Images sent as base64 are decoded much faster
+
+- Every model that takes images or video decodes them from the request's bytes
+  instead of character by character: 919 KB take 3 ms instead of 47 ms, and each
+  image is decoded up to three times per request. The result is the same.
+- `DARKBLOOM_FAST_BASE64_MEDIA=0` restores the earlier decoding. Installed
+  services accept `0` and `1`.
+
+### Image requests to Qwen4 start sooner on an M5 Ultra
+
+- Qwen4 now prepares images beside running text instead of waiting for its turn
+  behind every step of it, as Qwen 3.5, 3.6 and 3.8 do. Answers are the same.
+- It is on by default on an M5 Ultra only.
+  `DARKBLOOM_FAST_IMAGE_PREPARATION=1` turns it on for another Mac and `0` turns
+  it off. Installed services accept both values.
+
+### Loads read a model's files from disk once
+
+- The read that verifies a model's files before a load now leaves them in
+  memory for the load, which used to read them from disk a second time. It does
+  so only where the Mac has the memory to spare, and frees it when the load is
+  done. The read itself is faster too. Every part of the weights is still
+  checked in the memory the model uses.
+- `DARKBLOOM_FAST_WEIGHT_READ=0` restores the earlier reads. Installed services
+  accept `0` and `1`.
+
+### A request sent right after an answer no longer meets a full Mac
+
+GLM 5.3 Flash and other engines that retire a request after its answer ends kept its slot for a moment longer. A request that arrived in that moment could be refused as `whole-Mac service allowance exhausted` (HTTP 503). It now waits up to two seconds for the slot, as it already did for a cancelled request. `DARKBLOOM_CANCELLED_ROW_ADMISSION_WAIT=0` refuses at once.
+
+### Flash-Next can be switched on again
+
+- Release builds still refuse Flash-Next (`qwen3.8-flash-next`) by default. `DARKBLOOM_FLASH_NEXT=1` offers it on Ultra Macs with at least 192 GB, on the network, in local serving and in benchmarks. `0` refuses it.
+- The model no longer crashes while loading. Prompt processing skips the fast path built for Qwen4-35B-A3B's layer sizes when a model's sizes differ.
+- Its n-gram (PLE) table stays in memory, so the Mac needs room for about 119 GB. Release builds never move that table to SSD, and still ignore `DARKBLOOM_QWEN4_PLE_RESIDENCY` and `DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD`. Compared with 0.10.28, Macs with 128 GB or less can't offer Flash-Next on the release network.
+- Other Macs skip it at startup and refuse loads with `model_load_refused_unsupported`. Models selected beside it keep serving.
+- Switched on beside Qwen4-35B-A3B on an M5 Ultra, Flash-Next leaves that model its speed settings. The two share the settings that only the Qwen4 code reads.
+
+### Gemma 4 26B writes fewer prompt checkpoints to the SSD
+
+- 0.11.0 turned Gemma 4 26B's SSD prompt cache back on beside its draft model;
+  0.10.28 had it off. A common beginning of 1,024 tokens then admitted a
+  checkpoint at the unique end of every prompt that has it, about 115 MB each,
+  which almost no later prompt restored.
+- Up to 4,096 tokens, only the checkpoints inside the repeated prefix are
+  written now, besides those of conversations and of prompts this Mac has seen
+  before. Common prefixes are restored as before. Deeper checkpoints are still
+  written, because the second turn of a chat with a long first prompt has the
+  most to read.
+- The second turn of a chat whose first prompt has up to about 5,000 tokens can
+  restore less than in 0.11.0, so its first word comes later: 0.1 seconds after
+  2,000 to 3,000 tokens in our tests, 0.3 seconds after 5,000.
+- `DARKBLOOM_PREFIX_CACHE_SSD_COVERED_WRITES=0` restores 0.11.0's writes.
+
+### A Gemma tool call no longer stalls the Mac's other Gemma requests
+
+- Working out which tokens a Gemma 4 tool call may use next now takes one pass
+  over the vocabulary, for forced and automatic calls. In a forced call, the first
+  `<` in a text could take 30 seconds or longer in one step, during which every
+  other Gemma request on that Mac waited, and some could be ended. It now takes about half a
+  second. The allowed tokens are unchanged. Set
+  `DARKBLOOM_GEMMA_FORCED_CALL_SCAN` to `0` for the previous calculation.
+
+### Gemma 4 retries after a refused tool call
+
+- With `DARKBLOOM_GEMMA_FORMAT_RESAMPLE` or `DARKBLOOM_GEMMA_CHOSEN_TOOL_RETRY`
+  on, a tool call that breaks its declared schema is retried once on the same Mac
+  again. Since 0.11.0 the schema check refused the call first and no retry
+  started. Both switches stay off by default. The retried call is checked before it
+  leaves, and a second miss is refused.
+
+### Text goes on between the images of a Gemma 4 request
+
+- On an M5 Ultra, a Gemma 4 request with several images now prepares them one
+  after another. Other answers on the same Mac used to stop until all of them
+  were done.
+- `DARKBLOOM_GEMMA_IMAGE_BY_IMAGE=1` turns it on for another Mac and `0` turns it
+  off. Installed services accept both values.
+
+### Clearer error for Gemma 4 tool definitions
+
+- A Gemma 4 request with a very large tool definition that is also malformed now
+  fails with "Tool schema not supported" (`tool_schema_unsupported`) instead of a
+  chat template error. Large definitions that work today still work, and other
+  template errors are unchanged. Requests with images keep the earlier error.
+- `DARKBLOOM_GEMMA_TOOL_SCHEMA_REFUSAL=0` restores the earlier error.
+
+### Gemma 4 prepares an image faster on an M5 Ultra
+
+- Its vision model computes its position tables once per image instead of twice
+  in every block. An image takes about 18% less time there; the results are
+  identical.
+- `DARKBLOOM_GEMMA_VISION_FAST_PATH=0` restores the earlier path. Installed
+  services accept `0` and `1`.
+
+### Faster Gemma 4 prompts on M5 Ultra
+
+- Turns `DARKBLOOM_GEMMA4_NAX_GROUP32` on for M5 Ultra, so Gemma 4 26B QAT reads
+  prompts with the accelerator kernel for experts stored in groups of 32. Set it
+  to `0` for the previous kernel.
+
+### GLM-5.3-Flash load check rollback
+
+- Installed services accept `DARKBLOOM_GLM5NEXT_PARALLEL_LOAD_CHECKS` at exactly `0`
+  or `1`. `0` checks GLM-5.3-Flash weights in 1 MiB chunks on one core while
+  loading, instead of 128 KiB chunks on several; every byte is checked either
+  way. It takes effect with an `mlx-swift-lm` that reads it.
+
+### GLM-5.3-Flash loads read each file once
+
+- A GLM-5.3-Flash load now fills the model's buffers in the same read that
+  checks each file against its manifest SHA-256, instead of reading the files
+  once to verify them and again to load them. Nothing is built until every file
+  has matched, and a changed or damaged file still fails the load.
+- `DARKBLOOM_GLM_SINGLE_READ_LOAD=0` restores the two reads. `keep-cache` leaves
+  the files in the file cache, so a restart can load them from memory. Installed
+  services accept `0`, `1` and `keep-cache`.
+
+### The first image after an update is read like every later one
+
+- macOS compiles its image resizing on first use and until then resizes slightly
+  differently, so the first answer about an image could differ from the next
+  one. Loading a model that takes images now makes macOS do this beforehand.
+- `DARKBLOOM_IMAGE_RESIZE_WARMUP=0` turns it off. Installed services accept `0`
+  and `1`.
+
+### The first Qwen4 load on an M5 Max compiles its kernels in parallel
+
+- The kernel list that shortens the first Qwen4-35B-A3B load after an update on
+  an M5 Ultra now has a counterpart for the M5 Max.
+
+### The first Qwen4 load after an update compiles its kernels in parallel
+
+- On an M5 Ultra, a Qwen4-35B-A3B load now compiles its GPU kernels on several
+  cores while the model's files are read. Before, each kernel compiled when the
+  load first used it, one after another, which took most of the first load
+  after an update. The kernels and the checks they pass are the same.
+- `DARKBLOOM_KERNEL_WARMUP=0` compiles them one by one again. Installed services
+  accept `0` and `1`.
+
+### Local API: saved prompt prefixes are reused after a restart
+
+- The local API's prefix-cache scope is derived from this Mac's own local API key instead of being random for each
+  start, so an "Only me" provider finds the prefixes it saved before a restart, within their 30-minute lifetime. Since
+  0.11.0 every start began cold. The scope stays apart from every coordinator request's, and a new key starts cold.
+- Saved prefixes of attention-only models now record the program, the Metal library and the macOS version that computed
+  them, as every other model's do, so an update starts them cold.
+- With `--no-auth`, a key this app did not make, or a diffusion model, the scope is still random for each start.
+- `DARKBLOOM_LOCAL_CACHE_SCOPE=start` restores a random scope for each start.
+- A provider that serves the Darkbloom network still keeps its cache key in memory only, so it starts cold after a
+  restart.
+
+### Send a local answer's first word as soon as it exists
+
+- A streamed request on this Mac's local API now gets its first token when the
+  model produces it. Before, the response waited for a check that ran at growing
+  intervals, so the first tokens could arrive up to a quarter of a second late
+  and all at once. Answers don't change, a request refused for memory still
+  gets its error before the response starts, and requests from the coordinator
+  were never held. `DARKBLOOM_LOCAL_HEAD_HOLD_WAKE=0` restores the old timing.
+
+### A local-only load checks the weights it loads
+
+- With prefix caches on, `darkbloom start --local` read a model's files in full
+  before and after loading them, to refuse a load whose files changed. It now
+  reads them once and checks every chunk of the weights against that read in the
+  buffer the model uses, as a connected provider already does. Configuration,
+  tokenizer and template files, and weights that do not load this way, are still
+  read again after the load.
+- `DARKBLOOM_LOCAL_VERIFIED_LOAD=0` restores the two full reads. Installed
+  services accept `0` and `1`.
+
+### A Mac short of memory says so to the network
+
+- While memory protection refuses new requests, the provider's heartbeat now says
+  `draining`, so requests go to other Macs instead of being tried and refused
+  again. Running requests, loaded models and local use are unaffected. Set
+  `DARKBLOOM_OOM_CONTAINMENT_HEARTBEAT` to `0` for the previous heartbeat.
+
+### Attestation challenges sign the tokenizer and template each loaded model uses
+
+A provider now registers `model_artifact_protocol: 1`. A coordinator that supports it asks, in each attestation challenge, for `model_artifact_hashes`: for every loaded model, the SHA-256 of the configuration, tokenizer and chat template files that its tokenizer was built from. The status signature covers them, and the coordinator compares them with its catalog's files for the model revision whose weight hash the provider reports. Older coordinators never ask, and the provider then signs its status as before.
+
+The App Attest coordinator peer is now recorded only for a TLS handshake that matched the build's pin (the build's coordinator host over a pinned authority), also in a build that does not refuse other handshakes.
+
+`DARKBLOOM_MODEL_ARTIFACT_PROTOCOL=0` turns the digests off: the provider neither offers nor answers them.
+
+### Faster Qwen4-35B-A3B on M5 Max
+
+- An M5 Max now applies the M5 Ultra's Qwen4-35B-A3B speed settings that pay on it, whatever else the Mac serves. Whole requests of about 2,400 tokens in and 106 out were 9% faster alone and 6 to 7% faster with two or three at once, and the first word came 7% sooner (against 0.11.0's defaults on one M5 Max, not throttled). Prompts keep their 4,096-token chunks, and answers were the same in every measured case. `DARKBLOOM_QWEN4_M5_MAX_PROFILE=0` turns the settings off, for an installed service too.
+
+### Qwen4-35B-A3B keeps its speed settings when Flash-Next is also selected
+
+- On an M5 Ultra, a selection of Qwen4-35B-A3B and Flash-Next now gives Qwen4-35B-A3B its measured speed settings while this release refuses to load Flash-Next. In 0.11.0 it lost them although it was the only model served.
+
+### Qwen4-35B-A3B speed settings beside other models on M5 Ultra
+
+- An M5 Ultra that serves Qwen4-35B-A3B together with other models, or takes part in Autopilot, now gives it the measured speed settings. Until now only a Mac serving it as its only model did. Every setting that can reach it alone is applied to it alone; `MLX_ENABLE_TF32` and the wired memory limit, which reach every model, stay at their defaults there.
+- Other models run as before: their schedulers, engines and saved prefix caches do not see the settings, and Autopilot can place them. Such a provider refuses no model for the settings. A start whose models include another Qwen4 checkpoint takes none of them, as before.
+- `DARKBLOOM_QWEN4_SHIPPING_PROFILE=0` turns this off, for an installed service too.
+
+### Qwen4-35B-A3B reads prompts beside other models as in 0.11.0 on M5 Ultra
+
+- Where an M5 Ultra serves Qwen4-35B-A3B together with other models, the new speed settings keep 0.11.0's prompt chunks: 4,096 tokens, one chunk a step. So a prompt of up to 4,096 tokens is still read in one step, also while the other model is busy, and prompts are cut where 0.11.0 cuts them there. `DARKBLOOM_QWEN4_SHARED_STEP_TOKENS=2112` reads 2,048-token chunks, as where Qwen4 is served alone, for Qwen4 only.
+
+### Qwen4-35B-A3B shipping profile on M5 Ultra
+
+- On an M5 Ultra, a provider serving Qwen4-35B-A3B as its only model now applies the measured overlap profile when it starts: three partial prefills on the 2,048-token grid in 6,208-token steps, its kernel, MTP and scheduling settings, the wide sparse selector with key-major three-row scores and deferred recurrent commits. Installed services, launchd relaunches, `darkbloom restart` and updates pick up the running release's profile; `darkbloom start --local --here` takes it too. The service plist never carries it. Both prefix caches keep their defaults. Other chips, multi-model, Autopilot-enrolled and cluster jobs, and an explicit kernel profile are unchanged. A service decides for the models it actually serves, including a selection `darkbloom switch` saved.
+- The profile's settings apply to the whole process, so a provider serving under it loads no other model: `darkbloom switch` to another selection fails before draining, and an Autopilot placement or a request for another model is refused while the A3B keeps serving. A new `darkbloom start` naming the models decides again; `DARKBLOOM_QWEN4_SHIPPING_PROFILE=0` turns the profile and the refusal off.
+- Each such refusal carries the code `model_load_refused_profile`: in the Autopilot operation's and the coordinator `load_model`'s failed status, and in the local API's 503. An Autopilot operation for another model is now refused before it unloads anything, so a replace no longer unloads the A3B and then fails, leaving the Mac without it; an operation for the A3B itself runs. A desired build or a prefetch of another model never displaces the A3B, and the selected-model recovery evicts nothing for one.
+- With Autopilot consent, such a provider's Autopilot state reports `plannable: false` with `unplannable_reason: shipping_profile`, so the coordinator places no other model there and still manages the A3B. Every other provider omits both, as before.
+- A failed Autopilot operation or coordinator load now reports its code (such as `provider_draining`, `model_not_cached` or `autopilot_activation_reserve`) where it reported a generic error sentence.
+- An operator's value for any of the 89 settings wins over the profile, and each setting's rollback reaches an installed service. `DARKBLOOM_QWEN4_SHIPPING_PROFILE=0` turns the whole profile off. `darkbloom start` names each built-in setting and how many keys an operator value kept. The reference lists every key with its rollback.
+
+### Faster Qwen4 answers with images on an M5 Ultra
+
+- A Qwen4-35B request with images now drafts its answer like a text request
+  does, alone and beside others, and text beside it keeps drafting. In tests on
+  an M5 Ultra, one request with an image was typically 36% faster than with
+  0.11.0, three at once 20%, and a text beside an image 22%. Answers are the
+  same: the model still checks every draft.
+- `DARKBLOOM_QWEN4_MTP_IMAGE_REQUESTS=0` restores the earlier behaviour,
+  `DARKBLOOM_QWEN4_MTP_IMAGE_ALONE=1` drafts only for a request that runs alone,
+  and `DARKBLOOM_QWEN4_MULTIROW_POSITIONS=0` restores the earlier shared step,
+  with which groups with images don't draft.
+
+### Qwen4 kernel choice and load check rollbacks
+
+- Installed services accept `DARKBLOOM_QWEN4_KERNEL_CHOICE_TABLE` at exactly `0` or
+  `1`. `0` times the Qwen4 kernels at each load on an M5 Ultra, as in 0.11.0,
+  instead of using the built-in table.
+- Installed services accept `DARKBLOOM_QWEN4_CHECK_BATCH` from `1` to `64`. `1` waits
+  for the GPU after each load-time probe, as in 0.11.0. Both take effect with an
+  `mlx-swift-lm` that reads them.
+
+### Qwen4 prompts skip last-layer work that is never read
+
+- With drafting on, a long Qwen4-35B prompt ran the last layer's attention and experts for every token, although drafting keeps only the newest 512. M5 Macs now run them for those tokens only, so long prompts are read a little faster. Answers are unchanged. `DARKBLOOM_QWEN4_LAST_LAYER_HISTORY_TAIL=0` restores the old path.
+
+### Qwen4 on M5 Max always starts with the same kernels
+
+- An M5 Max no longer times Qwen4's kernels against each other while the model
+  loads. A built-in table measured over 40 loads decides, as on an M5 Ultra.
+  Every kernel still passes its bit check first.
+  `DARKBLOOM_QWEN4_KERNEL_CHOICE_TABLE=0` restores the timing.
+
+### Slightly faster Qwen4-35B-A3B prompts on M5 Ultra
+
+- Three combined prompt kernels that served only blocks of about 512 tokens, or none, now serve most blocks of up to 2,048. On an M5 Ultra a lone prompt of 480 to 2,400 tokens reaches its first word about 3% sooner (2 to 8 ms). Prompts under 449 tokens are unchanged, and so are the answers: each kernel returns the same bits as the separate launches it replaces and is compared with them at load.
+- On for an M5 Ultra only. `DARKBLOOM_QWEN4_HC_PREFILL_DOWN_WIDE=0`, `DARKBLOOM_QWEN4_SHARED_GATE_UP_WIDE=0` and `DARKBLOOM_QWEN4_GDN_WIDE_GATED_NORM=0` each restore the separate launches of one kernel.
+
+### Qwen4-35B-A3B keeps its index current when requests share a step
+
+- Qwen4-35B-A3B requests below 2,048 tokens that run together keep the index for
+  long contexts in one shared copy. When a request ran on its own for a step and
+  then joined the others again, the shared copy could miss its latest tokens. The
+  index is first read past 2,048 tokens, prompt and answer together, so an answer
+  that grew past that point could continue differently than it should. The shared
+  copy is now rebuilt after such a step.
+- Versions 0.10.23 to 0.11.1 are affected. A request that ran on its own
+  throughout, a prompt that already had more than 2,048 tokens, and other models are not.
+
+### Decode several Qwen4 requests without copying their state
+
+On M5 Macs, two to four Qwen4-35B requests decoding together now read each
+request's recurrent state where it is. Before, every state was copied before
+every step. Answers are unchanged.
+`DARKBLOOM_QWEN4_GDN_STATES_IN_PLACE=0` brings the copies back.
+
+### Qwen4 tool calls stream while they are generated
+
+- Qwen4-35B-A3B `tool_choice` `auto` calls now reach a streaming client as they are written, instead of whole at the end of the answer. This applies to tools whose schema the call grammar fully enforces: plain objects, strings, string enums, booleans, numbers, integers and arrays of these. Calls to any other tool still arrive whole, after today's check.
+- The end of a streamed call is sent only after the whole call passes its schema check. A call that is cancelled, cut by the token limit or stopped by a failure is never closed.
+- A held call that fails its schema check is still left out once anything of the response has been sent, and the response finishes with the other calls. A streamed call now counts as sent, as text and reasoning already did, including the line break Qwen4 writes between calls. Only a response of which nothing has been sent is refused and served again. The local schema counts show the call as `dropped`.
+- Requests with stop strings, or an output limit under 4,096 tokens, keep whole calls. `DARKBLOOM_QWEN4_STREAM_TOOL_CALLS=0` restores whole calls for every request.
+- `/metrics` counts calls streamed, calls held and why, and calls that ended early, without any call content.
+
+### Qwen4-35B-A3B prepares images faster on an M5 Ultra
+
+- Its vision model now builds its position tables once per image and skips a
+  padding step. Six images take about 15% less time there; the results are
+  identical.
+- `DARKBLOOM_QWEN35_VISION_FAST_PATH=0` and `DARKBLOOM_QWEN3VL_FUSED_SDPA_72=0`
+  each restore the earlier path.
+
+### Request JSON rewrites
+
+- The provider checks a request value before Foundation's JSON writer writes it back out (`WritableJSON`). Foundation's parser reads a negative number literal past the double range, such as `-1e400`, as negative infinity, and its writer raises an exception for that value which ends the process. The tool-schema repair, the `$ref` resolution, the chat repairs (`developer` role, legacy `function_call`), the LM Studio request rewrite and the local API's Responses and router rewrites now refuse such a body as malformed, or leave it as sent, instead.
+- A tool call the model writes with such a number, in the JSON tool-call format, is no longer read as a call instead of ending the process.
+
+### A response with a `seed` ends with its last token
+
+- A request that sends a `seed` gets its finish reason, usage and end of stream as soon as its answer is complete. In
+  0.11.0 it waited until its prompt was saved to the prefix cache on disk: 7 to 13 s for three new 131K prompts together
+  on Qwen4-35B-A3B, and about 0.5 s for one new 50K prompt. Requests without a `seed` already ended at once.
+- The same seed and prompt still give the same output as before, also when the identical request arrives while the first
+  one is still being saved.
+- A follow-up sent during that save can't use the new entry yet: it restores an earlier one, if there is one, and reads
+  the rest of the prompt again. Requests without a `seed` already worked this way.
+- The memory and service share of an answered request stay reserved until its save ends.
+- GLM-5.3-Flash, MiMo V2.6 and Nemotron Super still end a response after its save, and a pair of Macs is unchanged.
+- `DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION=0` restores the previous order for every request, for an
+  installed service too.
+
+### Keep the cause and action of tool-call schema counts
+
+- The Mac's local telemetry file now keeps why a tool call failed its schema check and whether it was repaired, refused or dropped. Only the total was kept before. Still counts only, never a call's content.
+
+### Fewer GPU launches for long Gemma 4 prompts on M5 Ultra
+
+- Equal attention blocks of a prompt go to the GPU in groups of four. Answers
+  stay the same. `DARKBLOOM_GEMMA4_PREFILL_BLOCK_GROUP=0` sends each on its own,
+  `4` groups them on other M5 chips too.
+
+### Fewer GPU launches for Gemma 4's experts on M5 Ultra
+
+- Gemma 4 puts its expert rows back in order, weights and sums them in one GPU
+  launch instead of three while it reads a prompt. Answers stay the same.
+  `DARKBLOOM_GEMMA4_FUSED_EXPERT_REDUCTION=0` restores the previous steps, `1`
+  turns it on for other M5 chips, where its speed isn't measured.
+
+### Several images at once: answers start sooner on M5 Ultra
+
+- When Qwen4-35B-A3B requests with images arrive together, the next one is
+  prepared once the image prompt before it has been read, so that its
+  preparation takes no GPU time from that prompt's first word or from answers
+  being written. It waits one second at most, without holding memory, and not for
+  prompts of more than 6,144 tokens. Answers are unchanged.
+  `DARKBLOOM_IMAGE_PROMPTS_IN_TURN=0` turns it off.
+
+### Qwen4 answers sooner after a pause on Macs that serve several models
+
+- On an M5 Ultra with 256 GB or more that may serve other models beside Qwen4-35B-A3B, the models' memory stays ready for the GPU. Until now macOS let go of it about 1 second after a model's last work, and the next short request waited about 0.17 seconds longer for its first word, also when only another model had worked in between. Measured with Gemma beside it, 500-token prompts: 80 instead of 250 ms for Qwen4, 88 instead of 140 ms for Gemma.
+- The memory Darkbloom uses anyway can no longer be swapped out while Qwen4-35B-A3B is loaded: about 51 GiB with these two models at rest, more with long conversations. At least 16 GiB or 10% of the Mac's memory, whichever is more, always stays outside this. On an M5 Ultra with less memory nothing changes, so that other programs keep their room; `DARKBLOOM_QWEN4_WIRED_RESIDENCY=1` turns it on there. `0` brings the old behavior back, also in the installed service; saved prompts stay valid either way.
+
+## v0.11.1 — candidate (unpublished)
+
+Prepared on 2026-12-21; tagging and publication are separate steps.
+
+### Upgrade and rollout notes
+
+- Builds on `v0.11.0` (`4fc1dba8`).
+- Contains one fix and nothing else. The SDK and MLX are those of `v0.11.0`.
+- The fix has no switch. The way back is the previous version.
+
+### Gemma 4 writes `#` again
+
+- On Macs serving the network, 0.11.0 lost every single `#` that Gemma 4 wrote: `C#` arrived as `C`, and a Python comment without its `#`. A `#` in a prompt also reached the model as a different token.
+- Answers with a JSON `response_format` start faster, and follow their schema's rules while they are written again. 0.11.0 couldn't build those rules for Gemma 4, tried again on every request, and then served it without them.
+- The cause was a parser that drops the invisible character U+FEFF, which Gemma 4's `tokenizer.json` uses in some entries. Every entry is now kept. Tokenizers without that character are read as before.
+
 ## v0.11.0 — candidate (unpublished)
 
 Prepared on 2026-12-18; tagging and publication are separate steps.
@@ -23,7 +414,7 @@ Prepared on 2026-12-18; tagging and publication are separate steps.
 
 ### Pin
 
-- MLX Swift LM SDK `6ba46bac` ([Layr-Labs/mlx-swift-lm#680](https://github.com/Layr-Labs/mlx-swift-lm/pull/680)).
+- MLX Swift LM SDK `4d63a736` ([Layr-Labs/mlx-swift-lm#690](https://github.com/Layr-Labs/mlx-swift-lm/pull/690)).
 
 ### Shorter prompt preparation during startup warmup
 

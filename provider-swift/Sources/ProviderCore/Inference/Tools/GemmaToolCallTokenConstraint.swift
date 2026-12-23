@@ -3,6 +3,17 @@
 import Foundation
 import MLXLMCommon
 
+/// `DARKBLOOM_GEMMA_FORCED_CALL_SCAN`: on unless `0`. A forced Gemma call's
+/// grammar reads the vocabulary once per state, sharing byte transitions
+/// (`GemmaToolCallTokenConstraint.scannedEnvelopeUnlocked`), instead of walking
+/// every token by itself. The allowed tokens are the same. The first `<` in a
+/// text field, which could open the closing mark, held the walk past the 30 s
+/// step watchdog, which ends every request of the model.
+enum GemmaForcedCallScan {
+    static let environmentKey = "DARKBLOOM_GEMMA_FORCED_CALL_SCAN"
+    static let isEnabled = ProcessInfo.processInfo.environment[environmentKey] != "0"
+}
+
 final class GemmaToolCallTokenConstraint: CBv2TokenConstraint, @unchecked Sendable {
     let mode: CBv2TokenConstraintMode
     let maxTokens: Int
@@ -26,6 +37,9 @@ final class GemmaToolCallTokenConstraint: CBv2TokenConstraint, @unchecked Sendab
     fileprivate struct ViabilityEnvelope: Sendable {
         let tokens: [Int]
         let requiredRemaining: Int
+        /// For each of `tokens`, how many more its shortest completion needs
+        /// after it (0 for a stop token); nil where the walk built it.
+        var remainingAfter: [Int32]? = nil
     }
     private var completionCache: [Int: CompletionPlan] = [:]
     private var impossibleCompletionStates = Set<Int>()
@@ -38,6 +52,10 @@ final class GemmaToolCallTokenConstraint: CBv2TokenConstraint, @unchecked Sendab
     /// `ToolConstraintMasks`, read when the request's constraint is built.
     private let masksEnabled: Bool
     private let fastScan = ToolCallSchemaGuard.isEnabled
+    private let forcedScan: Bool
+    /// Per state, `completionPlanUnlocked`'s next step (nil where none gets
+    /// closer to the end). It depends on the state alone, never on a budget.
+    private var planStepCache: [Int: (token: Int, next: Int)?] = [:]
 
     /// Immutable compiled NFA and state-0 seed tables for a tool-schema set and
     /// vocabulary. Every field is a Swift value type, so `ToolConstraintFactory`
@@ -74,7 +92,9 @@ final class GemmaToolCallTokenConstraint: CBv2TokenConstraint, @unchecked Sendab
             for key in dfaIndex.keys { bytes += key.utf8.count }
             for state in dfaStates { bytes += state.count * 8 + 24 }
             for ids in allowedCache.values { bytes += ids.count * 8 }
-            for plan in viabilityEnvelopeCache.values { bytes += plan.tokens.count * 8 }
+            for plan in viabilityEnvelopeCache.values {
+                bytes += plan.tokens.count * 8 + (plan.remainingAfter?.count ?? 0) * 4
+            }
             return bytes <= 1 << 20
         }
     }
@@ -87,7 +107,8 @@ final class GemmaToolCallTokenConstraint: CBv2TokenConstraint, @unchecked Sendab
         allowsParallel: Bool,
         vocabulary: GemmaTokenVocabulary,
         masksEnabled: Bool,
-        minimumBudget: Int = 1, autoPlanning: Bool = false
+        minimumBudget: Int = 1, autoPlanning: Bool = false,
+        forcedScan: Bool = GemmaForcedCallScan.isEnabled
     ) throws -> CompiledSeed {
         let seedBudget = max(seedBudgetFloor, minimumBudget)
         let proto = try GemmaToolCallTokenConstraint(
@@ -96,7 +117,7 @@ final class GemmaToolCallTokenConstraint: CBv2TokenConstraint, @unchecked Sendab
             allowsParallel: allowsParallel,
             maxTokens: seedBudget,
             vocabulary: vocabulary,
-            masksEnabled: masksEnabled, autoPlanning: autoPlanning)
+            masksEnabled: masksEnabled, autoPlanning: autoPlanning, forcedScan: forcedScan)
         let minLength = proto.completionCache[0]?.length ?? 1
         let envelopeRequired = proto.viabilityEnvelopeCache[0]?.requiredRemaining ?? 0
         let initialClosure = proto.dfaStates[0]
@@ -122,9 +143,11 @@ final class GemmaToolCallTokenConstraint: CBv2TokenConstraint, @unchecked Sendab
         seed: CompiledSeed,
         maxTokens: Int,
         vocabulary: GemmaTokenVocabulary,
-        masksEnabled: Bool = ToolConstraintMasks.isEnabled
+        masksEnabled: Bool = ToolConstraintMasks.isEnabled,
+        forcedScan: Bool = GemmaForcedCallScan.isEnabled
     ) throws {
         self.masksEnabled = masksEnabled
+        self.forcedScan = forcedScan
         switch mode {
         case .required:
             self.mode = .required
@@ -172,9 +195,11 @@ final class GemmaToolCallTokenConstraint: CBv2TokenConstraint, @unchecked Sendab
         allowsParallel: Bool,
         maxTokens: Int,
         vocabulary: GemmaTokenVocabulary,
-        masksEnabled: Bool = ToolConstraintMasks.isEnabled, autoPlanning: Bool = false
+        masksEnabled: Bool = ToolConstraintMasks.isEnabled, autoPlanning: Bool = false,
+        forcedScan: Bool = GemmaForcedCallScan.isEnabled
     ) throws {
         self.masksEnabled = masksEnabled
+        self.forcedScan = forcedScan
         switch mode {
         case .required:
             self.mode = .required
@@ -218,6 +243,10 @@ final class GemmaToolCallTokenConstraint: CBv2TokenConstraint, @unchecked Sendab
         let envelope = viabilityEnvelopeUnlocked(from: state)
         if remainingTokens >= envelope.requiredRemaining {
             return envelope.tokens
+        }
+        if let after = envelope.remainingAfter {
+            let viable = zip(envelope.tokens, after).filter { Int($1) <= remainingTokens - 1 }.map(\.0)
+            return viable.isEmpty ? [completion.firstToken] : viable
         }
         let viable = envelope.tokens.filter { token in
             guard let next = nextStateUnlocked(
@@ -281,6 +310,24 @@ final class GemmaToolCallTokenConstraint: CBv2TokenConstraint, @unchecked Sendab
     var allowsChainedDecode: Bool { masksEnabled }
 
     #if DEBUG
+    /// Tests only: tokens walked byte by byte on their own (`nextStateUnlocked`).
+    private(set) var tokenWalksForTesting = 0
+
+    /// Tests only: a state's grammar nodes, equal for equal states whatever their numbers.
+    func stateContentForTesting(_ state: Int) -> [Int]? {
+        lock.lock()
+        defer { lock.unlock() }
+        return dfaStates.indices.contains(state) ? dfaStates[state] : nil
+    }
+
+    /// Tests only: the shortest completion's length and the envelope's `requiredRemaining`.
+    func lengthsForTesting(_ state: Int) -> (plan: Int, envelope: Int)? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let plan = completionPlanUnlocked(from: state) else { return nil }
+        return (plan.length, viabilityEnvelopeUnlocked(from: state).requiredRemaining)
+    }
+
     /// Tests only: the interned DFA states.
     var internedStateCountForTesting: Int {
         lock.lock()
@@ -379,6 +426,10 @@ final class GemmaToolCallTokenConstraint: CBv2TokenConstraint, @unchecked Sendab
 
     private func allowedTokensUnlocked(from state: Int) -> [Int] {
         if let cached = allowedCache[state] { return cached }
+        if forcedScan, let scan = scanPieces(state, planning: false, limit: Self.forcedScanLimit) {
+            allowedCache[state] = scan.ids
+            return scan.ids
+        }
         var candidates = Set<Int>()
         var directlyAllowed: [Int] = []
         if isAccepting(state) {
@@ -404,6 +455,10 @@ final class GemmaToolCallTokenConstraint: CBv2TokenConstraint, @unchecked Sendab
         from state: Int
     ) -> ViabilityEnvelope {
         if let cached = viabilityEnvelopeCache[state] { return cached }
+        if forcedScan, let envelope = scannedEnvelopeUnlocked(from: state) {
+            viabilityEnvelopeCache[state] = envelope
+            return envelope
+        }
         var viable: [Int] = []
         var requiredRemaining = 1
         for token in allowedTokensUnlocked(from: state) {
@@ -439,6 +494,9 @@ final class GemmaToolCallTokenConstraint: CBv2TokenConstraint, @unchecked Sendab
         let key = transitionKey(state: state, tokenID: tokenID)
         if let cached = transitionCache[key] { return cached }
         if invalidTransitions.contains(key) { return nil }
+        #if DEBUG
+        tokenWalksForTesting += 1
+        #endif
         let loops = selfLoopBytesUnlocked(state)
         if piece.allSatisfy({ loops[Int($0)] }) {
             transitionCache[key] = state
@@ -487,7 +545,7 @@ final class GemmaToolCallTokenConstraint: CBv2TokenConstraint, @unchecked Sendab
     /// Limit scratch space and fall back to the original walk on large NFAs.
     /// During planning retain the same ordering: least remaining bytes, then
     /// longest piece, then lowest token ID. Only the winner needs interning.
-    private func scanPieces(_ state: Int, planning: Bool) -> (ids: [Int], best: Int?)? {
+    private func scanPieces(_ state: Int, planning: Bool, limit: Int = 128) -> (ids: [Int], best: Int?)? {
         let string = isPermissiveStringState(state)
         let initial = dfaStates[state]
         var closures = [initial]
@@ -519,7 +577,7 @@ final class GemmaToolCallTokenConstraint: CBv2TokenConstraint, @unchecked Sendab
                             let active = Self.epsilonClosure(seeds, nodes: nfa.nodes)
                             if let known = index[active] { target = known }
                             else {
-                                guard closures.count < 128 else { return nil }
+                                guard closures.count < limit else { return nil }
                                 target = closures.count
                                 index[active] = target
                                 closures.append(active)
@@ -547,6 +605,79 @@ final class GemmaToolCallTokenConstraint: CBv2TokenConstraint, @unchecked Sendab
             if string { ids = gemmaMergeSortedUnique(vocabulary.stringSafeTokenIDs, ids) }
         }
         return (ids, best)
+    }
+
+    /// Scratch states of one scan. A bounded string counts characters, so one
+    /// long token passes through a state per character and UTF-8 prefix.
+    private static let forcedScanLimit = 4_096
+
+    /// `viabilityEnvelopeUnlocked` from one scan: tokens that end in the same
+    /// state share its completion plan, and only those end states are interned.
+    /// nil past the scratch limit, where the walk decides as before.
+    private func scannedEnvelopeUnlocked(from state: Int) -> ViabilityEnvelope? {
+        var closures = [dfaStates[state]]
+        var index = [closures[0]: 0]
+        var table = [Int32](repeating: -2, count: 256)
+        var ends: [(token: Int, row: Int32)] = []
+        let batches = isPermissiveStringState(state)
+            ? [vocabulary.stringSafeTokenIDs, vocabulary.nonStringSafeTokenIDs]
+            : firstBytes(state).map { vocabulary.byFirstByte[Int($0)] }
+        for batch in batches {
+            tokens: for token in batch {
+                guard let piece = vocabulary.pieces[token], !piece.isEmpty,
+                    !vocabulary.stopTokenIDs.contains(token)
+                else { continue }
+                var row = 0
+                for byte in piece {
+                    let offset = row * 256 + Int(byte)
+                    var target = table[offset]
+                    if target == -2 {
+                        var seeds: [Int] = []
+                        for node in closures[row] {
+                            for edge in nfa.nodes[node].edges where edge.range.contains(byte) {
+                                seeds.append(edge.destination)
+                            }
+                        }
+                        if seeds.isEmpty {
+                            target = -1
+                        } else {
+                            let active = Self.epsilonClosure(seeds, nodes: nfa.nodes)
+                            if let known = index[active] {
+                                target = Int32(known)
+                            } else {
+                                guard closures.count < Self.forcedScanLimit else { return nil }
+                                target = Int32(closures.count)
+                                index[active] = closures.count
+                                closures.append(active)
+                                table.append(contentsOf: repeatElement(-2, count: 256))
+                            }
+                        }
+                        table[offset] = target
+                    }
+                    if target < 0 { continue tokens }
+                    row = Int(target)
+                }
+                ends.append((token, Int32(row)))
+            }
+        }
+        var after = [Int32](repeating: -2, count: closures.count)
+        var kept: [(token: Int, after: Int32)] = []
+        kept.reserveCapacity(ends.count)
+        var requiredRemaining = 1
+        for (token, row) in ends {
+            var length = after[Int(row)]
+            if length == -2 {
+                length = completionPlanUnlocked(from: intern(closures[Int(row)])).map { Int32($0.length) } ?? -1
+                after[Int(row)] = length
+            }
+            guard length >= 0 else { continue }
+            kept.append((token, length))
+            requiredRemaining = max(requiredRemaining, Int(length) + 1)
+        }
+        if isAccepting(state) { kept.append(contentsOf: vocabulary.stopTokenIDs.map { ($0, 0) }) }
+        kept.sort { $0.token < $1.token }
+        return ViabilityEnvelope(
+            tokens: kept.map(\.token), requiredRemaining: requiredRemaining, remainingAfter: kept.map(\.after))
     }
 
     private func completionPlanUnlocked(from state: Int, autoPlanning: Bool = false) -> CompletionPlan? {
@@ -577,6 +708,22 @@ final class GemmaToolCallTokenConstraint: CBv2TokenConstraint, @unchecked Sendab
                 return completionCache[state]
             }
             guard visited.insert(current).inserted else { break }
+            if forcedScan, let known = planStepCache[current] {
+                guard let known else { break }
+                path.append((current, known.token))
+                current = known.next
+                continue
+            }
+            if forcedScan, let scan = scanPieces(current, planning: true, limit: Self.forcedScanLimit) {
+                let step = scan.best.flatMap { token in
+                    nextStateUnlocked(state: current, tokenID: token).map { (token: token, next: $0) }
+                }
+                planStepCache[current] = .some(step)
+                guard let step else { break }
+                path.append((current, step.token))
+                current = step.next
+                continue
+            }
             if fastScan && autoPlanning && !masksEnabled, let scan = scanPieces(current, planning: true) {
                 guard let token = scan.best, let next = nextStateUnlocked(state: current, tokenID: token) else { break }
                 path.append((current, token))

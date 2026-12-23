@@ -18,16 +18,16 @@ struct MTPControllerFallbackMetricsTests {
         metrics.acceptedTokens = 20
         metrics.emittedTokens = 30
         metrics.plainEmittedTokens = 7
+        metrics.countsPlainEmissions = plainEmissionsCounted
         metrics.controllerFallbacks = fallbacks
         metrics.prefoldWindows = prefoldWindows
         let status = MTPActivationStatus(
             configured: true, active: true, reason: nil, source: .inline,
             revision: "inline-test", artifactBytes: 1024, assistantBytes: 512)
-        return ProviderMTPStatusSnapshot(
-            status: status, metrics: metrics, plainEmissionsCounted: plainEmissionsCounted)
+        return ProviderMTPStatusSnapshot(status: status, metrics: metrics)
     }
 
-    @Test("emitted tokens: verify rounds plus the plain loop, only where the SDK counts the plain loop")
+    @Test("emitted tokens: verify rounds plus the plain loop, only for an engine that counts the plain loop")
     func emittedTokensRequireAccounting() {
         let counted = MTPPrometheusRenderer.render([
             .init(model: "m", snapshot: snapshot([:], plainEmissionsCounted: true)),
@@ -60,18 +60,6 @@ struct MTPControllerFallbackMetricsTests {
         ])
         #expect(mixed.split(separator: "\n").filter { $0.hasPrefix("mtp_tokens_emitted_total{") }
             == ["mtp_tokens_emitted_total{model=\"local\"} 37"])
-    }
-
-    @Test("the accounting switch parses as the SDK reads it")
-    func accountingSwitchMatchesTheSDK() {
-        let key = "DARKBLOOM_CBV2_MTP_ACCOUNTING"
-        for raw in ["1", "true", "YES", " on\n"] {
-            #expect(ProviderMTPStatusSnapshot.countsPlainEmissions([key: raw]), "\(raw)")
-        }
-        for raw in ["0", "false", "off", "", "2", "enabled"] {
-            #expect(!ProviderMTPStatusSnapshot.countsPlainEmissions([key: raw]), "\(raw)")
-        }
-        #expect(!ProviderMTPStatusSnapshot.countsPlainEmissions([:]))
     }
 
     @Test("one counter line per reason, sorted, under one TYPE header, every slot labelled")

@@ -1,6 +1,6 @@
 # Provider CLI reference
 
-> Last updated: 2026-12-21
+> Last updated: 2026-12-22
 
 Reference for the `darkbloom` command-line tool: every subcommand and flag, the
 files and identifiers it creates, the `provider.toml` keys it reads with their
@@ -4956,7 +4956,7 @@ must support the checkpoint contract described in
 | `DARKBLOOM_PREFIX_CACHE_SSD_INCREMENTAL_CHECKPOINTS` | `provider-swift/Sources/ProviderCore/KVCacheSSD/SSDPrefixCachePolicy.swift` (`incrementalCheckpoints`); a negative value writes complete checkpoints instead of deltas |
 | `DARKBLOOM_PREFIX_CACHE_PARALLEL_STAGE` | `provider-swift/Sources/ProviderCore/KVCacheSSD/SSDPrefixCachePolicy.swift` (`parallelStage`); on by default, `0`/`false`/`no`/`off` restores the sequential checkpoint stage and the one-thread row decode (SDK `CBv2NativeCheckpointRowDecoder`); forwarded to the daemon |
 | `DARKBLOOM_PREFIX_CACHE_SSD_PINNED_RECOVERY_SCAN` | `provider-swift/Sources/ProviderCore/KVCacheSSD/SSDPrefixCachePolicy.swift` (`pinnedRecoveryScan`); on by default, runs the startup SSD recovery scan and orphan-temp sweep through pinned no-follow directory descriptors (`0`/`false`/`no`/`off` restores the Foundation scan; forwarded to the daemon) |
-| `DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION` | `provider-swift/Sources/ProviderCore/KVCacheSSD/SSDPrefixCachePolicy.swift` (`terminalBeforePublication`); on by default for unseeded non-native-tracked donors, answers before the complete-checkpoint write settles (`0`/`false`/`no`/`off` disables; not on Nemotron Super, GLM-5.3-Flash or MiMo V2.6; forwarded to the daemon) |
+| `DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION` | `provider-swift/Sources/ProviderCore/KVCacheSSD/SSDPrefixCachePolicy.swift` (`terminalBeforePublication`); on by default for non-native-tracked donors, seeded or not, answers before the complete-checkpoint write settles (`0`/`false`/`no`/`off` disables; not on Nemotron Super, GLM-5.3-Flash or MiMo V2.6; forwarded to the daemon) |
 | `DARKBLOOM_MIMO_PERSISTENT_WIRED_RESIDENCY` | `provider-swift/Sources/ProviderCore/Inference/Engine/Factory/MiMo/MiMoV26WiredResidency.swift` (`isEnabled`) |
 | `DARKBLOOM_GLM_PERSISTENT_WIRED_RESIDENCY` | `provider-swift/Sources/ProviderCore/Inference/Models/GLM5Next/GLM5NextWiredResidency.swift` (`isEnabled`); on by default, `0`/`false`/`no`/`off` rolls back to per-command-buffer residency |
 | `DARKBLOOM_GLM_MEDIA_GEOMETRY_RESERVATION` | `provider-swift/Sources/ProviderCore/Inference/Models/GLM5Next/GLM5NextVisionBudget.swift` (`pricesGeometry`); on by default, `0`/`false`/`no`/`off` restores the ceiling-priced GLM media reservation |
@@ -5001,7 +5001,7 @@ must support the checkpoint contract described in
 | `DARKBLOOM_TTFT_IDLE_CACHE_SWEEP` | `provider-swift/Sources/ProviderCore/Inference/Memory/GlobalKVCacheBudget.swift` (`idleCacheSweepEnvironmentKey`) |
 | `DARKBLOOM_TTFT_SEGMENT_RETENTION` | `provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2Factory+SegmentedBackend.swift` (`segmentRetentionEnvironmentKey`) |
 | `DARKBLOOM_TTFT_SEGMENT_HOST_ZEROS` | `provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2Factory+SegmentedBackend.swift` (`segmentHostZerosEnvironmentKey`) |
-| `DARKBLOOM_TTFT_MEDIA_PREP_STREAM` | `provider-swift/Sources/ProviderCore/Inference/Vision/EngineV2VisionPrefill.swift` (`mediaPrepStreamEnvironmentKey`); `0`, `false`, `no` or `off` keeps Qwen 3.5-family media preparation on the process default GPU stream (on by default), and Gemma 4's too |
+| `DARKBLOOM_TTFT_MEDIA_PREP_STREAM` | `provider-swift/Sources/ProviderCore/Inference/Vision/EngineV2VisionPrefill.swift` (`mediaPrepStreamEnvironmentKey`); `0`, `false`, `no` or `off` keeps Qwen 3.5-family media preparation on the process default GPU stream (on by default), and Qwen4's and Gemma 4's too where a switch has them on a stream of their own |
 | `DARKBLOOM_GEMMA_MEDIA_PREP_STREAM` | `provider-swift/Sources/ProviderCore/Inference/Vision/EngineV2VisionPrefill.swift` (`gemmaMediaPrepStreamEnvironmentKey`); `1`, `on`, `true` or `yes` moves Gemma 4 media preparation to its own GPU stream (off by default) |
 | `DARKBLOOM_NATIVE_SEGMENT_RELEASE` | `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/EngineLoopV2.swift` (`nativeSegmentReleaseIdleNanosDefault`); idle seconds (default 30), and any value that is not a positive number below a day (`0`, `off`) keeps an issued GLM pool's free segments until the pool retires |
 | `MLX_GATHER_QMM_EXPERT_SLICES` | only when the shell value is exactly `1` (`GemmaOptimizationEnvironment.daemonDrainPassthrough`, `provider-swift/Sources/ProviderCore/Config/GemmaOptimizationEnvironment.swift`) |
@@ -5013,7 +5013,8 @@ recovery reuse that saved choice; stop/start without the flag restores the defau
 Native diagnostic/fault-injection flags are never forwarded to the daemon.
 
 The watchdog plist carries its own list: `DARKBLOOM_NO_UPDATE_CHECK`,
-`DARKBLOOM_STATE_FILE`, `DARKBLOOM_WATCHDOG_STATE`, `DARKBLOOM_KV_BACKEND_GUARD`
+`DARKBLOOM_STATE_FILE`, `DARKBLOOM_WATCHDOG_STATE`, `DARKBLOOM_KV_BACKEND_GUARD`,
+[`DARKBLOOM_FLASH_NEXT`](../reference/configuration.md#flash-next)
 (`provider-swift/Sources/ProviderCore/Service/WatchdogAgent.swift`). A release
 build reads none of the three path variables, nor `DARKBLOOM_R2_CDN_URL`
 (`LocationOverride`).

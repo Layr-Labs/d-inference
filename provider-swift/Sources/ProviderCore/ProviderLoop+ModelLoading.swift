@@ -127,7 +127,7 @@ extension ProviderLoop {
             recordModelLoadError(model: modelId, message: reason)
             throw InferenceError.modelLoadFailed(reason)
         }
-        // A process that applied a shipping profile at start loads only the model it was decided for: its settings
+        // A process that applied a shipping profile at start for one model loads only that model: its settings
         // are process-wide. Refused here too, as a transient 503 so routing moves on; a new start decides again.
         // An Autopilot operation, `load_model` and the selected-model recovery refuse before reaching this, so no
         // operation or recovery unloads its victims first.
@@ -436,6 +436,12 @@ extension ProviderLoop {
             // here to slot install — covering the weight load, sizing, and
             // engine build the coordinator's cold-load routing pays for.
             let loadStartedAt = ContinuousClock.now
+            let kernelWarmup = KernelWarmup.start(modelID: modelId, modelType: modelInfo.modelType)
+            ImageResizeWarmup.start(modelID: modelId, directory: modelPath)
+            defer {
+                kernelWarmup.finish()
+                PagedKernelPreflight.dropEarly()
+            }
 
             // Read the weights on disk in full, check the digest against the
             // accepted digests and register the files, before any weight is
@@ -507,9 +513,22 @@ extension ProviderLoop {
                 }
                 glmNewcomer = newcomer
             } else {
-                newcomer = EngineV2NewcomerBox(try await ModelContainerLoading.loadServingContainer(
-                    from: modelPath, modelID: modelId, verifiedArtifacts: vaultedArtifacts,
-                    requireVerifiedArtifacts: requireVerifiedArtifacts))
+                let observer = WeightLoadObserver(
+                    willReadWeights: {
+                        EarlyEnginePreparation.startKernelTest(
+                            for: $0, modelID: modelId, modelType: modelInfo.modelType)
+                    },
+                    willTimeKernels: {
+                        kernelWarmup.waitUntilCompiled()
+                        ImageResizeWarmup.waitUntilResized()
+                        PagedKernelPreflight.waitForEarly()
+                    })
+                newcomer = EngineV2NewcomerBox(
+                    try await WeightLoadObserver.$current.withValue(observer) {
+                        try await ModelContainerLoading.loadServingContainer(
+                            from: modelPath, modelID: modelId, verifiedArtifacts: vaultedArtifacts,
+                            requireVerifiedArtifacts: requireVerifiedArtifacts)
+                    })
             }
             if requireVerifiedArtifacts {
                 do {

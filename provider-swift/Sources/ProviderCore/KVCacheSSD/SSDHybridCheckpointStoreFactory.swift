@@ -166,6 +166,8 @@ enum SSDHybridCheckpointStoreFactory {
             fullReadyAnchors: SSDPrefixCachePolicy.readyFullAnchors(environment: environment),
             pinnedRecoveryScan: SSDPrefixCachePolicy.pinnedRecoveryScan(environment: environment),
             utilityRetentionEnabled: SSDPrefixCachePolicy.utilityRetentionEnabled(
+                environment: environment, modelId: modelId),
+            coveredWritesOnly: SSDPrefixCachePolicy.coveredWritesOnly(
                 environment: environment, modelId: modelId)),
             kekKey: material.key, kvBudget: kvBudget,
             maxWriteBytesPerDay: maxWriteBytesPerDay,

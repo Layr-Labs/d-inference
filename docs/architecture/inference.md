@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-21
+> Last updated: 2026-12-22
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -85,6 +85,15 @@ counts. Sources:
 `provider-swift/Sources/ProviderCore/Inference/Distributed/Engine/DistributedInstalledModel+TokenizerFit.swift`,
 `libs/darkbloom-cluster/Sources/DarkbloomClusterRuntime/Models/LayerStageTokenTables.swift`
 and `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2TokenTables.swift`.
+
+A verified load reads `tokenizer.json` from the bytes whose digest was checked,
+and keeps every entry of the file. Foundation's `JSONSerialization` drops U+FEFF
+from strings and keys, and Gemma 4 spells vocabulary entries and merge rules with
+it: without care, `"\u{FEFF}#"` takes the key of `"#"`, and a generated `#` has no
+text. So while a file that contains U+FEFF is parsed, a private-use character the
+file does not contain stands in for it. A file without U+FEFF is parsed as it is,
+and a file that JSON refuses is still refused. Source:
+`provider-swift/Sources/ProviderCore/Inference/Prompting/CapturedTokenizerJSON.swift`.
 
 Captured metadata travels with `GenerationEvent.logprobs` and
 `MLXServerGenerationEvent.logprobs` through the same ordered stream as text.
@@ -2411,7 +2420,12 @@ next periodic tick. All resident non-native-shutdown `EngineV2` slots also run
 an idle Metal residency heartbeat every 1,000 ms (`DARKBLOOM_IDLE_RESIDENCY_HEARTBEAT`,
 paused across surviving slots during active Autopilot swaps or model loads via
 `syncIdleResidencyHeartbeatSuppression`, and stopped cleanly on unload/shutdown)
-to avoid ~200–300 ms Token-1 re-wiring stalls after idle gaps. Independent 5 s
+to avoid ~200–300 ms Token-1 re-wiring stalls after idle gaps. The heartbeat
+keeps only what MLX's residency sets hold, and without a wired limit or ticket
+they are empty; so on an M5 Ultra with 256 GB or more that may serve other models too, a
+Qwen4-35B-A3B slot holds standing wired residency
+(`DARKBLOOM_QWEN4_WIRED_RESIDENCY`), which covers every model in the process.
+Independent 5 s
 liveness adds about 200/s.
 `EngineV2Bridge+SSDPrefixCache.swift` updates local SSD observations every
 15 s (66.7 snapshots/s versus 8.3 at 120 s for one active store per Mac).
@@ -2452,16 +2466,22 @@ submission, as before. Atomic
 deadline admission passes its retirement acknowledgement to the event pump;
 an early terminal returns to the caller while the service and KV reservations
 remain owned until that acknowledgement completes. With
-`DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION` (default on; `0`/`false`/`no`/`off` disables), an unseeded request on
+`DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION` (default on; `0`/`false`/`no`/`off` disables), a request on
 the ordinary path also submits through `EngineV2.submitWithRetirement` and sets
 `CBv2Request.terminalPrecedesCheckpointPublication`:
 its client terminal does not wait for its complete-checkpoint write, while the
 service and KV reservations, staging and the ready receipt are released at
-retirement, after that write settles (`EngineV2Bridge+Submission.swift`). Seeded
-requests, every request on a native-tracked engine (GLM-5.3-Flash, MiMo V2.6),
-whose loop ignores the flag (`EngineLoopV2.finishRequest`), every Nemotron
-Super request, and, when the variable is not affirmative, every request keep
-the terminal after publication. Seeded sampling reuses a stable engine ID; Super's
+retirement, after that write settles (`EngineV2Bridge+Submission.swift`). An
+engine ID stays fenced until then, so a seeded request sent this way has an ID
+of its own and names its random stream (`CBv2SamplingParams.randomStream`): the
+same value, computed from seed and prompt, that is its engine ID otherwise
+(`EngineV2Bridge.stableSeededRawId`). The sampler keys its draws with it, so the
+output is the same either way, and an identical request sent before the write
+settles repeats it. Every request on a native-tracked engine (GLM-5.3-Flash,
+MiMo V2.6), whose loop ignores the flag (`EngineLoopV2.finishRequest`), every
+Nemotron Super request, a seeded request on a Mac pair, whose workers draw from
+the engine ID, and, when the variable is off, every request keep the terminal
+after publication. Super's
 binding answers only after the request's cleanup, so its bridge never sets the
 flag (`NemotronSuperLocalBridgeBuilder`, `NemotronSuperLocalBinding`). The pump times each request that carries the
 flag from its terminal to its retirement; one that retires at least
@@ -2903,7 +2923,7 @@ thread
 A donor's stream retires only after its complete checkpoint is published
 (`EngineLoopV2.finishAfterCompletePrefixPublication`), so export time holds the
 donor's rows and reservations. It is added to the response's end only where the
-terminal follows publication: seeded donors, Nemotron Super, native-tracked engines, and every
+terminal follows publication: Nemotron Super, native-tracked engines, and every
 donor when `DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION` is disabled (`0`/`false`/`no`/`off`)
 ([early terminal](#prompt-completion-measurements-and-qualified-profiles)).
 At a quantized checkpoint precision, export encodes each older attention row
@@ -2967,8 +2987,8 @@ requests filled those holes across many segments, which took about one pass per
 partition once a busy engine had retired its first requests
 (`libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/Paged/PagedKVFreePages.swift`).
 
-Resident publication uses a submission-unique `prefixCacheReceiptID`; the
-sampling engine ID can repeat after a seeded request completes. The bridge
+Resident publication uses a submission-unique `prefixCacheReceiptID`; a
+seeded request's engine ID can repeat after it completes. The bridge
 correlates checkpoint callbacks to that receipt so delayed donor callbacks
 cannot advertise a successor's prompt. Ready anchors describe actual input
 checkpoints, and billing retains the engine's actual matched/saved token counts
@@ -3274,6 +3294,10 @@ charges every held step.
 Qwen4-35B-A3B holds one (`EngineV2Factory.qwen4DefaultDecodeStepsBetweenChunks`,
 read from the text configuration's `model_type`, `qwen4_moe_text`, as the SDK's
 own Qwen4-35B-A3B defaults are); it held two before this change.
+Beside other models on an M5 Ultra it holds one after each 4,096 tokens of a
+prompt instead (`CBv2SchedulerConfig.decodeHoldSpanTokens`,
+`DARKBLOOM_QWEN4_SHARED_HOLD_SPAN`), so a prompt of up to 4,096 tokens is read
+without a held step.
 On a bench Mac, beside three decoding requests, one held step brought about 7K- and 15K-token prompts their first token 4.2 % and 5.3 % sooner; modeled from measured rates, a reply streamed in 500 pieces ran 1.7 % slower beside the about 7K-token prompt and at least as fast beside the about 15K-token one. With one held step, beside a very long prompt: untested (tested prompts were about 7K-15K tokens).
 With two held steps, measured with the SDK keeping a prefilling
 row's prompt mirror across decode steps (`DARKBLOOM_QWEN4_PREFILL_MIRROR_KEEP`,
@@ -3849,6 +3873,12 @@ retain fixed depth `1`; `maxRectangularTokens = 8` on
 M3/M4/M5 and `4` on M1/M2/unknown, lowered by
 `DARKBLOOM_MTP_MAX_RECTANGULAR_TOKENS` (and for Gemma QAT, below)
 (`provider-swift/Sources/ProviderCore/Inference/MTP/MTPAutomaticVerificationPolicy.swift`).
+Exact Gemma QAT on native live KV starts each request with a request probe
+(`MTPAutomaticVerificationPolicy.requestProbeDepth`,
+`DARKBLOOM_GEMMA4_REQUEST_PROBE`): eight rounds at depth 2, then the depth with the
+best expected tokens per second by the request's acceptance and this Mac's measured
+time of a round, within the envelope below. With the probe off (`0`), measured chips
+have the fixed two-draft policy that follows.
 On measured chips the catalog `gemma-4-26b-qat-4bit` drafts two tokens a round
 at fixed depth (`MTPAutomaticVerificationPolicy.gemmaTwoDrafts(chipName:m5UltraLoneRow:)`): on
 M5 Ultra, M3 Ultra and M5 Max only a lone row drafts (per-row table
@@ -4106,7 +4136,7 @@ production assembly and encrypted store.
 | `top_k` | `topK` | artifact default, else `0` |
 | `repetition_penalty` | `repetitionPenalty` | artifact default, else `1.0` |
 | `frequency_penalty` / `presence_penalty` | `frequencyPenalty` / `presencePenalty` | `0`; `presence_penalty` takes the model card's 1.5 on the catalog Qwen 3.5/3.6 builds (`DARKBLOOM_QWEN35_9B_PRESENCE_PENALTY=0` drops it on `Qwen3.5-9B`) |
-| `seed` | `seed`; also keys a stable engine request id | nil |
+| `seed` | `seed`; with the prompt it also gives the request's random stream (`randomStream`, or a stable engine request id where the response ends after its checkpoint is saved) | nil |
 | `logit_bias` | `logitBias` — string keys parsed to non-negative `Int`; invalid keys dropped and counted | `[:]` |
 | `logprobs` + `top_logprobs` | `topLogprobs = logprobs ? min(20, max(1, top_logprobs ?? 0)) : 0` | `0` |
 | `max_tokens` | `maxTokens = max_tokens ?? 4096` | 4096 |
@@ -5235,6 +5265,21 @@ Inkling 2 call frame, whose nesting the frame bounds as it streams, is also
 refused when its body holds a NUL, as `invalidJSON`
 (`provider-swift/Tests/ProviderCoreTests/Inference/Tools/GeneratedJSONNestingTests.swift`).
 
+Every place the provider writes back out JSON it parsed with Foundation goes
+through `WritableJSON.data(withJSONObject:options:)`. That covers the tool-schema
+repair and `$ref` resolution, the chat repairs (`InboundChatNormalization`),
+the local API's Responses conversation and router rewrites, and the frame
+rewrites. `WritableJSON` checks the value with
+`JSONSerialization.isValidJSONObject` first. Foundation's parser reads a
+negative number literal past the range of a double, such as `-1e400`, as
+negative infinity, and `JSONSerialization.data` raises an Objective-C
+exception for it, and for NaN, non-JSON types and non-string keys, that `try?`
+does not catch. A repair that falls back keeps the body as sent, and the strict
+decoder then refuses the number; a throwing one refuses the body as
+`malformed_body`. The SDK's JSON tool-call parser checks the arguments it
+parses from generated text the same way, and a call it cannot write is no call
+(`provider-swift/Sources/ProviderCore/Protocol/WritableJSON.swift`).
+
 `ChatTemplateLoopRewrites` leaves unscoped and cold renders on the served
 template by default. Matching a loop fragment alone cannot prove that a break
 preserves later output. `DARKBLOOM_TTFT_UNSCOPED_TEMPLATE_LOOPS=1` opts in;
@@ -5254,23 +5299,6 @@ its upfront `JSONNestingLimit.refuses` check, and
 `ToolSchemaNormalization.containsReservedMetadata` gates `JSONSerialization`
 behind a UTF-8 byte-substring prefilter (including `\u00` escape detection) so
 non-matching requests skip the parse. When normalization rewrites a body, it
-
-Every place the provider writes back out JSON it parsed with Foundation goes
-through `WritableJSON.data(withJSONObject:options:)`. That covers the tool-schema
-repair and `$ref` resolution, the chat repairs (`InboundChatNormalization`),
-the local API's Responses conversation and router rewrites, and the frame
-rewrites. `WritableJSON` checks the value with
-`JSONSerialization.isValidJSONObject` first. Foundation's parser reads a
-negative number literal past the range of a double, such as `-1e400`, as
-negative infinity, and `JSONSerialization.data` raises an Objective-C
-exception for it, and for NaN, non-JSON types and non-string keys, that `try?`
-does not catch. A repair that falls back keeps the body as sent, and the strict
-decoder then refuses the number; a throwing one refuses the body as
-`malformed_body`. The SDK's JSON tool-call parser checks the arguments it
-parses from generated text the same way, and a call it cannot write is no call
-(`provider-swift/Sources/ProviderCore/Protocol/WritableJSON.swift`).
-
-Tool-schema normalization (`ToolSchemaNormalization.ensureParameterTypes`)
 rewrites at most 100,000 schema nodes per request
 (`ToolSchemaNormalization.maxNormalizedNodes`). Each positional `{}` or boolean
 becomes a two-key map, so a few MiB of them rewrote into tens of MiB of JSON
@@ -5288,7 +5316,11 @@ the walk beside the declarations, three passes) and GPT-OSS's render
 passes). Neither the number of tools nor `$ref`s that many properties share
 multiply the work. A tool the budget no longer covers renders as given, so a
 schema too large for the inbound repair on its own is not rewritten later
-either. Local
+either. Most such schemas render as given. When a Gemma 4 text prompt fails to
+render, it is rendered once more without the tools' schemas, and if that succeeds the
+request is refused as an unsupported tool schema
+(`provider-swift/Sources/ProviderCore/Inference/Tools/Gemma4UnsupportedToolSchema.swift`;
+`DARKBLOOM_GEMMA_TOOL_SCHEMA_REFUSAL=0` reports a template failure). Local
 references longer than 1,024 bytes (`maxReferenceBytes`) are not followed
 (`provider-swift/Sources/ProviderCore/Protocol/JSONNestingLimit.swift`,
 `provider-swift/Sources/ProviderCore/Inference/Tools/ToolSchemaNormalization.swift`,
@@ -6797,7 +6829,8 @@ requests 1 %), so `auto` requests, which return calls as generated, are left as 
   stream the tower's command buffers queued behind the running rows' steps, and
   each step behind the tower's buffers submitted before it, so a busy Mac's media
   preparation took several times its idle time. A `Qwen35` wrapper (and its
-  MoE subclass) runs the processor and the tower inside
+  MoE subclass), or a `Qwen4Exp` wrapper where
+  `DARKBLOOM_FAST_IMAGE_PREPARATION` is on, runs the processor and the tower inside
   `Stream.withNewDefaultStream` (`EngineV2VisionPrefill.onMediaPrepStream`). That removes the shared queue's
   ordering; the two queues still share the GPU, memory and MLX's `evalLock`.
   Before the scope ends, every array of the submission is evaluated and the
@@ -6809,9 +6842,11 @@ requests 1 %), so `auto` requests, which return calls as generated, are left as 
   stream, so the embeddings are expected to be identical (measured in
   `QwenMediaPrepStreamTests`; and over 84 fresh starts on M5 Ultra and M5
   Max, for the same pixel input the tower-output hashes were identical with
-  the option on and off, first use included). Families whose fused
+  the option on and off, first use included). `Qwen4Exp` runs only the shared
+  tower code there, by default only on an M5 Ultra, where it was measured.
+  Families whose fused
   kernels require the default stream (`MLXProcessStreams`), and
-  `PrismHadamardQwen35`, `Qwen4Exp` and `Qwen3VL`, keep the default stream. The
+  `PrismHadamardQwen35` and `Qwen3VL`, keep the default stream. The
   Qwen 3.8 tensor-parallel owner already prepares its patches on a CPU stream
   of its own (`QwenTensorParallelMedia`). `DARKBLOOM_TTFT_MEDIA_PREP_STREAM=0`
   (or `false`, `no`, `off`) restores the shared stream.
@@ -7290,8 +7325,9 @@ Release startup pins every native Qwen4 n-gram (PLE) table in RAM before model
 discovery and foreground serving
 (`Qwen4NgramResidency.enforceMemoryResidencyForNetworkServing`), so the scanner
 quotes Flash-Next with its whole table resident: no `ssd_offloaded_weight_bytes`
-and the ordinary padded estimate. Release network serving withholds Flash-Next
-by model ID or native `qwen4_exp` / `qwen4_exp_text` type on every Mac,
+and the ordinary padded estimate. Release network serving offers Flash-Next,
+by model ID or native `qwen4_exp` / `qwen4_exp_text` type, only where that
+quote fits the Mac's load budget (`AutopilotBuildEligibility.fitsLoadBudget`),
 at startup and on every outbound model list
 (`provider-swift/Sources/ProviderCore/Coordinator/Qwen4NetworkPolicy.swift`,
 `flashNextWithheldReason`, `advertisable`). A start that withholds it prints

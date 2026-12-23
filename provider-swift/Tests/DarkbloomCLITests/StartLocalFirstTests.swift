@@ -451,7 +451,10 @@ struct StartLocalFirstTests {
         }
     }
 
-    @Test func aReleaseNetworkStartWithholdsFlashNextOnMaxAndUltra() {
+    /// A release network start offers Flash-Next with its n-gram table in
+    /// memory where that quote fits (an Ultra), and on a Mac where it does not
+    /// (a 128 GB Max) says why and serves the rest.
+    @Test func aReleaseNetworkStartOffersFlashNextOnlyWhereItsMemoryResidentQuoteFits() {
         let flashNext = ModelInfo(id: Qwen4ModelIdentity.registryModelID, modelType: "qwen4_exp", sizeBytes: 1,
                                   estimatedMemoryGb: 118.8)
         let other = ModelInfo(id: "gemma-4-26b-qat-4bit", modelType: "gemma4", sizeBytes: 1, estimatedMemoryGb: 16)
@@ -465,13 +468,12 @@ struct StartLocalFirstTests {
         #expect(onMax == [other.id])
         #expect(lines.count == 1, "\(lines)")
         #expect(lines.first?.hasPrefix(
-            "Not offered on the Darkbloom network: \(flashNext.id) is unavailable for network serving") == true,
+            "Not offered on the Darkbloom network: \(flashNext.id) needs 118.8 GB with its n-gram table in memory") == true,
             "\(lines)")
         lines = []
         let onUltra = offered(memoryGb: 256, report: { lines.append($0) })
-        #expect(onUltra == [other.id])
-        #expect(lines.count == 1 && lines.first?.contains(flashNext.id) == true, "\(lines)")
-        lines = []
+        #expect(onUltra == [flashNext.id, other.id])
+        #expect(lines.isEmpty, "\(lines)")
         // This build's own decision: a debug build offers every row.
         if !ServiceLaunchCheck.enforcedInThisBuild {
             let ownDecision = Start.offeredOnNetwork([flashNext, other], report: { lines.append($0) })

@@ -118,6 +118,12 @@ enum ToolChoicePromptPolicy {
         /// serving path.
         var autoCallRow: InklingAutoCallRetry.Row?
 
+        /// `autoCallRow` when Gemma 4's resample or chosen-tool retry admitted
+        /// it: a check that refuses this attempt's calls tells it why.
+        var refusalRow: InklingAutoCallRetry.Row? {
+            autoCallRow.flatMap { $0.admittedForResample || $0.admittedForChosenToolRetry ? $0 : nil }
+        }
+
         /// The engine cut the answer at the token limit (`finishReason`
         /// `length`) and it ends as a normal `length` finish.
         func cutAtLimit(finishReason: String) -> Bool { cutAnswersEndAtLength && finishReason == "length" }

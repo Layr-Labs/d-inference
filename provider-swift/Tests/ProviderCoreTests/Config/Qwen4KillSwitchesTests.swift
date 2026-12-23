@@ -24,7 +24,7 @@ struct Qwen4KillSwitchesTests {
     /// Switches whose new behaviour removed something: `1` brings it back.
     static let restoreWithOne: Set<String> = [
         "DARKBLOOM_QWEN4_MTP_D3_BUMP", "DARKBLOOM_QWEN4_MTP_COPY_ROUNDS_AS_SAMPLES",
-        "DARKBLOOM_QWEN_GDN_FROZEN_TREE_WALK",
+        "DARKBLOOM_QWEN_GDN_FROZEN_TREE_WALK", "DARKBLOOM_QWEN4_MTP_IMAGE_ALONE",
     ]
     /// Switches the SDK compares to one exact value: an inverted-polarity
     /// `1` and a width.
@@ -65,6 +65,12 @@ struct Qwen4KillSwitchesTests {
         "DARKBLOOM_QWEN4_PREFILL_MIRROR_CHARGED", "DARKBLOOM_QWEN4_PREFILL_MIRROR_NEEDS_ADMISSION",
         "DARKBLOOM_QWEN4_MTP_BACKLOG_TIGHT",
     ]
+    /// On for an M5 Ultra only, where drafts for requests with images and the
+    /// wide prompt launches were measured. A serving provider drops every value but the restoring one.
+    static let onForM5UltraOnly: Set<String> = [
+        "DARKBLOOM_QWEN4_MTP_IMAGE_REQUESTS", "DARKBLOOM_QWEN4_MULTIROW_POSITIONS",
+        "DARKBLOOM_QWEN4_HC_PREFILL_DOWN_WIDE", "DARKBLOOM_QWEN4_SHARED_GATE_UP_WIDE", "DARKBLOOM_QWEN4_GDN_WIDE_GATED_NORM",
+    ]
     static let perModelMTPDefaults: Set<String> = [
         "DARKBLOOM_QWEN4_MTP_CONTEXT_COPY", "DARKBLOOM_QWEN4_MTP_COST_REFRESH", "DARKBLOOM_QWEN4_MTP_PRIME_TOKENS",
         "DARKBLOOM_QWEN4_MTP_DRAFT_VOCAB", "DARKBLOOM_QWEN4_MTP_DRAFT_VOCAB_ALL", "DARKBLOOM_QWEN4_MTP_PREFOLD",
@@ -97,7 +103,7 @@ struct Qwen4KillSwitchesTests {
 
     @Test func theListIsReviewed() {
         let keys = Qwen4KillSwitches.all.map(\.key)
-        #expect(keys.count == 216)
+        #expect(keys.count == 225)
         #expect(Set(keys).count == keys.count)
         #expect(Set(Qwen4KillSwitches.all.filter(\.changesCapacity).map(\.key)) == Self.capacity)
         #expect(Set(Qwen4KillSwitches.all.filter { !$0.onByDefault }.map(\.key))
@@ -105,7 +111,7 @@ struct Qwen4KillSwitchesTests {
                 .union(Self.restoreWithOneOf.keys)
                 .union(["DARKBLOOM_QWEN4_BATCHED_QSA", "DARKBLOOM_QWEN4_PREFILL_MIRROR",
                         "DARKBLOOM_QWEN4_MIXED_PREFILL_LAYERS"])
-                .union(Self.addedNotOnForEveryTarget))
+                .union(Self.addedNotOnForEveryTarget).union(Self.onForM5UltraOnly))
         #expect(Set(Qwen4KillSwitches.all.filter { $0.restore == .onWord }.map(\.key)) == Self.restoreWithOne)
         for (key, value) in Self.restoreWithExactValue {
             #expect(Qwen4KillSwitches.byKey[key]?.restore == .exactly(value), "\(key)")

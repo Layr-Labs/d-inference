@@ -64,6 +64,9 @@ public enum LaunchAgentForwardingRegistry {
         }
     }
 
+    /// An SDK switch that changes no result, so it is not part of a checkpoint identity.
+    static let gemmaVisionFastPathKey = "DARKBLOOM_GEMMA_VISION_FAST_PATH"
+
     // Preserve even an explicit empty value: SDK parsing and serving profile
     // selection must see the same environment as a foreground launch.
     static let exactInferenceOverrides: [String] = [
@@ -152,6 +155,12 @@ public enum LaunchAgentForwardingRegistry {
             // tail alignment, and each off word holds whenever peers prepare.
             "DARKBLOOM_CBV2_PREP_HOLD_DEFER_TO_TAIL_ALIGN": .exactValues(["0", "1", "false", "no", "off"]),
             "DARKBLOOM_QWEN4_PLANE_HEAD_PAIR8": binary,
+            // `0` times Qwen4 kernels at load on a Mac whose GPU has a built-in
+            // table of kernel choices (M5 Ultra); unset or `1` uses the table.
+            "DARKBLOOM_QWEN4_KERNEL_CHOICE_TABLE": binary,
+            // Probes per GPU wait in the load-time bit checks; `1` waits after
+            // each one. Every probe runs at any value.
+            "DARKBLOOM_QWEN4_CHECK_BATCH": .boundedInteger(1...64),
             // Committed ids a draft list carries past its leading rows: `64` is
             // the SDK default; `2048` keeps long-prompt drafts on the list
             // instead of scoring the whole head.
@@ -160,6 +169,9 @@ public enum LaunchAgentForwardingRegistry {
             // Qwen4-35B-A3B shipping profile's value), `1` allows TF32 (the MLX
             // default). A serving start keeps exactly these values.
             "MLX_ENABLE_TF32": binary,
+            // `0` leaves an M5 Max without its Qwen4-35B-A3B speed settings
+            // (`SDKFeatureDefaults.m5MaxSettings`).
+            SDKFeatureDefaults.m5MaxProfileKey: binary,
             // Exact rescoring of the best 4-bit draft candidates: `0` is the
             // SDK default for Qwen4-35B-A3B (off); `8` rescores eight.
             "DARKBLOOM_QWEN4_MTP_RESCORE_K": .exactValues(["0", "8"]),
@@ -167,6 +179,54 @@ public enum LaunchAgentForwardingRegistry {
             // Read by the provider at process start: `0` applies no shipping
             // profile (`SDKFeatureDefaults.shippingProfileKey`).
             SDKFeatureDefaults.shippingProfileKey: binary,
+            // Prompt tokens between Qwen4-35B-A3B's decode-only steps beside
+            // other models.
+            SDKFeatureDefaults.sharedHoldSpanKey: .exactValues(SDKFeatureDefaults.sharedHoldSpanValues),
+            // Qwen4-35B-A3B's step budget beside other models.
+            SDKFeatureDefaults.sharedStepTokensKey: .exactValues(SDKFeatureDefaults.sharedStepTokensValues),
+            // On in the SDK unless exactly `0`, which checks GLM-5.3-Flash
+            // weights in 1 MiB chunks on one core. Every byte is checked
+            // either way.
+            "DARKBLOOM_GLM5NEXT_PARALLEL_LOAD_CHECKS": binary,
+            // On unless exactly `0`, which reads GLM-5.3-Flash's files once to
+            // verify them and again to load them; `keep-cache` also leaves the
+            // files in the file cache.
+            GLM5NextManagedLoad.ReadMode.environmentKey: .exactValues(GLM5NextManagedLoad.ReadMode.values),
+            // `1` offers Flash-Next where it fits, `0` refuses it.
+            FlashNextLoadRefusal.environmentKey: binary,
+            // `1` lets a Flash-Next load set the kernel choices it shares with
+            // Qwen4-35B-A3B; the SDK leaves them alone by default.
+            "DARKBLOOM_QWEN4_EXP_SHARED_PREPARE": binary,
+            // On unless exactly `0`, which reads a model's files in full
+            // before and after a local-only load.
+            VerifiedLocalLoad.environmentKey: binary,
+            // On unless exactly `0`, which compiles each GPU kernel when a
+            // model load first uses it.
+            KernelWarmup.environmentKey: binary,
+            // On unless exactly `0`, which reads a load's files as before:
+            // fewer at once and around the file cache.
+            VerifiedReadMode.environmentKey: binary,
+            // On unless exactly `0`, which starts each step of an engine build
+            // when the build reaches it.
+            EarlyEnginePreparation.environmentKey: binary,
+            // On unless exactly `0`, which decodes base64 media character by
+            // character.
+            FastBase64Media.environmentKey: binary,
+            // `1` prepares Qwen4's media on a GPU stream of its own, `0` on the
+            // engine's; unset, the GPU decides (on for an M5 Ultra only).
+            FastImagePreparation.environmentKey: binary,
+            // `1` prepares the next image once the image prompt before it is
+            // read, `0` right away; unset, the GPU decides (M5 Ultra only).
+            ImagePromptsInTurn.environmentKey: binary,
+            // `1` evaluates the images of a Gemma 4 request one at a time, `0`
+            // in one run; unset, the GPU decides (on for an M5 Ultra only).
+            GemmaImageByImage.environmentKey: binary,
+            // On unless exactly `0`, which leaves Core Image's GPU code to be
+            // compiled on the first request with an image.
+            ImageResizeWarmup.environmentKey: binary,
+            // `1` prepares a Gemma 4 image with tables made once per image, `0`
+            // in every block; unset, the GPU decides (on for an M5 Ultra only).
+            gemmaVisionFastPathKey: binary,
             "DARKBLOOM_CBV2_FAIR_SHARE_DECODE": .exactValues(["0", "1", "true", "false", "yes", "no", "on", "off"]),
             "DARKBLOOM_CBV2_FAIR_SHARE_MIN_TOKENS": .boundedInteger(1...8),
             "DARKBLOOM_CBV2_FAIR_SHARE_TARGET_ROUND_US": .boundedInteger(1000...1_000_000),
@@ -213,6 +273,8 @@ public enum LaunchAgentForwardingRegistry {
         DeveloperSwitch.daemonStateFile.environmentKey,
         DeveloperSwitch.watchdogState.environmentKey,
         DeveloperSwitch.kvBackendGuard.environmentKey,
+        // Recovery must refuse exactly the selections the provider refuses.
+        FlashNextLoadRefusal.environmentKey,
     ]
 
     /// Every provider-service switch this registry classifies, each exactly once.
@@ -318,8 +380,9 @@ public enum LaunchAgentForwardingRegistry {
     /// rollback, which must reach the launchd provider job to take effect.
     /// `DARKBLOOM_GLM_PERSISTENT_WIRED_RESIDENCY`: the same default-on standing
     /// residency for a published GLM engine, with the same rollback values.
-    /// `DARKBLOOM_QWEN4_WIRED_RESIDENCY`: off by default; an on word gives a
-    /// Qwen4-35B-A3B slot the same standing residency, and must reach the job.
+    /// `DARKBLOOM_QWEN4_WIRED_RESIDENCY`: the same standing residency for a
+    /// Qwen4-35B-A3B slot, on by default beside other models on an M5 Ultra with
+    /// 256 GB or more, off elsewhere; an on word and the rollback `0` must both reach the job.
     /// `DARKBLOOM_QWEN4_WIRED_HEARTBEAT_MS`: that residency's idle heartbeat,
     /// 1000 ms by default; `0` is its rollback.
     /// `DARKBLOOM_MIMO_COMPLETE_PREFIX`: model-scoped SSD prefix caching is
@@ -338,6 +401,8 @@ public enum LaunchAgentForwardingRegistry {
     /// (`0`, `false`, `no` or `off` turns it off); on, a fleet-novel prompt that
     /// declares tools or continues a conversation still writes its complete
     /// checkpoints (`FollowUpCheckpointAdmission`).
+    /// `DARKBLOOM_PREFIX_CACHE_SSD_COVERED_WRITES`: on by default for Gemma 4
+    /// 26B; the rollback (`0`) must reach the job.
     /// `DARKBLOOM_TTFT_GDN_BLOCKED`: the SDK keeps a four-row Qwen GDN prompt
     /// kernel wherever its parity probe finds it bit-exact, which says nothing
     /// about speed; the stock-kernel rollback must reach the job. Spelled out
@@ -425,9 +490,10 @@ public enum LaunchAgentForwardingRegistry {
     /// `DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS`: GLM, the Super owner,
     /// Gemma 4 and Qwen4-35B-A3B run decode-only steps between prompt chunks by
     /// default; `0` is each rollback.
-    /// `DARKBLOOM_TTFT_TRACE` (diagnostic) and `DARKBLOOM_LOCAL_HEAD_HOLD_WAKE`:
-    /// off by default; an on word logs each streamed local request's first-token
-    /// path, and releases a held local response head at its first token.
+    /// `DARKBLOOM_TTFT_TRACE` (diagnostic): off by default; an on word logs each
+    /// streamed local request's first-token path.
+    /// `DARKBLOOM_LOCAL_HEAD_HOLD_WAKE`: on by default, releasing a held local
+    /// response head at its first token; `0` waits for the hold's next look.
     /// `DARKBLOOM_LIFECYCLE_WRITE_ON_CHANGE`: off by default; an on word has Only
     /// me's lifecycle loop write its state files only on change or every 2 s.
     /// `DARKBLOOM_NEMOTRON_SUPER_FIRST_CONTENT_REFUSAL`: Super refuses at once a
@@ -473,8 +539,14 @@ public enum LaunchAgentForwardingRegistry {
     /// step metadata cache; an on value enables each, unset keeps the parent.
     /// `DARKBLOOM_CERTIFIED_TOKENS` (default on; an off word restores the
     /// parent decoding for every model): the seam-wide certified-token rollback.
-    /// `DARKBLOOM_GEMMA4_NAX_GROUP32`: T3-KER's opt-in for the Gemma 4
-    /// row-mapped NAX group32 tile; unset or `0` keeps the parent kernel.
+    /// `DARKBLOOM_GEMMA4_NAX_GROUP32`: the Gemma 4 row-mapped NAX group32
+    /// tile, on by default on M5 Ultra; `0` keeps the parent kernel.
+    /// `DARKBLOOM_GEMMA4_PREFILL_BLOCK_GROUP` (SDK-read, once per process): how
+    /// many equal attention blocks of Gemma 4's prompts go to the GPU in one launch,
+    /// 4 by default on M5 Ultra, 1 on other chips; `0` sends each on its own. Outputs keep their bits.
+    /// `DARKBLOOM_GEMMA4_FUSED_EXPERT_REDUCTION` (SDK-read, once per process): Gemma
+    /// 4's prompts reduce their expert rows in one launch, by default on M5 Ultra
+    /// only; `0` restores the three passes, `1` turns it on for other M5 chips. Outputs keep their bits.
     /// `DARKBLOOM_GEMMA4_FUSED_NORMS` (SDK-read, once per process): exact `1`
     /// opts Gemma 4's decode-shaped forwards into the checked M5 kernels (norm
     /// chains, paged attention prologue, expert routing, GeGLU, expert sum);
@@ -742,8 +814,10 @@ public enum LaunchAgentForwardingRegistry {
         SSDPrefixCachePolicy.parallelStageFlag,
         SSDPrefixCachePolicy.terminalBeforePublicationFlag,
         FollowUpCheckpointAdmission.environmentKey,
+        SSDPrefixCachePolicy.coveredWritesFlag,
         SSDPrefixCachePolicy.ttlModeEnvironmentFlag,
         RequestCachePolicy.localServingEnvironmentKey,
+        LocalCacheScope.environmentKey,
         "DARKBLOOM_TTFT_GDN_BLOCKED",
         EngineV2SlotFactory.mimoRectangularVerifyEnvironmentKey,
         GemmaJSONAnswerPolicy.environmentKey,
@@ -833,6 +907,8 @@ public enum LaunchAgentForwardingRegistry {
         "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_MULTI_ROW",
         "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_TEMPERATURE",
         "DARKBLOOM_GEMMA4_NAX_GROUP32",
+        "DARKBLOOM_GEMMA4_PREFILL_BLOCK_GROUP",
+        "DARKBLOOM_GEMMA4_FUSED_EXPERT_REDUCTION",
         "DARKBLOOM_GEMMA4_FUSED_NORMS",
         "DARKBLOOM_GEMMA4_FUSED_ATTENTION_PROLOGUE",
         "DARKBLOOM_GEMMA4_FUSED_ROUTING",
@@ -1084,12 +1160,18 @@ public enum LaunchAgentForwardingRegistry {
         // The model types whose tool calls read `nullable` as Draft 7 does
         // (`ToolCallSchemaGuard.readsDraft7Nullable`); unset: Gemma 4 and Qwen4.
         ToolCallSchemaGuard.draft7NullableEnvironmentKey,
+        // A Gemma 4 prompt that fails to render on a tool's schema says so
+        // (`Gemma4UnsupportedToolSchema`); `0` keeps the template failure.
+        Gemma4UnsupportedToolSchema.environmentKey,
         // SDK-read (`GemmaHeldStartAtLimit`): a held partial Gemma start tag at
         // the token limit is text, not a cut call; `0` restores the cut call.
         "DARKBLOOM_GEMMA_HELD_START_AT_LIMIT_TEXT",
         // Opt-in (`1`): forced and no-tool call grammars cache their masks and
         // keep chained decode (`ToolConstraintMasks`); off by default.
         ToolConstraintMasks.environmentKey,
+        // A forced Gemma call's grammar reads the vocabulary once per state;
+        // `0` walks every token by itself (`GemmaForcedCallScan`).
+        GemmaForcedCallScan.environmentKey,
         // Flint's JSON strings admit `\uXXXX` exactly as JSONDecoder reads it;
         // `0` admits any four hex digits (`FlintJSONSurrogatePairs`, D7-S2).
         FlintJSONSurrogatePairs.environmentKey,
@@ -1159,6 +1241,7 @@ public enum LaunchAgentForwardingRegistry {
         Qwen4ImageReservation.environmentKey,
         MediaIngest.qwen4ImageMaxTokensKey,
         "DARKBLOOM_QWEN4_DECODE_TEXT_POSITIONS",
+        "DARKBLOOM_CBV2_ARRIVAL_ORDER_PREFILL",
         "DARKBLOOM_CBV2_DECODE_FIXED_COST",
         "DARKBLOOM_CBV2_DECODE_PRIORITY",
         "DARKBLOOM_CBV2_DECODE_ROW_COST",
@@ -1359,7 +1442,14 @@ public enum LaunchAgentForwardingRegistry {
         ProviderPressureSignals.alternateEnvironmentKey,
         // Provider OOM detection/containment & admission control.
         OOMContainment.environmentKey,
+        // The heartbeat says `draining` while containment refuses new work;
+        // `0` keeps `serving` or `idle` there.
+        OOMContainment.heartbeatEnvironmentKey,
         ProviderAdmissionControlPolicy.environmentKey,
+        // Signed digests of each loaded model's tokenizer files, for a
+        // coordinator that asks (`ModelArtifactProtocol`); `0` neither offers
+        // nor answers them.
+        ModelArtifactProtocol.environmentKey,
     ] + providerInferenceKeys
 
     // MARK: - Provider and watchdog environments

@@ -57,6 +57,7 @@ extension EngineV2Bridge {
     /// `pump` returns, on every exit path).
     func clearPumpTask(id: String, releaseNativeIdentity: Bool = false) {
         pumpTasks.removeValue(forKey: id)
+        rowsAwaitingRelease.remove(id)
         if releaseNativeIdentity {
             let removed = pendingSubmissionIDs.remove(id) != nil
             pendingCancellationIDs.remove(id)
@@ -166,6 +167,7 @@ extension EngineV2Bridge {
                 // otherwise leave the first-token bookkeeping unset.
                 if !sawFirstToken, !tokens.isEmpty {
                     sawFirstToken = true
+                    ImagePromptTurns.process.sawFirstToken(of: id)
                     recordFirstToken(
                         id: id, emissionTokens: tokens.count, profileNow: lastDeltaAt)
                     // A distributed response's first-content budget is met by
@@ -228,7 +230,14 @@ extension EngineV2Bridge {
                 // Only hold the pre-submit identity after active work ends:
                 // marking it pending during decode would divert ordinary cancel
                 // into the pre-admission cancellation path instead of the engine.
-                if nativeRetirement != nil { pendingSubmissionIDs.insert(id) }
+                if nativeRetirement != nil {
+                    pendingSubmissionIDs.insert(id)
+                    // The client may send its next request on this terminal,
+                    // before the retirement below frees the slot. A terminal
+                    // ahead of its checkpoint holds the slot for the whole
+                    // save, too long to wait for.
+                    if !terminalPrecedesPublication { rowsAwaitingRelease.insert(id) }
+                }
                 #if DEBUG
                 if let gate = _testBeforeNativeTerminal {
                     _testBeforeNativeTerminal = nil
@@ -321,6 +330,12 @@ extension EngineV2Bridge {
         }
         #endif
         releaseServiceAllowance(requestID: id)
+        #if DEBUG
+        if let hook = _testAfterServiceRelease {
+            _testAfterServiceRelease = nil
+            await hook()
+        }
+        #endif
         // Every exit releases only the resources owned by this submission.
         // Staging completion is an idempotent backstop for lookup misses.
         if holdsSharedReservation {

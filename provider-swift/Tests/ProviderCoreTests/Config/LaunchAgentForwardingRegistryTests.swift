@@ -138,11 +138,26 @@ struct LaunchAgentForwardingRegistryTests {
         "DARKBLOOM_CBV2_PREP_HOLD_MAX_MS",
         "DARKBLOOM_CBV2_PREP_HOLD_DEFER_TO_TAIL_ALIGN",
         "DARKBLOOM_QWEN4_SHIPPING_PROFILE",
+        "DARKBLOOM_QWEN4_SHARED_HOLD_SPAN",
+        "DARKBLOOM_QWEN4_SHARED_STEP_TOKENS",
+        "DARKBLOOM_FLASH_NEXT",
+        "DARKBLOOM_QWEN4_EXP_SHARED_PREPARE",
         "DARKBLOOM_QWEN4_PLANE_HEAD_PAIR8",
         "DARKBLOOM_QWEN4_MTP_LIST_IDS",
+        "DARKBLOOM_GLM5NEXT_PARALLEL_LOAD_CHECKS", "DARKBLOOM_GLM_SINGLE_READ_LOAD",
+        "DARKBLOOM_LOCAL_VERIFIED_LOAD", "DARKBLOOM_KERNEL_WARMUP", "DARKBLOOM_FAST_WEIGHT_READ",
+        "DARKBLOOM_EARLY_ENGINE_PREPARATION", "DARKBLOOM_FAST_IMAGE_PREPARATION",
+        "DARKBLOOM_IMAGE_PROMPTS_IN_TURN",
+        "DARKBLOOM_FAST_BASE64_MEDIA",
+        "DARKBLOOM_GEMMA_IMAGE_BY_IMAGE",
+        "DARKBLOOM_IMAGE_RESIZE_WARMUP",
+        "DARKBLOOM_GEMMA_VISION_FAST_PATH",
         "DARKBLOOM_QWEN4_GDN_PREFILL_SLIDE",
+        "DARKBLOOM_QWEN4_M5_MAX_PROFILE",
         "DARKBLOOM_QWEN4_PREFILL_ROW_OWNED_ROUTE",
         "MLXFAST_QWEN4_HC_PAIRS",
+        "DARKBLOOM_QWEN4_KERNEL_CHOICE_TABLE",
+        "DARKBLOOM_QWEN4_CHECK_BATCH",
         "DARKBLOOM_INKLING2_DECODE_CB_OPS",
         "DARKBLOOM_INKLING2_GATE_FEW",
         "DARKBLOOM_INKLING2_CERTIFIED_VERIFY",
@@ -189,6 +204,7 @@ struct LaunchAgentForwardingRegistryTests {
         "DARKBLOOM_QWEN4_ROUTER_PREFILL",
         "DARKBLOOM_QWEN4_DETOK_BATCH",
         "DARKBLOOM_QWEN4_PFMOE",
+        "DARKBLOOM_CBV2_ARRIVAL_ORDER_PREFILL",
         "DARKBLOOM_CBV2_DECODE_FIXED_COST",
         "DARKBLOOM_CBV2_DECODE_PRIORITY",
         "DARKBLOOM_CBV2_DECODE_ROW_COST",
@@ -260,6 +276,7 @@ struct LaunchAgentForwardingRegistryTests {
         "DARKBLOOM_CBV2_TURN_CONTINUATION",
         "DARKBLOOM_PREFIX_CACHE_SSD_COMPRESSION",
         "DARKBLOOM_PREFIX_CACHE_SSD_UTILITY_RETENTION",
+        "DARKBLOOM_PREFIX_CACHE_SSD_COVERED_WRITES",
         "DARKBLOOM_CBV2_ELASTIC_WINDOW",
         "DARKBLOOM_GEMMA_TP_ASSISTANT",
         "DARKBLOOM_GEMMA4_REQUEST_PROBE",
@@ -276,7 +293,7 @@ struct LaunchAgentForwardingRegistryTests {
         "DARKBLOOM_TTFT_SEGMENT_HOST_ZEROS", "DARKBLOOM_TTFT_MEDIA_PREP_STREAM", "DARKBLOOM_GEMMA_MEDIA_PREP_STREAM", "DARKBLOOM_MEMORY_AVAILABILITY",
         "DARKBLOOM_MIMO_PERSISTENT_WIRED_RESIDENCY", "DARKBLOOM_GLM_PERSISTENT_WIRED_RESIDENCY", "DARKBLOOM_QWEN4_WIRED_RESIDENCY", "DARKBLOOM_QWEN4_WIRED_HEARTBEAT_MS",
         "DARKBLOOM_MIMO_COMPLETE_PREFIX", "DARKBLOOM_PREFIX_CACHE_SSD_INCREMENTAL_CHECKPOINTS", "DARKBLOOM_PREFIX_CACHE_PARALLEL_STAGE", "DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION",
-        "DARKBLOOM_PREFIX_CACHE_FOLLOW_UP_WRITES", "DARKBLOOM_SSD_KV_TTL_MODE", "DARKBLOOM_LOCAL_CACHE_POLICY", "DARKBLOOM_TTFT_GDN_BLOCKED",
+        "DARKBLOOM_PREFIX_CACHE_FOLLOW_UP_WRITES", "DARKBLOOM_SSD_KV_TTL_MODE", "DARKBLOOM_LOCAL_CACHE_POLICY", "DARKBLOOM_LOCAL_CACHE_SCOPE", "DARKBLOOM_TTFT_GDN_BLOCKED",
         "DARKBLOOM_MIMO_RECTANGULAR_VERIFY", "DARKBLOOM_GEMMA_JSON_ANSWERS", "DARKBLOOM_JSON_ANSWERS_MEDIA", "DARKBLOOM_GEMMA_PROMPT_CONTRACT_V2",
         "DARKBLOOM_TTFT_PROMPT_CACHE", "DARKBLOOM_TTFT_PROMPT_CACHE_MB", "DARKBLOOM_TTFT_PROMPT_CACHE_VERIFY", "DARKBLOOM_TTFT_PROMPT_CACHE_TTL_SECONDS",
         "DARKBLOOM_UNAUTHORIZED_RECOVERY", "DARKBLOOM_STRICT_TOOL_GRAMMAR", "DARKBLOOM_STRICT_TOOL_GRAMMAR_ALL_TOOLS", "DARKBLOOM_QWEN36_STRICT_NULLABLE_CHOICE",
@@ -296,7 +313,7 @@ struct LaunchAgentForwardingRegistryTests {
         "DARKBLOOM_GEMMA4_NAX_ROW_MAP", "DARKBLOOM_GEMMA4_MTP_COMMAND_BUFFERS", "DARKBLOOM_GEMMA4_CB_OPS", "DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD",
         "DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD_SORTED", "DARKBLOOM_GEMMA4_CBV2_BATCH_DECODE_SCOPE", "DARKBLOOM_GEMMA4_MTP_ROW_WIDTHS", "DARKBLOOM_GEMMA4_PARALLEL_ARGMAX",
         "DARKBLOOM_GEMMA4_IDLE_WAKE", "DARKBLOOM_GEMMA4_IDLE_WAKE_LONG_BACKOFF", "DARKBLOOM_GEMMA4_IDLE_WAKE_COALESCE", "DARKBLOOM_CBV2_STEP_HOTPATH",
-        "DARKBLOOM_CERTIFIED_TOKENS", "DARKBLOOM_GEMMA4_NAX_GROUP32", "DARKBLOOM_GEMMA4_FUSED_NORMS", "DARKBLOOM_GEMMA4_FUSED_ATTENTION_PROLOGUE",
+        "DARKBLOOM_CERTIFIED_TOKENS", "DARKBLOOM_GEMMA4_NAX_GROUP32", "DARKBLOOM_GEMMA4_PREFILL_BLOCK_GROUP", "DARKBLOOM_GEMMA4_FUSED_EXPERT_REDUCTION", "DARKBLOOM_GEMMA4_FUSED_NORMS", "DARKBLOOM_GEMMA4_FUSED_ATTENTION_PROLOGUE",
         "DARKBLOOM_GEMMA4_FUSED_ROUTING", "DARKBLOOM_EXACT_GEGLU", "DARKBLOOM_GEMMA4_FUSED_EXPERT_SUM", "DARKBLOOM_QWEN_MTP_MAX_BATCH",
         "DARKBLOOM_QWEN_MTP_ROW_WIDTHS", "DARKBLOOM_QWEN_MTP_COHORT_DRAFTS", "DARKBLOOM_QWEN_MTP_VERIFY_SORT_MIN", "DARKBLOOM_GEMMA_MTP_LONE_ROW",
         "DARKBLOOM_GEMMA_MTP_TWO_DRAFTS", "DARKBLOOM_GEMMA_MTP_M5_ULTRA_LONE_ROW", "DARKBLOOM_GEMMA_MTP_MAX_PROMPT_TOKENS", "DARKBLOOM_GEMMA_LAYER_SUBMIT",
@@ -319,7 +336,7 @@ struct LaunchAgentForwardingRegistryTests {
         "DARKBLOOM_TOOL_REASONING_HOLD_QWEN4", "DARKBLOOM_INKLING_AUTO_CALL_RETRY", "DARKBLOOM_GEMMA_AUTO_CALL_RETRY", "DARKBLOOM_GEMMA_AUTO_CALL_CHECK",
         "DARKBLOOM_GEMMA_TOOL_ARGUMENT_CHECKS", "DARKBLOOM_GEMMA_AUTO_TOOL_FRAME_AT_LIMIT", "DARKBLOOM_TOOL_ARGUMENT_NULLS", "DARKBLOOM_TOOL_ARGUMENT_FORMATS",
         "DARKBLOOM_TOOL_SCHEMA_TYPELESS_NULL", "DARKBLOOM_TOOL_SCHEMA_PASSTHROUGH", "DARKBLOOM_TOOL_SCHEMA_TRISTATE", "DARKBLOOM_TOOL_PATTERN_REGEX",
-        "DARKBLOOM_GEMMA_AUTO_TOOL_GRAMMAR", "DARKBLOOM_GEMMA_TOOL_FAST_PATH", "DARKBLOOM_TOOL_CALL_SCHEMA_GUARD", "DARKBLOOM_TOOL_ARGS_DRAFT7_NULLABLE", "DARKBLOOM_GEMMA_HELD_START_AT_LIMIT_TEXT", "DARKBLOOM_TOOL_CONSTRAINT_MASKS", "DARKBLOOM_FLINT_SURROGATE_PAIRS", "DARKBLOOM_LOGPROB_RAW_BYTES",
+        "DARKBLOOM_GEMMA_AUTO_TOOL_GRAMMAR", "DARKBLOOM_GEMMA_TOOL_FAST_PATH", "DARKBLOOM_TOOL_CALL_SCHEMA_GUARD", "DARKBLOOM_TOOL_ARGS_DRAFT7_NULLABLE", "DARKBLOOM_GEMMA_TOOL_SCHEMA_REFUSAL", "DARKBLOOM_GEMMA_HELD_START_AT_LIMIT_TEXT", "DARKBLOOM_TOOL_CONSTRAINT_MASKS", "DARKBLOOM_GEMMA_FORCED_CALL_SCAN", "DARKBLOOM_FLINT_SURROGATE_PAIRS", "DARKBLOOM_LOGPROB_RAW_BYTES",
         "DARKBLOOM_LOGPROB_BYTE_FALLBACK", "DARKBLOOM_LOGPROB_FINITE_CLAMP", "DARKBLOOM_LOGPROBS_RETURNED_THOUGHT_FILTER", "DARKBLOOM_SEED_ANY_INTEGER",
         "DARKBLOOM_MAX_COMPLETION_TOKENS", "DARKBLOOM_CONTEXT_REFUSAL_AS_PAIR", "DARKBLOOM_REASONING_TOKENS_FROM_IDS", "DARKBLOOM_SUPER_STOP_SCOPE",
         "DARKBLOOM_NATIVE_BLOCK_STOP_SCOPE", "DARKBLOOM_STREAM_FAILURE_CLASS", "DARKBLOOM_COLLECTED_LOGPROBS_AS_STREAMED", "DARKBLOOM_RESPONSES_INCOMPLETE_ITEM",
@@ -362,7 +379,7 @@ struct LaunchAgentForwardingRegistryTests {
         "DARKBLOOM_MLX_CACHE_LIMIT_GB", "DARKBLOOM_MLX_MEMORY_RESERVE_GB", "DARKBLOOM_R2_CDN_URL", "DARKBLOOM_CLUSTER_LOCAL_UPDATE_RESTART",
         "DARKBLOOM_CLUSTER_MEMORY_REFUSAL_REPLAN", "DARKBLOOM_CLUSTER_JOURNAL_AUTO_RECOVER", "DARKBLOOM_CLUSTER_UPDATE_REPLAN_GUARD", "DARKBLOOM_SERVING_VOLUME_CHECK",
         "DARKBLOOM_PROVIDER_PRESSURE_PROTOCOL", "DARKBLOOM_PROVIDER_PRESSURE_SIGNALS",
-        "DARKBLOOM_PROVIDER_OOM_CONTAINMENT", "DARKBLOOM_PROVIDER_ADMISSION_CONTROL",
+        "DARKBLOOM_PROVIDER_OOM_CONTAINMENT", "DARKBLOOM_OOM_CONTAINMENT_HEARTBEAT", "DARKBLOOM_PROVIDER_ADMISSION_CONTROL", "DARKBLOOM_MODEL_ARTIFACT_PROTOCOL",
     ]
     static let expectedQwen4Keys = [
         "DARKBLOOM_QWEN4_BATCHED_QSA", "DARKBLOOM_QWEN4_MULTIROW", "DARKBLOOM_QWEN4_COMPANY_INVARIANT_PREFILL", "DARKBLOOM_QWEN4_MIXED_PREFILL_LAYERS",
@@ -370,8 +387,9 @@ struct LaunchAgentForwardingRegistryTests {
         "DARKBLOOM_QWEN4_ROUTER_WIDE", "DARKBLOOM_QWEN4_QMV_INTERLEAVE", "DARKBLOOM_QWEN4_GDN_ROW_BATCH", "DARKBLOOM_CBV2_PAGED_SHARED_ROW_TRANSFERS",
         "DARKBLOOM_QWEN4_MULTIROW_GDN_STEP", "DARKBLOOM_QWEN4_MULTIROW_MOE_FOLDS", "DARKBLOOM_QWEN4_MULTIROW_QSA_FOLDS", "DARKBLOOM_QWEN4_MULTIROW_QMV_GROUPED",
         "DARKBLOOM_QWEN4_INDEX_ROW_BATCH", "DARKBLOOM_QWEN4_MULTIROW_ROUTER_GEMV", "DARKBLOOM_QWEN4_MULTIROW_MOE_ROUTER_LAUNCH", "DARKBLOOM_QWEN4_MULTIROW_MOE_ROWS_ADJACENT",
-        "DARKBLOOM_QWEN4_MULTIROW_QMV_MULTI_TOKEN", "DARKBLOOM_QWEN4_HEAD_MULTIROW", "DARKBLOOM_QWEN4_GDN_ROW_STATES", "DARKBLOOM_CBV2_PAGED_ROWS_SDPA",
-        "DARKBLOOM_QWEN4_MTP_COHORTS", "DARKBLOOM_QWEN4_MTP_ROW_WIDTHS", "DARKBLOOM_QWEN4_MTP_COHORT_DRAFTS", "DARKBLOOM_QWEN4_MTP_ORDINARY_HISTORY",
+        "DARKBLOOM_QWEN4_MULTIROW_QMV_MULTI_TOKEN", "DARKBLOOM_QWEN4_HEAD_MULTIROW", "DARKBLOOM_QWEN4_GDN_ROW_STATES", "DARKBLOOM_QWEN4_GDN_STATES_IN_PLACE", "DARKBLOOM_CBV2_PAGED_ROWS_SDPA",
+        "DARKBLOOM_QWEN4_MTP_COHORTS", "DARKBLOOM_QWEN4_MTP_ROW_WIDTHS", "DARKBLOOM_QWEN4_MTP_COHORT_DRAFTS", "DARKBLOOM_QWEN4_MTP_ORDINARY_HISTORY", "DARKBLOOM_QWEN4_MTP_IMAGE_REQUESTS",
+        "DARKBLOOM_QWEN4_MULTIROW_POSITIONS", "DARKBLOOM_QWEN4_MTP_IMAGE_ALONE",
         "DARKBLOOM_QWEN4_MTP_CB_OPS", "DARKBLOOM_QWEN4_MTP_DRAFT_VOCAB_CAP", "DARKBLOOM_QWEN4_MTP_GRAMMAR", "DARKBLOOM_QWEN4_MTP_STOP_STRINGS",
         "DARKBLOOM_QWEN4_TOOL_ARGUMENT_CHECKS", "DARKBLOOM_QWEN4_MTP_GRAMMAR_ALONE", "DARKBLOOM_CBV2_MTP_COLD_REFRESH", "DARKBLOOM_QWEN4_MTP_CHAINED_BASELINE",
         "DARKBLOOM_CBV2_MTP_CHAINED_PROBE", "DARKBLOOM_QWEN4_MTP_D3_BUMP", "DARKBLOOM_QWEN4_MTP_COPY_ROUNDS_AS_SAMPLES", "DARKBLOOM_QWEN4_MTP_CONTEXT_COPY",
@@ -387,6 +405,8 @@ struct LaunchAgentForwardingRegistryTests {
         "DARKBLOOM_QWEN4_HC_TOKEN_GROUPED", "DARKBLOOM_QWEN4_HC_FUSE_RESIDUAL", "DARKBLOOM_QWEN4_HC_WIDE_SPLIT", "DARKBLOOM_QWEN4_HC_SPLIT",
         "DARKBLOOM_QWEN4_EXACT_SHARED_GATE", "DARKBLOOM_QWEN4_QMV_MULTI_GROUPED", "DARKBLOOM_QWEN4_QMV_SPLIT_WINDOW", "DARKBLOOM_QWEN4_MOE_TAIL_LANE_COMBINE",
         "DARKBLOOM_QWEN4_MOE_FRONT_EARLY_RANKS", "DARKBLOOM_QWEN_GDN_FROZEN_TREE_WALK", "DARKBLOOM_QWEN4_HC_PREFILL", "DARKBLOOM_QWEN4_HC_PREFILL_NAX",
+        "DARKBLOOM_QWEN4_LAST_LAYER_HISTORY_TAIL",
+        "DARKBLOOM_QWEN4_HC_PREFILL_DOWN_WIDE", "DARKBLOOM_QWEN4_SHARED_GATE_UP_WIDE", "DARKBLOOM_QWEN4_GDN_WIDE_GATED_NORM",
         "DARKBLOOM_QWEN4_QSA_NAX", "DARKBLOOM_QWEN4_QSA_INDEXER_NAX", "DARKBLOOM_QWEN4_GDN_PIPELINED", "DARKBLOOM_QWEN4_QSA_PREFILL_STRIDED_KV",
         "DARKBLOOM_QWEN4_PREFILL_MIRROR", "DARKBLOOM_QWEN4_GDN_PACKED", "DARKBLOOM_QWEN4_A3B_PREFILL_TILES", "DARKBLOOM_QWEN4_MOE_PREFILL",
         "DARKBLOOM_QWEN4_GDN_PREFILL_FOLD", "DARKBLOOM_QWEN4_QSA_ONE_WARP", "DARKBLOOM_QWEN4_QSA_KEY_MAJOR", "DARKBLOOM_QWEN4_QSA_POOLED_INCREMENTAL_PREFILL",
@@ -416,6 +436,7 @@ struct LaunchAgentForwardingRegistryTests {
         "DARKBLOOM_QWEN4_PREFILL_STATE_TIE", "DARKBLOOM_QWEN4_MTP_STATE_SPECS", "DARKBLOOM_QWEN4_MTP_DECLARE_NATIVE", "DARKBLOOM_QWEN4_MTP_BACKLOG_MIRROR_COUPLED",
         "DARKBLOOM_QWEN4_QSA_DECLARE_NATIVE", "DARKBLOOM_QWEN4_QSA_DECLARE_TIGHT", "DARKBLOOM_QWEN4_PREFILL_MIRROR_CHARGED", "DARKBLOOM_QWEN4_PREFILL_MIRROR_NEEDS_ADMISSION",
         "DARKBLOOM_QWEN4_MTP_BACKLOG_TIGHT", "DARKBLOOM_QWEN4_SMALL_LIMIT_THINKING_OFF", "DARKBLOOM_QWEN4_AUTO_CALL_CHECK", "DARKBLOOM_QWEN4_AUTO_CALL_RETRY",
+        "DARKBLOOM_QWEN4_STREAM_TOOL_CALLS",
         "DARKBLOOM_QWEN4_PREPARE_MTP_KERNELS",
         "DARKBLOOM_QWEN4_CHECKPOINT_GRID", "DARKBLOOM_QWEN4_CHECKPOINT_DUAL_TIER", "DARKBLOOM_QWEN4_MTP_RESTORE_HOST", "DARKBLOOM_QWEN4_MTP_SHORT_PRIME",
         "DARKBLOOM_QWEN4_MTP_TAIL_V2", "DARKBLOOM_QWEN4_MTP_TRIM_BACKLOG", "DARKBLOOM_QWEN4_RETAIN_SEGMENT_MIB", "DARKBLOOM_CBV2_AUX_VM_PAGES",
@@ -430,6 +451,7 @@ struct LaunchAgentForwardingRegistryTests {
     ]
     static let expectedWatchdogKeys = [
         "DARKBLOOM_NO_UPDATE_CHECK", "DARKBLOOM_STATE_FILE", "DARKBLOOM_WATCHDOG_STATE", "DARKBLOOM_KV_BACKEND_GUARD",
+        "DARKBLOOM_FLASH_NEXT",
     ]
 
     @Test func reinstallClearsMarkedPromotionsAndKeepsOperatorZeros() throws {
@@ -513,6 +535,39 @@ struct LaunchAgentForwardingRegistryTests {
         }
     }
 
+    @Test(arguments: [
+        "DARKBLOOM_GLM5NEXT_PARALLEL_LOAD_CHECKS", "DARKBLOOM_GLM_SINGLE_READ_LOAD",
+        "DARKBLOOM_LOCAL_VERIFIED_LOAD", "DARKBLOOM_KERNEL_WARMUP", "DARKBLOOM_FAST_WEIGHT_READ",
+        "DARKBLOOM_EARLY_ENGINE_PREPARATION", "DARKBLOOM_FAST_IMAGE_PREPARATION",
+        "DARKBLOOM_IMAGE_PROMPTS_IN_TURN",
+        "DARKBLOOM_FAST_BASE64_MEDIA",
+        "DARKBLOOM_GEMMA_IMAGE_BY_IMAGE",
+        "DARKBLOOM_IMAGE_RESIZE_WARMUP",
+        "DARKBLOOM_GEMMA_VISION_FAST_PATH",
+    ])
+    func loadRollbacksReachTheServingProcess(key: String) throws {
+        // On by default; exactly `0` is the rollback.
+        func removedAtLaunch(_ environment: [String: String]) -> [String] {
+            ServingProcessEnvironment.disallowedKeys(
+                in: environment, injected: [], qwen4ResidencyProjected: false)
+        }
+        for value in ["0", "1"] + (key.hasSuffix("SINGLE_READ_LOAD") ? ["keep-cache"] : []) {
+            let installed = try Self.plistEnvironment(environment: [key: value])
+            #expect(installed == [key: value], "\(value)")
+            #expect(try Self.plistEnvironment(environment: installed) == installed)
+            #expect(removedAtLaunch(installed).isEmpty, "\(value)")
+            #expect(try Self.watchdogPlistEnvironment(installed).isEmpty)
+        }
+        for invalid in ["", " 0", "false", "off", "2"] {
+            #expect(try Self.plistEnvironment(environment: [key: invalid]).isEmpty, "\(invalid)")
+        }
+        #expect(try Self.plistEnvironment(environment: [:])[key] == nil)
+        // A `GLM53_` name reaches neither the service nor a serving process.
+        let unprefixed = "GLM53_PARALLEL_LOAD_CHECKS"
+        #expect(try Self.plistEnvironment(environment: [unprefixed: "0"]).isEmpty)
+        #expect(removedAtLaunch([unprefixed: "0"]) == [unprefixed])
+    }
+
     @Test func prepHoldBoundReachesTheService() throws {
         // 500 ms in the SDK when unset; `0` turns the hold off.
         let key = "DARKBLOOM_CBV2_PREP_HOLD_MAX_MS"
@@ -526,6 +581,26 @@ struct LaunchAgentForwardingRegistryTests {
             #expect(try Self.plistEnvironment(environment: [key: invalid]).isEmpty, "\(invalid)")
         }
         #expect(try Self.plistEnvironment(environment: [:])[key] == nil)
+    }
+
+    @Test func qwen4LoadCheckRollbacksReachTheServingProcess() throws {
+        for (key, forwarded, refused) in [
+            ("DARKBLOOM_QWEN4_KERNEL_CHOICE_TABLE", ["0", "1"], ["", "off", "2"]),
+            ("DARKBLOOM_QWEN4_CHECK_BATCH", ["1", "16", "64"], ["", "0", "65", "x"]),
+        ] {
+            for value in forwarded {
+                let installed = try Self.plistEnvironment(environment: [key: value])
+                #expect(installed == [key: value], "\(key)=\(value)")
+                #expect(
+                    ServingProcessEnvironment.disallowedKeys(
+                        in: installed, injected: [], qwen4ResidencyProjected: false
+                    ).isEmpty, "\(key)=\(value)")
+                #expect(try Self.watchdogPlistEnvironment(installed).isEmpty)
+            }
+            for value in refused {
+                #expect(try Self.plistEnvironment(environment: [key: value]).isEmpty, "\(key)=\(value)")
+            }
+        }
     }
 
     @Test func prepHoldTailAlignDeferralReachesTheService() throws {
@@ -640,12 +715,12 @@ struct LaunchAgentForwardingRegistryTests {
     }
 
     @Test func frozenExpectedKeySnapshotMatchesRegistry() {
-        #expect(Self.expectedInferenceKeys.count == 596)
-        #expect(Self.expectedServiceOnlyKeys.count == 28)
-        #expect(Self.expectedQwen4Keys.count == 216)
+        #expect(Self.expectedInferenceKeys.count == 622)
+        #expect(Self.expectedServiceOnlyKeys.count == 30)
+        #expect(Self.expectedQwen4Keys.count == 225)
         #expect(Self.expectedSpecialKeys.count == 5)
         #expect(Self.expectedNetworkKeys.count == 2)
-        #expect(Self.expectedWatchdogKeys.count == 4)
+        #expect(Self.expectedWatchdogKeys.count == 5)
         let expectedInference = Set(Self.expectedInferenceKeys)
         let expectedProvider = expectedInference
             .union(Self.expectedServiceOnlyKeys)
@@ -654,23 +729,23 @@ struct LaunchAgentForwardingRegistryTests {
             .union(Self.expectedNetworkKeys)
         let expectedWatchdog = Set(Self.expectedWatchdogKeys)
         let expectedAll = expectedProvider.union(expectedWatchdog)
-        #expect(expectedAll.count == 850)
+        #expect(expectedAll.count == 887)
         #expect(Set(LaunchAgentForwardingRegistry.providerInferenceKeys) == expectedInference)
-        #expect(LaunchAgentForwardingRegistry.providerInferenceKeys.count == 596)
+        #expect(LaunchAgentForwardingRegistry.providerInferenceKeys.count == 622)
         #expect(Set(LaunchAgent.inferencePassthroughEnvKeys) == expectedInference)
-        #expect(LaunchAgent.inferencePassthroughEnvKeys.count == 596)
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.count == 622)
         #expect(Set(LaunchAgent.passthroughEnvKeys) == expectedInference.union(Self.expectedServiceOnlyKeys))
-        #expect(LaunchAgent.passthroughEnvKeys.count == 624)
+        #expect(LaunchAgent.passthroughEnvKeys.count == 652)
         #expect(Set(LaunchAgentForwardingRegistry.providerServiceKeys)
             == expectedInference.union(Self.expectedServiceOnlyKeys))
-        #expect(LaunchAgentForwardingRegistry.providerServiceKeys.count == 624)
+        #expect(LaunchAgentForwardingRegistry.providerServiceKeys.count == 652)
         #expect(Set(LaunchAgentForwardingRegistry.providerServiceEntries.map(\.key)) == expectedProvider)
-        #expect(LaunchAgentForwardingRegistry.providerServiceEntries.count == 847)
+        #expect(LaunchAgentForwardingRegistry.providerServiceEntries.count == 884)
         #expect(Set(LaunchAgentForwardingRegistry.watchdogKeys) == expectedWatchdog)
         #expect(WatchdogAgent.passthroughEnvKeys == Self.expectedWatchdogKeys)
-        #expect(LaunchAgentForwardingRegistry.watchdogEntries.count == 4)
+        #expect(LaunchAgentForwardingRegistry.watchdogEntries.count == 5)
         #expect(Set(LaunchAgentForwardingRegistry.entries.map(\.key)) == expectedAll)
-        #expect(LaunchAgentForwardingRegistry.entries.count == 851)
+        #expect(LaunchAgentForwardingRegistry.entries.count == 889)
         #expect(LaunchAgentForwardingRegistry.providerServiceEntries.filter { $0.rule == .restoringQwen4 }
             .map(\.key).sorted() == Self.expectedQwen4Keys.sorted())
         let specialRuleKeys = Set(LaunchAgentForwardingRegistry.providerServiceEntries.filter {
@@ -747,7 +822,7 @@ struct LaunchAgentForwardingRegistryTests {
             == LaunchAgentForwardingRegistry.watchdogEntries.count)
         #expect(WatchdogAgent.passthroughEnvKeys == LaunchAgentForwardingRegistry.watchdogKeys)
         #expect(Set(providerKeys).intersection(LaunchAgentForwardingRegistry.watchdogKeys)
-            == ["DARKBLOOM_KV_BACKEND_GUARD"])
+            == ["DARKBLOOM_KV_BACKEND_GUARD", "DARKBLOOM_FLASH_NEXT"])
 
         for key in Qwen4KillSwitches.all.map(\.key) {
             #expect(LaunchAgentForwardingRegistry.entry(for: key)?.rule == .restoringQwen4, "\(key)")

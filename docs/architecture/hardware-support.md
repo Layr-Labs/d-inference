@@ -1,6 +1,6 @@
 # Hardware support and the provider memory model
 
-> Last updated: 2026-12-21
+> Last updated: 2026-12-22
 
 What hardware the provider runs on and how it decides, in bytes, whether a
 model may load and how much KV cache each resident model may use. Read this to
@@ -520,7 +520,7 @@ page-rounding allowance, then 1 GiB for loader metadata/small objects. Complete
 index/header coverage, bounded headers and native non-FP16 layouts are required;
 unknown layouts retain ordinary padding. Release network serving permits no
 SSD offload: Flash-Next keeps its table resident at ordinary padding, and the
-network withholds it pending qualification even where the quote fits
+network offers it only where that quote fits `AutopilotBuildEligibility.fitsLoadBudget`
 (`Qwen4NetworkPolicy.flashNextWithheldReason`). Every load still adds
 `activationReserve + minimumLoadKVBytes` and passes the same real-OS clamp and
 atomic pending-load permit.

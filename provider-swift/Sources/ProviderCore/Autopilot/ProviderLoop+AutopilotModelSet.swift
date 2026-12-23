@@ -41,7 +41,7 @@ extension ProviderLoop {
     /// only carrier of inventory metadata, so a build the coordinator has not
     /// seen waits for a re-registration unless it is advertised (`models_update`).
     func addAutopilotCachedBuild(_ model: ModelInfo) {
-        guard !FlashNextLoadRefusal.blocks(model.id, type: model.modelType) else { return }
+        guard !FlashNextLoadRefusal.blocks(model) else { return }
         guard autopilotConsented, let hash = model.weightHash, !hash.isEmpty,
               AutopilotModelSet.isReportableID(model.id), autopilotSetHasRoom(for: model.id) else { return }
         let isNew = autopilotInventoryModels[model.id]?.weightHash != hash
@@ -82,7 +82,7 @@ extension ProviderLoop {
     func verifyAutopilotCandidates(_ pending: AutopilotStartInventory.Pending, source: String? = nil) async {
         var joined = false
         for candidate in pending.models {
-            if FlashNextLoadRefusal.blocks(candidate.id, type: candidate.modelType) { continue }
+            if FlashNextLoadRefusal.blocks(candidate) { continue }
             guard !Task.isCancelled, !isShuttingDown, autopilotConsented else { break }
             guard autopilotInventoryModels[candidate.id] == nil else { continue }
             let hashed = await Task.detached(priority: .utility) { () -> ModelInfo? in

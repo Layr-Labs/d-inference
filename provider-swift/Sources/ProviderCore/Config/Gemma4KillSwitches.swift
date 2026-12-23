@@ -78,6 +78,8 @@ public enum Gemma4KillSwitches {
         Switch("DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD", .offWord, onByDefault: true),
         Switch("DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD_SORTED", .offWord, onByDefault: true),
         Switch("DARKBLOOM_GEMMA4_NAX_GROUP32", .offWord),
+        Switch("DARKBLOOM_GEMMA4_PREFILL_BLOCK_GROUP", .oneOf(["0", "1"]), onByDefault: true),
+        Switch("DARKBLOOM_GEMMA4_FUSED_EXPERT_REDUCTION", .exactly("0"), onByDefault: true),
         Switch("DARKBLOOM_GEMMA4_FUSED_NORMS", .exactly("0")),
         Switch("DARKBLOOM_GEMMA4_FUSED_ATTENTION_PROLOGUE", .exactly("0"), onByDefault: true),
         Switch("DARKBLOOM_GEMMA4_FUSED_ROUTING", .exactly("0"), onByDefault: true),

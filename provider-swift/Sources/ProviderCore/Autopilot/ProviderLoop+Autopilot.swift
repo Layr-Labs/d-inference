@@ -12,7 +12,7 @@ extension ProviderLoop {
     }
 
     /// Whether Autopilot may place other models onto this Mac: not while this process applied a shipping profile
-    /// at start, which loads no model but the one it was decided for (`SDKFeatureDefaults.shippingProfileRefusal`).
+    /// at start for one model, which loads no other (`SDKFeatureDefaults.shippingProfileRefusal`).
     /// A consented snapshot reports `plannable: false` with its reason (`attachAutopilotProviderReport`).
     var autopilotPlannable: Bool { appliedShippingProfile?.limitsLoads != true }
 

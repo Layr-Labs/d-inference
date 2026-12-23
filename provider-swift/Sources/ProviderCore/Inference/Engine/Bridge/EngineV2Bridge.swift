@@ -359,12 +359,13 @@ public actor EngineV2Bridge {
     /// suspended this actor. The marker survives an early engine-cancel miss
     /// and is consumed only after pre-submit cleanup or queue acknowledgement.
     var pendingCancellationIDs: Set<String> = []
-    /// Rows a cancel reached that still hold their serving slot: the engine
-    /// drops a cancelled row at its next step, and its pump releases the slot
-    /// and its KV after that (`EngineV2Bridge+Events`). A capacity refusal
-    /// meanwhile waits for one (`waitForCancelledRowRelease`). Each leaves at
-    /// its release (`releaseServiceAllowance`).
-    var cancelledRowsAwaitingRelease: Set<String> = []
+    /// Rows about to give back their serving slot: a cancelled row, which the
+    /// engine drops at its next step, and a finished row whose client has its
+    /// terminal before the engine retires it. Their pumps release the slot and
+    /// its KV after that (`EngineV2Bridge+Events`). A capacity refusal
+    /// meanwhile waits for one (`waitForRetiringRowRelease`). Each leaves when
+    /// its pump has ended (`clearPumpTask`), or at its release if it has none.
+    var rowsAwaitingRelease: Set<String> = []
     /// `CancelledRowAdmissionWait.current`, per bridge so a test can turn it off.
     var waitsForCancelledRows = CancelledRowAdmissionWait.current
     /// Profiler identity for submissions that are pending engine admission
@@ -389,9 +390,9 @@ public actor EngineV2Bridge {
     var pendingEngineIDs: Set<CBv2RequestID> = []
     /// Provider request-id → engine request-id, for `cancel`.
     var idMap: [String: CBv2RequestID] = [:]
-    /// Monotonic engine-id counter for UNSEEDED requests. Lives in the low
-    /// half of the id space (seeded requests derive TAGGED ids with bit 63
-    /// set — see `stableSeededRawId`), so the two families cannot collide:
+    /// Monotonic engine-id counter for every request without a seed-derived
+    /// id. Lives in the low half of the id space (derived ids are TAGGED with
+    /// bit 63 set — see `stableSeededRawId`), so the two families cannot collide:
     /// reaching 2^63 monotonic ids is unattainable at any real submit rate.
     var nextRawId: UInt64 = 1
     /// Receipt correlation is submission-unique even when the seeded sampler
@@ -826,6 +827,14 @@ public actor EngineV2Bridge {
 
     func _testInstallBeforeServiceRelease(_ hook: @escaping @Sendable () async -> Void) {
         _testBeforeServiceRelease = hook
+    }
+
+    /// One-shot, awaited after a pump released its service charge and before
+    /// it ends (`clearPumpTask`).
+    var _testAfterServiceRelease: (@Sendable () async -> Void)?
+
+    func _testInstallAfterServiceRelease(_ hook: @escaping @Sendable () async -> Void) {
+        _testAfterServiceRelease = hook
     }
 
     func _testRequestReleaseWaiterCount() -> Int { requestReleaseWaiters.count }

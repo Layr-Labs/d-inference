@@ -747,6 +747,7 @@ struct QwenVLMTargetExtractionTests {
                 messages: [ChatMessage(role: "user", content: "fixture")],
                 max_tokens: 1, seed: 42)
             var engineIDs: [CBv2RequestID] = []
+            var randomStreams: [UInt64] = []
             var receipts: [CBv2RequestID] = []
             for index in 0..<2 {
                 let providerID = "hybrid-seam-\(index)"
@@ -759,13 +760,14 @@ struct QwenVLMTargetExtractionTests {
                 let queued = loop.onEngineQueueSync {
                     let request = loop.scheduler.record(for: engineID)?.request
                     // No step is in flight. Retire through the engine's real
-                    // cancellation cleanup so the stable ID can be reused.
+                    // cancellation cleanup before the identical one is sent.
                     loop.finishRequest(engineID, reason: .cancelled)
                     return request
                 }
                 let submitted = try #require(queued)
                 #expect(submitted.id == engineID)
                 engineIDs.append(engineID)
+                randomStreams.append(try #require(submitted.sampling.randomStream))
                 if hybridEnabled {
                     receipts.append(try #require(submitted.prefixCacheReceiptID))
                 } else {
@@ -777,10 +779,11 @@ struct QwenVLMTargetExtractionTests {
                 }
                 #expect(cancelled)
             }
-            #expect(engineIDs[0] == engineIDs[1])
+            // Identical seeded requests share the random stream, not the engine ID.
+            #expect(engineIDs[0] != engineIDs[1])
+            #expect(randomStreams[0] == randomStreams[1])
             if hybridEnabled {
                 #expect(receipts[0] != receipts[1])
-                #expect(receipts.allSatisfy { $0 != engineIDs[0] })
             }
             #expect((engine.hybridPrefixCache?.stats.entries ?? 0) == 0)
         } catch {
@@ -926,6 +929,7 @@ struct QwenVLMTargetExtractionTests {
                 messages: [ChatMessage(role: "user", content: "fixture")],
                 max_tokens: 1, seed: 42)
             var engineIDs: [CBv2RequestID] = []
+            var randomStreams: [UInt64] = []
             var receipts: [CBv2RequestID] = []
             for index in 0..<2 {
                 let providerID = "complete-seam-\(index)"
@@ -938,13 +942,14 @@ struct QwenVLMTargetExtractionTests {
                 let queued = loop.onEngineQueueSync {
                     let request = loop.scheduler.record(for: engineID)?.request
                     // No step is in flight. Retire through the engine's real
-                    // cancellation cleanup so the stable ID can be reused.
+                    // cancellation cleanup before the identical one is sent.
                     loop.finishRequest(engineID, reason: .cancelled)
                     return request
                 }
                 let submitted = try #require(queued)
                 #expect(submitted.id == engineID)
                 engineIDs.append(engineID)
+                randomStreams.append(try #require(submitted.sampling.randomStream))
                 if cacheEnabled {
                     receipts.append(try #require(submitted.prefixCacheReceiptID))
                 } else {
@@ -956,10 +961,11 @@ struct QwenVLMTargetExtractionTests {
                 }
                 #expect(cancelled)
             }
-            #expect(engineIDs[0] == engineIDs[1])
+            // Identical seeded requests share the random stream, not the engine ID.
+            #expect(engineIDs[0] != engineIDs[1])
+            #expect(randomStreams[0] == randomStreams[1])
             if cacheEnabled {
                 #expect(receipts[0] != receipts[1])
-                #expect(receipts.allSatisfy { $0 != engineIDs[0] })
             }
         } catch {
             await bridge.shutdown()

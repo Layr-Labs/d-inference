@@ -248,6 +248,22 @@ class JSONAnswerConstraint: CBv2TokenConstraint, @unchecked Sendable {
         return allowed
     }
 
+    /// `allowedTokenIDs` for one token: its own transition, no set. A drafted
+    /// answer is verified by it (`CBv2MTPNaturalGrammarSource`).
+    func allows(state: Int, remainingTokens: Int, tokenID: Int) -> Bool? {
+        lock.lock(); defer { lock.unlock() }
+        guard !resourceExhausted, remainingTokens > 0, states.indices.contains(state) else { return false }
+        if let close = thinkCloseTokenID, thoughtMustEnd(states[state], remainingTokens: remainingTokens) {
+            return tokenID == close
+        }
+        guard vocabulary.pieces.indices.contains(tokenID) else { return false }
+        let boundary = states[state].maskEquivalent(leadingRuns: leadingRuns)
+        if vocabulary.stopTokenIDs.contains(tokenID) {
+            return vocabulary.answerEOS.contains(tokenID) && boundary.isComplete(format.grammar)
+        }
+        return transition(boundary, token: tokenID) != nil
+    }
+
     /// The allowed set depends on the budget only through `remainingTokens > 0`
     /// and, on a reserved thought, whether it must end now (one shared key),
     /// and interned state ids are never reused, so the CBv2 sampler may keep one

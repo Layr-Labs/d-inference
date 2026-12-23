@@ -154,6 +154,36 @@ struct QwenByteTestTokenizer: MLXLMCommon.Tokenizer {
 struct QwenJSONAnswerConstraintTests {
     private typealias F = QwenAnswerFixture
 
+    /// `allows` tells each token as `allowedTokenIDs` holds it, in every state
+    /// of a thought and its answer and at every kind of remaining budget.
+    @Test func allowsIsMembershipInTheAllowedSet() throws {
+        let extra = ["</", "\", ", ": ", "ab", "\"}", "  ", "<th", "ink>", "1,", "nul", "\n\n"]
+        for (format, capped) in [(F.jsonObject, false), (F.schemaFormat(F.schema), true)] {
+            for phase in [JSONAnswerPhase.reasoning, .answer] {
+                let constraint = try F.constraint(format, phase: phase, extra: extra, maxTokens: 512,
+                                                  capsWhitespace: capped, reservesAnswer: true)
+                let ids = Array(-1 ..< 256 + extra.count)
+                    + [F.endOfText, F.imStart, F.imEnd, F.toolCall, F.think, F.thinkClose, 248_319, 248_320]
+                let text = (phase == .reasoning ? "a < b</think>" : "")
+                    + #"{"tables_used": ["a\n", "é"],  "count": -31, "label": "a", "note": null}"#
+                var state = constraint.initialState
+                for byte in Array(text.utf8) + [nil] as [UInt8?] {
+                    for remaining in [0, 1, 40, 512] {
+                        let allowed = Set(constraint.allowedTokenIDs(state: state, remainingTokens: remaining))
+                        for id in ids {
+                            #expect(constraint.allows(state: state, remainingTokens: remaining, tokenID: id)
+                                == allowed.contains(id), "\(id) in state \(state), \(remaining) left")
+                        }
+                    }
+                    guard let byte else { break }
+                    state = try #require(constraint.nextState(state: state, tokenID: Int(byte)))
+                }
+                #expect(constraint.allows(state: state, remainingTokens: 1, tokenID: F.imEnd) == true)
+                #expect(constraint.allows(state: 99_999, remainingTokens: 1, tokenID: 1) == false)
+            }
+        }
+    }
+
     @Test func answerPhaseAcceptsOneJSONValueThenAnAnswerEOS() throws {
         let constraint = try F.constraint(F.jsonObject)
         #expect(constraint.channelPrefix == "<think></think>")

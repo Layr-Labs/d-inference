@@ -1,6 +1,6 @@
 # Test Provider And Native Contracts
 
-> Last updated: 2026-12-21
+> Last updated: 2026-12-23
 
 Run isolated Swift, native-resource, public-fixture and landing tests here.
 Backend integration and cross-implementation qualification are platform-owned.
@@ -4211,7 +4211,9 @@ both answered with the invalid-media 400 and no outstanding host charge; the
 scheduler refuses a 16×16 image before any lease, and 32×32 is served with the
 single-Mac grid. `EngineV2VisionRoutingTests` pins the same 400 for every
 `VLMError` media case on the single-Mac route, and the retriable refusal for a
-processor configuration fault.
+processor configuration fault. It also sends a 201:1 PNG 15 times through the
+real ingest and Qwen4 processor, then an image at 200:1 on the same slot;
+`MediaDimensionRefusalTests` checks that refusal on every route.
 
 `DistributedQwenMediaLifetimeTests` and `DistributedQwenMediaHostMemoryTests`
 cover the two ownership fences, stale generation/request identity, cancellation,

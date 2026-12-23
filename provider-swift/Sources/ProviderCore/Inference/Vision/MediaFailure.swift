@@ -16,6 +16,7 @@
 // status, failure code and error reason are the coordinator's contract, so an
 // answer here changes only with platform review.
 
+import AVFoundation
 import Foundation
 import MLXLMCommon
 import MLXVLM
@@ -50,7 +51,7 @@ enum MediaFailure {
         /// `media_memory_unavailable`.
         case decodeUnavailable
         /// This provider could not build the submission. A retryable 503 with
-        /// the reason `capacity_busy`, which the coordinator reroutes.
+        /// the reason `media_preparation_refused`, which the coordinator reroutes.
         case constructionRefusal
     }
 
@@ -75,6 +76,11 @@ enum MediaFailure {
         }
     }
 
+    static let placeholderMessage = "multimodal_rejected: the prompt's media placeholders do not match its media; "
+        + "remove placeholder tokens from message text"
+    static let mediaCountMessage =
+        "multimodal_rejected: the model's processor does not take this number or mix of media"
+
     /// The answer for a throw that is not already typed for the provider loop
     /// (`outward` lets those through first).
     ///
@@ -84,17 +90,16 @@ enum MediaFailure {
     /// (such as Qwen's side below `patch_size × merge_size` or an aspect ratio
     /// over 200:1), a video without a decodable track, a media count it does
     /// not take. An error no arm knows is this provider's construction failure.
-    static let placeholderMessage = "multimodal_rejected: the prompt's media placeholders do not match its media; "
-        + "remove placeholder tokens from message text"
-
     static func disposition(of error: Error) -> Disposition {
-        if let readerFailure = error as? VideoReaderFailure {
+        if let readerFailure = readerFailure(in: error) {
             return readerFailure.isTransient
                 ? .decodeUnavailable
                 : .clientFault(
                     message: "multimodal_rejected: the \(readerFailure.medium.rawValue) could not be decoded")
         }
+        if isUnexplainedReaderError(error) { return .decodeUnavailable }
         if let visionError = error as? EngineV2VisionPrefillError { return visionError.disposition }
+        if error is Inkling2ImageLimitError { return .clientFault(message: mediaCountMessage) }
         guard let processorError = error as? VLMError else { return .constructionRefusal }
         switch processorError {
         case .imageProcessingFailure:
@@ -104,14 +109,29 @@ enum MediaFailure {
         case .noVideoTrackFound, .videoNotDecodable:
             return .clientFault(message: "multimodal_rejected: the video has no decodable video track")
         case .imageRequired, .singleImageAllowed, .singleVideoAllowed, .singleMediaTypeAllowed:
-            return .clientFault(
-                message: "multimodal_rejected: the model's processor does not take this number or mix of media")
+            return .clientFault(message: mediaCountMessage)
         case .mediaPlaceholderMismatch:
             return .clientFault(message: placeholderMessage)
         case .maskRequired, .processing:
             // Processor configuration or internal agreement, not the media.
             return .constructionRefusal
         }
+    }
+
+    /// The reader failure behind `error`: one a reader pass threw, or an
+    /// AVFoundation error from outside the pass that explains it (a track
+    /// property that does not load, a reader that cannot be made), which the same
+    /// rule answers.
+    static func readerFailure(in error: Error) -> VideoReaderFailure? {
+        error as? VideoReaderFailure ?? VideoReaderFailure(explaining: error)
+    }
+
+    /// AVFoundation failing without a cause. It blames neither the media nor the
+    /// decoder, so another provider may take the request.
+    static func isUnexplainedReaderError(_ error: Error) -> Bool {
+        let native = error as NSError
+        return native.domain == AVFoundationErrorDomain && native.code == AVError.Code.unknown.rawValue
+            && readerFailure(in: error) == nil
     }
 
     /// The error that leaves `route` for a throw of its media preparation.
@@ -158,18 +178,16 @@ extension EngineV2VisionPrefillError {
         case .towerBudgetExceeded(let owner, _):
             switch owner {
             case .artifact:
-                // Every provider refuses this request the same way, which is a
-                // client fault. It has always been answered as the retried
-                // refusal, and a 400 changes a status the coordinator sees.
-                return .constructionRefusal
+                return .clientFault(
+                    message: "multimodal_rejected: this media exceeds the model's vision limit; "
+                        + "send fewer or smaller images or a shorter video")
             case .operatorLimit, .device:
                 // Another provider can serve the request.
                 return .constructionRefusal
             }
         case .videoPlaceholderUnavailable:
-            // The artifact's own config disables video, the same on every
-            // provider. Answered as the retried refusal for the same reason.
-            return .constructionRefusal
+            // The artifact's own config disables video, the same on every provider.
+            return .clientFault(message: "multimodal_rejected: this model does not take video")
         case .unsupportedVLM, .emptyVisionFeatures, .misalignedDeepstack,
             .conflictingPlaceholderIds, .placeholderRunMissing, .placeholderRunTooShort,
             .unexpectedTrailingPlaceholders, .invalidFeatureLength, .invalidVisionGrid,

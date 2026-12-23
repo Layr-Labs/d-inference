@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-22
+> Last updated: 2026-12-23
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -13207,7 +13207,8 @@ configuration declares, and answers each request shape as one Mac does.
    (geometry it cannot resize, such as Qwen's side below
    `patch_size × merge_size` or aspect ratio above 200:1; a video without a
    decodable track or whose frames the in-order reader did not produce; a
-   media count it does not take; media placeholders that do not pair with the
+   media count it does not take, Inkling 2's own image limit included; media
+   placeholders that do not pair with the
    media, `VLMError.mediaPlaceholderMismatch`) into the
    `multimodalRejected` 400 in the single-Mac preparation and in both pairs'
    media ingress (`prepareClusterGLMMedia`, `prepareClusterQwenMedia`); Qwen4's
@@ -13219,9 +13220,16 @@ configuration declares, and answers each request shape as one Mac does.
    outside user messages. On Qwen, a placeholder of a kind the request has no
    media of (`rejectPlaceholdersWithoutMedia`) is the same 400, and the Qwen
    pair's ingress requires each kind's placeholder tokens to number exactly
-   what its media expanded to (`DistributedQwenMediaIngress.describe`). Only
-   construction faults (processor configuration, MLX, tower budget, span
-   agreement) remain the retriable 503 refusal, error reason
+   what its media expanded to (`DistributedQwenMediaIngress.describe`). A limit
+   or missing input the artifact itself sets is the request's too, since every
+   provider refuses it: GLM's aggregate patch limit
+   (`MediaLimitOwner.artifact`), and video for a checkpoint without a video
+   placeholder (`videoPlaceholderUnavailable`) or, on Qwen4, without video
+   settings (`validateQwen4Media`). An AVFoundation error from outside a reader
+   pass follows the reader's rule (`MediaFailure.readerFailure(in:)`). Only
+   construction faults (processor configuration, MLX, this GPU's or this
+   operator's tower budget, span agreement) remain the retriable 503 refusal,
+   error reason
    `media_preparation_refused`: it says nothing about the slot's text/KV
    capacity. Wire and HTTP details:
    [protocol messages](../reference/protocol-messages.md#unserved-content-part-types),

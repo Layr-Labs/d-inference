@@ -87,11 +87,22 @@ enum MiMoV26EncodedMediaIngress {
             default: return audiovisualRefusal()
             }
         }
+        // A size or aspect ratio the native resize cannot use. Overflow and
+        // settings failures are not the media's.
+        if let failure = error as? MiMoV26MediaGeometry.Failure {
+            switch failure {
+            case .invalidGeometry, .unusableResize: return refusal()
+            case .invalidSettings, .overflow: return error
+            }
+        }
         // Both reader passes failed: a transient decoder fault can pass on another
         // provider; any other failure is the media's, refused as its decoder refused it.
-        if let failure = error as? VideoReaderFailure {
+        if let failure = MediaFailure.readerFailure(in: error) {
             guard !failure.isTransient else { return MultiModelBatchSchedulerEngineError.mediaMemoryUnavailable }
             return failure.medium == .audio ? audiovisualRefusal() : refusal()
+        }
+        if MediaFailure.isUnexplainedReaderError(error) {
+            return MultiModelBatchSchedulerEngineError.mediaMemoryUnavailable
         }
         if let failure = error as? MiMoV26EncodedVisualDecoder.Failure {
             switch failure {
@@ -112,6 +123,12 @@ enum MiMoV26EncodedMediaIngress {
             case .cancelled: return CancellationError()
             default: return error // preserve real lifecycle/native failure, not client success
             }
+        }
+        // Media whose prompt and output budget this Mac cannot hold: the capacity
+        // refusal the text path gives the same budget.
+        if error is CBv2KVError {
+            return MultiModelBatchSchedulerEngineError.fromSchedulerMessage(
+                EngineV2Translation.admissionErrorMessage(for: error))
         }
         if error as? MiMoV26NativeTransactionError == .unsupportedExecutionContract
             || error as? MiMoV26ServingLoadError == .managedLoadRequired {

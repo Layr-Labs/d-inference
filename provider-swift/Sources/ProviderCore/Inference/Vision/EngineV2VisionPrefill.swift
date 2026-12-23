@@ -110,9 +110,9 @@ public enum EngineV2MediaKind: String, Sendable {
 /// Construction failures of the v2 media-prefill submission. Every case is
 /// caught by the scheduler engine and REFUSED loudly (ERROR telemetry + a
 /// retriable 503; the coordinator reroutes) except deterministic request
-/// shapes (`noProcessedMedia`, `mediaRoleNotRendered`, `unsupportedMedia` and
-/// `placeholderMismatch`), which map to 400
-/// (`EngineV2VisionPrefill.clientFault(for:)`).
+/// shapes (`noProcessedMedia`, `mediaRoleNotRendered`, `unsupportedMedia`,
+/// `placeholderMismatch`, `videoPlaceholderUnavailable` and an artifact-owned
+/// tower limit), which map to 400 (`EngineV2VisionPrefill.clientFault(for:)`).
 /// Messages are operator-facing and must never embed prompt or media content.
 enum EngineV2VisionPrefillError: Error, CustomStringConvertible {
     /// The slot's loaded module is not a supported Gemma 4 or Qwen wrapper.
@@ -737,6 +737,9 @@ public enum EngineV2VisionPrefill {
             throw EngineV2VisionPrefillError.unsupportedMedia(
                 qwen3VLUnsupportedVideoDetail)
         }
+        if let processor = ctx.processor as? Qwen4ExpProcessor {
+            try validateQwen4Media(takesVideo: processor.takesVideo, videoCount: userInput.videos.count)
+        }
         if let wrapper = ctx.model as? MLXVLM.Inkling2VLM {
             try validateInkling2Media(
                 servesVision: wrapper.servesVision, videoCount: userInput.videos.count)
@@ -878,6 +881,16 @@ public enum EngineV2VisionPrefill {
             attention: .causal,
             positionState: nil,
             mediaKind: .image)
+    }
+
+    static let qwen4UnsupportedVideoDetail = "this Qwen4 build takes images only"
+
+    /// A Qwen4 checkpoint without video settings refuses every video, on every
+    /// provider.
+    static func validateQwen4Media(takesVideo: Bool, videoCount: Int) throws {
+        guard takesVideo || videoCount == 0 else {
+            throw EngineV2VisionPrefillError.unsupportedMedia(qwen4UnsupportedVideoDetail)
+        }
     }
 
     static let qwen3VLUnsupportedVideoDetail =

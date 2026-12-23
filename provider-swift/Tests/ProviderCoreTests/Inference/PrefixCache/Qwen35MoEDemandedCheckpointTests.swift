@@ -348,6 +348,11 @@ struct Qwen35MoEDemandedCheckpointTests {
             contentsOf: sources.appendingPathComponent("EngineV2SlotFactory.swift"),
             encoding: .utf8
         ).filter { !$0.isWhitespace }
-        #expect(slotSource.contains("layerSubmissionStride:layerSubmission.stride,environment:environment)"))
+        #expect(
+            slotSource.contains(
+                "layerSubmissionStride:layerSubmission.stride,"
+                    + "neighborRules:EngineNeighborRules.rules(modelID:modelId,environment:environment),"
+                    + "mixedCarryRounds:MTPAutomaticVerificationPolicy.mixedCarryRounds(modelID:modelId),"
+                    + "environment:environment)"))
     }
 }

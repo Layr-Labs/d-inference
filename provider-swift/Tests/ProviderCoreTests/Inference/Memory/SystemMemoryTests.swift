@@ -261,18 +261,19 @@ func currentFigureMatchesTheMachSample() throws {
     #expect(SystemMemory.currentPageCount("vm.no_such_count") == nil)
 
     // Live, each part alone: another program can take or free memory between two readings.
-    func near(_ name: String, _ sampled: (vm_statistics64) -> UInt32) throws {
-        let tolerance = ProcessInfo.processInfo.physicalMemory / page / 100
+    let pages = ProcessInfo.processInfo.physicalMemory / page
+    func near(_ name: String, leavesOut: UInt64 = 0, _ sampled: (vm_statistics64) -> UInt32) throws {
+        let tolerance = pages / 100
         var off = UInt64.max
         for _ in 0..<40 where off > tolerance {
             let expected = UInt64(sampled(try #require(SystemMemory.vmStatistics())))
             let current = try #require(SystemMemory.currentPageCount(name))
-            off = min(off, current > expected ? current - expected : expected - current)
+            off = min(off, current > expected ? current - expected : expected - min(expected, current + leavesOut))
             usleep(50_000)
         }
         #expect(off <= tolerance, "\(name)")
     }
-    try near("vm.page_free_count") { $0.free_count - min($0.free_count, $0.speculative_count) }
+    try near("vm.page_free_count", leavesOut: pages / 32) { $0.free_count - min($0.free_count, $0.speculative_count) }
     try near("vm.page_pageable_external_count") { $0.external_page_count }
     try near("vm.page_purgeable_count") { $0.purgeable_count }
     #expect(try #require(SystemMemory.currentFreeAndPageCacheBytes(policy: .reclaimable)) > 0)

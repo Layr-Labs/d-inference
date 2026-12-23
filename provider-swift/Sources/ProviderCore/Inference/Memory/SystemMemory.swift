@@ -57,7 +57,9 @@ public enum SystemMemory {
     /// asks often with figures up to a second old. Nil when a count can't be
     /// read. The kernel offers no such count of inactive pages. Unlike
     /// `vm_statistics64.free_count`, `vm.page_free_count` leaves the
-    /// speculative pages out; they are among the file-backed ones.
+    /// speculative pages out; they are among the file-backed ones. It also
+    /// leaves out free pages that can hold memory tags (at most 1/32 of the
+    /// memory, `vm_stat`'s "tag-storage free"), so it can only be too low.
     static func currentFreeAndPageCacheBytes(
         policy: AvailabilityPolicy = availabilityPolicy, pages: (String) -> UInt64? = currentPageCount
     ) -> UInt64? {

@@ -252,6 +252,7 @@ where Inner.Context == BasicRequestContext {
         var extra = MTPPrometheusRenderer.render(await mtpSlots()) + GLM5NextLoadFaultState.diagnosticMetrics
             + RequestCachePolicyCounters.shared.prometheusMetrics
             + ToolCallSchemaCounters.shared.prometheusMetrics
+            + Qwen4StreamedCallCounters.shared.prometheusMetrics
             + MemoryOnlyCheckpointPool.shared.prometheusMetrics
             + SSDWriteAdmissionMetrics.shared.prometheusMetrics
             + PressurePrometheusRenderer.render(await pressureSample())

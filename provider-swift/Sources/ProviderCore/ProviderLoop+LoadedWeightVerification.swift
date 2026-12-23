@@ -26,7 +26,8 @@ extension ProviderLoop {
     /// manifest (`catalogNamedWeightDigest`): it serves with no digest.
     func readVerifiedWeights(modelId: String, modelPath: URL) async throws -> String? {
         let reader = loadWeightReader
-        let files = await Task.detached(priority: .utility) { reader(modelPath, modelId) }.value
+        let priority = VerifiedReadMode.priority(anotherModelIsLoaded: !modelSlots.isEmpty)
+        let files = await Task.detached(priority: priority) { reader(modelPath, modelId) }.value
         try Task.checkCancellation()
         if isShuttingDown { throw CancellationError() }
         let digest = SSDPrefixCacheFactory.verifiedWeightHash(files?.digest)

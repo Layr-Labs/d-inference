@@ -45,6 +45,39 @@ struct RequestJSONRewriteFixtureTests {
         #expect(try Self.run(name, template.replacingOccurrences(of: "NUMBER", with: Self.finite)) == withFinite)
     }
 
+    /// A call of `f` with `x` = NUMBER as each SDK tool-call format writes it. GPT-OSS's calls are Harmony frames.
+    private static let generatedCalls: [(format: String, text: String)] = [
+        ("json", generatedCall),
+        ("lfm2", "<|tool_call_start|>[f(x=NUMBER)]<|tool_call_end|>"),
+        ("dsml", "<｜DSML｜tool_calls>\n<｜DSML｜invoke name=\"f\">\n<｜DSML｜parameter name=\"x\" string=\"false\">NUMBER"
+            + "</｜DSML｜parameter>\n</｜DSML｜invoke>\n</｜DSML｜tool_calls>"),
+        ("xml_function", xmlCall), ("nemotron", xmlCall), ("qwen3_5", xmlCall), ("mimo_v2", xmlCall),
+        ("qwen3_5", generatedCall),
+        ("glm4", keyValueCall), ("glm5", keyValueCall), ("flint", keyValueCall),
+        ("gemma", "<|tool_call>call:f{x:NUMBER}<tool_call|>"), ("gemma4", "<|tool_call>call:f{x:NUMBER}<tool_call|>"),
+        ("kimi_k2", "<|tool_calls_section_begin|><|tool_call_begin|>functions.f:0<|tool_call_argument_begin|>"
+            + #"{"x":NUMBER}<|tool_call_end|><|tool_calls_section_end|>"#),
+        ("minimax_m2", #"<minimax:tool_call><invoke name="f"><parameter name="x">NUMBER</parameter></invoke></minimax:tool_call>"#),
+        ("atem", "<atem:function_calls>\n<atem:invoke name=\"f\">\n<atem:parameter name=\"x\">NUMBER</atem:parameter>\n"
+            + "</atem:invoke>\n</atem:function_calls>"),
+        ("mistral", #"[TOOL_CALLS]f [ARGS]{"x":NUMBER}"#),
+        ("llama3", #"<|python_tag|>{"name":"f","parameters":{"x":NUMBER}}"#),
+        ("harmony", #"<|start|>assistant to=functions.f<|channel|>commentary json<|message|>{"x":NUMBER}<|call|>"#),
+    ]
+    private static let xmlCall = "<tool_call>\n<function=f>\n<parameter=x>\nNUMBER\n</parameter>\n</function>\n</tool_call>"
+    private static let keyValueCall = "<tool_call>f<arg_key>x</arg_key><arg_value>NUMBER</arg_value></tool_call>"
+
+    /// The provider reads each model's calls in that model's format, so every format must survive any number.
+    @Test("every tool-call format reads a generated call with any number and exits normally", arguments: generatedCalls)
+    func generatedToolCall(format: String, text: String) throws {
+        #expect(try Self.run("parse-tool-call", format: format, text.replacingOccurrences(of: "NUMBER", with: "-1.5")) == "call")
+        for number in [Self.overflow, "1e400", "[-1e400]", #"{"y":-1e400}"#, Self.finite, "1e30", "-9223372036854775809",
+                       "NaN", "-inf", "Infinity"] {
+            let answer = try Self.run("parse-tool-call", format: format, text.replacingOccurrences(of: "NUMBER", with: number))
+            #expect(["call", "none"].contains(answer), "\(format) \(number)")
+        }
+    }
+
     private static func fixture() -> URL {
         let bundle = Bundle(for: RequestJSONRewriteFixtureAnchor.self).bundleURL
         let products = bundle.pathExtension == "xctest" ? bundle.deletingLastPathComponent() : bundle
@@ -52,10 +85,10 @@ struct RequestJSONRewriteFixtureTests {
     }
 
     /// The child's one-word answer; records an issue when it does not exit normally.
-    private static func run(_ rewrite: String, _ body: String) throws -> String {
+    private static func run(_ rewrite: String, format: String? = nil, _ body: String) throws -> String {
         let process = Process()
         process.executableURL = fixture()
-        process.arguments = [rewrite]
+        process.arguments = [rewrite] + (format.map { [$0] } ?? [])
         let input = Pipe(), output = Pipe()
         process.standardInput = input
         process.standardOutput = output
@@ -66,7 +99,7 @@ struct RequestJSONRewriteFixtureTests {
         let data = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         #expect(process.terminationReason == .exit && process.terminationStatus == 0,
-                "\(rewrite) ended by \(process.terminationReason == .uncaughtSignal ? "signal" : "exit") \(process.terminationStatus)")
+                "\(rewrite) \(format ?? "") ended by \(process.terminationReason == .uncaughtSignal ? "signal" : "exit") \(process.terminationStatus)")
         return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

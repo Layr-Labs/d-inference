@@ -10,9 +10,11 @@ import ProviderCoreFoundation
 struct GLM5NextLoadPhases: Equatable, Sendable {
     /// SHA-256 of the manifest files outside the native core set.
     var auxiliaryVerification: Duration = .zero
-    /// The native reader's SHA-256 of every core file, then header indexing.
+    /// The native reader's SHA-256 of every core file and header indexing. A
+    /// single-read load also copies the payload into its final buffers here.
     var coreVerification: Duration = .zero
-    /// Tensor payload reads, model construction and the final evaluation fence.
+    /// Model construction and the final evaluation fence, after the tensor
+    /// payload reads of a load that verified first.
     var construction: Duration = .zero
     var total: Duration = .zero
 }
@@ -27,6 +29,28 @@ actor GLM5NextManagedLoad {
     static let executionPolicy = GLM5NextExecutionPolicy.serving
     private static let logger = Logger(label: "darkbloom.GLM5NextLoad")
 
+    /// How a load reads the core files. Every file is verified against the
+    /// manifest before anything is constructed from it in each mode.
+    enum ReadMode: String, CaseIterable, Sendable {
+        /// Verify every file, then read each tensor again.
+        case verifyFirst = "0"
+        /// Hash each file in the one read that fills the model's buffers
+        /// (`GLM5NextArtifactLoader.prepareModel`).
+        case singleRead = "1"
+        /// `singleRead` through the file cache, leaving the files cached for a
+        /// restart. The kernel drops them when memory is needed.
+        case singleReadKeepingCache = "keep-cache"
+
+        /// Unset or any other value reads each file once.
+        static func resolve(
+            environment: [String: String] = ProcessInfo.processInfo.environment
+        ) -> Self {
+            environment[environmentKey].flatMap(Self.init(rawValue:)) ?? .singleRead
+        }
+        static let environmentKey = "DARKBLOOM_GLM_SINGLE_READ_LOAD"
+        static let values = Set(allCases.map(\.rawValue))
+    }
+
     nonisolated let plan: GLM5NextArtifactPlan
     private let budget: GlobalKVCacheBudget
     private let permit: PendingModelLoadLease
@@ -40,8 +64,8 @@ actor GLM5NextManagedLoad {
     private var constructionOwner: GLM5NextConstructionOwner?
     /// The manifest aggregate, set only once this load has SHA-256-verified
     /// every manifest file against the catalog-pinned manifest (core files in
-    /// the native reader before any header or payload is read, the rest before
-    /// the tokenizer loads) and the snapshot's file identities stayed unchanged
+    /// the native reader before any payload is used, the rest before the
+    /// tokenizer loads) and the snapshot's file identities stayed unchanged
     /// through construction. `WeightHasher` reports this same value for these
     /// files, so callers publish it rather than reading the weights again.
     private(set) var verifiedArtifactSHA256: String?
@@ -151,12 +175,13 @@ actor GLM5NextManagedLoad {
             }
             try await recheckPermit()
             nativeAttempted = true
+            let mode = ReadMode.resolve()
             let owner = GLM5NextConstructionOwner(hooks: hooks)
             constructionOwner = owner
             let constructed = try await GLM5NextConstructionLane.shared.construct(
                 plan,
                 tokenizer: servingTokenizer, loadMTP: loadMTP, budget: budget, permit: permit,
-                owner: owner)
+                owner: owner, mode: mode)
             loaded = EngineV2NewcomerBox(constructed.container)
             (phases.coreVerification, phases.construction) = (constructed.verification, constructed.construction)
             try Task.checkCancellation()
@@ -173,7 +198,8 @@ actor GLM5NextManagedLoad {
             releaseConstructionOwnership()
             // The native reader reads around the file cache; pages cached
             // before the load would keep a second copy of the weights resident.
-            for file in plan.weights.manifest.files where file.path.hasSuffix(".safetensors") {
+            for file in plan.weights.manifest.files
+            where mode != .singleReadKeepingCache && file.path.hasSuffix(".safetensors") {
                 PageCache.drop(fileAt: plan.weights.directory.appendingPathComponent(file.path))
             }
             phases.total = clock.now - startedAt
@@ -263,7 +289,8 @@ private actor GLM5NextConstructionLane {
     func construct(
         _ plan: GLM5NextArtifactPlan, tokenizer: any Tokenizer,
         loadMTP: Bool, budget: GlobalKVCacheBudget,
-        permit: PendingModelLoadLease, owner: GLM5NextConstructionOwner
+        permit: PendingModelLoadLease, owner: GLM5NextConstructionOwner,
+        mode: GLM5NextManagedLoad.ReadMode
     ) async throws -> (container: ModelContainer, verification: Duration, construction: Duration) {
         try Task.checkCancellation()
         guard
@@ -282,14 +309,17 @@ private actor GLM5NextConstructionLane {
             owner.capture(stream: stream)
             do {
                 return try MLX.withError { error in
-                    // The initializer SHA-256-verifies every core file before it
-                    // parses a header or reads a payload.
+                    // Verify-first, the initializer SHA-256-verifies every core
+                    // file before it parses a header. Single-read, it parses the
+                    // metadata, and `prepareModel` below hashes every core file,
+                    // requires the parsed bytes to be the file's own and only
+                    // then lets anything be built from the payload it copied.
                     let artifact = try GLM5NextArtifactLoader(
                         directory: plan.weights.directory,
                         expectedIdentity: plan.nativeIdentity, storage: plan.storage,
                         constructionRoots: owner.roots,
-                        executionPolicy: GLM5NextManagedLoad.executionPolicy)
-                    verification = clock.now - startedAt
+                        executionPolicy: GLM5NextManagedLoad.executionPolicy,
+                        verification: mode == .verifyFirst ? .beforeLoad : .withPreparedPayload)
                     owner.retain(artifact)
                     guard artifact.configuration == plan.configuration,
                         artifact.inventory.entries.values.map(\.tensor).sorted(by: {
@@ -301,6 +331,12 @@ private actor GLM5NextConstructionLane {
                     else {
                         throw GLM5NextManagedLoadError.identityMismatch
                     }
+                    try Task.checkCancellation()
+                    if mode != .verifyFirst {
+                        try artifact.prepareModel(
+                            includeMTP: loadMTP, keepFileCache: mode == .singleReadKeepingCache)
+                    }
+                    verification = clock.now - startedAt
                     try Task.checkCancellation()
                     let processor = try GLM5NextProcessor(
                         configuration: plan.processorConfiguration, tokenizer: tokenizer)

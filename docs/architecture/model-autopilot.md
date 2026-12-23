@@ -1,6 +1,6 @@
 # Provider Autopilot
 
-> Last updated: 2026-12-21
+> Last updated: 2026-12-22
 
 Provider Autopilot offers an external controller the models of a Mac whose
 operator saved Autopilot consent: the saved selection plus every verified
@@ -70,6 +70,12 @@ lease or command that arrives anyway. The coordinator does not send one either;
 that guard is in `Layr-Labs/darkbloom-platform`.
 
 ## The Autopilot model set
+
+Release providers exclude Flash-Next from inventory and pending verification
+unless [its switch](../reference/configuration.md#flash-next) is on, the Mac is
+an Ultra with at least 192 GB and the full resident quote
+fits its [load budget](../provider/hardware-requirements.md#qwen4-learned-table-offload).
+A quote with SSD-offloaded bytes is ineligible even on a qualifying Ultra.
 
 With saved consent, every Autopilot gate uses one set, reported as
 `selected_models`: the persisted selection plus every verified catalog build in
@@ -431,8 +437,8 @@ stops the driver at its next candidate, and the current step finishes normally.
   recovery never evicts it, and `darkbloom status` prints `Configuration change
   needs a restart to apply` (`enabled_models_at_start`,
   `enabled_models_at_last_switch`).
-- A process that applied the Qwen4-35B-A3B shipping profile at start loads no
-  other model. An operation whose target the profile refuses fails with
+- A process that applied the Qwen4-35B-A3B shipping profile at start for that
+  model alone loads no other model. An operation whose target the profile refuses fails with
   `model_load_refused_profile` (`ShippingProfileLoadRefusal.code`) before it
   takes residency, so no `started`, no victim unloaded, nothing published,
   reserved or hashed, and the A3B keeps serving (`autopilotRejection`; the load
@@ -443,9 +449,10 @@ stops the driver at its next candidate, and the current step finishes normally.
   places no other model there and still plans commands for the A3B; `enabled`
   and `consent_enabled` keep their meaning
   ([protocol](../reference/protocol-messages.md#model_autopilot-state)). A start
-  with saved consent never applies that profile
-  ([configuration reference](../reference/configuration.md#qwen4-35b-a3b-shipping-profile),
-  `SDKFeatureDefaults.shippingProfileRefusal`); consent granted to an already
+  with saved consent applies only the
+  [shared form](../reference/configuration.md#shared-form-beside-other-models),
+  which limits no placement and reports no `plannable`
+  (`SDKFeatureDefaults.shippingProfileRefusal`); consent granted to an already
   profiled process meets this refusal until the next start.
 - A failed operation reports its closed code in `error`
   (`ProviderLoop.statusErrorCode`), including a code its load path throws as an

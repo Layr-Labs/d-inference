@@ -229,7 +229,7 @@ public enum EngineV2Factory {
                     environment: runtimePolicyEnvironment),
                 prefillDeadlineProjectionEnabled:
                     prefillDeadlineProjectionSupported(
-                        environment: runtimePolicyEnvironment),
+                        environment: runtimePolicyEnvironment) && !build.readsPromptsInArrivalOrder,
                 // Profiler `partial_prefill_cap`: the same resolved value the
                 // slot factory logs; nil ⇒ unlimited (omitted on the wire).
                 partialPrefillCap: EngineV2Factory.maxConcurrentPartialPrefills(

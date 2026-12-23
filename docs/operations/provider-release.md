@@ -1,6 +1,6 @@
 # Release A Provider Version
 
-> Last updated: 2026-12-21
+> Last updated: 2026-12-22
 
 Build, sign, notarize and publish an explicitly authorized provider artifact.
 The pipeline registers its exact official identity through the external platform
@@ -28,6 +28,17 @@ runs the SDK qualification with no secrets first; then the reusable
 staging and publication chain for one environment. To find the newest dev release, read
 `https://api.dev.darkbloom.dev/v1/releases/latest`.
 
+For `0.11.2` over `v0.11.1`, review the [release notes](../releases/provider-v0.11.2.md)
+and the [changelog](../../CHANGELOG.md). Before publishing, update a test Mac from the
+signed `v0.11.1` to the exact signed artifact and back with `darkbloom update --rollback`,
+and serve Qwen4-35B-A3B and Gemma 4 from the same home folder on each version.
+
+For `0.11.1` over `v0.11.0`, review the [release notes](../releases/provider-v0.11.1.md).
+It is one tokenizer fix with the SDK and MLX of `v0.11.0`. Before publishing, serve
+the exact signed artifact through its network path, not only through the local API,
+and confirm that Gemma 4 writes `#` in plain text, in a tool call and in a JSON
+answer. Signed `v0.11.0` must fail the same check.
+
 For `0.11.0` over `v0.10.28`, review the [changelog](../../CHANGELOG.md) and
 [provider v0.11.0 release notes](../releases/provider-v0.11.0.md). Before tagging
 `v0.11.0`:
@@ -36,7 +47,7 @@ For `0.11.0` over `v0.10.28`, review the [changelog](../../CHANGELOG.md) and
   `v0.11.0` providers so `darkbloom-request-normalization-v10` and existing `v9`
   providers earn prefix-cache credit across the rollout window.
 - Confirm the pinned `libs/mlx-swift-lm` SDK commit
-  `6ba46bac439876f3bef082d18ac03567075ef48a` ([Layr-Labs/mlx-swift-lm#680](https://github.com/Layr-Labs/mlx-swift-lm/pull/680),
+  `4d63a7363848fe379e39a39be368c4934a1bcd97` ([Layr-Labs/mlx-swift-lm#690](https://github.com/Layr-Labs/mlx-swift-lm/pull/690),
   preserving `2e91426e` `#678` committed structured-stream
   handling and `nullable: true` JSON schema support alongside `#594` token-ID
   bounds, `#623` embedded Metal sources, and qualified SDK optimizations) is

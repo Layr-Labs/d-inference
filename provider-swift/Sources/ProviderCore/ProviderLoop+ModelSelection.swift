@@ -140,7 +140,7 @@ extension ProviderLoop {
     }
 
     internal func validateModelSwitchSelfTests(_ models: [ModelInfo]) throws {
-        for model in models { try FlashNextLoadRefusal.check(model.id, type: model.modelType) }
+        if models.contains(where: FlashNextLoadRefusal.blocks) { throw FlashNextLoadRefusal() }
         for model in models {
             if retiringModels.contains(model.id) {
                 throw ModelSelectionFailure("Model '\(model.id)' is being retired after a failed self-test.")

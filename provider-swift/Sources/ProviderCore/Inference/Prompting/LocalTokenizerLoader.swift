@@ -24,6 +24,9 @@ public struct LocalTokenizerLoader: TokenizerLoader, Sendable {
 
     private let verifiedArtifacts: VerifiedModelArtifacts?
     private let requireVerifiedArtifacts: Bool
+    /// Builds the tokenizer's byte vocabulary in the background as soon as the
+    /// tokenizer is loaded, for the engine that a serving load builds next.
+    var preparesByteVocabulary = false
 
     public init(
         environment: [String: String] = ProcessInfo.processInfo.environment,
@@ -129,7 +132,8 @@ public struct LocalTokenizerLoader: TokenizerLoader, Sendable {
             promptCacheConfigurations: configurations, environment: environment,
             qwen4Segments: qwen4Segments, gemma4BosToken: gemma4BosToken,
             gemma4OracleHooks: gemma4OracleHooks,
-            incrementalDecodeConfiguration: incrementalDecodeConfiguration)
+            incrementalDecodeConfiguration: incrementalDecodeConfiguration,
+            preparesByteVocabulary: preparesByteVocabulary)
     }
 
     /// The tokenizer built only from captured bytes: no file is read after the capture.
@@ -165,8 +169,8 @@ public struct LocalTokenizerLoader: TokenizerLoader, Sendable {
                 modelType: modelType, configFiles: configFiles)
         }
         func fields(_ name: String) throws -> [NSString: Any] {
-            guard let parsed = try JSONSerialization.jsonObject(with: verified.requiredBytes(for: name))
-                    as? [NSString: Any] else { throw VerifiedModelArtifacts.Failure.unreadableArtifact(name) }
+            guard let parsed = try CapturedTokenizerJSON.object(verified.requiredBytes(for: name))
+            else { throw VerifiedModelArtifacts.Failure.unreadableArtifact(name) }
             return parsed
         }
         var tokenizerConfigFields = try fields("tokenizer_config.json")
@@ -430,13 +434,15 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
     private let gemma4BosToken: String?
     private let gemma4OracleHooks: Gemma4NativeOracleHooks?
     private let incrementalDecodeConfiguration: IncrementalByteLevelDecodeConfiguration?
+    private let preparedByteVocabulary: PreparedByteVocabulary?
 
     init(
         _ upstream: any Tokenizers.Tokenizer, chatTemplate: String?, modelType: String?, tokenIDs: TokenIDs,
         promptCacheConfigurations: PromptTokenCache.Configurations?, environment: [String: String],
         qwen4Segments: Qwen4DualSegmentTokenizer? = nil, gemma4BosToken: String? = nil,
         gemma4OracleHooks: Gemma4NativeOracleHooks? = nil,
-        incrementalDecodeConfiguration: IncrementalByteLevelDecodeConfiguration? = nil
+        incrementalDecodeConfiguration: IncrementalByteLevelDecodeConfiguration? = nil,
+        preparesByteVocabulary: Bool = false
     ) {
         self.upstream = upstream
         self.environment = environment
@@ -479,6 +485,17 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
             && Qwen4SegmentTokenCache.enabled(environment: environment)
             ? Qwen4SegmentTokenCache(ttl: PromptTokenCachePolicy.ttl(environment: environment)) : nil
         heldBackBytes = Self.byteTokens(heldBackBy: upstream)
+        if preparesByteVocabulary, let incrementalDecodeConfiguration {
+            // Requests of other threads read the same tokenizer.
+            nonisolated(unsafe) let upstream = upstream
+            let heldBackBytesEmpty = heldBackBytes.isEmpty
+            preparedByteVocabulary = PreparedByteVocabulary {
+                incrementalDecodeConfiguration.makeVocabulary(
+                    upstream: upstream, heldBackBytesEmpty: heldBackBytesEmpty)
+            }
+        } else {
+            preparedByteVocabulary = nil
+        }
         self.chatTemplate = normalizedTemplate
         self.modelType = modelType
         referenceFilters = ReferenceTemplateFilters.additionalContext(modelType: modelType)
@@ -943,6 +960,7 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
 
 extension LocalTokenizerBridge: ByteLevelDetokenizationProviding {
     func byteLevelDetokenizationVocabulary() -> ByteLevelDetokenizationVocabulary? {
+        if let preparedByteVocabulary { return preparedByteVocabulary.value() }
         guard let incrementalDecodeConfiguration else { return nil }
         return incrementalDecodeConfiguration.makeVocabulary(
             upstream: upstream, heldBackBytesEmpty: heldBackBytes.isEmpty)

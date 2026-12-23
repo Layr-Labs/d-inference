@@ -41,14 +41,21 @@ public struct WeightHasher: Sendable {
     }
 
     /// Compute the integrity hash for a model at a specific snapshot path.
-    public static func computeHash(snapshotDir: URL, modelID: String? = nil) -> String? {
+    /// A file that `known` has a digest for is not read.
+    public static func computeHash(
+        snapshotDir: URL, modelID: String? = nil,
+        known: @escaping @Sendable (URL) -> SHA256Digest? = { _ in nil }
+    ) -> String? {
         let (_, paths) = ModelScanner.collectWeightFiles(in: snapshotDir)
         guard !paths.isEmpty else { return nil }
 
         let label = modelID ?? snapshotDir.lastPathComponent
         logger.info("Computing weight hash for \(label) (\(paths.count) files)...")
 
-        let hash = hashFilesSorted(paths)
+        let hash = hashFilesWithRelativeKey(
+            paths.map { (file: $0, sortKey: $0.path) },
+            workers: resolvedHashWorkers(environment: ProcessInfo.processInfo.environment),
+            known: known)
 
         if let hash {
             let prefix = String(hash.prefix(16))
@@ -139,7 +146,8 @@ public struct WeightHasher: Sendable {
     }
 
     static func hashFilesWithRelativeKey(
-        _ files: [(file: URL, sortKey: String)], workers: Int
+        _ files: [(file: URL, sortKey: String)], workers: Int,
+        known: @escaping @Sendable (URL) -> SHA256Digest? = { _ in nil }
     ) -> String? {
         let sorted = files.sorted { $0.sortKey < $1.sortKey }
         let count = min(max(1, min(workers, 4)), sorted.count)
@@ -147,7 +155,8 @@ public struct WeightHasher: Sendable {
             let results = OrderedFileDigests(count: sorted.count)
             DispatchQueue.concurrentPerform(iterations: count) { worker in
                 for index in stride(from: worker, to: sorted.count, by: count) {
-                    results.store(hashSingleFile(at: sorted[index].file), at: index)
+                    let file = sorted[index].file
+                    results.store(known(file) ?? hashSingleFile(at: file), at: index)
                 }
             }
             let digests = results.snapshot()
@@ -162,7 +171,7 @@ public struct WeightHasher: Sendable {
         // Combine per-file hashes in sorted order.
         var finalHasher = SHA256()
         for entry in sorted {
-            guard let fileDigest = hashSingleFile(at: entry.file) else {
+            guard let fileDigest = known(entry.file) ?? hashSingleFile(at: entry.file) else {
                 return nil
             }
             // SHA256Digest doesn't conform to DataProtocol; use withUnsafeBytes

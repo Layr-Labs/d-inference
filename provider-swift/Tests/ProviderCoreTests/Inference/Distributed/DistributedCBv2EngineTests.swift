@@ -244,6 +244,30 @@ struct DistributedCBv2EngineTests {
         await engine.shutdown()
     }
 
+    /// A pair's workers draw from the engine ID, so a seeded request keeps the
+    /// stable one there and names no stream of its own.
+    @Test func aPairKeepsTheStableEngineIDOfASeededRequest() async throws {
+        let owner = DistributedTestOwner()
+        let bridge = EngineV2Bridge(engine: try distributedTestEngine(owner), modelId: owner.identity.modelID,
+            tokenizer: TokenizerHandle(DistributedTestTokenizer()), eosTokenIds: [99],
+            terminalBeforeCheckpointPublication: true)
+        let stream = await bridge.submitTokenized(
+            promptTokens: [1, 2, 3],
+            request: ChatCompletionRequest(
+                model: owner.identity.modelID, messages: [], temperature: 0.7, max_tokens: 1, seed: 42),
+            requestId: "distributed-seeded", cacheEnabled: false)
+        try #require(owner.reserveCount == 1)
+        owner.last.send(.token(4)); owner.last.acknowledge()
+        for await _ in stream {}
+        let reserved = try #require(owner.reservedRequests.last)
+        let stable = EngineV2Bridge.stableSeededRawId(seed: 42, promptTokens: [1, 2, 3])
+        #expect(reserved.id.raw == stable)
+        #expect(reserved.sampling.randomStream == nil)
+        #expect(!reserved.terminalPrecedesCheckpointPublication)
+        #expect(DistributedSampling.wire(for: reserved, vocabularySize: 100)?.stream == stable)
+        await bridge.shutdown()
+    }
+
     /// Sampling is served: the owner receives the request's values, with an
     /// omitted seed resolved to the engine's own fallback (as the product's
     /// engine keys unseeded rows), and a seeded request keeps its seed.

@@ -461,6 +461,32 @@ struct SSDPrefixCacheFactoryConstructionTests {
         #expect(cache.isClosed)
     }
 
+    @Test("the factory records the build in every block's epoch")
+    func recordsTheBuild() async throws {
+        let parent = try factoryParent("records-build")
+        let root = parent.appendingPathComponent("kv3", isDirectory: true)
+        let environment = isolatedEnvironment(root: root)
+        let wholeRoot = SSDPrefixCacheFactory.cacheRootDirectory(environment: environment)
+        defer {
+            SSDWholeRootMaintainer.shared.stopPeriodicMaintenance(root: wholeRoot)
+            try? FileManager.default.removeItem(at: parent)
+        }
+        let capability = PrefixCachePolicy.prefixReuseCapability(layerKinds: fullLayers, backendSelection: .paged)
+        var epochs: [String] = []
+        for program in ["a", "a", "b"] {
+            let build = PrefixCachePolicy.CheckpointBuild(
+                binary: String(repeating: program, count: 64),
+                metallib: String(repeating: "c", count: 64), osVersion: "27.2")
+            let cache = try #require(await SSDPrefixCacheFactory.make(
+                modelId: "update-model", promptContractID: "test-contract", weightHash: "test-weights",
+                layerKinds: fullLayers, prefixReuseCapability: capability, kvBudget: nil,
+                environment: environment, build: build))
+            epochs.append(cache.config.layoutEpoch)
+            await cache.closeAndWait()
+        }
+        #expect(epochs[0] == epochs[1] && epochs[1] != epochs[2])
+    }
+
     @Test("default knobs apply when the environment sets none")
     func defaultKnobs() async throws {
         let parent = try factoryParent("defaults")

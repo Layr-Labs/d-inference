@@ -101,6 +101,22 @@ struct ProviderTelemetryBatchTests {
         }
     }
 
+    @Test("a tool call schema count keeps its cause and action")
+    func schemaGuardEventsKeepCauseAndAction() throws {
+        for cause in ToolCallSchemaGuard.Cause.allCases {
+            for action in ToolCallSchemaGuard.Action.allCases {
+                var accumulator = ProviderTelemetryBatchAccumulator()
+                _ = accumulator.record(
+                    ToolCallSchemaGuard.telemetryEvent(model: "qwen4-35b-a3b", cause: cause, action: action), now: 1)
+                let bucket = try #require(accumulator.takeBatch(now: 2)?.buckets.first)
+                #expect(bucket.labels == [
+                    "component": "engine", "operation": "tool_call_schema_guard", "model": "qwen4-35b-a3b",
+                    "cause": cause.rawValue, "action": action.rawValue,
+                ])
+            }
+        }
+    }
+
     @Test("free-form custom and log events are not persisted")
     func customAndLogKindsAreDropped() {
         var accumulator = ProviderTelemetryBatchAccumulator()

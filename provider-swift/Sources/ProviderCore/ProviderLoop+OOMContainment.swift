@@ -63,10 +63,10 @@ extension ProviderLoop {
     internal func startOOMContainment(
         markerURL: URL,
         lastScanURL: URL,
-        diagnosticReportsDirs: [URL]
+        diagnosticReportsDirs: [URL],
+        journalURL: URL = OOMContainmentJournalStore.defaultURL()
     ) {
         let policy = OOMContainmentPolicy.standard(physicalBytes: ProcessInfo.processInfo.physicalMemory)
-        let journalURL = OOMContainmentJournalStore.defaultURL()
         let now = Date()
         let since = OOMDetector.loadLastScan(at: lastScanURL) ?? now.addingTimeInterval(-24 * 3600)
         let detection = OOMContainmentDetector.detectOnLaunch(
@@ -117,7 +117,7 @@ extension ProviderLoop {
             Task { await self.cancelAllInflightForOOMContainment() }
         }
         let emit: @Sendable (OOMContainmentEvent, OOMContainmentState, OOMMemorySample) -> Void = {
-            event, state, sample in
+            [weak self] event, state, sample in
             TelemetryClient.shared.emit(
                 kind: .oom,
                 severity: event.severity,
@@ -130,6 +130,8 @@ extension ProviderLoop {
                     "peak_footprint_bytes": .int64(Int64(clamping: sample.footprintBytes)),
                     "mlx_peak_bytes": .int64(Int64(clamping: sample.mlxPeakBytes)),
                 ])
+            guard let self else { return }
+            Task { await self.announceMemoryRefusalChange() }
         }
         let recordJournal: @Sendable (OOMContainmentJournal.Entry) -> Void = { entry in
             OOMContainmentJournalStore.append(entry, to: journalURL)
@@ -146,6 +148,7 @@ extension ProviderLoop {
             startupBackoffMs: detection.startupBackoffMs,
             nowMs: OOMContainmentClock.monotonicNowMs(),
             hooks: hooks)
+        reportMemoryRefusalsInHeartbeat(from: controller)
         let pressureSignalsOn = ProviderPressureSignals.isEnabled(config: loopConfig.config)
         let sampleProvider: @Sendable () -> OOMMemorySample = { [weak self, lastMemoryPressureLevel] in
             let sample = ProviderLoop.currentOOMMemorySample()
@@ -191,6 +194,37 @@ extension ProviderLoop {
             })
         monitor.oomContainment = controller
         return monitor
+    }
+
+    /// Lets heartbeats say `draining` while `controller` refuses new work, so
+    /// the coordinator sends it elsewhere instead of trying again after each
+    /// refusal. Nothing else changes: running requests, loaded models, saved
+    /// prompts and local requests are untouched. `serving` or `idle` comes
+    /// back with admission, after the protection's own calm hold
+    /// (`recoveryHoldMs`).
+    ///
+    /// A cluster member keeps its earlier heartbeat: a leader's plain drain
+    /// ends the pair's reward time at the coordinator.
+    internal func reportMemoryRefusalsInHeartbeat(
+        from controller: OOMContainmentController,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) {
+        guard !isClusterMember, OOMContainment.reportsRefusalInHeartbeat(environment: environment) else {
+            state.memoryProtectionRefuses = nil
+            return
+        }
+        state.memoryProtectionRefuses = { [weak controller] in
+            controller?.admissionRefusal(nowMs: OOMContainmentClock.monotonicNowMs()) != nil
+        }
+        memoryRefusalAnnounced = state.memoryProtectionRefuses?() ?? false
+    }
+
+    /// Sends one event heartbeat when refusing starts or ends. Changes inside
+    /// a refusal (shedding, containing, recovering) send none.
+    internal func announceMemoryRefusalChange() async {
+        guard let refuses = state.memoryProtectionRefuses?(), refuses != memoryRefusalAnnounced else { return }
+        memoryRefusalAnnounced = refuses
+        await coordinatorClient?.sendEventHeartbeat()
     }
 
     /// Cancels every active request once under sustained critical pressure so

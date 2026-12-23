@@ -113,7 +113,7 @@ public enum CoordinatorClientCodec {
             toolConstraintModels: constrainedModels.isEmpty ? nil : constrainedModels,
             appAttestProtocol: 3,
             appAttestTranscript: AppAttestTranscript.v4,
-            modelArtifactProtocol: ModelArtifactProtocol.v1,
+            modelArtifactProtocol: ModelArtifactProtocol.offered,
             appAttestResumeProtocol: appAttestResumeNonce == nil ? nil : 1,
             appAttestResumeNonce: appAttestResumeNonce,
             modelAutopilot: modelAutopilot,

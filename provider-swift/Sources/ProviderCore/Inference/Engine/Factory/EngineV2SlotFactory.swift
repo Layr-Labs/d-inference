@@ -218,7 +218,7 @@ enum EngineV2SlotFactory {
         logInfo: @escaping @Sendable (String) -> Void = { _ in },
         logWarning: @escaping @Sendable (String) -> Void = { _ in }
     ) async throws -> ProviderEngineBundle {
-        var environment = environment
+        var environment = SDKFeatureDefaults.slotEnvironment(environment, modelID: modelId, modelType: modelType)
         let kvPrecision = try EngineV2KVQuantizationPolicy.resolve(
             modelType: modelType, global: kvQuantizationConfig,
             byModel: kvQuantizationConfigByModel, modelID: modelId, environment: environment)
@@ -365,6 +365,11 @@ enum EngineV2SlotFactory {
             to: &mtpConfig, modelId: modelId, environment: environment, modelType: modelType)
         if !sdkDefaults.isEmpty, mtpConfig.enabled {
             let line = SDKFeatureDefaults.slotLine(modelId: modelId, modelType: modelType, on: sdkDefaults)
+            logInfo(line)
+            SDKFeatureDefaults.logSlotLine(line)
+        }
+        if let line = SDKFeatureDefaults.applySharedProfile(
+            to: &mtpConfig, modelID: modelId, modelType: modelType, environment: environment) {
             logInfo(line)
             SDKFeatureDefaults.logSlotLine(line)
         }
@@ -883,28 +888,32 @@ extension EngineV2SlotFactory {
         hasAssistant: Bool, usesRequestStatefulDrafter: Bool, modelID: String,
         hasBenchmarkVerificationOverride: Bool, liveKVPrecision: EngineV2KVQuantizationSelection,
         verification: (mode: CBv2MTPVerificationMode, automaticRectangularTokens: Int),
-        acceptance: CBv2MTPAcceptance, environment: [String: String] = [:]
+        acceptance: CBv2MTPAcceptance, environment: [String: String] = [:], chipName: String? = nil
     ) -> CBv2MTPConfig {
-        let probe = hasAssistant && acceptance == .exact && environment["DARKBLOOM_GEMMA4_REQUEST_PROBE"] != "0"
+        let probe = hasAssistant && acceptance == .exact
             ? MTPAutomaticVerificationPolicy.requestProbeDepth(
                 usesRequestStatefulDrafter: usesRequestStatefulDrafter, modelID: modelID,
                 hasBenchmarkVerificationOverride: hasBenchmarkVerificationOverride,
-                quantizedLiveKV: liveKVPrecision != .native) : nil
+                quantizedLiveKV: liveKVPrecision != .native,
+                setting: environment[MTPAutomaticVerificationPolicy.gemmaRequestProbeEnvironmentKey]) : nil
         let depth = MTPAutomaticVerificationPolicy.draftDepthPolicy(
             usesRequestStatefulDrafter: usesRequestStatefulDrafter, modelID: modelID,
-            hasBenchmarkVerificationOverride: hasBenchmarkVerificationOverride, environment: environment)
+            hasBenchmarkVerificationOverride: hasBenchmarkVerificationOverride, chipName: chipName,
+            environment: environment)
         return CBv2MTPConfig(
             enabled: hasAssistant,
             maxDraftTokens: probe == nil ? depth.maximum : MTPAutomaticVerificationPolicy.gemmaQATMaximumDepth,
             maxSpeculativeBatch: probe == nil ? 8 : 1,
             fixedDraftTokens: probe == nil ? depth.fixed : nil,
             fixedDraftTokensByDecodeRows: probe == nil ? MTPAutomaticVerificationPolicy.fixedDraftTokensByDecodeRows(
-                modelID: modelID, hasBenchmarkVerificationOverride: hasBenchmarkVerificationOverride) : nil,
+                modelID: modelID, chipName: chipName,
+                hasBenchmarkVerificationOverride: hasBenchmarkVerificationOverride) : nil,
             verificationMode: verification.mode,
             maxAutomaticRectangularTokens: verification.automaticRectangularTokens,
             acceptance: acceptance,
             maxDraftPromptTokens: MTPAutomaticVerificationPolicy.maxDraftPromptTokens(
-                modelID: modelID, hasBenchmarkVerificationOverride: hasBenchmarkVerificationOverride),
+                modelID: modelID, chipName: chipName,
+                hasBenchmarkVerificationOverride: hasBenchmarkVerificationOverride),
             requestProbeDepth: probe)
     }
 }

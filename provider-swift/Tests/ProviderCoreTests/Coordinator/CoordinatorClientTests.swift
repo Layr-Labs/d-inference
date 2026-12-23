@@ -47,6 +47,16 @@ private final class RegistrationAttestationSequence: @unchecked Sendable {
     #expect(object["app_attest_protocol"] as? Int == 3)
     #expect(object["app_attest_transcript"] as? Int == 4)
     #expect(object["model_artifact_protocol"] as? Int == 1)
+    // Off, the registration is the one before the protocol, byte for byte.
+    let without = try ModelArtifactProtocol.$enabled.withValue(false) {
+        try CoordinatorClientCodec.encodeRegistration(
+            from: config, version: "0.4.0-swift-test", privacyCapabilities: clientPrivacyCapabilities())
+    }
+    #expect(json.contains(#""model_artifact_protocol":1"#))
+    #expect(!String(decoding: without, as: UTF8.self).contains("model_artifact_protocol"))
+    var stripped = object
+    stripped["model_artifact_protocol"] = nil
+    #expect(NSDictionary(dictionary: stripped) == NSDictionary(dictionary: try clientJSONObject(without)))
     #expect(json.contains(#""attestation":\#(rawAttestation)"#))
 
     // privacy_capabilities carries exactly the Swift-runtime keys: no

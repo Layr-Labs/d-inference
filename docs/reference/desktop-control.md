@@ -1,6 +1,6 @@
 # Desktop control API
 
-> Last updated: 2026-12-21
+> Last updated: 2026-12-23
 
 The Electron app controls the Swift CLI/backend through its authenticated local
 API. The backend owns provider operations, configuration, model state, credentials,

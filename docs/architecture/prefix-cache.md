@@ -385,7 +385,7 @@ and continues it bit for bit (`NemotronSuperLocalPrefixCache`, see
 resumes at the restored boundary under ordinary chunking, out of packed
 prefill, exactly as a complete-checkpoint adopter does
 (`EngineV2.hybridPrefixLookup`). Completed `stop`/`length` donors publish after the
-checkpoint and KV have materialized. By default an unseeded non-native-tracked
+checkpoint and KV have materialized. By default a non-native-tracked
 donor's terminal precedes that publication (`DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION`,
 default on; `0`/`false`/`no`/`off` disables so every donor's terminal follows publication)
 ([early terminal](inference.md#prompt-completion-measurements-and-qualified-profiles)). The bank
@@ -778,7 +778,9 @@ only anchors at or below the prompt until the coordinator protocol can verify
 generated-prefix anchors; the terminal file still resolves provider-locally
 when the next turn re-renders the reply verbatim. The switch is part of the
 complete-checkpoint numerics identity, so a switch-off process cannot restore a
-terminal checkpoint written while it was on. MTP decode steps, decode-vs-
+terminal checkpoint written while it was on. Switches that change no number,
+such as those for preparing media or for keeping memory resident for the GPU
+(`DARKBLOOM_QWEN4_WIRED_RESIDENCY`), are left out of it. MTP decode steps, decode-vs-
 prefill parity and verbatim-render adoption remain qualification gates before
 enabling it. The rule rests on the
 [native-checkpoint chunk-partition parity measurement](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/docs/reports/2026-09-27-qwen-chunk-partition-parity.md):

@@ -271,10 +271,12 @@ func makeLocalInferenceApplication(
     // shared model registry, response store, or metrics identity.
     let responseStore = InMemoryResponseStore()
     let metrics = ServerMetrics()
-    // One authenticated local application, not a request-controlled identity
-    // or a credential-derived value: every model's prefix reuse for this API's
-    // requests is partitioned by it, so nothing outside this start shares it.
-    let nativeCacheScope = "local-native-" + UUID().uuidString
+    // One authenticated local application, not a request-controlled identity:
+    // every model's prefix reuse for this API's requests is partitioned by it,
+    // so only this API's requests, now or after a restart with the same key,
+    // share it (`LocalCacheScope`). Diffusion's lasts one start.
+    let nativeCacheScope = LocalCacheScope.scope(authToken: config.authToken)
+    let diffusionCacheScope = LocalCacheScope.perStart()
     let serviceForTemplateControls: @Sendable (ChatTemplateControls) -> MLXOpenAIService = {
         controls in
         var engine = MultiModelBatchSchedulerEngine(
@@ -284,6 +286,7 @@ func makeLocalInferenceApplication(
             defaultMaxTokens: defaultMaxTokens,
             templateControls: controls,
             nativeLocalCacheScope: nativeCacheScope,
+            nativeDiffusionCacheScope: diffusionCacheScope,
             modelTypeProvider: modelTypeProvider,
             seedsContentForUnknownPromptTail: true,
             cachePolicy: localCachePolicy
@@ -300,7 +303,8 @@ func makeLocalInferenceApplication(
         var engine = MultiModelBatchSchedulerEngine(
             acquire: acquire, tokenizerProvider: tokenizerProvider, availableModels: availableModels,
             defaultMaxTokens: defaultMaxTokens, templateControls: controls,
-            nativeLocalCacheScope: nativeCacheScope, modelTypeProvider: modelTypeProvider,
+            nativeLocalCacheScope: nativeCacheScope, nativeDiffusionCacheScope: diffusionCacheScope,
+            modelTypeProvider: modelTypeProvider,
             seedsContentForUnknownPromptTail: true, engineV2Logprobs: logprobs, cachePolicy: localCachePolicy)
         engine.ownerMemoryWait = ownerMemoryWait
         return MLXOpenAIService(engine: engine, responseStore: responseStore, metrics: metrics)

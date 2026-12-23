@@ -153,6 +153,8 @@ extension LaunchAgent {
             // Planner overrides a release build refuses to plan under.
             .clusterForceMode, .devBenchChip, .devBenchPlannerCapGiB)),
         (.harness, [
+            // Records a load's kernels for `scripts/kernel_list.py`.
+            DeveloperSwitch.kernelRecording.environmentKey,
             // `ProviderBenchmark` inputs.
             "DARKBLOOM_ARRIVAL_TOLERANCE_MS",
             "DARKBLOOM_BENCH_LONG_ROW_RECORDS",

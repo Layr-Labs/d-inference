@@ -65,6 +65,10 @@ enum ToolCallExposure: Equatable, Sendable {
         /// did not compile, under asserted formats), so a refused call can still
         /// be retried on the same Mac (`GemmaChosenToolRetry`).
         case forcedCallsCheckedBeforeStart
+        /// A Qwen4 call without a covered tool: not `auto`, or the call
+        /// grammar does not hold any declared tool to its whole schema
+        /// (`Qwen4StreamedCallCoverage`).
+        case callGrammarCoversNoTool
     }
 
     enum Switch: Equatable, Sendable {
@@ -110,6 +114,11 @@ extension ToolCallExposure {
         /// (`NemotronSuperLocalOutput`): as a native-channel family, unless
         /// its JSON answer is withheld or it offers no tool.
         case superOwner
+        /// Qwen4: an `auto` call streams to a client that streams, through
+        /// `parser`, its own, when the sampler's call grammar holds its tool
+        /// to the whole declaration (`Qwen4StreamedCallCoverage`). Forced
+        /// calls and every other tool's leave whole, checked.
+        case callGrammar(parser: ToolCallFormat)
         /// Nothing streams, for the reason on record.
         case withheld(reason: String)
 
@@ -171,7 +180,9 @@ extension ToolCallExposure {
                 return .glm
             case .inkling2:
                 return .withheld(reason: "Inkling publishes only complete validated calls through its message lexer")
-            case .qwen4MoE, .qwen4MoEText, .qwen4Exp, .qwen4ExpText, .diffusionGemma, .flint:
+            case .qwen4MoE, .qwen4MoEText, .qwen4Exp, .qwen4ExpText:
+                return .callGrammar(parser: .qwen35)
+            case .diffusionGemma, .flint:
                 return .withheld(
                     reason: "a native-channel family no stream is qualified for; it keeps its withheld framing")
             }
@@ -272,6 +283,10 @@ extension ToolCallExposure {
         /// `Prepared.checksForcedCallsBeforeStart`. Read for forced calls under
         /// the Gemma grammar alone.
         var checksForcedCallsBeforeStart: Bool
+        /// The call grammar of this request holds at least one declared tool
+        /// to its whole schema (`Qwen4StreamedCallCoverage`). Read for a
+        /// `callGrammar` family alone; nothing streams unless it is stated.
+        var callGrammarCoversTool = false
     }
 
     /// The streaming switches, each read once per process
@@ -319,6 +334,11 @@ extension ToolCallExposure {
         case .nativeChannel(let own):
             guard parser == own else { return .withheld(.parserOfAnotherFamily) }
             return nativeChannel(parser: parser, forced: forced, request: request, switches: switches)
+        case .callGrammar(let own):
+            guard parser == own else { return .withheld(.parserOfAnotherFamily) }
+            guard request.clientStreams else { return .withheld(.clientDoesNotStream) }
+            guard !forced, request.callGrammarCoversTool else { return .withheld(.callGrammarCoversNoTool) }
+            return parserFrames(parser)
         case .superOwner:
             guard request.offersTools else { return .withheld(.noToolsOffered) }
             guard !request.withholdsJSONAnswer else { return .withheld(.jsonAnswerWithheld) }

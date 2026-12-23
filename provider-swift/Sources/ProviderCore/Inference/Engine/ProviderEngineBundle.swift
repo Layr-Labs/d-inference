@@ -28,9 +28,10 @@ public struct ProviderMTPStatusSnapshot: Sendable, Equatable {
     public let committedEmittedTokens: Int
     /// Tokens the plain loop emitted while the drafter was attached: prefill
     /// first tokens, seed steps and depth-zero decode
-    /// (`CBv2MTPMetrics.plainEmittedTokens`). The SDK counts them only under
-    /// `DARKBLOOM_CBV2_MTP_ACCOUNTING`, so this is nil without it, and for a
-    /// cluster pair, which reports no plain count.
+    /// (`CBv2MTPMetrics.plainEmittedTokens`). nil for an engine that does not
+    /// count them (`CBv2MTPMetrics.countsPlainEmissions`: its own setting, else
+    /// `DARKBLOOM_CBV2_MTP_ACCOUNTING`), and for a cluster pair, which reports
+    /// no plain count.
     public let plainEmittedTokens: Int?
     public let acceptanceByPosition: [Int]
     public let skippedRows: [String: Int]
@@ -44,21 +45,7 @@ public struct ProviderMTPStatusSnapshot: Sendable, Equatable {
     /// Request-probe mode's completed probe windows by outcome: `won`, `lost`, `measuring`.
     public let probeOutcomes: [String: Int]
 
-    /// `DARKBLOOM_CBV2_MTP_ACCOUNTING` as the SDK's round driver reads it
-    /// (`CBv2MTPRoundDriver.envEmittedAccounting`): once per process.
-    static let plainEmissionsCounted = countsPlainEmissions(ProcessInfo.processInfo.environment)
-
-    static func countsPlainEmissions(_ environment: [String: String]) -> Bool {
-        guard let raw = environment["DARKBLOOM_CBV2_MTP_ACCOUNTING"]?
-            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        else { return false }
-        return ["1", "true", "yes", "on"].contains(raw)
-    }
-
-    init(
-        status: MTPActivationStatus, metrics: CBv2MTPMetrics?,
-        plainEmissionsCounted: Bool = Self.plainEmissionsCounted
-    ) {
+    init(status: MTPActivationStatus, metrics: CBv2MTPMetrics?) {
         let engineActive = metrics?.active == true
         // "Enabled but inert": drafter resident, engine reporting itself
         // active, zero rounds executed, and every planned row skipped as
@@ -106,7 +93,7 @@ public struct ProviderMTPStatusSnapshot: Sendable, Equatable {
         self.proposedTokens = metrics?.proposedTokens ?? 0
         self.acceptedDraftTokens = metrics?.acceptedTokens ?? 0
         self.committedEmittedTokens = metrics?.emittedTokens ?? 0
-        self.plainEmittedTokens = plainEmissionsCounted ? metrics?.plainEmittedTokens : nil
+        self.plainEmittedTokens = metrics?.countsPlainEmissions == true ? metrics?.plainEmittedTokens : nil
         self.acceptanceByPosition = metrics?.perPositionAccepted ?? []
         self.skippedRows = metrics?.skippedRows ?? [:]
         self.controllerFallbacks = metrics?.controllerFallbacks ?? [:]

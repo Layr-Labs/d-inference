@@ -1,6 +1,9 @@
 import Foundation
+import Hummingbird
+import HummingbirdTesting
 import MLXLMCommon
 import MLXLMServer
+import NIOCore
 import Testing
 @testable import ProviderCore
 
@@ -37,6 +40,75 @@ struct LocalCacheScopeTests {
             registryProvider: { ["m": .init(tokenizer: tokenizer, engineV2Bridge: bridge)] }, cacheScope: scope)
         try await complete(MLXOpenAIService(engine: engine))
         #expect(native.salts == [scope.isEmpty ? nil : scope])
+        await bridge.shutdown()
+    }
+
+    @Test("this Mac's key names one scope at every start, and another key another one")
+    func theKeyNamesTheScope() {
+        let (key, other) = (LocalEndpoint.generateToken(), LocalEndpoint.generateToken())
+        let scope = LocalCacheScope.scope(authToken: key, environment: [:])
+        #expect(scope == LocalCacheScope.scope(authToken: key, environment: [:]))
+        #expect(scope != LocalCacheScope.scope(authToken: other, environment: [:]))
+        #expect(scope.hasPrefix("local-native-v1-") && scope.count == "local-native-v1-".count + 64)
+        #expect(!scope.contains(key.dropFirst(LocalEndpoint.tokenPrefix.count)))
+        // Set by hand to its default, in any case.
+        for value in ["", " ", "key", " KEY "] {
+            #expect(LocalCacheScope.scope(authToken: key, environment: [LocalCacheScope.environmentKey: value]) == scope)
+        }
+    }
+
+    @Test("without this Mac's own key, or with the switch off, every start has a scope of its own")
+    func otherwiseEveryStartHasItsOwnScope() {
+        let key = LocalEndpoint.generateToken()
+        let cases: [(String?, [String: String])] = [
+            (nil, [:]), ("", [:]), ("hunter2", [:]), ("dk-local-short", [:]),
+            (key, [LocalCacheScope.environmentKey: "start"]), (key, [LocalCacheScope.environmentKey: "off"]),
+        ]
+        for (token, environment) in cases {
+            let first = LocalCacheScope.scope(authToken: token, environment: environment)
+            #expect(first != LocalCacheScope.scope(authToken: token, environment: environment))
+            #expect(first.hasPrefix("local-native-") && !first.hasPrefix("local-native-v1-"))
+        }
+    }
+
+    @Test("the LaunchAgent forwards the switch")
+    func launchAgentForwardsTheSwitch() {
+        #expect(LocalCacheScope.environmentKey == "DARKBLOOM_LOCAL_CACHE_SCOPE")
+        #expect(LaunchAgent.passthroughEnvironment(from: ["DARKBLOOM_LOCAL_CACHE_SCOPE": "start"])
+            == ["DARKBLOOM_LOCAL_CACHE_SCOPE": "start"])
+    }
+
+    @Test("two starts of the local API with one key send one scope; another key or no key does not")
+    func aRestartKeepsTheScope() async throws {
+        let (key, other) = (LocalEndpoint.generateToken(), LocalEndpoint.generateToken())
+        let native = SaltRecordingEngine()
+        for token in [key, key, other, nil, nil] as [String?] { try await serveOnce(token: token, engine: native) }
+        let salts = native.salts.compactMap { $0 }
+        #expect(salts.count == 5 && salts.allSatisfy { $0.hasPrefix("local-native-") })
+        #expect(salts[0] == salts[1])
+        #expect(Set(salts).count == 4)
+    }
+
+    /// One start of the local API, one chat request, one engine request.
+    private func serveOnce(token: String?, engine native: SaltRecordingEngine) async throws {
+        let tokenizer = TokenizerHandle(ScopeTokenizer())
+        let bridge = EngineV2Bridge(engine: native, modelId: "m", tokenizer: tokenizer, eosTokenIds: [])
+        let app = makeLocalInferenceApplication(
+            config: .init(host: "127.0.0.1", port: 0, authToken: token), defaultMaxTokens: 32,
+            acquire: { id in
+                .init(tokenizer: tokenizer, releaseToken: .init(release: { _ in }, modelId: id),
+                      modelType: nil, engineV2Bridge: bridge)
+            },
+            tokenizerProvider: { _ in .init(tokenizer: tokenizer, modelType: nil) },
+            availableModels: { ["m"] }, mtpSlots: { [] })
+        try await app.test(.router) { client in
+            var headers: HTTPFields = [.contentType: "application/json"]
+            if let token { headers[.authorization] = "Bearer " + token }
+            try await client.execute(
+                uri: "/v1/chat/completions", method: .post, headers: headers,
+                body: ByteBuffer(string: #"{"model":"m","messages":[{"role":"user","content":"hi"}]}"#)
+            ) { #expect($0.status == .ok, "\(String(buffer: $0.body))") }
+        }
         await bridge.shutdown()
     }
 

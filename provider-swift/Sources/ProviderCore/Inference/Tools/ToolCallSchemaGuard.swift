@@ -1,6 +1,7 @@
 // Copyright © 2026 Eigen Labs.
 
 import Foundation
+import Logging
 import MLXLMCommon
 import MLXLMServer
 
@@ -61,6 +62,8 @@ enum ToolCallSchemaGuard {
         ProcessInfo.processInfo.environment[environmentKey])
 
     static var isEnabled: Bool { enabled }
+
+    private static let logger = Logger(label: "darkbloom.tool-call-schema-guard")
 
     /// The families whose coordinator forwards their callers' own
     /// declarations by default (`EIGENINFERENCE_FORWARD_ORIGINAL_TOOL_SCHEMAS`):
@@ -138,13 +141,15 @@ enum ToolCallSchemaGuard {
     /// Whether `arguments` satisfy `schema` as OpenRouter's validator reads
     /// them: Draft 7 (`nullable` per `draft7`), formats and patterns
     /// asserted. An assertion this Mac cannot decide passes, as before.
+    /// `assertsFormats` false leaves out what no call grammar holds: formats
+    /// and non-literal patterns.
     static func satisfies(_ arguments: [String: MLXLMCommon.JSONValue], schema: MLXLMCommon.JSONValue?,
-                          draft7: Bool) -> Bool {
+                          draft7: Bool, assertsFormats: Bool = true) -> Bool {
         guard let schema else { return true }
         return ToolConstraintValidation.$draft7Nullable.withValue(draft7) {
-            ToolConstraintValidation.$checksFormats.withValue(true) {
+            ToolConstraintValidation.$checksFormats.withValue(assertsFormats) {
                 ToolConstraintValidation.$formatInputLimit.withValue(ToolConstraintValidation.guardFormatInputBytes) {
-                    JSPatternRegex.$override.withValue(true) {
+                    JSPatternRegex.$override.withValue(assertsFormats) {
                         ToolConstraintValidation.jsonSchemaVerdict(.object(arguments), jsonSchema: schema) != .fail
                     }
                 }
@@ -159,7 +164,8 @@ enum ToolCallSchemaGuard {
         case fail(Cause)
     }
 
-    static func check(_ call: ToolCall, prepared: ToolChoicePromptPolicy.Prepared, modelType: String?) -> Outcome {
+    static func check(_ call: ToolCall, prepared: ToolChoicePromptPolicy.Prepared, modelType: String?,
+                      assertsFormats: Bool = true) -> Outcome {
         let name = call.function.name
         guard let declared = declaredSchema(named: name, prepared: prepared) else { return .fail(.undeclaredName) }
         let draft7 = readsDraft7Nullable(modelType: modelType)
@@ -167,14 +173,16 @@ enum ToolCallSchemaGuard {
         // The wire carries every member; a JSON parser keeps the last of a
         // repeated name, the dictionary view the first.
         let duplicate = hasDuplicateKeys(call)
-        if !duplicate, satisfies(call.function.arguments, schema: schema, draft7: draft7) { return .pass(call) }
+        if !duplicate, satisfies(call.function.arguments, schema: schema, draft7: draft7, assertsFormats: assertsFormats) {
+            return .pass(call)
+        }
         let lastWins = lastWinsArguments(call)
         let cause: Cause = duplicate ? .duplicateKey : diagnose(.object(lastWins), schema: schema, draft7: draft7)
         let repairedValue: MLXLMCommon.JSONValue = schema.map {
             repair(.object(lastWins), schema: $0, draft7: draft7, depth: 0)
         } ?? .object(lastWins)
         guard case .object(let repaired) = repairedValue,
-              satisfies(repaired, schema: schema, draft7: draft7),
+              satisfies(repaired, schema: schema, draft7: draft7, assertsFormats: assertsFormats),
               let rebuilt = rebuilt(call, arguments: repaired)
         else { return .fail(cause) }
         return .repaired(rebuilt, cause)
@@ -184,16 +192,34 @@ enum ToolCallSchemaGuard {
     /// replaced); a failing call is refused (thrown) while nothing has left
     /// or for a forced choice, and dropped from an `auto` response that has
     /// started or that the token limit cut. Counts every failure.
+    ///
+    /// A first attempt Gemma 4 may resample (`GemmaFormatResample`) or retry on
+    /// its chosen tool (`GemmaChosenToolRetry`) is told why its calls were
+    /// refused, as `ToolConstraintValidation.validate` tells it, unless the
+    /// token limit ended the attempt (`truncated`).
     static func settle(_ calls: [ToolCall], prepared: ToolChoicePromptPolicy.Prepared, modelID: String?,
-                       modelType: String?, responseStarted: Bool, cutAtLimit: Bool = false) throws -> [ToolCall] {
+                       modelType: String?, responseStarted: Bool, cutAtLimit: Bool = false,
+                       truncated: Bool = false) throws -> [ToolCall] {
         guard isEnabled, !calls.isEmpty else { return calls }
+        let row = prepared.refusalRow
+        row?.clearRefusal()
         var kept: [ToolCall] = []
         kept.reserveCapacity(calls.count)
-        for call in calls {
-            if let admitted = try admit(call, prepared: prepared, modelID: modelID, modelType: modelType,
-                                        responseStarted: responseStarted, cutAtLimit: cutAtLimit) {
-                kept.append(admitted)
+        do {
+            for call in calls {
+                if let admitted = try admit(call, prepared: prepared, modelID: modelID, modelType: modelType,
+                                            responseStarted: responseStarted, cutAtLimit: cutAtLimit) {
+                    kept.append(admitted)
+                }
             }
+        } catch {
+            if let row, !responseStarted, !truncated {
+                let formatAlone = calls.allSatisfy {
+                    if case .fail = check($0, prepared: prepared, modelType: modelType, assertsFormats: false) { false } else { true }
+                }
+                row.noteRefusal(of: calls, allowed: prepared.allowedToolNames, formatAlone: formatAlone)
+            }
+            throw error
         }
         return kept
     }
@@ -212,7 +238,13 @@ enum ToolCallSchemaGuard {
         case .fail(let cause):
             let drops = cutAtLimit || (responseStarted && prepared.mode == .auto)
             ToolCallSchemaCounters.shared.record(model: modelID, cause: cause, action: drops ? .dropped : .refused)
-            if drops { return nil }
+            if drops {
+                // The model and the cause alone, never the call.
+                logger.notice("Tool call left out: it broke its declared schema", metadata: [
+                    "model": .string(modelID ?? "unknown"), "cause": .string(cause.rawValue),
+                    "cut_at_limit": .stringConvertible(cutAtLimit)])
+                return nil
+            }
             throw MultiModelBatchSchedulerEngineError.toolChoiceViolation(
                 cause == .undeclaredName ? ToolNoncomplianceCheck.undeclaredNameViolation
                     : ToolNoncomplianceCheck.schemaViolation)
@@ -515,7 +547,13 @@ enum ToolCallSchemaGuard {
     // MARK: - Telemetry
 
     static func emitTelemetry(model: String?, cause: Cause, action: Action) {
-        let event = TelemetryEvent(
+        TelemetryClient.shared.emit(telemetryEvent(model: model, cause: cause, action: action))
+    }
+
+    /// Every field is on `ProviderTelemetryBatch.allowedLabelKeys`, so a count
+    /// keeps its cause and action in the batch file.
+    static func telemetryEvent(model: String?, cause: Cause, action: Action) -> TelemetryEvent {
+        TelemetryEvent(
             source: .provider, severity: action == .repaired ? .info : .warn, kind: .engineHealth,
             message: "engine_v2: tool call schema guard"
         ).withFields([
@@ -525,7 +563,6 @@ enum ToolCallSchemaGuard {
             "cause": .string(cause.rawValue),
             "action": .string(action.rawValue),
         ])
-        TelemetryClient.shared.emit(event)
     }
 }
 

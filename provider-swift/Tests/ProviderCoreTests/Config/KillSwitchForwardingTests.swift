@@ -117,8 +117,8 @@ struct KillSwitchForwardingTests {
         "DARKBLOOM_QWEN4_WIRED_RESIDENCY",
         // Model load/unload/hot-swap planner and transactional selection opt-in.
         "DARKBLOOM_MODEL_HOTSWAP_ARCH",
-        // The local API's TTFT trace (diagnostic) and its held head's first-token wake.
-        "DARKBLOOM_TTFT_TRACE", "DARKBLOOM_LOCAL_HEAD_HOLD_WAKE",
+        // The local API's TTFT trace (diagnostic).
+        "DARKBLOOM_TTFT_TRACE",
         // Only me's lifecycle loop writes its state files on change.
         "DARKBLOOM_LIFECYCLE_WRITE_ON_CHANGE",
         // Track 4 provider prefix-cache switches (default off; `1` opts in).
@@ -557,6 +557,49 @@ struct KillSwitchForwardingTests {
             let other = value == "1" ? "0" : "1"
             let notForwarded = Self.forwarded(key, other)
             #expect(notForwarded == nil, "\(key)=\(other)")
+        }
+    }
+
+    /// Two to four requests decoding together read their recurrent states in
+    /// place. An installed service can bring the copies back, and an operator
+    /// value that leaves the new path on is not written to its plist.
+    @Test func statesInPlaceIsForwardedOffOnly() {
+        let key = "DARKBLOOM_QWEN4_GDN_STATES_IN_PLACE"
+        let entry = Qwen4KillSwitches.byKey[key]
+        #expect(entry?.restoringValue == "0")
+        #expect(entry?.changesCapacity == false)
+        #expect(entry?.onByDefault == true)
+        for value in ["0", "false", "no", " OFF "] {
+            #expect(Self.forwarded(key, value) == value, "\(value)")
+        }
+        for value in ["", "1", "on", "invalid"] {
+            #expect(Self.forwarded(key, value) == nil, "\(value)")
+        }
+    }
+
+    /// Requests with images draft on an M5 Ultra. An installed service can go
+    /// back to answering them without drafts, or to drafting only for one alone.
+    @Test func imageRequestDraftsAreForwardedAtRestoringValuesOnly() {
+        for key in ["DARKBLOOM_QWEN4_MTP_IMAGE_REQUESTS", "DARKBLOOM_QWEN4_MULTIROW_POSITIONS"] {
+            let entry = Qwen4KillSwitches.byKey[key]
+            #expect(entry?.restoringValue == "0")
+            #expect(entry?.changesCapacity == false)
+            #expect(entry?.onByDefault == false)
+            for value in ["0", "false", "no", " OFF "] {
+                #expect(Self.forwarded(key, value) == value, "\(key)=\(value)")
+            }
+            for value in ["", "1", "on", "invalid"] {
+                #expect(Self.forwarded(key, value) == nil, "\(key)=\(value)")
+            }
+        }
+        let alone = "DARKBLOOM_QWEN4_MTP_IMAGE_ALONE"
+        #expect(Qwen4KillSwitches.byKey[alone]?.restoringValue == "1")
+        #expect(Qwen4KillSwitches.byKey[alone]?.changesCapacity == false)
+        for value in ["1", "true", "yes", " ON "] {
+            #expect(Self.forwarded(alone, value) == value, "\(value)")
+        }
+        for value in ["", "0", "off", "invalid"] {
+            #expect(Self.forwarded(alone, value) == nil, "\(value)")
         }
     }
 

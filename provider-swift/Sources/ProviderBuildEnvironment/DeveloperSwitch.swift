@@ -64,6 +64,8 @@ public enum DeveloperSwitch: String, CaseIterable, Sendable {
 
     /// A setup that reaches the other Mac over SSH may serve (`DistributedInstalledDeveloperSSH`).
     case clusterDeveloperSSH = "DARKBLOOM_CLUSTER_DEVELOPER_SSH"
+    /// Writes the GPU kernels a load compiles to this file, for a new kernel list (`KernelWarmup`).
+    case kernelRecording = "DARKBLOOM_KERNEL_RECORDING"
 
     // MARK: Every build, undecided
 
@@ -125,7 +127,7 @@ public enum DeveloperSwitch: String, CaseIterable, Sendable {
              .verifiedWeightsFile, .pidFile, .watchdogState, .kvBackendGuard, .authTokenPath, .localDirectory,
              .diagnosticReports, .modelCDN:
             .debugOnly
-        case .clusterDeveloperSSH:
+        case .clusterDeveloperSSH, .kernelRecording:
             .nonProduction
         case .clusterSupervisorState, .desktopDirectory, .clusterPrefixSSDDirectory,
              .prefixCacheAllowEphemeral, .prefixCacheTestRoot, .prefixCacheTestPersistentKey, .debugLocalErrors,

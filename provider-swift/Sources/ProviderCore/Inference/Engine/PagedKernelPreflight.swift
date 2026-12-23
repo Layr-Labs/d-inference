@@ -8,6 +8,7 @@
 
 import Foundation
 import MLXLMCommon
+import os
 
 enum PagedKernelPreflightError: Error, CustomStringConvertible {
     case childFailed(status: Int32, stderrTail: String?)
@@ -64,15 +65,13 @@ enum PagedKernelPreflight {
             nativeShapes: plan.nativeShapes, packedShapes: plan.packedShapes, precision: precision)
         if let childRunner {
             try childRunner(request)
-        } else if // Resolve bin/ (or operator-added) symlinks before deriving the
-        // packaged context — same rule as PagedAttentionResources.
-        let executableURL = executableURL?.resolvingSymlinksInPath(),
-            executableURL.lastPathComponent == BuildEnvironment.current.cliName,
-            FileManager.default.isExecutableFile(atPath: executableURL.path)
+        } else if let executableURL = packagedExecutable(executableURL),
+            // A test that failed early is run again: its outcome decides.
+            takeEarly(arguments: request.arguments, executableURL: executableURL)?.passes() != true
         {
             try runChild(
                 executableURL: executableURL,
-                request: request,
+                arguments: request.arguments,
                 timeout: childTimeout)
         }
 
@@ -82,9 +81,53 @@ enum PagedKernelPreflight {
         try plan.runInProcess()
     }
 
+    /// Resolve bin/ (or operator-added) symlinks before deriving the
+    /// packaged context — same rule as PagedAttentionResources.
+    private static func packagedExecutable(_ url: URL?) -> URL? {
+        guard let url = url?.resolvingSymlinksInPath(),
+            url.lastPathComponent == BuildEnvironment.current.cliName,
+            FileManager.default.isExecutableFile(atPath: url.path)
+        else { return nil }
+        return url
+    }
+
+    private static let early = os.OSAllocatedUnfairLock<EarlyKernelTest?>(initialState: nil)
+
+    /// Starts the child for native KV of `layerKinds` in the background. The
+    /// next `run` that asks for exactly this test of this executable uses it.
+    static func startEarly(
+        layerKinds: [CBv2LayerKind], executableURL: URL? = Bundle.main.executableURL
+    ) {
+        guard let executableURL = packagedExecutable(executableURL),
+            let plan = try? PagedKernelSmokePlan(layerKinds: layerKinds, quantization: nil)
+        else { return }
+        let request = Request(nativeShapes: plan.nativeShapes, packedShapes: plan.packedShapes, precision: .native)
+        let arguments = request.arguments
+        let test = EarlyKernelTest(arguments: arguments, executableURL: executableURL) {
+            try runChild(executableURL: executableURL, arguments: arguments, timeout: defaultChildTimeout)
+        }
+        early.withLock { $0 = test }
+    }
+
+    /// Returns when a child started early has ended, so that a load can time
+    /// kernels without it.
+    static func waitForEarly() {
+        _ = early.withLock { $0 }?.passes()
+    }
+
+    /// Forgets a child no build asked for. Call when a load ends.
+    static func dropEarly() { early.withLock { $0 = nil } }
+
+    private static func takeEarly(arguments: [String], executableURL: URL) -> EarlyKernelTest? {
+        early.withLock { test in
+            defer { test = nil }
+            return test.flatMap { $0.arguments == arguments && $0.executableURL == executableURL ? $0 : nil }
+        }
+    }
+
     private static func runChild(
         executableURL: URL,
-        request: Request,
+        arguments: [String],
         timeout: TimeInterval
     ) throws {
         do {
@@ -92,7 +135,7 @@ enum PagedKernelPreflight {
             environment["DARKBLOOM_NO_UPDATE_CHECK"] = "1"
             try BoundedProcess.run(
                 executableURL,
-                arguments: request.arguments,
+                arguments: arguments,
                 environment: environment,
                 timeout: timeout,
                 // The child's own message is the diagnosis. A missing

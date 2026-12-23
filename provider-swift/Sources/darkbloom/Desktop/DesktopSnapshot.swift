@@ -94,6 +94,7 @@ extension DesktopBackend {
         // Autopilot; a model found only on disk or marked `metadata.local_only`
         // runs in Local only.
         "network": .bool(Self.isNetworkCatalogModel(entry, id: id, modelType: local?.modelType)),
+        "suggested": .bool(Self.isSuggested(entry, hardware: loaded.hardware)),
         "description": entry?.description.map(DV.string) ?? .null,
         "context_length": .number(entry?.maxContextLength.map(Double.init)),
         "family": entry?.family.map(DV.string) ?? .null,
@@ -237,6 +238,14 @@ extension DesktopBackend {
     guard let entry else { return false }
     return !ModelRuntimeRequirements.isLocalOnly(
       modelID: id, modelType: modelType, catalogEntry: entry)
+  }
+
+  /// Whether the catalog asks for more Macs like this one to serve the model
+  /// (`CatalogModel.isSuggested`): never for a model found only on disk or on
+  /// unknown hardware.
+  static func isSuggested(_ entry: CatalogModel?, hardware: HardwareInfo?) -> Bool {
+    guard let entry, let hardware else { return false }
+    return entry.isSuggested(chipName: hardware.chipName, memoryGb: hardware.memoryGb)
   }
 
   /// What the live coordinator registration carries for a model: `routable`

@@ -52,6 +52,14 @@
 .grid input {
   accent-color: var(--accent-brand);
 }
+.needed:not(:first-child) {
+  margin-top: 18px;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+}
+.needed .grid {
+  margin-top: 14px;
+}
 .ready {
   color: var(--positive);
 }

@@ -107,6 +107,33 @@ export function recommendedModels(
   ).slice(0, 3);
 }
 
+// Models the network needs on Macs like this one, beside the top earners and never in place of
+// one: highest average first, at most three. None without network earnings, because each card
+// says what the model earned.
+export function suggestedModels(
+  models: NativeModel[],
+  amounts: ReadonlyMap<string, bigint> | null,
+  chipAverages: ReadonlyMap<string, ChipEarning> | null,
+  recommended: readonly NativeModel[],
+) {
+  if (!amounts) return [];
+  const average = (model: NativeModel) => chipAverages?.get(model.id)?.mean ?? 0n;
+  return models
+    .filter(
+      (model) =>
+        model.suggested &&
+        model.eligible &&
+        servesNetwork(model) &&
+        !recommended.some((other) => other.id === model.id),
+    )
+    .sort((a, b) => {
+      const left = average(a),
+        right = average(b);
+      return left > right ? -1 : left < right ? 1 : a.display_name.localeCompare(b.display_name);
+    })
+    .slice(0, 3);
+}
+
 export function rankNetworkModels(
   models: NativeModel[],
   amounts: ReadonlyMap<string, bigint> | null,

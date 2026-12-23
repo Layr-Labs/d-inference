@@ -32,6 +32,23 @@ import ProviderCore
     network, id: network.id, modelType: MuseGlimmerModelPolicy.modelType))
 }
 
+/// The app gets one answer for this Mac, not the catalog's list.
+@Test func desktopSnapshotSuggestsWhatTheCatalogAsksOfThisMac() {
+  let mac = HardwareInfo(
+    machineModel: "test", chipName: "Apple M4 Max", chipFamily: .m4, chipTier: .max, memoryGb: 128,
+    memoryAvailableGb: 120, cpuCores: CpuCores(total: 16, performance: 12, efficiency: 4), gpuCores: 40,
+    memoryBandwidthGbs: 546)
+  let rule = JSONValue.object([("chips", .array([.string("Apple M4 Max")])), ("min_memory_gb", .int(96))])
+  let wanted = CatalogModel(
+    id: "org/wanted", s3Name: "wanted", displayName: "Wanted", sizeGb: 20,
+    metadata: ["suggested_for": .array([rule])])
+  let plain = CatalogModel(id: "org/plain", s3Name: "plain", displayName: "Plain", sizeGb: 20)
+  #expect(DesktopBackend.isSuggested(wanted, hardware: mac))
+  #expect(!DesktopBackend.isSuggested(plain, hardware: mac))
+  #expect(!DesktopBackend.isSuggested(nil, hardware: mac))
+  #expect(!DesktopBackend.isSuggested(wanted, hardware: nil))
+}
+
 @Test func modelsCatalogLabelsLocalOnlyEntries() {
   let network = CatalogModel(id: "org/network", s3Name: "network", displayName: "Network", sizeGb: 8)
   let localOnly = CatalogModel(

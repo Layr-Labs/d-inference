@@ -59,6 +59,8 @@ export interface NativeModel {
   // Listed by the Darkbloom catalog. Only these can be served to the network or enrolled in
   // Autopilot; a model found only on disk runs with Only me. Absent from older runtimes.
   network?: boolean;
+  // The catalog asks for more Macs like this one to serve the model. Absent from older runtimes.
+  suggested?: boolean;
   // What this Mac's live coordinator registration carries for the model: `routable` in its
   // models (the network sends it requests), `autopilot` in its Autopilot inventory only, `none`
   // in neither. Null or absent when not connected or on an older runtime.

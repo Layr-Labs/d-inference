@@ -443,6 +443,14 @@ from a first install, and cancels a link in progress.
     (`chipRanking`), rank by the seven-day network totals and say so. `downloads`
     contains only chosen models missing from disk. Swift completes downloads
     before enrollment.
+  - Models that the catalog asks this Mac to serve (`metadata.suggested_for` names
+    its chip and at most its memory: `CatalogModel.isSuggested`; the snapshot's
+    `suggested`) and that are not among the top three follow under "Needed by the
+    network", at most three (`suggestedModels`), with the average that Macs with
+    this chip earned from them, or that there is no figure yet. They are never
+    checked initially; a top earner that is asked for too keeps its place and gets
+    the same words. Without network earnings, or when the catalog asks for nothing,
+    the screen has no such part.
   - `models` is the startup selection: the pins or one chosen model. Other cached
     network models are verified and enrolled without pinning or loading all three
     together. Without ranking data, the existing single-model start remains available.
@@ -525,7 +533,8 @@ recommendations remain unavailable until that response field is deployed.
 - **Autopilot on** (`enabled: true`). Your models opens first and ranks downloads
   by personal earnings. Browse models ranks the catalog by seven-day network
   earnings from `network`. Recommendations select eligible positive earners,
-  at most three (`recommendations.ts`, `recommendedModels`). The status bar shows
+  at most three (`recommendations.ts`, `recommendedModels`), and models "Needed by
+  the network" that are not on this Mac follow with a download button. The status bar shows
   the daemon's actual phase and resident count. Descriptions and phase explanations
   stay collapsed. There is no Apply selection.
   - Downloading alone never adds a model to the pool. Download sends `download`,

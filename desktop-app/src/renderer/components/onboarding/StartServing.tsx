@@ -23,6 +23,7 @@ import {
   chipRanking,
   networkEarnings,
   recommendedModels,
+  suggestedModels,
 } from '../../features/models/recommendations';
 import { RecommendedModels } from '../../features/models/RecommendedModels';
 
@@ -80,10 +81,8 @@ export function StartServing({
   const text = pair ? pairCopy(pair) : copy[method];
   const pins = usablePins(snapshot, pinned);
   const network = networkEarnings(backend.network);
-  const perChip = chipRanking(
-    snapshot.models,
-    chipEarnings(backend.network, snapshot.machine.chip),
-  );
+  const chipAverages = chipEarnings(backend.network, snapshot.machine.chip);
+  const perChip = chipRanking(snapshot.models, chipAverages);
   const recommended =
     method === 'autopilot' && !pins.length
       ? recommendedModels(snapshot.models, network, perChip)
@@ -121,6 +120,8 @@ export function StartServing({
           models={recommended}
           earnings={network}
           perChip={perChip}
+          suggested={suggestedModels(snapshot.models, network, chipAverages, recommended)}
+          chipAverages={chipAverages}
           setup
           busy={backend.busy || serving.phase !== 'idle'}
           onStart={(action) => serve({ ...action, endpoint: true })}

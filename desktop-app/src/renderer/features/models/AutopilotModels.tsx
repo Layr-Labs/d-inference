@@ -10,6 +10,7 @@ import {
   networkEarnings,
   recommendedModels,
   rankNetworkModels,
+  suggestedModels,
 } from './recommendations';
 import { RecommendedModels } from './RecommendedModels';
 import { enableAction, linkFirst } from './TurnOnAutopilot';
@@ -49,8 +50,10 @@ export function AutopilotModels({
   const [remove, setRemove] = useState<NativeModel>();
   const [confirm, setConfirm] = useState<AutopilotChange>();
   const network = networkEarnings(backend.network);
-  const perChip = chipRanking(state.models, chipEarnings(backend.network, state.machine.chip));
+  const chipAverages = chipEarnings(backend.network, state.machine.chip);
+  const perChip = chipRanking(state.models, chipAverages);
   const recommended = recommendedModels(state.models, network, perChip);
+  const suggested = suggestedModels(state.models, network, chipAverages, recommended);
   const ranked =
     filter === 'all' || filter === 'available' ? rankNetworkModels(models, network) : models;
   const rows = ranked.map((model) => {
@@ -129,6 +132,8 @@ export function AutopilotModels({
         models={status.enabled ? recommended.filter((model) => !model.downloaded) : recommended}
         earnings={network}
         perChip={perChip}
+        suggested={status.enabled ? suggested.filter((model) => !model.downloaded) : suggested}
+        chipAverages={chipAverages}
         actions={actions}
         setup={!status.enabled}
         busy={busy}

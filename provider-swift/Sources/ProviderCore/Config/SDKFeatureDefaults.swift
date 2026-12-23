@@ -354,8 +354,13 @@ public enum SDKFeatureDefaults {
         ShippingSetting(key: "DARKBLOOM_CBV2_MTP_FIXED_DEPTH_GATE", value: "0", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_CBV2_SHARED_INDEX_RAMP", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_CBV2_STEP_TOKENS", value: "6208", rollback: "2048"),
+        ShippingSetting(key: "DARKBLOOM_CBV2_TOPK_ROWS", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_MTP_DEFER_RECURRENT_COMMIT", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE", value: "2048", rollback: "4096"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_CACHE_ATTENTION", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_COHORT_MIXER_ROWS", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_COHORT_ONE_WINDOW", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_COHORT_WINDOW_ROWS", value: "9", rollback: "4"),
         // Two turns per 2,048 chunk where the A3B is served alone, as in 0.11.0:
         // with one, a short request beside a 40,000-token prompt finished later.
         // Beside other models it takes one (`sharedShippingValues`).
@@ -368,7 +373,9 @@ public enum SDKFeatureDefaults {
         // The SDK's readers disagree on unset (some take it as on, others as
         // off), so no value reproduces it; `0` turns every reader off.
         ShippingSetting(key: "DARKBLOOM_QWEN4_EXACT_SHARED_GATE", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_FINAL_HC_ROWS", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_FUSED_OUTPUT_SUMS", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_GDN_MULTIROW_DEFERRED", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_GDN_W23_VEC", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_HC_DOWN_16K", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_HC_FOLD_OPT", value: "1", rollback: "0"),
@@ -376,11 +383,17 @@ public enum SDKFeatureDefaults {
         // The SDK takes this path only at exactly `1`; unset and `0` leave it off.
         ShippingSetting(key: "DARKBLOOM_QWEN4_HC_PREFILL_NAX", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_HC_PREFILL_NAX_RACE", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_HOST_INDEX_INTEGERS", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_INDEX_QUERY_NARROW_SG1", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_JOINT_INDEX", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_JOINT_KV", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MAGIC_PROMPT_EXPERT", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MOE_DOWN_SB", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MOE_FRONT_WORDS_COMPACT", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MOE_ROUTE_ONCE", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_BY_DRAFTER", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_COHORT_DRAFT_LISTS", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_COHORT_SECOND_DRAFT", value: "0.65,0", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_COHORT_SMALL_PLAN_CAP", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_COPY_PACK", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_COPY_REALIGN_CONTIGUOUS", value: "1", rollback: "0"),
@@ -394,6 +407,7 @@ public enum SDKFeatureDefaults {
         // A request that follows a grammar (tool call, JSON answer) drafts in a
         // group of three or more too; `1` stops drafts for the whole group.
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_GRAMMAR_ALONE", value: "0", rollback: "1"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_GRAMMAR_STEP_MASKS", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_NEXT_STATE", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_PAIR_DEDUP_HEAVY_FIRST", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_PAIR_FILL", value: "2", rollback: "0"),
@@ -420,6 +434,7 @@ public enum SDKFeatureDefaults {
         ShippingSetting(key: "DARKBLOOM_QWEN4_PFMOE_REG_FAST_WIDE", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_PFMOE_SPLIT_EARLY", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_PFMOE_WIDE_EARLY", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_PLANE_HEAD_COHORT", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_PLANE_HEAD_FP16", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_PLANE_HEAD_PAIR8", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_PLANE_V3_F16", value: "1", rollback: "0"),
@@ -434,7 +449,9 @@ public enum SDKFeatureDefaults {
         // `DARKBLOOM_QWEN4_QSA_BLOCK_BITMAP`; one-row decode is unchanged.
         ShippingSetting(key: "DARKBLOOM_QWEN4_QSA_B3_K_FIRST", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_QSA_PAIR8_SDPA", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_QSA_POOLED_KEY_KERNEL", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_QSA_QK_FAST", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_QSA_ROWS_WIDE_BN", value: "8", rollback: "32"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_QSA_SPARSE_SPLIT_W4", value: "race", rollback: "0"),
         // Eight-key subtiles for the decode wide scorer (more warps at long
         // context, same score bits); `32` is the parent kernel.
@@ -442,10 +459,12 @@ public enum SDKFeatureDefaults {
         ShippingSetting(key: "DARKBLOOM_QWEN4_RECURRENT_SPEC_CACHE", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_RESCORE_CONF", value: "stock", rollback: "stock"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_RESERVED_TOKEN_MASK", value: "1", rollback: "1"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_SELECTED_KV_VIEWS", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_SINGLE_DEDUP_FRONT", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_SINGLE_TAIL_TGP", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_SMALL_MIXER_2", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_SMALL_MIXER_3", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_SPARSE_BATCH_OPT", value: "pipe", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_SPARSE_SELECT_WIDE", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_SPARSE_VERIFY_BATCH", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_VERIFY_FIRST_MIXER_SUBMIT", value: "1", rollback: "0"),

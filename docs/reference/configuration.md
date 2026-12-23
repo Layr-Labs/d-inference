@@ -1100,7 +1100,7 @@ A process that may serve other models, and every one on an M5 Max, gives the A3B
 
 | Settings | In a shared process |
 |---|---|
-| Read on Qwen4 model paths only (`DARKBLOOM_QWEN4_*`, `MLXFAST_QWEN4_*`, `DARKBLOOM_CBV2_SHARED_INDEX_RAMP`), less the rows below | Set when the process starts. Another family's slot is built without them (`slotEnvironment`), so its saved prefix cache stays valid |
+| Read on Qwen4 model paths only (`DARKBLOOM_QWEN4_*`, `MLXFAST_QWEN4_*`, `DARKBLOOM_CBV2_SHARED_INDEX_RAMP`, `DARKBLOOM_CBV2_TOPK_ROWS`), less the rows below | Set when the process starts. Another family's slot is built without them (`slotEnvironment`), so its saved prefix cache stays valid |
 | `DARKBLOOM_CBV2_STEP_TOKENS`, `DARKBLOOM_CBV2_MAX_PARTIAL_PREFILLS`, `DARKBLOOM_CBV2_ARRIVAL_ORDER_PREFILL`, `DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE`, `DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS` | Given to the A3B's slot, never set in the process. One decode-only step follows each 4,096 prompt tokens, where the A3B served alone has two after each chunk (`DARKBLOOM_QWEN4_SHARED_HOLD_SPAN`, `sharedShippingValues`). `DARKBLOOM_CBV2_STEP_TOKENS` is `4096` and `DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE` `4096` here, `6208` and `2048` where the A3B is served alone: one 4,096-token prompt chunk a step (`DARKBLOOM_QWEN4_SHARED_STEP_TOKENS`) |
 | `DARKBLOOM_CBV2_MTP_ACCOUNTING`, `DARKBLOOM_MTP_DEFER_RECURRENT_COMMIT` | Set on the A3B's engine (`CBv2MTPConfig.countsPlainEmissions`, `defersRecurrentCommits`) |
 | `DARKBLOOM_QWEN4_WIRED_RESIDENCY` | Not one of the profile's settings, but on for the A3B's slot on an M5 Ultra with 256 GB or more unless set otherwise: it holds the memory the wired limit holds for the A3B served alone |
@@ -1157,8 +1157,13 @@ A profile value is not operator input: a Qwen4 kill switch forwards only its res
 | `DARKBLOOM_CBV2_MTP_FIXED_DEPTH_GATE` | `0` | `0` |
 | `DARKBLOOM_CBV2_SHARED_INDEX_RAMP` | `1` | `0` |
 | `DARKBLOOM_CBV2_STEP_TOKENS` | `6208` | `2048` |
+| `DARKBLOOM_CBV2_TOPK_ROWS` | `1` (not on an M5 Max) | `0` |
 | `DARKBLOOM_MTP_DEFER_RECURRENT_COMMIT` | `1` | `0` |
 | `DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE` | `2048` | `4096` |
+| `DARKBLOOM_QWEN4_CACHE_ATTENTION` | `1` (not on an M5 Max) | `0` |
+| `DARKBLOOM_QWEN4_COHORT_MIXER_ROWS` | `1` (not on an M5 Max) | `0` |
+| `DARKBLOOM_QWEN4_COHORT_ONE_WINDOW` | `1` (not on an M5 Max) | `0` |
+| `DARKBLOOM_QWEN4_COHORT_WINDOW_ROWS` | `9` (not on an M5 Max) | `4` |
 | `DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS` | `2` (`1` in the [shared form](#shared-form-beside-other-models)) | `1` |
 | `DARKBLOOM_QWEN4_DRAFT_LIST_FUSED` | `1` | `0` |
 | `DARKBLOOM_QWEN4_DRAFT_RESCORE_FAST` | `1` | `0` |
@@ -1166,18 +1171,26 @@ A profile value is not operator input: a Qwen4 kill switch forwards only its res
 | `DARKBLOOM_QWEN4_DRAFT_RESCORE_PANEL` | `1` | `0` |
 | `DARKBLOOM_QWEN4_DRAFT_RESCORE_TILES` | `0` | `0` |
 | `DARKBLOOM_QWEN4_EXACT_SHARED_GATE` | `1` | `0` |
+| `DARKBLOOM_QWEN4_FINAL_HC_ROWS` | `1` (not on an M5 Max) | `0` |
 | `DARKBLOOM_QWEN4_FUSED_OUTPUT_SUMS` | `1` | `0` |
+| `DARKBLOOM_QWEN4_GDN_MULTIROW_DEFERRED` | `1` (not on an M5 Max) | `0` |
 | `DARKBLOOM_QWEN4_GDN_W23_VEC` | `1` | `0` |
 | `DARKBLOOM_QWEN4_HC_DOWN_16K` | `1` | `0` |
 | `DARKBLOOM_QWEN4_HC_FOLD_OPT` | `1` | `0` |
 | `DARKBLOOM_QWEN4_HC_PAIR_FIXED` | `1` | `0` |
 | `DARKBLOOM_QWEN4_HC_PREFILL_NAX` | `1` | `0` |
 | `DARKBLOOM_QWEN4_HC_PREFILL_NAX_RACE` | `1` | `0` |
+| `DARKBLOOM_QWEN4_HOST_INDEX_INTEGERS` | `1` (not on an M5 Max) | `0` |
 | `DARKBLOOM_QWEN4_INDEX_QUERY_NARROW_SG1` | `1` | `0` |
+| `DARKBLOOM_QWEN4_JOINT_INDEX` | `1` (not on an M5 Max) | `0` |
+| `DARKBLOOM_QWEN4_JOINT_KV` | `1` (not on an M5 Max) | `0` |
 | `DARKBLOOM_QWEN4_MAGIC_PROMPT_EXPERT` | `1` | `0` |
 | `DARKBLOOM_QWEN4_MOE_DOWN_SB` | `1` | `0` |
 | `DARKBLOOM_QWEN4_MOE_FRONT_WORDS_COMPACT` | `1` | `0` |
 | `DARKBLOOM_QWEN4_MOE_ROUTE_ONCE` | `1` | `0` |
+| `DARKBLOOM_QWEN4_MTP_BY_DRAFTER` | `1` (not on an M5 Max) | `0` |
+| `DARKBLOOM_QWEN4_MTP_COHORT_DRAFT_LISTS` | `1` (not on an M5 Max) | `0` |
+| `DARKBLOOM_QWEN4_MTP_COHORT_SECOND_DRAFT` | `0.65,0` (not on an M5 Max) | `0` |
 | `DARKBLOOM_QWEN4_MTP_COHORT_SMALL_PLAN_CAP` | `1` | `0` |
 | `DARKBLOOM_QWEN4_MTP_COPY_PACK` | `1` | `0` |
 | `DARKBLOOM_QWEN4_MTP_COPY_REALIGN_CONTIGUOUS` | `1` | `0` |
@@ -1189,6 +1202,7 @@ A profile value is not operator input: a Qwen4 kill switch forwards only its res
 | `DARKBLOOM_QWEN4_MTP_FUSE_FC_LOWGPR` | `1` | `0` |
 | `DARKBLOOM_QWEN4_MTP_FUSE_FINAL_HC_RESIDUAL` | `1` | `0` |
 | `DARKBLOOM_QWEN4_MTP_GRAMMAR_ALONE` | `0` (not on an M5 Max) | `1` |
+| `DARKBLOOM_QWEN4_MTP_GRAMMAR_STEP_MASKS` | `1` (not on an M5 Max) | `0` |
 | `DARKBLOOM_QWEN4_MTP_NEXT_STATE` | `1` | `0` |
 | `DARKBLOOM_QWEN4_MTP_PAIR_DEDUP_HEAVY_FIRST` | `1` | `0` |
 | `DARKBLOOM_QWEN4_MTP_PAIR_FILL` | `2` | `0` |
@@ -1211,6 +1225,7 @@ A profile value is not operator input: a Qwen4 kill switch forwards only its res
 | `DARKBLOOM_QWEN4_PFMOE_REG_FAST_WIDE` | `1` | `0` |
 | `DARKBLOOM_QWEN4_PFMOE_SPLIT_EARLY` | `1` | `0` |
 | `DARKBLOOM_QWEN4_PFMOE_WIDE_EARLY` | `1` | `0` |
+| `DARKBLOOM_QWEN4_PLANE_HEAD_COHORT` | `1` (not on an M5 Max) | `0` |
 | `DARKBLOOM_QWEN4_PLANE_HEAD_FP16` | `1` | `0` |
 | `DARKBLOOM_QWEN4_PLANE_HEAD_PAIR8` | `1` | `0` |
 | `DARKBLOOM_QWEN4_PLANE_V3_F16` | `1` | `0` |
@@ -1220,16 +1235,20 @@ A profile value is not operator input: a Qwen4 kill switch forwards only its res
 | `DARKBLOOM_QWEN4_PROMPT_TAIL_1ROW_ROLL2` | `1` | `0` |
 | `DARKBLOOM_QWEN4_QSA_B3_K_FIRST` | `1` | `0` |
 | `DARKBLOOM_QWEN4_QSA_PAIR8_SDPA` | `1` | `0` |
+| `DARKBLOOM_QWEN4_QSA_POOLED_KEY_KERNEL` | `1` (not on an M5 Max) | `0` |
 | `DARKBLOOM_QWEN4_QSA_QK_FAST` | `1` | `0` |
+| `DARKBLOOM_QWEN4_QSA_ROWS_WIDE_BN` | `8` (not on an M5 Max) | `32` |
 | `DARKBLOOM_QWEN4_QSA_SPARSE_SPLIT_W4` | `race` | `0` |
 | `DARKBLOOM_QWEN4_QSA_WIDE_BN` | `8` | `32` |
 | `DARKBLOOM_QWEN4_RECURRENT_SPEC_CACHE` | `1` | `0` |
 | `DARKBLOOM_QWEN4_RESCORE_CONF` | `stock` | `stock` |
 | `DARKBLOOM_QWEN4_RESERVED_TOKEN_MASK` | `1` | `1` |
+| `DARKBLOOM_QWEN4_SELECTED_KV_VIEWS` | `1` (not on an M5 Max) | `0` |
 | `DARKBLOOM_QWEN4_SINGLE_DEDUP_FRONT` | `1` | `0` |
 | `DARKBLOOM_QWEN4_SINGLE_TAIL_TGP` | `1` | `0` |
 | `DARKBLOOM_QWEN4_SMALL_MIXER_2` | `1` | `0` |
 | `DARKBLOOM_QWEN4_SMALL_MIXER_3` | `1` | `0` |
+| `DARKBLOOM_QWEN4_SPARSE_BATCH_OPT` | `pipe` (not on an M5 Max) | `0` |
 | `DARKBLOOM_QWEN4_SPARSE_SELECT_WIDE` | `1` | `0` |
 | `DARKBLOOM_QWEN4_SPARSE_VERIFY_BATCH` | `1` | `0` |
 | `DARKBLOOM_QWEN4_VERIFY_FIRST_MIXER_SUBMIT` | `1` | `0` |

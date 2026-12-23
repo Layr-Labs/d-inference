@@ -10,9 +10,30 @@ extension SDKFeatureDefaults {
 
     /// Prompts keep the 4,096-token chunks and are read one at a time: smaller
     /// chunks change answers, and reading three side by side delays the first
-    /// token of a request that would have started alone. Drafts beside a request
-    /// that follows a grammar were measured on the M5 Ultra only.
-    static let m5MaxLeftOutKeys: Set<String> = slotShippingKeys.union(["DARKBLOOM_QWEN4_MTP_GRAMMAR_ALONE"])
+    /// token of a request that would have started alone. The settings named
+    /// here were measured on the M5 Ultra only.
+    static let m5MaxLeftOutKeys: Set<String> = slotShippingKeys.union([
+        "DARKBLOOM_QWEN4_MTP_GRAMMAR_ALONE",
+        "DARKBLOOM_CBV2_TOPK_ROWS",
+        "DARKBLOOM_QWEN4_CACHE_ATTENTION",
+        "DARKBLOOM_QWEN4_COHORT_MIXER_ROWS",
+        "DARKBLOOM_QWEN4_COHORT_ONE_WINDOW",
+        "DARKBLOOM_QWEN4_COHORT_WINDOW_ROWS",
+        "DARKBLOOM_QWEN4_FINAL_HC_ROWS",
+        "DARKBLOOM_QWEN4_GDN_MULTIROW_DEFERRED",
+        "DARKBLOOM_QWEN4_HOST_INDEX_INTEGERS",
+        "DARKBLOOM_QWEN4_JOINT_INDEX",
+        "DARKBLOOM_QWEN4_JOINT_KV",
+        "DARKBLOOM_QWEN4_MTP_BY_DRAFTER",
+        "DARKBLOOM_QWEN4_MTP_COHORT_DRAFT_LISTS",
+        "DARKBLOOM_QWEN4_MTP_COHORT_SECOND_DRAFT",
+        "DARKBLOOM_QWEN4_MTP_GRAMMAR_STEP_MASKS",
+        "DARKBLOOM_QWEN4_PLANE_HEAD_COHORT",
+        "DARKBLOOM_QWEN4_QSA_POOLED_KEY_KERNEL",
+        "DARKBLOOM_QWEN4_QSA_ROWS_WIDE_BN",
+        "DARKBLOOM_QWEN4_SELECTED_KV_VIEWS",
+        "DARKBLOOM_QWEN4_SPARSE_BATCH_OPT",
+    ])
 
     static let m5MaxSettings: [String: String] = shippingSettings
         .filter { !m5MaxLeftOutKeys.contains($0.key) && shippingScope($0.key) != .aloneOnly }

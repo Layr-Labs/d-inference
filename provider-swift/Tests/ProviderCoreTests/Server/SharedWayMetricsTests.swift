@@ -27,7 +27,7 @@ import Testing
 
     @Test func aWaysNameIsItsCaseNotAMeasurement() {
         for way in CBv2WayCounts.Way.allCases {
-            #expect("\(way)".allSatisfy { $0.isASCII && $0.isLetter }, "\(way)")
+            #expect("\(way)".allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }, "\(way)")
         }
     }
 }

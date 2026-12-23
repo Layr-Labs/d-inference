@@ -70,27 +70,6 @@ struct SDKGemma4ConcurrentDecodeSwitchTests {
         #expect(LaunchAgent.passthroughEnvironment(from: [key: "0"], injected: [])[key] == "0")
     }
 
-    /// `1` would change the rounds of several requests too, so the default is `lone`.
-    @Test func onlyALoneRequestsDraftsShareALaunchByDefault() {
-        let key = SDKFeatureDefaults.gemmaLoneDraftColumns
-        let ultra = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Ultra")
-        let plan = SDKFeatureDefaults.plan(onByDefault: ultra, environment: [:])
-        #expect(plan.set[key] == "lone" && plan.injected.contains(key))
-        // A child takes its parent's default as a default, not as the operator's value.
-        let child = SDKFeatureDefaults.plan(onByDefault: ultra, environment: plan.set)
-        #expect(child.set[key] == "lone" && child.injected.contains(key))
-        #expect(LaunchAgent.passthroughEnvironment(from: plan.set)[key] == nil)
-        for value in ["0", "1"] {
-            let manual = SDKFeatureDefaults.plan(onByDefault: ultra, environment: [key: value])
-            #expect(manual.set[key] == nil && !manual.unset.contains(key), "\(value)")
-            #expect(LaunchAgent.passthroughEnvironment(from: [key: value], injected: [])[key] == value)
-        }
-        #expect(ServingPerformanceProfiles.runtimeOverridesAreAbsent([key: "0"]))
-        for chip in ["Apple M5 Max", "Apple M5 Pro", "Apple M3 Ultra"] {
-            #expect(!SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip).contains(key), "\(chip)")
-        }
-    }
-
     @Test func sdkInjectedDefaultsAreNotOperatorOverrides() {
         let m5Ultra = SDKFeatureDefaults.plan(
             onByDefault: SDKFeatureDefaults.m5UltraOnly, environment: [:])

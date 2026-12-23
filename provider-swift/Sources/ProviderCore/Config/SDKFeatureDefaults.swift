@@ -346,15 +346,7 @@ public enum SDKFeatureDefaults {
         "DARKBLOOM_GEMMA4_EXPERT_DOWN",
     ]
 
-    /// Gemma 4 checks the drafted words of a request that writes alone in one
-    /// launch a layer instead of one launch a word (SDK-read, once per process).
-    /// `lone` keeps rounds of several requests as they are; `1` would change
-    /// those too. Measured on an M5 Ultra: 213 and 220 to 246 and 253 tok/s with
-    /// drafts, the same text as today's rounds.
-    static let gemmaLoneDraftColumns = "DARKBLOOM_GEMMA4_MTP_COLUMNS_AS_ROWS"
-
     static let m5UltraOnly: [String] = gemmaFusedDecode + [gemmaGroup32Experts] + gemmaFewerLaunches
-        + [gemmaLoneDraftColumns]
 
     /// One shipping-profile setting: the value the profile sets and the value
     /// an operator sets to roll that one key back, which reaches an installed
@@ -821,11 +813,7 @@ public enum SDKFeatureDefaults {
     }
 
     static func defaultValue(for key: String) -> String {
-        switch key {
-        case qwen4CohortRowsKey: "2"
-        case gemmaLoneDraftColumns: "lone"
-        default: "1"
-        }
+        key == qwen4CohortRowsKey ? "2" : "1"
     }
 
     // The SDK still owns architecture eligibility and per-kind sparse self-checks.
@@ -1169,7 +1157,7 @@ public enum SDKFeatureDefaults {
                         logprobBuilds: Set<String> = [],
                         logitBiasBuilds: Set<String> = []) -> String? {
         var on = injected.sorted().map { key in
-            if key == qwen4CohortRowsKey || key == gemmaLoneDraftColumns { return "\(key)=\(defaultValue(for: key))" }
+            if key == qwen4CohortRowsKey { return "\(key)=\(defaultValue(for: key))" }
             // A built-in shipping-profile setting, with its value.
             if let value = applied[key] { return "\(key)=\(value)" }
             return key == NativeReasoningBudget.environmentKey

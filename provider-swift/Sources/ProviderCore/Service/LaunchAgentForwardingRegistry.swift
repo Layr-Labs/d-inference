@@ -75,6 +75,7 @@ public enum LaunchAgentForwardingRegistry {
     // selection must see the same environment as a foreground launch.
     static let exactInferenceOverrides: [String] = [
         "DARKBLOOM_QWEN4_KERNEL_PROFILE", "DARKBLOOM_QWEN4_KERNEL_DISABLE",
+        "DARKBLOOM_GEMMA4_MTP_COLUMNS_AS_ROWS",
         "DARKBLOOM_GEMMA4_MTP_DRAFTER_FUSED",
         "DARKBLOOM_GEMMA4_MULTIROW_QMV",
         "DARKBLOOM_QWEN35_VISION_FAST_PATH",
@@ -597,9 +598,6 @@ public enum LaunchAgentForwardingRegistry {
     /// `DARKBLOOM_GEMMA4_FUSED_ROUTING`, `DARKBLOOM_EXACT_GEGLU` and
     /// `DARKBLOOM_GEMMA4_FUSED_EXPERT_SUM` (SDK-read): exact `0` keeps that one
     /// component unfused while the opt-in is on.
-    /// `DARKBLOOM_GEMMA4_MTP_COLUMNS_AS_ROWS` (SDK-read, once per process): `lone`
-    /// checks the drafted words of a request that writes alone in one launch a
-    /// layer, `1` those of every round, anything else one launch a word.
     /// `DARKBLOOM_GEMMA4_JOINED_READS`, `DARKBLOOM_GEMMA4_EXPERT_FRONT`,
     /// `DARKBLOOM_GEMMA4_EXPERT_DOWN` and `DARKBLOOM_CBV2_TOPP_DRAW` (SDK-read,
     /// once per process): exact `1` runs Gemma 4's decode layers in fewer launches
@@ -975,7 +973,6 @@ public enum LaunchAgentForwardingRegistry {
         "DARKBLOOM_GEMMA4_FUSED_ROUTING",
         "DARKBLOOM_EXACT_GEGLU",
         "DARKBLOOM_GEMMA4_FUSED_EXPERT_SUM",
-        "DARKBLOOM_GEMMA4_MTP_COLUMNS_AS_ROWS",
         "DARKBLOOM_GEMMA4_JOINED_READS",
         "DARKBLOOM_GEMMA4_EXPERT_FRONT",
         "DARKBLOOM_GEMMA4_EXPERT_DOWN",

@@ -32,6 +32,7 @@ public enum ProviderLogRedaction {
         "darkbloom.SpecDecResolver",
         "darkbloom.GLM5NextLoad",
         "darkbloom.ShapeWarmup",
+        "darkbloom.KernelWarmup",
     ]
 
     /// Has MLX's loggers write `withheldLine` in place of their text, as

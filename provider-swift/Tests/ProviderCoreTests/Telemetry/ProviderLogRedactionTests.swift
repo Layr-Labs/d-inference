@@ -53,6 +53,7 @@ import Testing
 
     @Test func aFreeFormLabelKeepsItsTextAndMetadata() throws {
         #expect(ProviderLogRedaction.freeFormLabels.contains("darkbloom.update"))
+        #expect(ProviderLogRedaction.freeFormLabels.contains("darkbloom.KernelWarmup"))
         #expect(!ProviderLogRedaction.freeFormLabels.contains("darkbloom.request.prep"))
         let recorder = Recorder()
         var logger = Logger(label: "darkbloom.update") { WithheldLogLineHandler(label: $0, inner: recorder) }

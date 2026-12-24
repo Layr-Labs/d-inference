@@ -224,10 +224,10 @@ enum Inkling2PracticeTexts: Equatable, Sendable {
     case oneShort
     case none
 
-    /// Read by Inkling 2, and no kernel depends on them: the list's own switch,
-    /// the per-depth warm-up's and the packing's log.
+    /// Read by Inkling 2, and no kernel depends on them: the list's own switch
+    /// and the per-depth warm-up's.
     static let settingsWithoutKernels: Set<String> = [
-        "DARKBLOOM_INKLING2_KERNEL_LIST", Inkling2DepthWarmup.environmentKey, "DARKBLOOM_INKLING2_CODEC_LOG",
+        KernelWarmup.inkling2Key, Inkling2DepthWarmup.environmentKey,
     ]
 
     private static let prefix = "DARKBLOOM_INKLING"

@@ -346,7 +346,17 @@ public enum SDKFeatureDefaults {
         "DARKBLOOM_GEMMA4_EXPERT_DOWN",
     ]
 
-    static let m5UltraOnly: [String] = gemmaFusedDecode + [gemmaGroup32Experts] + gemmaFewerLaunches
+    /// What a Gemma 4 round with one draft and with two drafts costs in plain
+    /// steps, for a request that decodes alone (`Gemma4CBv2MTPDrafter.roundCostsKey`,
+    /// read once per process by the SDK), instead of the times this Mac measures:
+    /// the same request then drafts at the same places and gets the same text,
+    /// whatever ran before it. Signed 0.11.0's own costs on an M5 Ultra; no other
+    /// chip has numbers yet. It keeps answers steady and is not a speed setting,
+    /// so `DARKBLOOM_FASTER_0113=0` leaves it on.
+    static let gemmaRoundCosts = "DARKBLOOM_GEMMA4_MTP_ROUND_COSTS"
+
+    static let m5UltraOnly: [String] =
+        gemmaFusedDecode + [gemmaGroup32Experts] + gemmaFewerLaunches + [gemmaRoundCosts]
 
     /// Process-wide switches on by default only on an M3 Ultra. Empty: nothing
     /// is on there that is not on everywhere.
@@ -819,7 +829,11 @@ public enum SDKFeatureDefaults {
     }
 
     static func defaultValue(for key: String) -> String {
-        key == qwen4CohortRowsKey ? "2" : "1"
+        switch key {
+        case qwen4CohortRowsKey: "2"
+        case gemmaRoundCosts: "1.60,1.94"
+        default: "1"
+        }
     }
 
     // The SDK still owns architecture eligibility and per-kind sparse self-checks.
@@ -1165,7 +1179,7 @@ public enum SDKFeatureDefaults {
                         logprobBuilds: Set<String> = [],
                         logitBiasBuilds: Set<String> = []) -> String? {
         var on = injected.sorted().map { key in
-            if key == qwen4CohortRowsKey { return "\(key)=\(defaultValue(for: key))" }
+            if key == qwen4CohortRowsKey || key == gemmaRoundCosts { return "\(key)=\(defaultValue(for: key))" }
             // A built-in shipping-profile setting, with its value.
             if let value = applied[key] { return "\(key)=\(value)" }
             return key == NativeReasoningBudget.environmentKey

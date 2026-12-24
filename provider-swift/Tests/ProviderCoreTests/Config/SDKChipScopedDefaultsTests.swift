@@ -190,7 +190,7 @@ struct SDKChipScopedDefaultsTests {
     }
 
     /// Gemma 4's constant round costs: their numbers, not `1`, on an M5 Ultra only; `0` and an operator's own numbers win,
-    /// a child on another chip clears them, and the emergency off for speed leaves them on.
+    /// and a child on another chip clears them.
     @Test func gemmasRoundCostsArriveAsNumbersOnAnM5UltraOnly() {
         let key = SDKFeatureDefaults.gemmaRoundCosts
         let ultra = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Ultra")
@@ -206,7 +206,6 @@ struct SDKChipScopedDefaultsTests {
             let own = SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip)
             #expect(!own.contains(key) && SDKFeatureDefaults.plan(onByDefault: own, environment: parent.set).unset.contains(key), "\(chip)")
         }
-        #expect(!SDKFeatureDefaults.fasterIn0113.contains(key))
     }
 
     @Test func anM3UltrasListReachesNoOtherChip() {

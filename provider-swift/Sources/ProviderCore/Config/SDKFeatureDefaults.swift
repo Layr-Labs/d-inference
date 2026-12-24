@@ -351,8 +351,8 @@ public enum SDKFeatureDefaults {
     /// read once per process by the SDK), instead of the times this Mac measures:
     /// the same request then drafts at the same places and gets the same text,
     /// whatever ran before it. Signed 0.11.0's own costs on an M5 Ultra; no other
-    /// chip has numbers yet. It keeps answers steady and is not a speed setting,
-    /// so `DARKBLOOM_FASTER_0113=0` leaves it on.
+    /// chip has numbers yet. `DARKBLOOM_FASTER_0113=0` turns it off as well;
+    /// numbers an operator sets win over that.
     static let gemmaRoundCosts = "DARKBLOOM_GEMMA4_MTP_ROUND_COSTS"
 
     static let m5UltraOnly: [String] =

@@ -19,22 +19,41 @@ enum EarlyEnginePreparation {
         environment[environmentKey] != "0"
     }
 
-    /// Starts the kernel test the engine build of `model` will ask for. Only
-    /// for Qwen4-35B-A3B, whose engine uses paged KV by default. A wrong guess
-    /// costs one unused child: the build takes only the result of exactly the
-    /// test it asks for.
+    /// Starts the kernel test the engine build of `model` will ask for, where
+    /// its engine uses paged KV by default. A wrong guess costs one unused
+    /// child: the build takes only the result of exactly the test it asks for.
     static func startKernelTest(
         for model: any BaseLanguageModel, modelID: String, modelType: String?,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) {
-        guard isEnabled(environment: environment), modelType == "qwen4_moe" || modelType == "qwen4_moe_text",
+        guard let layerKinds = kernelTestLayerKinds(
+            for: model, modelID: modelID, modelType: modelType, environment: environment)
+        else { return }
+        PagedKernelPreflight.startEarly(layerKinds: layerKinds)
+    }
+
+    /// The layers the early test covers; nil for a load that starts none.
+    static func kernelTestLayerKinds(
+        for model: any BaseLanguageModel, modelID: String, modelType: String?,
+        environment: [String: String]
+    ) -> [CBv2LayerKind]? {
+        guard isEnabled(environment: environment), usesPagedKV(modelID: modelID, modelType: modelType),
             !EngineV2KVBackendPolicy.killSwitchDisabled(environment: environment),
             (try? EngineV2KVQuantizationPolicy.resolve(modelType: nil, modelID: modelID, environment: environment))
                 == .native,
-            let model = model as? any LanguageModel,
-            let layerKinds = EngineV2Factory.cbv2LayerKinds(model: model)
-        else { return }
-        PagedKernelPreflight.startEarly(layerKinds: layerKinds)
+            let model = model as? any LanguageModel
+        else { return nil }
+        // A Gemma load holds the image wrapper; its engine serves the text model inside.
+        let served = (try? EngineV2Factory.directServingModel(model: model, isVLM: true)) ?? model
+        return EngineV2Factory.cbv2LayerKinds(model: served)
+    }
+
+    private static func usesPagedKV(modelID: String, modelType: String?) -> Bool {
+        switch modelType {
+        case "qwen4_moe", "qwen4_moe_text": true
+        case "gemma4": EngineV2KVBackendPolicy.preferredBackend(selection: .auto, modelID: modelID) == .paged
+        default: false
+        }
     }
 }
 

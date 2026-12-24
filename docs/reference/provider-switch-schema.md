@@ -71,8 +71,8 @@ capacity); `gemma4_serving_profile` classifies reviewed serving profiles;
 | `DARKBLOOM_GEMMA4_MTP_COMMAND_BUFFERS` | environment | gemma4 | environment_word | on | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA4_MTP_COUPLED` | environment | gemma4 | environment_word | off | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA4_MTP_DRAFTS_AHEAD` | environment | gemma4 | environment_word | off | `0`, `1` | no | gemma4_serving_profile |
-| `DARKBLOOM_GEMMA4_MTP_ROUND_COST_FACTORS` | environment | gemma4 | environment_word | off | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA4_MTP_ROUND_COSTS` | environment | gemma4 | environment_word | off | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
+| `DARKBLOOM_GEMMA4_MTP_ROUND_COST_FACTORS` | environment | gemma4 | environment_word | off | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA4_MTP_ROW_WIDTHS` | environment | gemma4 | environment_word | off | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA4_MTP_WIDE_WINDOWS` | environment | gemma4 | environment_word | off | `0`, `1` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA4_NATIVE_ENCODER` | environment | gemma4 | environment_word | off | `off`, `shadow`, `""` | no | gemma4_serving_profile |

@@ -353,7 +353,12 @@ public enum SDKFeatureDefaults {
         "DARKBLOOM_GEMMA4_EXPERT_DOWN",
     ]
 
-    static let m5UltraOnly: [String] = gemmaFusedDecode + [gemmaGroup32Experts] + gemmaFewerLaunches
+    /// JSON answers of Gemma 4 that write alone draft with the bits of plain steps:
+    /// the exact rounds (`1`) and the drafts that need them (`2`), only together.
+    static let gemmaLoneJSON = [gemmaExactJSONKey, gemmaJSONDraftsKey]
+
+    static let m5UltraOnly: [String] =
+        gemmaFusedDecode + [gemmaGroup32Experts] + gemmaFewerLaunches + gemmaLoneJSON
 
     /// Process-wide switches on by default only on an M3 Ultra. Empty: nothing
     /// is on there that is not on everywhere.
@@ -826,7 +831,11 @@ public enum SDKFeatureDefaults {
     }
 
     static func defaultValue(for key: String) -> String {
-        key == qwen4CohortRowsKey ? "2" : "1"
+        switch key {
+        case qwen4CohortRowsKey: "2"
+        case gemmaJSONDraftsKey: "2"
+        default: "1"
+        }
     }
 
     // The SDK still owns architecture eligibility and per-kind sparse self-checks.
@@ -1174,7 +1183,7 @@ public enum SDKFeatureDefaults {
                         logprobBuilds: Set<String> = [],
                         logitBiasBuilds: Set<String> = []) -> String? {
         var on = injected.sorted().map { key in
-            if key == qwen4CohortRowsKey { return "\(key)=\(defaultValue(for: key))" }
+            if [qwen4CohortRowsKey, gemmaJSONDraftsKey].contains(key) { return "\(key)=\(defaultValue(for: key))" }
             // A built-in shipping-profile setting, with its value.
             if let value = applied[key] { return "\(key)=\(value)" }
             return key == NativeReasoningBudget.environmentKey

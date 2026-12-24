@@ -72,10 +72,14 @@ final class KernelWarmup: Sendable {
         if started { GPU.waitForKernelWarmup() }
     }
 
-    /// Whether every kernel on `modelID`'s list is compiled and still ready, so
+    /// Whether the kernels on `modelID`'s list are compiled and still kept, so
     /// its first answers wait for none; the call waits for the last ones. False
     /// without a list for this GPU, with either switch at `0`, and once another
     /// load began: the practice texts then run as before.
+    ///
+    /// It cannot tell a list older than the code, whose kernels nobody asks for:
+    /// `Inkling2KernelListAgeTests` fails when the library, MLX or Inkling 2's
+    /// settings changed since the recording.
     static func preparedInsteadOfPracticeTexts(modelID: String) async -> Bool {
         await KeptKernels.shared.areReady(for: modelID)
     }

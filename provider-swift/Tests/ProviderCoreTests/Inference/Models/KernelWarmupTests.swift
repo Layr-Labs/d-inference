@@ -43,6 +43,11 @@ import Testing
         #expect(text.contains("steel_attention_bfloat16_bq32_bk32_bd72_bv72_wm4_wn1_maskbfloat16"))
     }
 
+    /// The two files are empty until a list is recorded, and an empty one is no list: all practice texts run.
+    @Test func inkling2HasNoListUntilOneIsRecorded() {
+        for gpu in ["applegpu_g17d", "applegpu_g15d", "applegpu_g17s", ""] { #expect(list("inkling2_loop", gpu) == nil) }
+    }
+
     /// The embedded file is what scripts/kernel_list.py writes: kernels in the order of first use,
     /// with every pipeline after its library.
     @Test(arguments: [
@@ -68,5 +73,62 @@ import Testing
             }
         }
         #expect(libraries.count > 100 && pipelines > 100)
+    }
+}
+
+@Suite struct KeptKernelsTests {
+    private final class Calls: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _waits = 0, _frees = 0
+        var onWait: @Sendable () -> Void = {}
+        var waits: Int { lock.withLock { _waits } }
+        var frees: Int { lock.withLock { _frees } }
+        func wait() { lock.withLock { _waits += 1 }; onWait() }
+        func free() { lock.withLock { _frees += 1 } }
+    }
+
+    private func make() -> (KeptKernels, Calls) {
+        let calls = Calls()
+        return (KeptKernels(wait: { calls.wait() }, free: { calls.free() }), calls)
+    }
+
+    @Test func areReadyOnlyForTheirModelAndOnceCompiled() async {
+        let (kept, calls) = make()
+        #expect(await !kept.areReady(for: "a"))
+        kept.keep(for: "a")
+        #expect(await !kept.areReady(for: "b"))
+        #expect(calls.waits == 0)
+        #expect(await kept.areReady(for: "a"))
+        #expect(calls.waits == 1 && calls.frees == 0)
+    }
+
+    @Test func theNextLoadFreesThemOnceAndALoadWithoutAnyFreesNothing() async {
+        let (kept, calls) = make()
+        kept.free()
+        #expect(calls.frees == 0)
+        kept.keep(for: "a")
+        kept.free()
+        kept.free()
+        #expect(calls.frees == 1)
+        #expect(await !kept.areReady(for: "a"))
+    }
+
+    /// Another load began while the last kernels compiled: the texts run.
+    @Test func freedWhileWaitingIsNotReady() async {
+        let (kept, calls) = make()
+        calls.onWait = { kept.free() }
+        kept.keep(for: "a")
+        #expect(await !kept.areReady(for: "a"))
+    }
+
+    @Test func aTimerFreesOnlyWhatItWasSetFor() async throws {
+        let (kept, calls) = make()
+        kept.keep(for: "a", .seconds(600))
+        kept.keep(for: "a", .milliseconds(20))
+        kept.free(turn: 1)
+        #expect(calls.frees == 0)
+        for _ in 0..<500 where calls.frees == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(calls.frees == 1)
+        #expect(await !kept.areReady(for: "a"))
     }
 }

@@ -20,15 +20,28 @@ import ProviderBuildEnvironment
 /// Gemma 4's list also holds what only requests use, such as the image
 /// encoder: macOS keeps a compiled kernel, so the first image after an update
 /// does not stop the GPU work of every loaded model while it compiles.
+///
+/// Inkling 2's list holds what its practice texts compile and what the first
+/// answers use. Its kernels stay ready after the load (`KeptKernels`), so those
+/// texts are not needed where the list is complete
+/// (`preparedInsteadOfPracticeTexts`).
 final class KernelWarmup: Sendable {
     /// On unless exactly `0`, which compiles each kernel when it is first used.
     static let environmentKey = "DARKBLOOM_KERNEL_WARMUP"
+    /// On unless exactly `0`, which leaves Inkling 2 without its list and with
+    /// all its practice texts.
+    static let inkling2Key = "DARKBLOOM_INKLING2_KERNEL_LIST"
 
     private static let logger = Logger(label: "darkbloom.KernelWarmup")
 
     private let started: Bool
+    /// The model whose kernels stay ready after its load.
+    private let keptFor: String?
 
-    private init(started: Bool) { self.started = started }
+    private init(started: Bool, keptFor: String? = nil) {
+        self.started = started
+        self.keptFor = keptFor
+    }
 
     /// Call after the runtime metallib is bound to MLX.
     static func start(
@@ -36,6 +49,7 @@ final class KernelWarmup: Sendable {
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> KernelWarmup {
         record(environment)
+        KeptKernels.shared.free()
         guard
             let list = list(
                 modelType: modelType, architecture: GPU.deviceInfo().architecture,
@@ -43,7 +57,8 @@ final class KernelWarmup: Sendable {
         else { return KernelWarmup(started: false) }
         do {
             try GPU.warmKernels(list)
-            return KernelWarmup(started: true)
+            return KernelWarmup(
+                started: true, keptFor: modelType == ServedModelType.inkling2.rawValue ? modelID : nil)
         } catch {
             // Another load's warm-up is active, or the list is not a recording.
             logger.warning("Kernels of \(modelID) compile as they are used: \(error)")
@@ -57,18 +72,32 @@ final class KernelWarmup: Sendable {
         if started { GPU.waitForKernelWarmup() }
     }
 
-    /// Frees what the load did not use. Call when the load ends, also when it failed.
+    /// Whether every kernel on `modelID`'s list is compiled and still ready, so
+    /// its first answers wait for none; the call waits for the last ones. False
+    /// without a list for this GPU, with either switch at `0`, and once another
+    /// load began: the practice texts then run as before.
+    static func preparedInsteadOfPracticeTexts(modelID: String) async -> Bool {
+        await KeptKernels.shared.areReady(for: modelID)
+    }
+
+    /// Frees what the load did not use, or keeps it for the first answers. Call
+    /// when the load ends, also when it failed.
     func finish() {
-        guard started, let done = GPU.finishKernelWarmup() else { return }
+        guard started else { return }
+        if let keptFor { KeptKernels.shared.keep(for: keptFor) } else { Self.free() }
+    }
+
+    fileprivate static func free() {
+        guard let done = GPU.finishKernelWarmup() else { return }
         let seconds = { (value: Double) in String(format: "%.2f", value) }
-        Self.logger.info(
+        logger.info(
             "Kernel warm-up: \(done.librariesUsed) of \(done.libraries) libraries and \(done.pipelinesUsed) of \(done.pipelines) pipelines used, \(done.librariesMissed) and \(done.pipelinesMissed) compiled on demand; compiled in \(seconds(done.compileSeconds)) s, waited \(seconds(done.waitSeconds)) s"
         )
     }
 
     /// The recording for this model and GPU, or nil. A list holds the kernels
-    /// of the GPU it was recorded on (M5 Ultra, M5 Max): another GPU compiles
-    /// others.
+    /// of the GPU it was recorded on (M5 Ultra, M5 Max, M3 Ultra): another GPU
+    /// compiles others.
     static func list(
         modelType: String?, architecture: String, environment: [String: String]
     ) -> Data? {
@@ -84,13 +113,18 @@ final class KernelWarmup: Sendable {
             embedded = darkbloom_gemma4_m5_ultra_kernel_list(&size)
         case ("gemma4", "applegpu_g15d"):
             embedded = darkbloom_gemma4_m3_ultra_kernel_list(&size)
+        case ("inkling2_loop", "applegpu_g17d") where environment[inkling2Key] != "0":
+            embedded = darkbloom_inkling2_m5_ultra_kernel_list(&size)
+        case ("inkling2_loop", "applegpu_g15d") where environment[inkling2Key] != "0":
+            embedded = darkbloom_inkling2_m3_ultra_kernel_list(&size)
         default: return nil
         }
         guard let bytes = embedded else { return nil }
         let packed = NSData(
             bytesNoCopy: UnsafeMutableRawPointer(mutating: bytes), length: size,
             freeWhenDone: false)
-        return try? packed.decompressed(using: .lzma) as Data
+        guard let list = try? packed.decompressed(using: .lzma) as Data, !list.isEmpty else { return nil }
+        return list
     }
 
     private static func record(_ environment: [String: String]) {
@@ -100,6 +134,53 @@ final class KernelWarmup: Sendable {
             try GPU.recordKernels(to: URL(fileURLWithPath: path))
         } catch {
             logger.warning("Kernels are not recorded: \(error)")
+        }
+    }
+}
+
+/// Compiled kernels a load leaves ready for the first answers: one model's at a
+/// time, until the next load needs the warm-up or `keptFor` has passed. MLX takes
+/// each one when it is first used, as during the load.
+final class KeptKernels: @unchecked Sendable {
+    static let shared = KeptKernels(wait: { GPU.waitForKernelWarmup() }, free: { KernelWarmup.free() })
+    static let keptFor: Duration = .seconds(600)
+
+    private let waitUntilCompiled: @Sendable () -> Void
+    private let freeAll: @Sendable () -> Void
+    private let lock = NSLock()
+    private var modelID: String?
+    /// Counts what was kept, so a timer frees only its own.
+    private var turn = 0
+
+    init(wait: @escaping @Sendable () -> Void, free: @escaping @Sendable () -> Void) {
+        waitUntilCompiled = wait
+        freeAll = free
+    }
+
+    func keep(for modelID: String, _ duration: Duration = KeptKernels.keptFor) {
+        let turn = lock.withLock {
+            self.modelID = modelID
+            self.turn += 1
+            return self.turn
+        }
+        Task.detached(priority: .utility) { [weak self] in
+            try? await Task.sleep(for: duration)
+            self?.free(turn: turn)
+        }
+    }
+
+    func areReady(for modelID: String) async -> Bool {
+        guard lock.withLock({ self.modelID == modelID }) else { return false }
+        await Task.detached { [waitUntilCompiled] in waitUntilCompiled() }.value
+        return lock.withLock { self.modelID == modelID }
+    }
+
+    /// Nothing happens when none are kept, or others than those of `turn`.
+    func free(turn: Int? = nil) {
+        lock.withLock {
+            guard modelID != nil, turn == nil || turn == self.turn else { return }
+            modelID = nil
+            freeAll()
         }
     }
 }

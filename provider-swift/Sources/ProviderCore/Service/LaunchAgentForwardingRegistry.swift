@@ -232,6 +232,9 @@ public enum LaunchAgentForwardingRegistry {
             // On unless exactly `0`, which compiles each GPU kernel when a
             // model load first uses it.
             KernelWarmup.environmentKey: binary,
+            // On unless exactly `0`: Inkling 2's kernel list instead of its
+            // practice texts.
+            KernelWarmup.inkling2Key: binary,
             // On unless exactly `0`, which reads a load's files as before:
             // fewer at once and around the file cache.
             VerifiedReadMode.environmentKey: binary,

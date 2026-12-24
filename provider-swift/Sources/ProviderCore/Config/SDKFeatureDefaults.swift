@@ -357,8 +357,17 @@ public enum SDKFeatureDefaults {
     /// process). Outputs have the same bits; shown on an M5 Ultra, so on there only.
     static let inklingAnyPromptLengthKey = "DARKBLOOM_INKLING2_PREP_ANY_LENGTH"
 
+    /// A restored prompt's byte planes joined by the element
+    /// (`SSDLosslessChunkCodec.joinPlanes`); the provider reads it for each
+    /// model's store. Measured on an M5 Ultra (Qwen4-35B-A3B, file not in
+    /// memory, off/on/on/off): first token 129 to 99 ms with 4,096 restored
+    /// tokens, 196 to 137 with 12,288, a third sooner from 45,056 on (Gemma 4 a
+    /// tenth with 162,816, else level); answers identical.
+    static let fastRestorePlanes = SSDPrefixCachePolicy.fastPlanesFlag
+
     static let m5UltraOnly: [String] =
         gemmaFusedDecode + [gemmaGroup32Experts] + gemmaFewerLaunches + [inklingAnyPromptLengthKey]
+            + [fastRestorePlanes]
 
     /// Inkling 2's small output head while it checks drafts of a request with
     /// thinking off, whose thought opener is banned by a logit bias. Read by

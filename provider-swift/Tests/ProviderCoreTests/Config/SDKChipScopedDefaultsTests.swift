@@ -175,7 +175,7 @@ struct SDKChipScopedDefaultsTests {
     @Test func ultraKeepsBothGemmaDefaultsAndOlderChipsKeepGlobalDefaults() {
         let scoped = ["DARKBLOOM_GEMMA4_FUSED_NORMS", "DARKBLOOM_GEMMA_LAYER_SUBMIT", "DARKBLOOM_GEMMA4_NAX_GROUP32",
                       "DARKBLOOM_GEMMA4_JOINED_READS", "DARKBLOOM_GEMMA4_EXPERT_FRONT", "DARKBLOOM_GEMMA4_EXPERT_DOWN",
-                      "DARKBLOOM_INKLING2_PREP_ANY_LENGTH"]
+                      "DARKBLOOM_INKLING2_PREP_ANY_LENGTH", "DARKBLOOM_PREFIX_CACHE_SSD_FAST_PLANES"]
         #expect(SDKFeatureDefaults.m5UltraOnly == scoped)
         for key in scoped {
             #expect(!SDKFeatureDefaults.onByDefault.contains(key), "\(key)")
@@ -304,6 +304,25 @@ struct SDKChipScopedDefaultsTests {
         #expect(child.unset.contains(GemmaLayerSubmission.environmentKey)
             && child.unset.contains(SDKFeatureDefaults.gemmaGroup32Experts)
             && Set(child.unset).isSuperset(of: SDKFeatureDefaults.gemmaFewerLaunches))
+    }
+
+    @Test func fastRestorePlanesAreOnOnM5UltraAndZeroRollsThemBack() {
+        let key = SDKFeatureDefaults.fastRestorePlanes
+        let ultra = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Ultra")
+        let plan = SDKFeatureDefaults.plan(onByDefault: ultra, environment: [:])
+        #expect(SSDPrefixCachePolicy.fastPlanes(environment: plan.set))
+        #expect(LaunchAgent.passthroughEnvironment(from: plan.set)[key] == nil)
+        for word in ["0", "off", "false", "no"] {
+            let service = LaunchAgent.passthroughEnvironment(from: [key: word], injected: [])
+            #expect(service[key] == word)
+            #expect(SDKFeatureDefaults.plan(onByDefault: ultra, environment: service).set[key] == nil)
+            #expect(!SSDPrefixCachePolicy.fastPlanes(environment: service))
+        }
+        #expect(SDKFeatureDefaults.fasterIn0113.contains(key))
+        #expect(!SDKFeatureDefaults.leavingOut(ultra, in: [SDKFeatureDefaults.faster0113Key: "0"]).contains(key))
+        let other = SDKFeatureDefaults.plan(
+            onByDefault: SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Max"), environment: [:])
+        #expect(!SSDPrefixCachePolicy.fastPlanes(environment: other.set))
     }
 
     @Test func theDefaultGemmaSwitchSetsTheMeasuredStrideAndZeroStillKillsIt() {

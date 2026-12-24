@@ -421,8 +421,9 @@ enum SSDPrefixCachePolicy {
         !isOptedOut(incrementalCheckpointsFlag, environment: environment)
     }
 
-    /// Opt-in (`1`/`true`/`yes`/`on`): restores join a compressed chunk's byte
-    /// planes by the element instead of by the byte. Same bytes, same checks.
+    /// `1`/`true`/`yes`/`on`, the default on M5 Ultra
+    /// (`SDKFeatureDefaults.m5UltraOnly`): restores join a compressed chunk's
+    /// byte planes by the element instead of by the byte. Same bytes, same checks.
     static let fastPlanesFlag = "DARKBLOOM_PREFIX_CACHE_SSD_FAST_PLANES"
 
     static func fastPlanes(environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {

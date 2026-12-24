@@ -21,6 +21,11 @@ import Testing
         "SDKFeatureDefaults", "KillSwitches", "ProviderSwitch", "LaunchAgent",
     ]
 
+    /// Keys the provider itself reads in one of those files, with the code that does.
+    static let readInLists = [
+        "DARKBLOOM_GEMMA_MTP_JSON_DRAFTS": (file: "SDKFeatureDefaults.swift", code: "environment[gemmaJSONDraftsKey]"),
+    ]
+
     static let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().standardizedFileURL
 
@@ -32,7 +37,10 @@ import Testing
     }
 
     /// The keys whose literal no line of code spells. Comments do not count.
-    static func unread(_ keys: Set<String>, composed: [String: String] = composed) throws -> [String] {
+    static func unread(
+        _ keys: Set<String>, composed: [String: String] = composed,
+        readInLists: [String: (file: String, code: String)] = readInLists
+    ) throws -> [String] {
         var open = Dictionary(uniqueKeysWithValues: keys.map { ($0, Data((composed[$0] ?? "\"\($0)\"").utf8)) })
         let folders = ["provider-swift/Sources", "libs/mlx-swift-lm/Libraries", "libs/mlx-swift/Source"]
         for folder in folders {
@@ -41,9 +49,15 @@ import Testing
             for case let url as URL in files where ["swift", "cpp", "h", "mm"].contains(url.pathExtension) {
                 if open.isEmpty { return [] }
                 let name = url.lastPathComponent
-                if lists.contains(where: { name.hasPrefix($0) || name.hasSuffix("\($0).swift") }) { continue }
+                let isList = lists.contains { name.hasPrefix($0) || name.hasSuffix("\($0).swift") }
+                if isList, !readInLists.values.contains(where: { $0.file == name }) { continue }
                 let source = try Data(contentsOf: url, options: .mappedIfSafe)
-                let read = open.filter { _, literal in
+                let read = open.filter { key, spelled in
+                    var literal = spelled
+                    if isList {
+                        guard let reader = readInLists[key], reader.file == name else { return false }
+                        literal = Data(reader.code.utf8)
+                    }
                     var from = source.startIndex
                     while let hit = source.range(of: literal, in: from..<source.endIndex) {
                         let start = source[..<hit.lowerBound].lastIndex(of: UInt8(ascii: "\n")).map { $0 + 1 } ?? source.startIndex
@@ -64,6 +78,7 @@ import Testing
         let unread = try Self.unread(Self.shipped)
         #expect(unread.isEmpty, "on in this build, read by nothing: \(unread.joined(separator: ", "))")
         #expect(Set(Self.composed.keys).isSubset(of: Self.shipped))
+        #expect(Set(Self.readInLists.keys).isSubset(of: Self.shipped))
     }
 
     @Test func aSwitchWithoutAReaderIsNamed() throws {
@@ -71,5 +86,8 @@ import Testing
             == ["DARKBLOOM_QWEN4_NO_SUCH_SWITCH"])
         // Without its table a built key counts as unread, so the table is what names it.
         #expect(try Self.unread(["DARKBLOOM_QWEN4_SMALL_MIXER_2"], composed: [:]) == ["DARKBLOOM_QWEN4_SMALL_MIXER_2"])
+        let gemma = "DARKBLOOM_GEMMA_MTP_JSON_DRAFTS"
+        #expect(try Self.unread([gemma], readInLists: [:]) == [gemma])
+        #expect(try Self.unread([gemma], readInLists: [gemma: ("SDKFeatureDefaults.swift", "environment[noSuchKey]")]) == [gemma])
     }
 }

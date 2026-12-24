@@ -240,7 +240,8 @@ struct SDKChipScopedDefaultsTests {
         func on(_ chip: String) -> [String] {
             SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip, m3Ultra: [key])
         }
-        #expect(on("Apple M3 Ultra") == SDKFeatureDefaults.onByDefault + [key] + SDKFeatureDefaults.inklingDrafterKeys)
+        #expect(on("Apple M3 Ultra") == SDKFeatureDefaults.onByDefault + [key] + SDKFeatureDefaults.inklingDrafterKeys
+            + SDKFeatureDefaults.inklingPackingKeys)
         for chip in ["Apple M5 Ultra", "Apple M5 Max", "Apple M4 Max", "Apple M3 Max", "Apple M3", "Unknown"] {
             #expect(!on(chip).contains(key), "\(chip)")
         }

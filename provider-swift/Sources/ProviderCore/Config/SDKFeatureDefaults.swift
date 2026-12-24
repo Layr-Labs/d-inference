@@ -833,7 +833,7 @@ public enum SDKFeatureDefaults {
         switch key {
         case qwen4CohortRowsKey: "2"
         case gemmaJSONDraftsKey: "2"
-        default: inklingDrafterValues[key] ?? "1"
+        default: inklingDrafterValues[key] ?? inklingPackingValues[key] ?? "1"
         }
     }
 
@@ -850,7 +850,7 @@ public enum SDKFeatureDefaults {
     static func chipScopedOnByDefault(chipName: String, m3Ultra: [String] = m3UltraOnly) -> [String] {
         switch parseChipIdentity(chipName) {
         case (.m5, .ultra): return onByDefault + m5UltraOnly + inklingDrafterKeys
-        case (.m3, .ultra): return onByDefault + m3Ultra + inklingDrafterKeys
+        case (.m3, .ultra): return onByDefault + m3Ultra + inklingDrafterKeys + inklingPackingKeys
         case (.m5, .max): return onByDefault + m5MaxDefaults
         default: return onByDefault
         }
@@ -899,7 +899,7 @@ public enum SDKFeatureDefaults {
         qwen4CohortRowsKey,
         "DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS",
     ]).union(m5UltraOnly).union(m3UltraOnly).union(m5MaxDefaults).union(providerPromotions.keys)
-        .union(inklingDrafterKeys)
+        .union(inklingDrafterKeys).union(inklingPackingKeys)
 
     /// The keys a parent `darkbloom` injected: named in `environment`'s marker
     /// and still set, injectable at the release value, or a shipping-profile
@@ -1183,7 +1183,7 @@ public enum SDKFeatureDefaults {
                         logprobBuilds: Set<String> = [],
                         logitBiasBuilds: Set<String> = []) -> String? {
         var on = injected.sorted().map { key in
-            if [qwen4CohortRowsKey, gemmaJSONDraftsKey].contains(key) || inklingDrafterValues[key] != nil {
+            if [qwen4CohortRowsKey, gemmaJSONDraftsKey].contains(key) || inklingDrafterValues[key] != nil || inklingPackingValues[key] != nil {
                 return "\(key)=\(defaultValue(for: key))"
             }
             // A built-in shipping-profile setting, with its value.

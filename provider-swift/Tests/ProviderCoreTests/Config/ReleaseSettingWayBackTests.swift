@@ -143,6 +143,7 @@ import Testing
         }
         let made = Set(SDKFeatureDefaults.qwen4A3BUltraSettings.map(\.key))
             .union(SDKFeatureDefaults.chipScopedOnByDefault(chipName: Self.ultra))
+            .union(SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M3 Ultra"))
         #expect(SDKFeatureDefaults.fasterIn0113.isSubset(of: made), "names a setting this release does not make")
         #expect(SDKFeatureDefaults.fasterIn0113.isDisjoint(with: before.keys))
     }

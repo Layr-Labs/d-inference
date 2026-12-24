@@ -88,6 +88,7 @@ public enum Gemma4KillSwitches {
         Switch("DARKBLOOM_GEMMA4_JOINED_READS", .exactly("0")),
         Switch("DARKBLOOM_GEMMA4_EXPERT_FRONT", .exactly("0")),
         Switch("DARKBLOOM_GEMMA4_EXPERT_DOWN", .exactly("0")),
+        Switch("DARKBLOOM_GEMMA4_FEWER_LAUNCHES_FROM_ROWS", .oneOf(["0", "1"])),
         Switch("DARKBLOOM_CBV2_TOPP_DRAW", .exactly("0")),
         Switch("DARKBLOOM_CBV2_TOPP_VERIFY", .exactly("0")),
         Switch("DARKBLOOM_GEMMA_LAYER_SUBMIT", .offWord),

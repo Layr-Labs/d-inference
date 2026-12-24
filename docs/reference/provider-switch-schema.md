@@ -14,18 +14,18 @@ no setting.
 
 | Group | Count |
 |---|---|
-| Total entries | 291 |
-| Environment switches | 286 |
+| Total entries | 292 |
+| Environment switches | 287 |
 | `provider.toml` toggles | 5 |
 | Changes capacity | 19 |
 | On by default | 180 |
-| Off or per-model by default | 110 |
+| Off or per-model by default | 111 |
 | Automatic | 1 |
 
 | Family | Environment | `provider.toml` |
 |---|---|---|
 | qwen4 | 215 | 0 |
-| gemma4 | 57 | 2 |
+| gemma4 | 58 | 2 |
 | mtp | 0 | 1 |
 | provider | 0 | 2 |
 | shared | 14 | 0 |
@@ -59,6 +59,7 @@ capacity); `gemma4_serving_profile` classifies reviewed serving profiles;
 | `DARKBLOOM_GEMMA4_DECODE_STEPS_BETWEEN_CHUNKS` | environment | gemma4 | environment_word | off | `0`, `2` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA4_EXPERT_DOWN` | environment | gemma4 | environment_word | off | `0` (exact) | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA4_EXPERT_FRONT` | environment | gemma4 | environment_word | off | `0` (exact) | no | gemma4_serving_profile |
+| `DARKBLOOM_GEMMA4_FEWER_LAUNCHES_FROM_ROWS` | environment | gemma4 | environment_word | off | `0`, `1` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA4_FUSED_ATTENTION_PROLOGUE` | environment | gemma4 | environment_word | on | `0` (exact) | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA4_FUSED_EXPERT_REDUCTION` | environment | gemma4 | environment_word | on | `0` (exact) | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA4_FUSED_EXPERT_SUM` | environment | gemma4 | environment_word | on | `0` (exact) | no | gemma4_serving_profile |

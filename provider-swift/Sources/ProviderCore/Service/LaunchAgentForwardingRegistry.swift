@@ -587,7 +587,8 @@ public enum LaunchAgentForwardingRegistry {
     /// `DARKBLOOM_GEMMA4_MTP_ROUND_COSTS` (SDK-read, once per process): numbers such as
     /// `1.60,1.83` stand for the measured round costs of a request that decodes alone.
     /// `DARKBLOOM_GEMMA4_MTP_ROUND_COST_FACTORS` (SDK-read, once per process): numbers
-    /// such as `1.05,1.04` multiply those measured costs instead.
+    /// such as `1.05,1.04` multiply those measured costs instead; `1.05/1.06,1.04` tells
+    /// requests at temperature 0 from those that draw their tokens.
     /// `DARKBLOOM_GEMMA4_MTP_EXACT_JSON` (SDK-read, once per process): exact `1`
     /// verifies the drafts of a JSON answer that writes alone with the bits of plain steps.
     /// `DARKBLOOM_CERTIFIED_TOKENS` (default on; an off word restores the

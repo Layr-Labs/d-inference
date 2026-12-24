@@ -43,16 +43,22 @@ import Testing
         #expect(text.contains("steel_attention_bfloat16_bq32_bk32_bd72_bv72_wm4_wn1_maskbfloat16"))
     }
 
-    /// The two files are empty until a list is recorded, and an empty one is no list: all practice texts run.
-    @Test func inkling2HasNoListUntilOneIsRecorded() {
-        for gpu in ["applegpu_g17d", "applegpu_g15d", "applegpu_g17s", ""] { #expect(list("inkling2_loop", gpu) == nil) }
+    /// Inkling 2 has a list of her own on an M3 Ultra, and two switches turn it off. The M5 Ultra's file is empty until
+    /// its list is recorded, and an empty one is no list: all practice texts run.
+    @Test func inkling2HasAListOnAnM3UltraOnlyAndZeroTurnsItOff() throws {
+        let gpu = "applegpu_g15d"
+        #expect(try #require(list("inkling2_loop", gpu)) != list("gemma4", gpu))
+        for environment in [["DARKBLOOM_KERNEL_WARMUP": "0"], ["DARKBLOOM_INKLING2_KERNEL_LIST": "0"]] {
+            #expect(KernelWarmup.list(modelType: "inkling2_loop", architecture: gpu, environment: environment) == nil)
+        }
+        for other in ["applegpu_g17d", "applegpu_g17s", ""] { #expect(list("inkling2_loop", other) == nil) }
     }
 
     /// The embedded file is what scripts/kernel_list.py writes: kernels in the order of first use,
     /// with every pipeline after its library.
     @Test(arguments: [
         ("qwen4_moe", "applegpu_g17d"), ("qwen4_moe", "applegpu_g17s"), ("gemma4", "applegpu_g17d"),
-        ("gemma4", "applegpu_g15d"),
+        ("gemma4", "applegpu_g15d"), ("inkling2_loop", "applegpu_g15d"),
     ])
     func theEmbeddedListIsARecording(type: String, gpu: String) throws {
         let text = String(decoding: try #require(list(type, gpu)), as: UTF8.self)

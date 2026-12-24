@@ -3383,8 +3383,9 @@ decides which models and verification paths are eligible.
 - `DARKBLOOM_INKLING2_GATE_FEW`, `DARKBLOOM_INKLING2_CERTIFIED_VERIFY`,
   `DARKBLOOM_INKLING2_ROW_SKIP` and `DARKBLOOM_INKLING2_SIBLING_VERIFY`
   control the individual Inkling paths. Set a switch to `0` to disable it.
-  An M5 Ultra and an M3 Ultra start with `DARKBLOOM_INKLING2_SIBLING_VERIFY=0`,
-  because the second candidate could change a word; `1` brings it back.
+  `DARKBLOOM_INKLING2_SIBLING_VERIFY` is off by default on every chip since
+  0.11.3: with the small drafter the second candidate could change a word, and
+  without it the switch did nothing. `1` brings it back.
 - `DARKBLOOM_INKLING2_POST_VERIFY_OVERLAP` and
   `DARKBLOOM_INKLING2_DSPARK_POST_VERIFY_SPEC` control overlap and DSpark
   speculation after verification. The shared MTP switches

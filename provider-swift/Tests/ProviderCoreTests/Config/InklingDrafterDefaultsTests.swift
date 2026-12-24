@@ -125,6 +125,19 @@ import Testing
             cap: Inkling2MTPProfilePolicy.maxDraftTokens(environment: read), environment: read).tokens == nil)
     }
 
+    /// The library leaves the second candidate out on every chip; no start turns
+    /// it on, `DARKBLOOM_FASTER_0113=0` included, and an operator's `1` arrives.
+    @Test(arguments: chips + ["Apple M5 Max", "Apple M5 Pro", "Apple M5", "Apple M4 Max", "Apple M3 Max", "Unknown"])
+    func noStartBringsTheSecondCandidateBack(chip: String) {
+        let key = "DARKBLOOM_INKLING2_SIBLING_VERIFY"
+        for installed in [false, true] {
+            for given in [[:], [SDKFeatureDefaults.faster0113Key: "0"]] {
+                #expect([nil, "0"].contains(Self.started(given, chip: chip, installed: installed)[key]))
+            }
+            #expect(Self.started([key: "1"], chip: chip, installed: installed)[key] == "1")
+        }
+    }
+
     /// A child on another chip, or a build without the default, drops what its parent set.
     @Test func aChildDropsWhatAParentSet() {
         let parent = Self.started(chip: Self.chips[0], installed: false)

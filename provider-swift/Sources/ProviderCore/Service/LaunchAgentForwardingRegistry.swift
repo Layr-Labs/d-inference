@@ -1128,6 +1128,16 @@ public enum LaunchAgentForwardingRegistry {
         "DARKBLOOM_INKLING2_DSPARK_LAST_TRIM",
         "DARKBLOOM_INKLING2_DSPARK_SHORTLIST",
         InklingLayerSubmission.environmentKey,
+        // SDK-read, once per process: Inkling 2's packed attention weights. The first
+        // packs, the second keeps only the tiles, the rest are the codecs that would
+        // come on with the first. `DARKBLOOM_INKLING2_LOSSLESS_CODEC=0` turns all off.
+        "DARKBLOOM_INKLING2_LOSSLESS_CODEC",
+        "DARKBLOOM_INKLING2_PACKED_TILES_ONLY",
+        "DARKBLOOM_INKLING2_PREFILL_UNEMBED",
+        "DARKBLOOM_INKLING2_EXPERT_WTILE_UP",
+        "DARKBLOOM_INKLING2_EXPERT_WTILE_DOWN",
+        "DARKBLOOM_INKLING2_DEC_BITREV",
+        "DARKBLOOM_INKLING2_MX_PLANE",
         // SDK-read (`EngineLoopV2.nativeSegmentReleaseEnvironmentKey`): idle seconds
         // before an issued GLM pool returns its free segments; `0` is the rollback.
         "DARKBLOOM_NATIVE_SEGMENT_RELEASE",

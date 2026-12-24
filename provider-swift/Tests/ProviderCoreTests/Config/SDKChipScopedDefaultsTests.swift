@@ -174,7 +174,6 @@ struct SDKChipScopedDefaultsTests {
 
     @Test func ultraKeepsBothGemmaDefaultsAndOlderChipsKeepGlobalDefaults() {
         let scoped = ["DARKBLOOM_GEMMA4_FUSED_NORMS", "DARKBLOOM_GEMMA_LAYER_SUBMIT", "DARKBLOOM_GEMMA4_NAX_GROUP32",
-                      "DARKBLOOM_GEMMA4_JOINED_READS", "DARKBLOOM_GEMMA4_EXPERT_FRONT", "DARKBLOOM_GEMMA4_EXPERT_DOWN",
                       "DARKBLOOM_INKLING2_PREP_ANY_LENGTH", "DARKBLOOM_PREFIX_CACHE_SSD_FAST_PLANES",
                       "DARKBLOOM_STARTUP_EARLY_READ", "DARKBLOOM_STARTUP_MANY_READERS"]
         #expect(SDKFeatureDefaults.m5UltraOnly == scoped)
@@ -325,8 +324,7 @@ struct SDKChipScopedDefaultsTests {
         #expect(Set(child.unset) == Set(SDKFeatureDefaults.m5UltraOnly + SDKFeatureDefaults.inklingDrafterKeys)
             .subtracting(maxDefaults))
         #expect(child.unset.contains(GemmaLayerSubmission.environmentKey)
-            && child.unset.contains(SDKFeatureDefaults.gemmaGroup32Experts)
-            && Set(child.unset).isSuperset(of: SDKFeatureDefaults.gemmaFewerLaunches))
+            && child.unset.contains(SDKFeatureDefaults.gemmaGroup32Experts))
     }
 
     @Test func fastRestorePlanesAreOnOnM5UltraAndZeroRollsThemBack() {

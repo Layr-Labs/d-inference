@@ -343,15 +343,6 @@ public enum SDKFeatureDefaults {
     /// stock route (`Gemma4RowMappedNAXGroup32ProductionParityTests`).
     static let gemmaGroup32Experts = "DARKBLOOM_GEMMA4_NAX_GROUP32"
 
-    /// Gemma 4's decode layers in fewer launches (SDK-read, once per process).
-    /// Measured on an M5 Ultra: decode +3.4 % at one stream, +8.0 % at two,
-    /// +7.9 % at three; 89 of 89 answers identical one after another and 20 of
-    /// 20 runs at one to four streams. Outputs keep their bits.
-    static let gemmaFewerLaunches = [
-        "DARKBLOOM_GEMMA4_JOINED_READS", "DARKBLOOM_GEMMA4_EXPERT_FRONT",
-        "DARKBLOOM_GEMMA4_EXPERT_DOWN",
-    ]
-
     /// Inkling 2's prepared prompt projections read the prompt's length at run
     /// time instead of compiling a kernel for each one (SDK-read, once per
     /// process). Outputs have the same bits; shown on an M5 Ultra, so on there only.
@@ -371,7 +362,7 @@ public enum SDKFeatureDefaults {
     static let startupReadsSooner = [StartupWeightReading.earlyReadKey, StartupWeightReading.manyReadersKey]
 
     static let m5UltraOnly: [String] =
-        gemmaFusedDecode + [gemmaGroup32Experts] + gemmaFewerLaunches + [inklingAnyPromptLengthKey]
+        gemmaFusedDecode + [gemmaGroup32Experts] + [inklingAnyPromptLengthKey]
             + [fastRestorePlanes] + startupReadsSooner
 
     /// Inkling 2's small output head while it checks drafts of a request with

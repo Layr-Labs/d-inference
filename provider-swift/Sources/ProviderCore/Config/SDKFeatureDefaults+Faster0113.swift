@@ -13,8 +13,7 @@ extension SDKFeatureDefaults {
     /// The settings this release makes and 0.11.2 did not. Speed only: a repair
     /// of answers is never listed here, so it stays on.
     static let fasterIn0113: Set<String> = inklingDrafterSpeed.union([
-        "DARKBLOOM_CBV2_FILTERED_DRAW", "DARKBLOOM_CBV2_TOPK_ROWS", "DARKBLOOM_GEMMA4_EXPERT_DOWN",
-        "DARKBLOOM_GEMMA4_EXPERT_FRONT", "DARKBLOOM_GEMMA4_JOINED_READS",
+        "DARKBLOOM_CBV2_FILTERED_DRAW", "DARKBLOOM_CBV2_TOPK_ROWS",
         inklingAnyPromptLengthKey, inklingBannedTokenHeadKey, fastRestorePlanes, StartupWeightReading.earlyReadKey,
         StartupWeightReading.manyReadersKey,
         "DARKBLOOM_QWEN4_ATTENTION_PLACES", "DARKBLOOM_QWEN4_CACHE_ATTENTION", "DARKBLOOM_QWEN4_CACHE_ATTENTION_ALONE",

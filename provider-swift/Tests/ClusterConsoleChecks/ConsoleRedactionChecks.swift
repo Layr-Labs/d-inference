@@ -12,7 +12,7 @@ extension ClusterConsoleCheck {
         static let host = "averys-studio"
         static let peerHost = "bench-mac-b.example-lab.net"
         static let peerUser = "clusterop"
-        static let serial = "C02FIXTURE99"
+        static let serial = "X00NOTREAL00"
         static let hardwareUUID = "0A1B2C3D-4E5F-6071-8293-A4B5C6D7E8F9"
         static let token = "dk-local-Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MA"
         static let ipv4 = ["192.0.2.10", "198.51.100.7", "169.254.188.90", "10.0.0.1", "255.255.0.0", "169.254.12.7", "10.0.0.5"]
@@ -78,7 +78,7 @@ extension ClusterConsoleCheck {
             "ssh: connect to host remote-box.example-lab.net port 22: Operation timed out; peer: remote-box.example-lab.net",
             "mail avery@averys-studio.local or other.person@example.org",
             // Serial numbers.
-            "IOPlatformSerialNumber\" = \"C02FIXTURE99\"  Serial Number: C02FIXTURE99  serial=C02FIXTURE99",
+            "IOPlatformSerialNumber\" = \"X00NOTREAL00\"  Serial Number: X00NOTREAL00  serial=X00NOTREAL00",
             "Hardware UUID: 0A1B2C3D-4E5F-6071-8293-A4B5C6D7E8F9 IOPlatformUUID = 0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9",
             // Keys, whole and in pieces.
             "known_hosts: bench-mac-b.example-lab.net ssh-ed25519 \(Secret.publicKey) comment",
@@ -183,7 +183,7 @@ extension ClusterConsoleCheck {
                                  ("10.0.0.2.52100", "an IPv4 address"), ("192.168.001.010", "an IPv4 address"),
                                  ("mac:aa:bb:cc:dd:ee:ff", "a MAC address"), ("02:00:5e:00:53:07: up", "a MAC address"), ("0c42:a103:0045:6f12", "a hardware identifier"),
                                  ("02:00:5e:00:53:07", "a MAC address"), ("02-00-5e-00-53-07", "a MAC address"), ("0200.5e00.5307", "a MAC address"),
-                                 ("on averys-studio now", "a host name"), ("by Avery Example", "a user name"), ("unit C02FIXTURE99", "a serial number"),
+                                 ("on averys-studio now", "a host name"), ("by Avery Example", "a user name"), ("unit X00NOTREAL00", "a serial number"),
                                  ("in /Users/avery/x", "a home directory"), ("in /Users/nobody/x", "a home directory"), (Secret.token, "a credential"),
                                  ("-----BEGIN OPENSSH PRIVATE KEY-----", "a private key"), ("ssh-ed25519 AAAAC3Nza", "a public key")] {
             expect(redactor.residue(inMarked: text).contains(expected), "the second look missed \(expected) in: \(text)")
@@ -205,7 +205,7 @@ extension ClusterConsoleCheck {
             activity: [.init(time: "06:00:00", title: "Start session", failed: true,
                 lines: ["ssh clusterop@bench-mac-b.example-lab.net: Permission denied (publickey).",
                         "identity \(home)/key was offered; host key \(Secret.fingerprint)",
-                        "serial number C02FIXTURE99, hardware UUID \(Secret.hardwareUUID)"]),
+                        "serial number X00NOTREAL00, hardware UUID \(Secret.hardwareUUID)"]),
                 // A dry run of the link fix lists its commands, and they name the address.
                 .init(time: "06:00:01", title: "Fix link", failed: false,
                     lines: ["Link fix: dryRun", "  /sbin/ifconfig en6 inet 169.254.7.9 netmask 255.255.0.0 alias"])],

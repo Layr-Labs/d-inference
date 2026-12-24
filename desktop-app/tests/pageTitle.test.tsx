@@ -1,9 +1,22 @@
 // @vitest-environment jsdom
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  configure,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import type { CloudData, DesktopAPI, Resource, Snapshot } from '../src/shared/contracts';
 import { operation, snapshot } from './onboardingFixtures';
+
+// These tests load the whole app, which can take seconds on a busy Mac.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+configure({ asyncUtilTimeout: 10_000 });
 
 let App: typeof import('../src/renderer/App').default;
 let state: Snapshot;

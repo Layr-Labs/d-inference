@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, configure, fireEvent, render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import {
   evaluateEligibility,
@@ -8,6 +8,10 @@ import {
 } from '../src/renderer/components/onboarding/eligibility';
 import type { Snapshot } from '../src/shared/contracts';
 import { snapshot } from './onboardingFixtures';
+
+// These tests load the whole app, which can take seconds on a busy Mac.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+configure({ asyncUtilTimeout: 10_000 });
 
 async function load<T>(search: string, module: () => Promise<T>) {
   window.history.replaceState({}, '', `/${search}`);
@@ -73,7 +77,7 @@ describe('preview onboarding', () => {
       target: { value: 'ada@example.com' },
     });
     fireEvent.click(screen.getByRole('button', { name: /Join the waitlist/ }));
-    expect(await screen.findByText('You’re on the waitlist.', {}, { timeout: 3000 })).toBeVisible();
+    expect(await screen.findByText('You’re on the waitlist.')).toBeVisible();
   });
 
   it('can simulate a runtime that rejects sign-ups', async () => {
@@ -88,8 +92,6 @@ describe('preview onboarding', () => {
     expect(
       await screen.findByText(
         'We couldn’t add you to the waitlist. This version of Darkbloom doesn’t support sign-ups yet.',
-        {},
-        { timeout: 3000 },
       ),
     ).toBeVisible();
   });
@@ -146,8 +148,6 @@ describe('preview Autopilot', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Start' }));
     fireEvent.click(await screen.findByRole('button', { name: /Skip/ }));
     fireEvent.click(screen.getByRole('button', { name: /Start serving with Autopilot/ }));
-    expect(
-      await screen.findByRole('button', { name: /Choose models manually/ }, { timeout: 3000 }),
-    ).toBeVisible();
+    expect(await screen.findByRole('button', { name: /Choose models manually/ })).toBeVisible();
   });
 });

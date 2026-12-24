@@ -178,7 +178,7 @@ public final class PersistentEnclaveKey: @unchecked Sendable {
     /// key and re-mint it with the AfterFirstUnlock policy — then re-tests. If
     /// it still cannot sign, it throws so the caller falls back to an ephemeral
     /// identity (the provider keeps serving at self_signed instead of being
-    /// silently pinned untrusted, e.g. MF4502MM7P: 9/9 -25308, 0 signatures).
+    /// silently pinned untrusted, e.g. one Mac: 9/9 -25308, 0 signatures).
     public static func loadOrCreateVerified(
         accessGroup: String? = nil,
         label: String? = nil

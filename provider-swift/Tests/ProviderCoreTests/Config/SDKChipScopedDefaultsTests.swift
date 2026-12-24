@@ -175,7 +175,8 @@ struct SDKChipScopedDefaultsTests {
     @Test func ultraKeepsBothGemmaDefaultsAndOlderChipsKeepGlobalDefaults() {
         let scoped = ["DARKBLOOM_GEMMA4_FUSED_NORMS", "DARKBLOOM_GEMMA_LAYER_SUBMIT", "DARKBLOOM_GEMMA4_NAX_GROUP32",
                       "DARKBLOOM_GEMMA4_JOINED_READS", "DARKBLOOM_GEMMA4_EXPERT_FRONT", "DARKBLOOM_GEMMA4_EXPERT_DOWN",
-                      "DARKBLOOM_INKLING2_PREP_ANY_LENGTH", "DARKBLOOM_PREFIX_CACHE_SSD_FAST_PLANES"]
+                      "DARKBLOOM_INKLING2_PREP_ANY_LENGTH", "DARKBLOOM_PREFIX_CACHE_SSD_FAST_PLANES",
+                      "DARKBLOOM_STARTUP_EARLY_READ", "DARKBLOOM_STARTUP_MANY_READERS"]
         #expect(SDKFeatureDefaults.m5UltraOnly == scoped)
         for key in scoped {
             #expect(!SDKFeatureDefaults.onByDefault.contains(key), "\(key)")
@@ -187,6 +188,29 @@ struct SDKChipScopedDefaultsTests {
             == SDKFeatureDefaults.onByDefault + scoped + SDKFeatureDefaults.inklingDrafterKeys)
         for chip in ["Apple M5", "Apple M5 Pro", "Apple M3 Max", "Apple M4 Max", "Unknown"] {
             #expect(SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip) == SDKFeatureDefaults.onByDefault, "\(chip)")
+        }
+    }
+
+    /// A start reads its models sooner on an M5 Ultra only. Every other chip leaves it out and clears what an M5
+    /// Ultra's parent process passed on; an operator's value wins everywhere, and the emergency off leaves it out.
+    @Test(arguments: SDKFeatureDefaults.startupReadsSooner)
+    func aStartReadsSoonerOnAnM5UltraOnly(_ key: String) {
+        let ultra = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Ultra")
+        let parent = SDKFeatureDefaults.plan(onByDefault: ultra, environment: [:])
+        #expect(parent.set[key] == "1")
+        #expect(SDKFeatureDefaults.fasterIn0113.contains(key))
+        #expect(!SDKFeatureDefaults.leavingOut(ultra, in: [SDKFeatureDefaults.faster0113Key: "0"]).contains(key))
+        for own in ["0", "9"] {
+            #expect(SDKFeatureDefaults.plan(onByDefault: ultra, environment: [key: own]).set[key] == nil)
+        }
+        for chip in [
+            "Apple M5 Max", "Apple M5 Pro", "Apple M5", "Apple M4 Max", "Apple M4 Pro", "Apple M4", "Apple M3 Ultra",
+            "Apple M3 Max", "Apple M2 Ultra", "Apple M2 Max", "Apple M1 Ultra", "Apple M1", "Unknown",
+        ] {
+            let list = SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip)
+            #expect(!list.contains(key), "\(chip)")
+            #expect(SDKFeatureDefaults.plan(onByDefault: list, environment: [:]).set[key] == nil, "\(chip)")
+            #expect(SDKFeatureDefaults.plan(onByDefault: list, environment: parent.set).unset.contains(key), "\(chip)")
         }
     }
 

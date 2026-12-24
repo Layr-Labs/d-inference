@@ -4,7 +4,8 @@ import Foundation
 import MLX
 
 /// Two ways to load the models of a start sooner while nobody is served. Both
-/// are off unless their switch is exactly `1`, and neither replaces a check.
+/// are off unless their switch is exactly `1`, the default on an M5 Ultra
+/// (`SDKFeatureDefaults.m5UltraOnly`), and neither replaces a check.
 ///
 /// - Early read: once the weights of one model are in place, the disk and most
 ///   cores wait until it has checked itself. The read that verifies the next

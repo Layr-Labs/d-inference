@@ -365,9 +365,14 @@ public enum SDKFeatureDefaults {
     /// tenth with 162,816, else level); answers identical.
     static let fastRestorePlanes = SSDPrefixCachePolicy.fastPlanesFlag
 
+    /// A start that serves nobody yet reads its models sooner (`StartupWeightReading`,
+    /// read by the provider): the next model's files while the model before it
+    /// checks itself, and 16 arrays at a time instead of 4.
+    static let startupReadsSooner = [StartupWeightReading.earlyReadKey, StartupWeightReading.manyReadersKey]
+
     static let m5UltraOnly: [String] =
         gemmaFusedDecode + [gemmaGroup32Experts] + gemmaFewerLaunches + [inklingAnyPromptLengthKey]
-            + [fastRestorePlanes]
+            + [fastRestorePlanes] + startupReadsSooner
 
     /// Inkling 2's small output head while it checks drafts of a request with
     /// thinking off, whose thought opener is banned by a logit bias. Read by

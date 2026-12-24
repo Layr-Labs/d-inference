@@ -15,7 +15,8 @@ extension SDKFeatureDefaults {
     static let fasterIn0113: Set<String> = inklingDrafterSpeed.union(inklingPackingKeys).union([
         "DARKBLOOM_CBV2_FILTERED_DRAW", "DARKBLOOM_CBV2_TOPK_ROWS", "DARKBLOOM_GEMMA4_EXPERT_DOWN",
         "DARKBLOOM_GEMMA4_EXPERT_FRONT", "DARKBLOOM_GEMMA4_JOINED_READS",
-        inklingAnyPromptLengthKey, inklingBannedTokenHeadKey, fastRestorePlanes,
+        inklingAnyPromptLengthKey, inklingBannedTokenHeadKey, fastRestorePlanes, StartupWeightReading.earlyReadKey,
+        StartupWeightReading.manyReadersKey,
         "DARKBLOOM_QWEN4_ATTENTION_PLACES", "DARKBLOOM_QWEN4_CACHE_ATTENTION", "DARKBLOOM_QWEN4_CACHE_ATTENTION_ALONE",
         "DARKBLOOM_QWEN4_COHORT_MIXER_ROWS", "DARKBLOOM_QWEN4_COHORT_ONE_WINDOW", "DARKBLOOM_QWEN4_COHORT_WINDOW_ROWS",
         "DARKBLOOM_QWEN4_DENSE_WINDOW_1K",

@@ -52,6 +52,7 @@ extension SDKFeatureDefaults {
         "DARKBLOOM_QWEN4_MTP_HISTORY_IN_TURN",
         "DARKBLOOM_QWEN4_PACKED_HEAD_GROUPS",
         "DARKBLOOM_QWEN4_WEIGHT_WARM_FOUR_ONLY",
+        "DARKBLOOM_QWEN4_SPACING_IN_TEXT",
     ])
 
     static let m5MaxSettings: [String: String] = shippingSettings

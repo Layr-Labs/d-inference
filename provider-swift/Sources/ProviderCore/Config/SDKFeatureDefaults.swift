@@ -518,6 +518,7 @@ public enum SDKFeatureDefaults {
         ShippingSetting(key: "DARKBLOOM_QWEN4_SINGLE_TAIL_TGP", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_SMALL_MIXER_2", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_SMALL_MIXER_3", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_SPACING_IN_TEXT", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_SPARSE_BATCH_OPT", value: "pipe", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_SPARSE_SELECT_WIDE", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_SPARSE_VERIFY_BATCH", value: "1", rollback: "0"),

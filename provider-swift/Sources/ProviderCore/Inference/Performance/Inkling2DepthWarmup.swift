@@ -224,20 +224,36 @@ enum Inkling2PracticeTexts: Equatable, Sendable {
     case oneShort
     case none
 
+    /// Read by Inkling 2, and no kernel depends on them: the list's own switch,
+    /// the per-depth warm-up's and the packing's log.
+    static let settingsWithoutKernels: Set<String> = [
+        "DARKBLOOM_INKLING2_KERNEL_LIST", Inkling2DepthWarmup.environmentKey, "DARKBLOOM_INKLING2_CODEC_LOG",
+    ]
+
+    private static let prefix = "DARKBLOOM_INKLING"
+
+    /// Every Inkling setting a start on this chip makes by itself.
+    static func shippedSettings(chipName: String) -> [String: String] {
+        Dictionary(
+            SDKFeatureDefaults.chipScopedOnByDefault(chipName: chipName).filter { $0.hasPrefix(prefix) }
+                .map { ($0, SDKFeatureDefaults.defaultValue(for: $0)) }, uniquingKeysWith: { $1 })
+    }
+
     /// What a load still runs once the list is ready. The lists are recorded on
-    /// an M5 Ultra and an M3 Ultra with the drafter as shipped there: up to
-    /// seven drafts, each round's count following what the request accepts. That
-    /// choice uses a fixed cost table, so a slow first round does not move it.
-    /// With other settings, or on another chip, every text stays.
+    /// an M5 Ultra and an M3 Ultra with everything as shipped there: one other
+    /// Inkling setting can ask for kernels no list has. The shipped drafter
+    /// picks each round's count from accepted drafts and a fixed cost table, so
+    /// a slow first round does not move it. With one more, one missing or one
+    /// other value, or on another chip, every text stays.
     static func afterKernelList(
         chipName: String? = nil, environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Inkling2PracticeTexts {
-        let fixed = Inkling2MTPProfilePolicy.fixedDraftTokens(
-            cap: Inkling2MTPProfilePolicy.maxDraftTokens(environment: environment), environment: environment)
-        let adaptive = environment["DARKBLOOM_INKLING2_ADAPTIVE_DEPTH"]?
-            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        guard fixed.tokens == 7, ["1", "true", "yes", "on"].contains(adaptive) else { return .all }
-        switch parseChipIdentity(MTPAutomaticVerificationPolicy.resolvedChipName(chipName)) {
+        let chip = MTPAutomaticVerificationPolicy.resolvedChipName(chipName)
+        let set = environment.filter {
+            $0.key.hasPrefix(prefix) && !$0.value.isEmpty && !settingsWithoutKernels.contains($0.key)
+        }
+        guard set == shippedSettings(chipName: chip) else { return .all }
+        switch parseChipIdentity(chip) {
         case (.m5, .ultra): return .oneShort
         case (.m3, .ultra): return .none
         default: return .all

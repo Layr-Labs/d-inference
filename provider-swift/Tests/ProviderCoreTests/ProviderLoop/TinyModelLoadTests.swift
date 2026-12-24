@@ -258,6 +258,59 @@ extension TinyModelLoadTests {
             }
         }
 
+        /// The read ran beside another model's load. This one reads the files
+        /// no second time, checks the same digest and serves; with one byte
+        /// changed since the early read it fails as after its own read.
+        @Test("A load takes the startup's early read and refuses a byte changed after it", arguments: [false, true])
+        func aLoadChecksItsWeightsAgainstTheEarlyRead(edited: Bool) async throws {
+            _ = LiveInferenceFixtures.ensureMetallibColocated()
+            let checkpoint = try TinyModelCheckpoint(seed: 19)
+            defer { checkpoint.remove() }
+            let sandbox = try ModelLoadingSandbox()
+            defer { sandbox.remove() }
+
+            try await checkpoint.withModelCache {
+                let modelID = checkpoint.modelID
+                let snapshot = try checkpoint.resolvedSnapshot()
+                let weights = snapshot.appendingPathComponent("model.safetensors")
+                let (loop, expectedHash) = try await registeredLoop(checkpoint, sandbox: sandbox)
+                let (early, own) = (WeightReadCounter(), WeightReadCounter())
+                await loop.setLoadWeightReaderForTesting { directory, _ in
+                    own.increment()
+                    return VerifiedWeightFiles.read(snapshotDir: directory)
+                }
+                let reading = StartupWeightReading(environment: [
+                    StartupWeightReading.earlyReadKey: "1", StartupWeightReading.manyReadersKey: "1",
+                ])
+                defer { reading.end() }
+                await loop.setStartupReadingForTesting(reading)
+                let directory = try #require(ModelScanner.resolveLocalPath(modelID: modelID))
+                reading.willLoad("before", next: .init(id: modelID, directory: directory), nobodyIsServed: true)
+                reading.weightsAreInPlace { directory, _ in
+                    early.increment()
+                    return VerifiedWeightFiles.read(snapshotDir: directory)
+                }
+                await Task.detached { reading.waitUntilRead() }.value
+                if edited {
+                    var bytes = try Data(contentsOf: weights)
+                    bytes[bytes.count - 1] ^= 0x01
+                    try ModelLoadingFixtures.rewriteKeepingSizeAndTime(weights, with: bytes)
+                }
+                reading.willLoad(modelID, next: nil, nobodyIsServed: true)
+                if edited {
+                    await #expect(throws: (any Error).self) { try await loop.ensureModelLoaded(modelId: modelID) }
+                    #expect(await loop.modelLoadingResidentIDs().isEmpty)
+                    #expect(!(await loop.hasVerifiedWeightFilesForTesting(modelID)))
+                } else {
+                    try await loop.ensureModelLoaded(modelId: modelID)
+                    #expect(await loop.challengeModelHashes().perModel == [modelID: expectedHash])
+                    #expect(await loop.unloadModel(modelID))
+                }
+                #expect(early.value == 1)
+                #expect(own.value == 0)
+            }
+        }
+
         @Test("A load of the same model that gives up at the gate keeps the gate holder's verified files")
         func aWaiterThatGivesUpKeepsTheLoadersVerifiedFiles() async throws {
             _ = LiveInferenceFixtures.ensureMetallibColocated()

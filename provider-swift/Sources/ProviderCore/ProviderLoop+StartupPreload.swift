@@ -270,6 +270,7 @@ extension ProviderLoop {
             canLoadMore: { await me.startupPreloadCanLoadMore() },
             onCandidateStarted: { modelId in await me.markStartupPreloadReached(modelId) },
             onInsufficientMemory: { log.warning(.startupPreloadInsufficientMemory) },
+            willLoad: { modelId, next in await me.startupPreloadWillLoad(modelId, next: next) },
             reclaimBeforeSkip: { await me.releaseReclaimableMemoryForLoad() }
         )
 
@@ -278,6 +279,7 @@ extension ProviderLoop {
         let started = clock.now
         let driver = Task {
             let summary = await preloader.run(candidates: plan)
+            await me.startupReading.end()
             await me.finishStartupPreload(summary: summary, elapsed: clock.now - started)
         }
         startupPreloadTask = driver
@@ -366,6 +368,19 @@ extension ProviderLoop {
             return await override()
         }
         return await availableMemoryGb()
+    }
+
+    /// Nobody is served before registration, except by the local endpoint with
+    /// a model of this start that is already loaded.
+    private func startupPreloadWillLoad(_ modelID: String, next: String?) {
+        startupReading.willLoad(
+            modelID,
+            next: next.flatMap { id -> StartupWeightReading.Model? in
+                guard !GLM5NextCoordinatorServing.isManagedModelID(id) else { return nil }
+                return ModelScanner.resolveLocalPath(modelID: id).map { .init(id: id, directory: $0) }
+            },
+            nobodyIsServed: startupPreloadGateWaiter != nil && !servingDrain.refusing
+                && (modelSlots.isEmpty || loopConfig.localEndpoint == nil))
     }
 
     private func startupPreloadLoad(modelId: String) async throws {

@@ -989,6 +989,7 @@ public actor ProviderLoop {
     /// Wakes the registration gate when lifecycle draining starts, even if
     /// the preload driver is inside a slow model load.
     internal var startupPreloadGateWaiter: OneShotBoolContinuation?
+    internal var startupReading = StartupWeightReading()
     /// Coalesces pre-registration teardown requested by the serve task and a
     /// concurrent signal handler. Detached from a cancelled schedule task.
     internal var preRegistrationCleanupTask: Task<Bool, Never>?

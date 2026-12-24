@@ -332,6 +332,7 @@ public actor StandaloneServer {
     /// when constructing the Hummingbird application.
     let config: StandaloneServerConfig
     var slots: [String: CachedSlot] = [:]
+    var startupReading = StartupWeightReading()
     /// `darkbloom status`'s answers in progress (`StandaloneServer+RunningRequests`).
     var runningRequestTracker = RunningRequestProgressTracker()
     var runningRequestsSample: (requests: [DaemonState.RunningRequest], at: TimeInterval)?
@@ -2211,7 +2212,8 @@ public actor StandaloneServer {
                     && VerifiedLocalLoad.isEnabled()
                 ? await VerifiedLocalLoad.read(
                     directory: modelPath, mode: verifiedLoadTestHooks?.readMode,
-                    priority: VerifiedReadMode.priority(anotherModelIsLoaded: !slots.isEmpty)) : nil
+                    priority: VerifiedReadMode.priority(anotherModelIsLoaded: !slots.isEmpty),
+                    early: await startupReading.take(modelId, directory: modelPath)) : nil
             var preLoadArtifactHash: String?
             if let verifiedLoad {
                 preLoadArtifactHash = SSDPrefixCacheFactory.verifiedWeightHash(verifiedLoad.digest)
@@ -2252,11 +2254,15 @@ public actor StandaloneServer {
                     EarlyEnginePreparation.startKernelTest(
                         for: $0, modelID: modelId, modelType: modelInfo.modelType)
                 },
-                didReadWeights: { [verifiedLoadTestHooks] files in
+                didReadWeights: { [verifiedLoadTestHooks, startupReading] files in
                     verifiedLoad?.didLoad(files)
                     verifiedLoadTestHooks?.afterWeights(modelPath)
+                    startupReading.weightsAreInPlace { directory, _ in
+                        VerifiedWeightFiles.read(snapshotDir: directory)
+                    }
                 },
-                willTimeKernels: {
+                willTimeKernels: { [startupReading] in
+                    startupReading.waitUntilRead()
                     kernelWarmup.waitUntilCompiled()
                     ImageResizeWarmup.waitUntilResized()
                     PagedKernelPreflight.waitForEarly()

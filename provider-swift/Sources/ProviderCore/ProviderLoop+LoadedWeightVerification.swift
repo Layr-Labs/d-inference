@@ -27,7 +27,10 @@ extension ProviderLoop {
     func readVerifiedWeights(modelId: String, modelPath: URL) async throws -> String? {
         let reader = loadWeightReader
         let priority = VerifiedReadMode.priority(anotherModelIsLoaded: !modelSlots.isEmpty)
-        let files = await Task.detached(priority: priority) { reader(modelPath, modelId) }.value
+        let early = await startupReading.take(modelId, directory: modelPath)
+        let files: VerifiedWeightFiles? = if let early { early } else {
+            await Task.detached(priority: priority) { reader(modelPath, modelId) }.value
+        }
         try Task.checkCancellation()
         if isShuttingDown { throw CancellationError() }
         let digest = SSDPrefixCacheFactory.verifiedWeightHash(files?.digest)

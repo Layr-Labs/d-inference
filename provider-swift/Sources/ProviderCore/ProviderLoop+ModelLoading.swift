@@ -519,7 +519,11 @@ extension ProviderLoop {
                         EarlyEnginePreparation.startKernelTest(
                             for: $0, modelID: modelId, modelType: modelInfo.modelType)
                     },
-                    willTimeKernels: {
+                    didReadWeights: { [startupReading, loadWeightReader] _ in
+                        startupReading.weightsAreInPlace(read: loadWeightReader)
+                    },
+                    willTimeKernels: { [startupReading] in
+                        startupReading.waitUntilRead()
                         kernelWarmup.waitUntilCompiled()
                         ImageResizeWarmup.waitUntilResized()
                         PagedKernelPreflight.waitForEarly()

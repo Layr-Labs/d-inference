@@ -40,11 +40,17 @@ final class VerifiedLocalLoad: Sendable {
         self.registration = registration
     }
 
-    /// Nil when a file cannot be read.
+    /// Nil when a file cannot be read. `early` is this read, already done
+    /// (`StartupWeightReading`).
     static func read(
-        directory: URL, mode: VerifiedReadMode? = nil, priority: TaskPriority = .utility
+        directory: URL, mode: VerifiedReadMode? = nil, priority: TaskPriority = .utility,
+        early: VerifiedWeightFiles? = nil
     ) async -> VerifiedLocalLoad? {
-        await Task.detached(priority: priority) {
+        if let early {
+            return VerifiedLocalLoad(
+                directory: directory, registration: VerifiedWeightRegistry.shared.register(early))
+        }
+        return await Task.detached(priority: priority) {
             VerifiedWeightFiles.read(snapshotDir: directory, mode: mode).map {
                 VerifiedLocalLoad(
                     directory: directory, registration: VerifiedWeightRegistry.shared.register($0))

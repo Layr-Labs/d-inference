@@ -237,6 +237,13 @@ struct ModelCalibrationState {
     /// loaded engine after its shape cells; nil for every other model.
     var inkling2DepthWarmup: Inkling2DepthWarmup.Runner?
     var inkling2DepthWarmupFinished = false
+    /// Inkling 2's practice texts, decided once per loaded engine before the
+    /// first one runs.
+    var inkling2PracticeTexts: Inkling2PracticeTexts?
+    /// Tests pin the decision; production asks the kernel list.
+    var decideInkling2PracticeTexts: @Sendable (String) async -> Inkling2PracticeTexts = {
+        await Inkling2PracticeTexts.forStart(modelID: $0)
+    }
     var nextAttempt: ContinuousClock.Instant?
     /// The next attempt is a fast retry: it starts only once the Mac has been
     /// idle for `fastRetryIdleGap`, not between two requests of a burst.

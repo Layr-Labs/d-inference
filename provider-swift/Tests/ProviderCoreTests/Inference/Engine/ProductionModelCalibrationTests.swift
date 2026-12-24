@@ -2,6 +2,7 @@ import Foundation
 import MLX
 import MLXLLM
 import MLXLMCommon
+import os
 import Testing
 @testable import ProviderCore
 
@@ -253,6 +254,36 @@ struct ProductionModelCalibrationTests {
         await bridge.shutdown()
     }
 
+    /// The texts that really run on an engine: rows admitted, and whether the
+    /// per-depth warm-up was reached (it asks for memory first).
+    @Test("a ready kernel list replaces Inkling 2's practice texts", arguments: [
+        (Inkling2PracticeTexts.all, 3, 1), (.oneShort, 1, 0), (.none, 0, 0),
+    ])
+    func kernelListReplacesInklingPracticeTexts(_ texts: Inkling2PracticeTexts, _ rows: Int, _ depthRuns: Int) async throws {
+        let budget = GlobalKVCacheBudget(capFraction: 0.9, activationReserveBytes: 0) {
+            .init(total: 8 << 30, active: 0, cache: 0, systemAvailable: 8 << 30)
+        }
+        let bridge = try await makeQwenBridge(modelID: "qwen3.5-35b-a3b", backend: "contiguous", budget: budget)
+        let engine = try #require(await bridge.ownedEngine as? EngineV2)
+        let reached = OSAllocatedUnfairLock(initialState: 0), asked = OSAllocatedUnfairLock(initialState: 0)
+        await bridge.adoptInkling2PracticeTextsTest(.init(
+            makeEngine: { _, _, _ in throw CancellationError() }, servedRows: 2, speculativeRows: 1,
+            drafterAvailable: false, memoryPermits: { reached.withLock { $0 += 1 }; return false }
+        )) { _ in asked.withLock { $0 += 1 }; return texts }
+        let admits = await bridge._testCounters().admits
+        await bridge.runShapeWarmupIfNeeded(requireNominalPosture: false, grace: false)
+        #expect(await bridge._testCounters().admits - admits == rows)
+        #expect(reached.withLock { $0 } == depthRuns)
+        #expect(await bridge.shapeWarmupCompletedTest())
+        #expect(!(await bridge.shapeWarmupDue), "a start without texts is finished, not due again")
+        // A later pass keeps the decision of the load.
+        await bridge.forgetShapeWarmupWidthTest()
+        await bridge.runShapeWarmupIfNeeded(requireNominalPosture: false, grace: false)
+        #expect(asked.withLock { $0 } == 1)
+        try await requireEngineIdle(engine, budget: budget)
+        await bridge.shutdown()
+    }
+
     @Test("a served width that grows after a pass reruns only its width cell")
     func widerServedWidthRewarmsOnlyTheWidthCell() async throws {
         let budget = GlobalKVCacheBudget(capFraction: 0.9, activationReserveBytes: 0) {
@@ -490,6 +521,13 @@ private struct CalibrationFixtureProcessor: UserInputProcessor {
 private extension EngineV2Bridge {
     func awaitProductionCalibration() async { await modelCalibration.task?.value }
     func markBootstrapCompletedTest() { modelCalibration.bootstrapCompleted = true }
+    func adoptInkling2PracticeTextsTest(
+        _ runner: Inkling2DepthWarmup.Runner, decide: @escaping @Sendable (String) async -> Inkling2PracticeTexts
+    ) {
+        adoptInkling2ShapeWarmup(depthWarmup: runner)
+        modelCalibration.decideInkling2PracticeTexts = decide
+    }
+    func forgetShapeWarmupWidthTest() { modelCalibration.shapeWarmupWidth = nil }
     func removePrefillRateCeilingTest() { prefillRateCeiling = .infinity }
     func shapeWarmupCompletedTest() -> Bool { modelCalibration.shapeWarmupWidth != nil }
     func shapeWarmupWidthTest() -> Int? { modelCalibration.shapeWarmupWidth }

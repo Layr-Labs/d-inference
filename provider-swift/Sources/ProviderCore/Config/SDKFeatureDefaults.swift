@@ -352,7 +352,13 @@ public enum SDKFeatureDefaults {
         "DARKBLOOM_GEMMA4_EXPERT_DOWN",
     ]
 
-    static let m5UltraOnly: [String] = gemmaFusedDecode + [gemmaGroup32Experts] + gemmaFewerLaunches
+    /// Inkling 2's prepared prompt projections read the prompt's length at run
+    /// time instead of compiling a kernel for each one (SDK-read, once per
+    /// process). Outputs have the same bits; shown on an M5 Ultra, so on there only.
+    static let inklingAnyPromptLengthKey = "DARKBLOOM_INKLING2_PREP_ANY_LENGTH"
+
+    static let m5UltraOnly: [String] =
+        gemmaFusedDecode + [gemmaGroup32Experts] + gemmaFewerLaunches + [inklingAnyPromptLengthKey]
 
     /// Inkling 2's small output head while it checks drafts of a request with
     /// thinking off, whose thought opener is banned by a logit bias. Read by

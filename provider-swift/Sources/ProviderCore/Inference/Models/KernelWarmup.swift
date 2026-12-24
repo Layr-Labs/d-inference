@@ -16,6 +16,10 @@ import ProviderBuildEnvironment
 /// compiles every other request itself (`GPU.warmKernels`), so an old list
 /// costs time and never changes a kernel. The kernel checks of a load are the
 /// same either way.
+///
+/// Gemma 4's list also holds what only requests use, such as the image
+/// encoder: macOS keeps a compiled kernel, so the first image after an update
+/// does not stop the GPU work of every loaded model while it compiles.
 final class KernelWarmup: Sendable {
     /// On unless exactly `0`, which compiles each kernel when it is first used.
     static let environmentKey = "DARKBLOOM_KERNEL_WARMUP"
@@ -68,14 +72,18 @@ final class KernelWarmup: Sendable {
     static func list(
         modelType: String?, architecture: String, environment: [String: String]
     ) -> Data? {
-        guard environment[environmentKey] != "0",
-            modelType == "qwen4_moe" || modelType == "qwen4_moe_text"
-        else { return nil }
+        guard environment[environmentKey] != "0" else { return nil }
         var size = 0
         let embedded: UnsafePointer<UInt8>?
-        switch architecture {
-        case "applegpu_g17d": embedded = darkbloom_qwen4_m5_ultra_kernel_list(&size)
-        case "applegpu_g17s": embedded = darkbloom_qwen4_m5_max_kernel_list(&size)
+        switch (modelType, architecture) {
+        case ("qwen4_moe", "applegpu_g17d"), ("qwen4_moe_text", "applegpu_g17d"):
+            embedded = darkbloom_qwen4_m5_ultra_kernel_list(&size)
+        case ("qwen4_moe", "applegpu_g17s"), ("qwen4_moe_text", "applegpu_g17s"):
+            embedded = darkbloom_qwen4_m5_max_kernel_list(&size)
+        case ("gemma4", "applegpu_g17d"):
+            embedded = darkbloom_gemma4_m5_ultra_kernel_list(&size)
+        case ("gemma4", "applegpu_g15d"):
+            embedded = darkbloom_gemma4_m3_ultra_kernel_list(&size)
         default: return nil
         }
         guard let bytes = embedded else { return nil }

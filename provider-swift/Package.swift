@@ -212,7 +212,8 @@ let package = Package(
         .target(
             name: "CKernelLists",
             path: "Sources/CKernelLists",
-            exclude: ["qwen4-m5-ultra.jsonl.xz", "qwen4-m5-max.jsonl.xz"],
+            exclude: ["qwen4-m5-ultra.jsonl.xz", "qwen4-m5-max.jsonl.xz", "gemma4-m5-ultra.jsonl.xz",
+                      "gemma4-m3-ultra.jsonl.xz"],
             publicHeadersPath: "include"
         ),
 

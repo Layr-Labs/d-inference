@@ -10,6 +10,8 @@ import Testing
 @Suite struct ShippedSwitchReaderTests {
     /// Keys the SDK builds from parts, with the literal its reader spells.
     static let composed = [
+        "DARKBLOOM_INKLING2_EXPERT_WTILE_DOWN": #""DARKBLOOM_INKLING2_EXPERT_WTILE_" + projection"#,
+        "DARKBLOOM_INKLING2_EXPERT_WTILE_UP": #""DARKBLOOM_INKLING2_EXPERT_WTILE_" + projection"#,
         "DARKBLOOM_QWEN4_PFMOE_AHEAD_DOWN": #""PFMOE_AHEAD_DOWN""#,
         "DARKBLOOM_QWEN4_PFMOE_AHEAD_UP": #""PFMOE_AHEAD_UP""#,
         "DARKBLOOM_QWEN4_SMALL_MIXER_2": #""DARKBLOOM_QWEN4_SMALL_MIXER_\(rows)""#,

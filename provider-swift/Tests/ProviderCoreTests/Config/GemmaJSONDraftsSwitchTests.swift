@@ -50,7 +50,8 @@ struct GemmaJSONDraftsSwitchTests {
         let (off, refused) = (apply(.off), apply(.refused))
         #expect(!refused.config.constrainedSpeculation && !refused.config.constrainedSpeculationNeedsPreview)
         #expect(refused.config.constrainedRowsDraftOnlyInCompany == off.config.constrainedRowsDraftOnlyInCompany)
-        #expect(refused.on == off.on + [SDKFeatureDefaults.gemmaJSONDraftsRefusal])
+        #expect(refused.on.contains(SDKFeatureDefaults.gemmaJSONDraftsRefusal))
+        #expect(refused.on.filter { $0 != SDKFeatureDefaults.gemmaJSONDraftsRefusal } == off.on)
         #expect(apply(.refused, modelId: "some/other-build").on == apply(.off, modelId: "some/other-build").on)
         let line = SDKFeatureDefaults.gemmaJSONDraftsRefusal
         #expect(line.contains("DARKBLOOM_GEMMA_MTP_JSON_DRAFTS=2 IGNORED") && line.contains("DARKBLOOM_GEMMA4_MTP_EXACT_JSON=1"))

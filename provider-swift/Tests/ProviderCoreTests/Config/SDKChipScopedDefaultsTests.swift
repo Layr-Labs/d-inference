@@ -155,8 +155,9 @@ struct SDKChipScopedDefaultsTests {
     }
 
     @Test func rowBlocksRollbackClearsOnlyAParentsMarkedDefault() {
+        // On a chip where this release leaves it off.
         let key = "DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS"
-        let ultra = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Ultra")
+        let ultra = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Pro")
         #expect(!SDKFeatureDefaults.m5UltraOnly.contains(key))
         #expect(SDKFeatureDefaults.injectableKeys.contains(key))
         let parent = [SDKFeatureDefaults.injectedMarkerKey: key, key: "1"]
@@ -183,8 +184,8 @@ struct SDKChipScopedDefaultsTests {
             #expect(LaunchAgent.passthroughEnvKeys.contains(key), "\(key)")
         }
         #expect(SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Ultra")
-            == SDKFeatureDefaults.onByDefault + scoped)
-        for chip in ["Apple M5", "Apple M5 Pro", "Apple M3 Ultra", "Apple M4 Max", "Unknown"] {
+            == SDKFeatureDefaults.onByDefault + scoped + SDKFeatureDefaults.inklingDrafterKeys)
+        for chip in ["Apple M5", "Apple M5 Pro", "Apple M3 Max", "Apple M4 Max", "Unknown"] {
             #expect(SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip) == SDKFeatureDefaults.onByDefault, "\(chip)")
         }
     }
@@ -239,7 +240,7 @@ struct SDKChipScopedDefaultsTests {
         func on(_ chip: String) -> [String] {
             SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip, m3Ultra: [key])
         }
-        #expect(on("Apple M3 Ultra") == SDKFeatureDefaults.onByDefault + [key])
+        #expect(on("Apple M3 Ultra") == SDKFeatureDefaults.onByDefault + [key] + SDKFeatureDefaults.inklingDrafterKeys)
         for chip in ["Apple M5 Ultra", "Apple M5 Max", "Apple M4 Max", "Apple M3 Max", "Apple M3", "Unknown"] {
             #expect(!on(chip).contains(key), "\(chip)")
         }
@@ -310,7 +311,8 @@ struct SDKChipScopedDefaultsTests {
         let child = SDKFeatureDefaults.plan(onByDefault: maxDefaults, environment: parent.set)
         #expect(child.set[SDKFeatureDefaults.qwen4CohortRowsKey] == nil)
         // The Max keeps one of the Ultra's Gemma switches and clears all the others.
-        #expect(Set(child.unset) == Set(SDKFeatureDefaults.m5UltraOnly).subtracting(maxDefaults))
+        #expect(Set(child.unset) == Set(SDKFeatureDefaults.m5UltraOnly + SDKFeatureDefaults.inklingDrafterKeys)
+            .subtracting(maxDefaults))
         #expect(child.unset.contains(GemmaLayerSubmission.environmentKey)
             && child.unset.contains(SDKFeatureDefaults.gemmaGroup32Experts)
             && Set(child.unset).isSuperset(of: SDKFeatureDefaults.gemmaFewerLaunches))

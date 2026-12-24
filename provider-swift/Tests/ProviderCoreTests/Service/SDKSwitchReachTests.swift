@@ -19,7 +19,7 @@ import Testing
     /// one a line. The file only gets shorter: to take a line out, forward the
     /// switch or delete it in the SDK, and lower `olderAtMost`.
     static let olderFile = "sdk-switches-not-forwarded.txt"
-    static let olderAtMost = 799
+    static let olderAtMost = 788
 
     /// SDK files that put switch names together from parts. The scan cannot see
     /// those names, so a new switch is spelled in full and none is added here.

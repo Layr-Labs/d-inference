@@ -12,7 +12,7 @@ extension SDKFeatureDefaults {
 
     /// The settings this release makes and 0.11.2 did not. Speed only: a repair
     /// of answers is never listed here, so it stays on.
-    static let fasterIn0113: Set<String> = [
+    static let fasterIn0113: Set<String> = inklingDrafterSpeed.union([
         "DARKBLOOM_CBV2_FILTERED_DRAW", "DARKBLOOM_CBV2_TOPK_ROWS", "DARKBLOOM_GEMMA4_EXPERT_DOWN",
         "DARKBLOOM_GEMMA4_EXPERT_FRONT", "DARKBLOOM_GEMMA4_JOINED_READS",
         gemmaExactJSONKey, gemmaJSONDraftsKey,
@@ -35,7 +35,7 @@ extension SDKFeatureDefaults {
         "DARKBLOOM_QWEN4_SPACING_IN_TEXT",
         "DARKBLOOM_QWEN4_SPARSE_BATCH_OPT", "DARKBLOOM_QWEN4_STEP_MASKS_MAKE_WAY",
         "DARKBLOOM_QWEN4_VISION_ROTATED_QKV", "DARKBLOOM_QWEN4_WEIGHT_WARM_FOUR_ONLY",
-    ]
+    ])
 
     static func isBackTo0112(_ environment: [String: String]) -> Bool { environment[faster0113Key] == "0" }
 

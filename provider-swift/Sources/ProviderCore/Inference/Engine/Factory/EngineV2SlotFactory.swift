@@ -330,7 +330,7 @@ enum EngineV2SlotFactory {
         if assistantHandle != nil, let limit = mtpConfig.maxDraftPromptTokens {
             logInfo("engine_v2: \(modelId) MTP drafts only for prompts of at most \(limit) tokens")
         }
-        let layerSubmission = GemmaLayerSubmission.decide(modelID: modelId, environment: environment)
+        let layerSubmission = InklingLayerSubmission.decide(modelID: modelId, environment: environment)
         GemmaLayerSubmission.logger.info("\(GemmaLayerSubmission.startupLine(modelID: modelId, layerSubmission))")
         if assistantHandle?.drafter is Inkling2DSparkDrafter {
             // The drafter's own engine profile: up to 7 drafts, up to 8

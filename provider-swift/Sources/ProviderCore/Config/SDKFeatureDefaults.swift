@@ -306,9 +306,8 @@ public enum SDKFeatureDefaults {
     /// process and it touches no other model. Measured on an M5 Ultra (live
     /// 0.10.20, drained): four rows with 32K-token prompts decode 1.16x per
     /// row (19.2 -> 22.2 tok/s; run-to-run noise 0.02); a lone long prompt
-    /// and four short ones are unchanged (1.02x, 1.00x). Not on by default on
-    /// any chip in this release (`m5UltraOnly` does not list it); an operator's
-    /// `1` still turns it on, through the LaunchAgent passthrough.
+    /// and four short ones are unchanged (1.02x, 1.00x). On by default as part
+    /// of the small drafter (`inklingDrafterSettings`: M5 Ultra and M3 Ultra).
     static let inklingRowBlocks: [String] = ["DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS"]
 
     /// Gemma 4's checked M5 decode kernels (`DARKBLOOM_GEMMA4_FUSED_NORMS`, read
@@ -834,7 +833,7 @@ public enum SDKFeatureDefaults {
         switch key {
         case qwen4CohortRowsKey: "2"
         case gemmaJSONDraftsKey: "2"
-        default: "1"
+        default: inklingDrafterValues[key] ?? "1"
         }
     }
 
@@ -850,8 +849,8 @@ public enum SDKFeatureDefaults {
     /// `m3Ultra` is `m3UltraOnly` unless a test passes a list.
     static func chipScopedOnByDefault(chipName: String, m3Ultra: [String] = m3UltraOnly) -> [String] {
         switch parseChipIdentity(chipName) {
-        case (.m5, .ultra): return onByDefault + m5UltraOnly
-        case (.m3, .ultra): return onByDefault + m3Ultra
+        case (.m5, .ultra): return onByDefault + m5UltraOnly + inklingDrafterKeys
+        case (.m3, .ultra): return onByDefault + m3Ultra + inklingDrafterKeys
         case (.m5, .max): return onByDefault + m5MaxDefaults
         default: return onByDefault
         }
@@ -900,6 +899,7 @@ public enum SDKFeatureDefaults {
         qwen4CohortRowsKey,
         "DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS",
     ]).union(m5UltraOnly).union(m3UltraOnly).union(m5MaxDefaults).union(providerPromotions.keys)
+        .union(inklingDrafterKeys)
 
     /// The keys a parent `darkbloom` injected: named in `environment`'s marker
     /// and still set, injectable at the release value, or a shipping-profile
@@ -1183,7 +1183,9 @@ public enum SDKFeatureDefaults {
                         logprobBuilds: Set<String> = [],
                         logitBiasBuilds: Set<String> = []) -> String? {
         var on = injected.sorted().map { key in
-            if [qwen4CohortRowsKey, gemmaJSONDraftsKey].contains(key) { return "\(key)=\(defaultValue(for: key))" }
+            if [qwen4CohortRowsKey, gemmaJSONDraftsKey].contains(key) || inklingDrafterValues[key] != nil {
+                return "\(key)=\(defaultValue(for: key))"
+            }
             // A built-in shipping-profile setting, with its value.
             if let value = applied[key] { return "\(key)=\(value)" }
             return key == NativeReasoningBudget.environmentKey

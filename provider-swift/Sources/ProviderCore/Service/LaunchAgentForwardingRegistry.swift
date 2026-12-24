@@ -1113,6 +1113,21 @@ public enum LaunchAgentForwardingRegistry {
         // per process): `1` bounds the drafter's queued feature rows and
         // charges its state what it then holds at most; off unless set.
         "DARKBLOOM_INKLING2_DSPARK_BOUNDED_ROWS",
+        // SDK-read, once per process: the parts of Inkling 2's small drafter, on by
+        // default on an M5 Ultra and an M3 Ultra (`inklingDrafterSettings`). A `0`
+        // turns each off; `DARKBLOOM_FASTER_0113=0` turns all of them off.
+        "DARKBLOOM_INKLING2_ADAPTIVE_DEPTH",
+        "DARKBLOOM_INKLING2_DSPARK_APPROX_BASE",
+        "DARKBLOOM_INKLING2_DSPARK_ATTN_BITS",
+        "DARKBLOOM_INKLING2_DSPARK_BASE_BITS",
+        "DARKBLOOM_INKLING2_DSPARK_BITS",
+        "DARKBLOOM_INKLING2_DSPARK_CTX_Q8",
+        "DARKBLOOM_INKLING2_DSPARK_EARLY_CTX",
+        "DARKBLOOM_INKLING2_DSPARK_FOLD_BITS",
+        "DARKBLOOM_INKLING2_DSPARK_FUSED_KERNELS",
+        "DARKBLOOM_INKLING2_DSPARK_LAST_TRIM",
+        "DARKBLOOM_INKLING2_DSPARK_SHORTLIST",
+        InklingLayerSubmission.environmentKey,
         // SDK-read (`EngineLoopV2.nativeSegmentReleaseEnvironmentKey`): idle seconds
         // before an issued GLM pool returns its free segments; `0` is the rollback.
         "DARKBLOOM_NATIVE_SEGMENT_RELEASE",

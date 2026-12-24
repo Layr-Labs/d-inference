@@ -26,8 +26,16 @@ extension EngineV2Factory {
         let controls = supplied.promptDate == nil ? supplied.withPromptDate(defaultDate) : supplied
         let request = try controls.restoringOriginalRequest(decodedRequest, modelType: modelType)
         let prepared = try ToolChoicePromptPolicy.prepare(request, modelType: modelType)
-        let overrides = inbound.extensions.samplingOverrides
         let logprobs = inbound.extensions.logprobsSpec
+        // Inkling 2 with thinking off, as `MultiModelBatchSchedulerEngine`
+        // serves it: the thought opener banned, the prompt ending in the answer.
+        let overrides = Inkling2ThinkingOffPolicy.requestSampling(
+            overlay: inbound.extensions.samplingOverrides, request: request,
+            bansThought: Inkling2ThinkingOffPolicy.bansThought(request, controls: controls, modelType: modelType),
+            tokenToId: { tokenizer.convertTokenToId($0) })
+        let answerPrefill = Inkling2AnswerPrefill.kind(
+            request, controls: controls, modelType: modelType, prepared: prepared, logprobs: logprobs != nil
+        ).flatMap { Inkling2AnswerPrefill.tokens(for: $0, tokenToId: { tokenizer.convertTokenToId($0) }) }
         let translated = MultiModelBatchSchedulerEngine.translate(
             openAIRequest: request, defaultMaxTokens: request.maxTokens ?? 1,
             logprobs: logprobs?.requested, topLogprobs: logprobs?.topLogprobs,
@@ -44,7 +52,7 @@ extension EngineV2Factory {
         }
         let tokens = try ProviderPromptContractPipeline.tokenize(
             prepared: prepared, request: request, tokenizer: tokenizer,
-            modelType: modelType, templateControls: controls)
+            modelType: modelType, templateControls: controls) + (answerPrefill ?? [])
         return BenchmarkPrompt(tokens: tokens, renderDate: controls.promptDate!.value, sampling: sampling)
     }
 

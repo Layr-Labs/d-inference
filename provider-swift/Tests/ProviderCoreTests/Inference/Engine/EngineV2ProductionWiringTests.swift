@@ -29,7 +29,7 @@ import MLXLMServer
 import MLXNN
 import Testing
 
-@testable import ProviderCore
+@_spi(Benchmarking) @testable import ProviderCore
 @testable import ProviderCoreFoundation
 
 // MARK: - Scripted CBv2Engine stub (same shape as EngineV2BridgeTests)
@@ -2961,6 +2961,46 @@ struct EngineV2InklingThinkingOffWiringTests {
             #expect(engine.submitted.count == 1)
             #expect(sampling?.logitBias == (switchedOn ? [7: 2.5, Self.opener: -100] : [7: 2.5]), "\(switchedOn)")
             #expect(sampling?.seed == 9)
+        }
+    }
+
+    /// `darkbloom benchmark --runtime-no-thinking` measures what a client gets:
+    /// the prompt and the sampling the engine receives from the server's path.
+    @Test("the benchmark submits a thinking-off request as the server does", arguments: [true, false])
+    func benchmarkMatchesTheServedRequest(switchedOn: Bool) async throws {
+        let ids = ["<|message_model|>": 200_001, "<|content_text|>": 200_004, "<|content_thinking|>": 200_008]
+        let tokenizer = TokenizerHandle(WiringStubTokenizer(specialTokenIds: ids))
+        let local: Inkling2AnswerPrefill.Override = switchedOn ? .on : .off
+        for (kwargs, thinks) in [(#","chat_template_kwargs":{"enable_thinking":false}"#, false), ("", true)] {
+            let body = Data((#"{"model":"thinkingmachines/Inkling-2-Mini","temperature":0,"seed":3,"max_tokens":64,"#
+                + #""logit_bias":{"0":0},"messages":[{"role":"user","content":"hi"}]"# + kwargs + "}").utf8)
+            let engine = Self.scriptedEngine()
+            let bridge = makeBridge(engine: engine, modelId: Self.model)
+            let providerEngine = MultiModelBatchSchedulerEngine(
+                registryProvider: { @Sendable in
+                    [Self.model: .init(tokenizer: tokenizer, modelType: Inkling2ModelIdentity.modelType,
+                                       engineV2Bridge: bridge)]
+                },
+                templateControls: ProviderLoop.extractChatTemplateControls(from: body))
+            let request = try ProviderLoop.decodeOpenAIRequest(body, modelType: Inkling2ModelIdentity.modelType)
+            let benchmark = try await Inkling2AnswerPrefill.$localOverride.withValue(local) {
+                try await Inkling2ThinkingOffPolicy.$switchedOn.withValue(switchedOn) {
+                    let stream = try await providerEngine.streamChatCompletion(request: request)
+                    _ = try? await recordServerStream(stream)
+                    return try EngineV2Factory.benchmarkPrompt(
+                        body: body, tokenizer: tokenizer.inner, modelType: Inkling2ModelIdentity.modelType,
+                        defaultDate: PromptRenderDate("2026-12-23")!)
+                }
+            }
+            let served = try #require(engine.submitted.last)
+            #expect(engine.submitted.count == 1)
+            #expect(benchmark.tokens == served.promptTokens)
+            #expect(benchmark.sampling.logitBias == served.sampling.logitBias)
+            #expect(benchmark.sampling.seed == served.sampling.seed)
+            #expect(benchmark.sampling.temperature == served.sampling.temperature)
+            let answersAtOnce = switchedOn && !thinks
+            #expect((benchmark.tokens.suffix(2) == [200_001, 200_004]) == answersAtOnce)
+            #expect((benchmark.sampling.logitBias[200_008] == -100) == answersAtOnce)
         }
     }
 }

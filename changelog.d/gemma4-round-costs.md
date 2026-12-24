@@ -1,3 +1,6 @@
-### Gemma 4 gives the same request the same text on M5 Ultra
+### Gemma 4: the same drafts for the same request (opt-in)
 
-- Where Gemma drafts ahead no longer depends on the clock when a request writes alone: the same request gets the same text, whatever ran before it. Requests that write together are unchanged. `DARKBLOOM_GEMMA4_MTP_ROUND_COSTS=0` turns it off. So does `DARKBLOOM_FASTER_0113=0`: the text of a request that writes alone can then differ from run to run again, as in 0.11.2.
+`DARKBLOOM_GEMMA4_MTP_ROUND_COSTS=1.60,1.83` (unset by default) replaces the measured cost of
+a draft round by constants for a request that decodes alone. Where Gemma drafts then
+no longer depends on the clock, so the same request gets the same text. Requests that
+decode together are unchanged.

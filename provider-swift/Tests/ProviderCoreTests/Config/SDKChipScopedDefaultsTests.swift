@@ -173,8 +173,7 @@ struct SDKChipScopedDefaultsTests {
 
     @Test func ultraKeepsBothGemmaDefaultsAndOlderChipsKeepGlobalDefaults() {
         let scoped = ["DARKBLOOM_GEMMA4_FUSED_NORMS", "DARKBLOOM_GEMMA_LAYER_SUBMIT", "DARKBLOOM_GEMMA4_NAX_GROUP32",
-                      "DARKBLOOM_GEMMA4_JOINED_READS", "DARKBLOOM_GEMMA4_EXPERT_FRONT", "DARKBLOOM_GEMMA4_EXPERT_DOWN",
-                      "DARKBLOOM_GEMMA4_MTP_ROUND_COSTS"]
+                      "DARKBLOOM_GEMMA4_JOINED_READS", "DARKBLOOM_GEMMA4_EXPERT_FRONT", "DARKBLOOM_GEMMA4_EXPERT_DOWN"]
         #expect(SDKFeatureDefaults.m5UltraOnly == scoped)
         for key in scoped {
             #expect(!SDKFeatureDefaults.onByDefault.contains(key), "\(key)")
@@ -186,25 +185,6 @@ struct SDKChipScopedDefaultsTests {
             == SDKFeatureDefaults.onByDefault + scoped)
         for chip in ["Apple M5", "Apple M5 Pro", "Apple M3 Ultra", "Apple M4 Max", "Unknown"] {
             #expect(SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip) == SDKFeatureDefaults.onByDefault, "\(chip)")
-        }
-    }
-
-    /// Gemma 4's constant round costs: their numbers, not `1`, on an M5 Ultra only; `0` and an operator's own numbers win,
-    /// and a child on another chip clears them.
-    @Test func gemmasRoundCostsArriveAsNumbersOnAnM5UltraOnly() {
-        let key = SDKFeatureDefaults.gemmaRoundCosts
-        let ultra = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Ultra")
-        let parent = SDKFeatureDefaults.plan(onByDefault: ultra, environment: [:])
-        #expect(parent.set[key] == "1.60,1.94")
-        #expect(SDKFeatureDefaults.inherited(parent.set).contains(key))
-        #expect(LaunchAgent.passthroughEnvironment(from: parent.set, injected: [])[key] == nil)
-        for value in ["0", "1.5,1.8"] {
-            #expect(SDKFeatureDefaults.plan(onByDefault: ultra, environment: [key: value]).set[key] == nil)
-            #expect(LaunchAgent.passthroughEnvironment(from: [key: value], injected: [])[key] == value)
-        }
-        for chip in ["Apple M5 Max", "Apple M3 Ultra", "Apple M5"] {
-            let own = SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip)
-            #expect(!own.contains(key) && SDKFeatureDefaults.plan(onByDefault: own, environment: parent.set).unset.contains(key), "\(chip)")
         }
     }
 

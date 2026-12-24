@@ -147,24 +147,6 @@ import Testing
         #expect(SDKFeatureDefaults.fasterIn0113.isDisjoint(with: before.keys))
     }
 
-    /// Gemma 4's constant round costs: on by themselves, off with the emergency off, and an operator's own numbers win over
-    /// it, for a start from a terminal and for the installed service, alone and beside another model.
-    @Test func theEmergencyOffTurnsGemmasRoundCostsOffUnlessTheOperatorSetsThem() {
-        let key = SDKFeatureDefaults.gemmaRoundCosts
-        for arguments in [Self.alone, Self.beside] {
-            for installed in [false, true] {
-                func value(_ operatorValues: [String: String]) -> String? {
-                    Self.started(operatorValues, installed: installed, arguments: arguments).process[key]
-                }
-                #expect(value([:]) == "1.60,1.94")
-                #expect(value(Self.back) == nil)
-                #expect(value(Self.back.merging([key: "1.60,1.94"]) { $1 }) == "1.60,1.94")
-                #expect(value(Self.back.merging([key: "1.5,1.8"]) { $1 }) == "1.5,1.8")
-                #expect(value([key: "0"]) == "0")
-            }
-        }
-    }
-
     /// Beside other models and on an M5 Max too; the settings of a slot stay what they were.
     @Test func theEmergencyOffReachesEveryStart() {
         let normal = Self.started([:], installed: true, arguments: Self.beside)

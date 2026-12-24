@@ -11,12 +11,10 @@ extension SDKFeatureDefaults {
     public static let faster0113Key = "DARKBLOOM_FASTER_0113"
 
     /// The settings this release makes and 0.11.2 did not. Speed only: a repair
-    /// of answers is never listed here, so it stays on. `gemmaRoundCosts` is no
-    /// speed setting, but 0.11.2 did not make it either, and it decides where
-    /// Gemma drafts: off here, one key gives the whole behaviour of 0.11.2.
+    /// of answers is never listed here, so it stays on.
     static let fasterIn0113: Set<String> = [
         "DARKBLOOM_CBV2_FILTERED_DRAW", "DARKBLOOM_CBV2_TOPK_ROWS", "DARKBLOOM_GEMMA4_EXPERT_DOWN",
-        "DARKBLOOM_GEMMA4_EXPERT_FRONT", "DARKBLOOM_GEMMA4_JOINED_READS", gemmaRoundCosts,
+        "DARKBLOOM_GEMMA4_EXPERT_FRONT", "DARKBLOOM_GEMMA4_JOINED_READS",
         "DARKBLOOM_QWEN4_ATTENTION_PLACES", "DARKBLOOM_QWEN4_CACHE_ATTENTION", "DARKBLOOM_QWEN4_CACHE_ATTENTION_ALONE",
         "DARKBLOOM_QWEN4_COHORT_MIXER_ROWS", "DARKBLOOM_QWEN4_COHORT_ONE_WINDOW", "DARKBLOOM_QWEN4_COHORT_WINDOW_ROWS",
         "DARKBLOOM_QWEN4_DENSE_WINDOW_1K",

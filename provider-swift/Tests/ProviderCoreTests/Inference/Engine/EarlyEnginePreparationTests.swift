@@ -112,6 +112,22 @@ import Testing
         #expect(earlyLayers(text, Self.gemmaID, "gemma4") == EngineV2Factory.cbv2LayerKinds(model: text))
     }
 
+    @Test func inklingsEarlyTestIsTheOneHerBuildAsksFor() throws {
+        let model = Inkling2Model(try JSONDecoder().decode(Inkling2Configuration.self, from: Data("""
+            {"model_type": "inkling2_loop", "text_config": {
+             "hidden_size": 128, "num_hidden_layers": 6, "vocab_size": 64, "unpadded_vocab_size": 60,
+             "num_attention_heads": 2, "num_key_value_heads": 1, "head_dim": 64, "d_rel": 4, "rel_extent": 24,
+             "log_scaling_n_floor": 8, "log_scaling_alpha": 0.5, "qk_l2_clip_threshold": 8.0,
+             "rel_l2_clip_threshold": 2.0, "local_layer_ids": [0, 2, 4], "sconv_kernel_size": 4,
+             "final_logit_softcapping": 30.0, "sliding_window_size": 24, "n_layers_per_attn_res_block": 2,
+             "n_routed_experts": 8, "num_experts_per_tok": 2, "intermediate_size": 32,
+             "loop_config": {"core_start": 2, "core_end": 4, "num_passes": 3, "gate_rank": 8}}}
+            """.utf8)))
+        let layers = try #require(EngineV2Factory.cbv2LayerKinds(model: model))
+        #expect(earlyLayers(model, "thinkingmachines/Inkling-2-Mini", "inkling2_loop") == layers)
+        #expect(earlyLayers(model, "another/Inkling", "inkling2_loop") == nil)
+    }
+
     @Test func qwen4sEarlyTestIsUnchanged() throws {
         for type in ["qwen4_moe", "qwen4_moe_text"] {
             let model = Qwen4ExpTextModel(Qwen4DecodeStepsDefaultTests.tinyText(modelType: "qwen4_moe_text"))

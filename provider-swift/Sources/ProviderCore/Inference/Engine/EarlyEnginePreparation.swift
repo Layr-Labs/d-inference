@@ -51,7 +51,8 @@ enum EarlyEnginePreparation {
     private static func usesPagedKV(modelID: String, modelType: String?) -> Bool {
         switch modelType {
         case "qwen4_moe", "qwen4_moe_text": true
-        case "gemma4": EngineV2KVBackendPolicy.preferredBackend(selection: .auto, modelID: modelID) == .paged
+        case "gemma4", "inkling2_loop":
+            EngineV2KVBackendPolicy.preferredBackend(selection: .auto, modelID: modelID) == .paged
         default: false
         }
     }

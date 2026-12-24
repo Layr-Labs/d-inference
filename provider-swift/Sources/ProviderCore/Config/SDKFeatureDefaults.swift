@@ -359,9 +359,14 @@ public enum SDKFeatureDefaults {
     static let m5UltraOnly: [String] =
         gemmaFusedDecode + [gemmaGroup32Experts] + gemmaFewerLaunches + gemmaLoneJSON
 
-    /// Process-wide switches on by default only on an M3 Ultra. Empty: nothing
-    /// is on there that is not on everywhere.
-    static let m3UltraOnly: [String] = []
+    /// Inkling 2's small output head while it checks drafts of a request with
+    /// thinking off, whose thought opener is banned by a logit bias. Read by
+    /// Inkling 2's own files alone; tokens are unchanged.
+    static let inklingBannedTokenHeadKey = "DARKBLOOM_INKLING2_CERTIFIED_BAN"
+
+    /// Process-wide switches on by default only on an M3 Ultra, the one chip
+    /// their speed was measured on.
+    static let m3UltraOnly: [String] = [inklingBannedTokenHeadKey]
 
     /// One shipping-profile setting: the value the profile sets and the value
     /// an operator sets to roll that one key back, which reaches an installed
@@ -1183,7 +1188,7 @@ public enum SDKFeatureDefaults {
                         logprobBuilds: Set<String> = [],
                         logitBiasBuilds: Set<String> = []) -> String? {
         var on = injected.sorted().map { key in
-            if [qwen4CohortRowsKey, gemmaJSONDraftsKey].contains(key) || inklingDrafterValues[key] != nil || inklingPackingValues[key] != nil {
+            if [qwen4CohortRowsKey, gemmaJSONDraftsKey, inklingBannedTokenHeadKey].contains(key) || inklingDrafterValues[key] != nil || inklingPackingValues[key] != nil {
                 return "\(key)=\(defaultValue(for: key))"
             }
             // A built-in shipping-profile setting, with its value.

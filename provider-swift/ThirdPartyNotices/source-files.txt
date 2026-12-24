@@ -964,6 +964,14 @@ Copyright 2026 Eigen Labs. SPDX-License-Identifier: Apache-2.0
 Source: Transformers f0705f991a71f05dad9569336b181119f5546f93, Glm5NextTextModel/DecoderLayer.
 
 ------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/Gemma4PlainStepProjection.swift
+
+Copyright © 2026 Eigen Labs.
+Per-row arithmetic of MLX's `qmv_fast_impl` and `qmv_impl` with `load_vector`
+and `qdot` (mlx/backend/metal/kernels/quantized.h), Copyright © 2023-2024
+Apple Inc., MIT license.
+
+------------------------------------------------------------------------
 libs/mlx-swift-lm/Libraries/MLXLLM/Models/MiMo/MiMoV26DecodeKernels.swift
 
 SPDX-License-Identifier: Apache-2.0

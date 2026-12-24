@@ -850,7 +850,7 @@ public enum SDKFeatureDefaults {
     }
 
     static func defaultValue(for key: String) -> String {
-        inklingDrafterValues[key] ?? inklingPackingValues[key] ?? (key == qwen4CohortRowsKey ? "2" : "1")
+        inklingDrafterValues[key] ?? (key == qwen4CohortRowsKey ? "2" : "1")
     }
 
     // The SDK still owns architecture eligibility and per-kind sparse self-checks.
@@ -866,7 +866,7 @@ public enum SDKFeatureDefaults {
     static func chipScopedOnByDefault(chipName: String, m3Ultra: [String] = m3UltraOnly) -> [String] {
         switch parseChipIdentity(chipName) {
         case (.m5, .ultra): return onByDefault + m5UltraOnly + inklingDrafterKeys
-        case (.m3, .ultra): return onByDefault + m3Ultra + inklingDrafterKeys + inklingPackingKeys
+        case (.m3, .ultra): return onByDefault + m3Ultra + inklingDrafterKeys
         case (.m5, .max): return onByDefault + m5MaxDefaults
         default: return onByDefault
         }
@@ -915,7 +915,7 @@ public enum SDKFeatureDefaults {
         qwen4CohortRowsKey,
         "DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS",
     ]).union(m5UltraOnly).union(m3UltraOnly).union(m5MaxDefaults).union(providerPromotions.keys)
-        .union(inklingDrafterKeys).union(inklingPackingKeys)
+        .union(inklingDrafterKeys)
 
     /// The keys a parent `darkbloom` injected: named in `environment`'s marker
     /// and still set, injectable at the release value, or a shipping-profile
@@ -1199,7 +1199,7 @@ public enum SDKFeatureDefaults {
                         logprobBuilds: Set<String> = [],
                         logitBiasBuilds: Set<String> = []) -> String? {
         var on = injected.sorted().map { key in
-            if [qwen4CohortRowsKey, inklingBannedTokenHeadKey].contains(key) || inklingDrafterValues[key] != nil || inklingPackingValues[key] != nil {
+            if [qwen4CohortRowsKey, inklingBannedTokenHeadKey].contains(key) || inklingDrafterValues[key] != nil {
                 return "\(key)=\(defaultValue(for: key))"
             }
             // A built-in shipping-profile setting, with its value.

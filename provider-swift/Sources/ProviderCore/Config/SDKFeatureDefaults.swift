@@ -352,12 +352,7 @@ public enum SDKFeatureDefaults {
         "DARKBLOOM_GEMMA4_EXPERT_DOWN",
     ]
 
-    /// JSON answers of Gemma 4 that write alone draft with the bits of plain steps:
-    /// the exact rounds (`1`) and the drafts that need them (`2`), only together.
-    static let gemmaLoneJSON = [gemmaExactJSONKey, gemmaJSONDraftsKey]
-
-    static let m5UltraOnly: [String] =
-        gemmaFusedDecode + [gemmaGroup32Experts] + gemmaFewerLaunches + gemmaLoneJSON
+    static let m5UltraOnly: [String] = gemmaFusedDecode + [gemmaGroup32Experts] + gemmaFewerLaunches
 
     /// Inkling 2's small output head while it checks drafts of a request with
     /// thinking off, whose thought opener is banned by a logit bias. Read by
@@ -835,11 +830,7 @@ public enum SDKFeatureDefaults {
     }
 
     static func defaultValue(for key: String) -> String {
-        switch key {
-        case qwen4CohortRowsKey: "2"
-        case gemmaJSONDraftsKey: "2"
-        default: inklingDrafterValues[key] ?? inklingPackingValues[key] ?? "1"
-        }
+        inklingDrafterValues[key] ?? inklingPackingValues[key] ?? (key == qwen4CohortRowsKey ? "2" : "1")
     }
 
     // The SDK still owns architecture eligibility and per-kind sparse self-checks.
@@ -1188,7 +1179,7 @@ public enum SDKFeatureDefaults {
                         logprobBuilds: Set<String> = [],
                         logitBiasBuilds: Set<String> = []) -> String? {
         var on = injected.sorted().map { key in
-            if [qwen4CohortRowsKey, gemmaJSONDraftsKey, inklingBannedTokenHeadKey].contains(key) || inklingDrafterValues[key] != nil || inklingPackingValues[key] != nil {
+            if [qwen4CohortRowsKey, inklingBannedTokenHeadKey].contains(key) || inklingDrafterValues[key] != nil || inklingPackingValues[key] != nil {
                 return "\(key)=\(defaultValue(for: key))"
             }
             // A built-in shipping-profile setting, with its value.

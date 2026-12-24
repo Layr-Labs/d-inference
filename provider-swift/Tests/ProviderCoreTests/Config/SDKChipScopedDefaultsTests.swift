@@ -174,8 +174,7 @@ struct SDKChipScopedDefaultsTests {
 
     @Test func ultraKeepsBothGemmaDefaultsAndOlderChipsKeepGlobalDefaults() {
         let scoped = ["DARKBLOOM_GEMMA4_FUSED_NORMS", "DARKBLOOM_GEMMA_LAYER_SUBMIT", "DARKBLOOM_GEMMA4_NAX_GROUP32",
-                      "DARKBLOOM_GEMMA4_JOINED_READS", "DARKBLOOM_GEMMA4_EXPERT_FRONT", "DARKBLOOM_GEMMA4_EXPERT_DOWN",
-                      "DARKBLOOM_GEMMA4_MTP_EXACT_JSON", "DARKBLOOM_GEMMA_MTP_JSON_DRAFTS"]
+                      "DARKBLOOM_GEMMA4_JOINED_READS", "DARKBLOOM_GEMMA4_EXPERT_FRONT", "DARKBLOOM_GEMMA4_EXPERT_DOWN"]
         #expect(SDKFeatureDefaults.m5UltraOnly == scoped)
         for key in scoped {
             #expect(!SDKFeatureDefaults.onByDefault.contains(key), "\(key)")
@@ -187,51 +186,6 @@ struct SDKChipScopedDefaultsTests {
             == SDKFeatureDefaults.onByDefault + scoped + SDKFeatureDefaults.inklingDrafterKeys)
         for chip in ["Apple M5", "Apple M5 Pro", "Apple M3 Max", "Apple M4 Max", "Unknown"] {
             #expect(SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip) == SDKFeatureDefaults.onByDefault, "\(chip)")
-        }
-    }
-
-    /// What 0.11.3 adds for Gemma 4 is made on an M5 Ultra only. Every other chip leaves it out and clears what an M5
-    /// Ultra's parent process passed on; an operator's value wins everywhere, and the emergency off leaves it out.
-    @Test(arguments: [
-        ("DARKBLOOM_GEMMA4_MTP_EXACT_JSON", "1"),
-        ("DARKBLOOM_GEMMA_MTP_JSON_DRAFTS", "2"),
-    ])
-    func gemmasNewPartsAreMadeOnAnM5UltraOnly(_ key: String, _ value: String) {
-        let ultra = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Ultra")
-        let parent = SDKFeatureDefaults.plan(onByDefault: ultra, environment: [:])
-        #expect(parent.set[key] == value)
-        #expect(SDKFeatureDefaults.fasterIn0113.contains(key))
-        #expect(!SDKFeatureDefaults.leavingOut(ultra, in: [SDKFeatureDefaults.faster0113Key: "0"]).contains(key))
-        for own in ["0", "9"] {
-            #expect(SDKFeatureDefaults.plan(onByDefault: ultra, environment: [key: own]).set[key] == nil)
-        }
-        for chip in [
-            "Apple M5 Max", "Apple M5 Pro", "Apple M5", "Apple M4 Max", "Apple M4 Pro", "Apple M4", "Apple M3 Ultra",
-            "Apple M3 Max", "Apple M2 Ultra", "Apple M2 Max", "Apple M1 Ultra", "Apple M1", "Unknown",
-        ] {
-            let list = SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip)
-            #expect(!list.contains(key), "\(chip)")
-            #expect(SDKFeatureDefaults.plan(onByDefault: list, environment: [:]).set[key] == nil, "\(chip)")
-            #expect(SDKFeatureDefaults.plan(onByDefault: list, environment: parent.set).unset.contains(key), "\(chip)")
-        }
-    }
-
-    /// Lone JSON answers draft only with both settings: one of them alone, from the release or from an operator, on an
-    /// M5 Ultra or elsewhere, drafts nothing.
-    @Test func oneOfTheTwoJSONSettingsAloneDraftsNothing() {
-        let (exact, drafts) = (SDKFeatureDefaults.gemmaExactJSONKey, SDKFeatureDefaults.gemmaJSONDraftsKey)
-        func setting(_ chip: String, _ operatorValues: [String: String]) -> SDKFeatureDefaults.GemmaJSONDrafts {
-            let list = SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip)
-            let read = operatorValues.merging(SDKFeatureDefaults.plan(onByDefault: list, environment: operatorValues).set) { own, _ in own }
-            return SDKFeatureDefaults.gemmaJSONDraftsSetting(read[drafts], exact: read[exact])
-        }
-        #expect(setting("Apple M5 Ultra", [:]) == .always)
-        #expect(setting("Apple M5 Ultra", [exact: "0"]) == .refused)
-        #expect(setting("Apple M5 Ultra", [drafts: "0"]) == .off)
-        for chip in ["Apple M5 Max", "Apple M3 Ultra", "Apple M4 Max", "Unknown"] {
-            #expect(setting(chip, [:]) == .off, "\(chip)")
-            #expect(setting(chip, [drafts: "2"]) == .refused, "\(chip)")
-            #expect(setting(chip, [exact: "1"]) == .off, "\(chip)")
         }
     }
 

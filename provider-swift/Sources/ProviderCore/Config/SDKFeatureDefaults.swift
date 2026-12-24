@@ -108,18 +108,25 @@ public enum SDKFeatureDefaults {
     /// `gemma-4-26b-qat-4bit` draft (`GemmaJSONAnswerConstraint`) while two or
     /// more requests write, their masks drawn in the verify step; `2` lets one
     /// that writes alone draft too, whose plain step rounds differently from a
-    /// verify step (`CBv2MTPConfig.constrainedRowsDraftOnlyInCompany`). Only
+    /// verify step (`CBv2MTPConfig.constrainedRowsDraftOnlyInCompany`), so it
+    /// counts only with the exact rounds of `gemmaExactJSONKey`; without them it
+    /// drafts nothing and the load line names it. Only
     /// constraints with a pure preview take part
     /// (`constrainedSpeculationNeedsPreview`): a tool grammar's row stays
     /// target-only. An operator's `DARKBLOOM_CBV2_MTP_GRAMMAR` wins. Off by
     /// default; read once per process.
-    enum GemmaJSONDrafts { case off, inCompany, always }
+    enum GemmaJSONDrafts { case off, inCompany, always, refused }
     static let gemmaJSONDraftsKey = "DARKBLOOM_GEMMA_MTP_JSON_DRAFTS"
-    static let gemmaJSONDrafts: GemmaJSONDrafts = gemmaJSONDraftsSetting(ProcessInfo.processInfo.environment[gemmaJSONDraftsKey])
-    static func gemmaJSONDraftsSetting(_ value: String?) -> GemmaJSONDrafts {
+    /// Read by the SDK, which takes exactly `1` (`Gemma4CBv2MTPDrafter.exactJSONKey`).
+    static let gemmaExactJSONKey = "DARKBLOOM_GEMMA4_MTP_EXACT_JSON"
+    static let gemmaJSONDraftsRefusal = "\(gemmaJSONDraftsKey)=2 IGNORED, it needs \(gemmaExactJSONKey)=1"
+    static let gemmaJSONDrafts: GemmaJSONDrafts = gemmaJSONDraftsSetting(
+        ProcessInfo.processInfo.environment[gemmaJSONDraftsKey],
+        exact: ProcessInfo.processInfo.environment[gemmaExactJSONKey])
+    static func gemmaJSONDraftsSetting(_ value: String?, exact: String?) -> GemmaJSONDrafts {
         switch value?.trimmingCharacters(in: .whitespaces) {
         case "1": .inCompany
-        case "2": .always
+        case "2": exact == "1" ? .always : .refused
         default: .off
         }
     }
@@ -982,7 +989,9 @@ public enum SDKFeatureDefaults {
             config.constrainedSpeculation = true
             on.append(grammarMTPKey)
         }
-        if gemmaJSONDrafts != .off, modelId == MTPAcceptancePolicy.gemmaQATModelID, unset(grammarMTPKey) {
+        if gemmaJSONDrafts == .refused, modelId == MTPAcceptancePolicy.gemmaQATModelID {
+            on.append(gemmaJSONDraftsRefusal)
+        } else if gemmaJSONDrafts != .off, modelId == MTPAcceptancePolicy.gemmaQATModelID, unset(grammarMTPKey) {
             config.constrainedSpeculation = true
             config.constrainedSpeculationNeedsPreview = true
             config.constrainedRowsDraftOnlyInCompany = gemmaJSONDrafts == .inCompany

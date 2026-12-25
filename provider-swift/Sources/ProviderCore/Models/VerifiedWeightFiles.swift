@@ -54,6 +54,8 @@ final class VerifiedWeightFiles: Sendable {
     private let roots: [String]
     fileprivate let failures: ReadFailures
     private let readers: [ChunkVerifiedWeightFile]
+    /// The tensors kept from the read, by file (`VerifiedReadMode.holds`).
+    private let held: [(tensors: HeldWeightTensors, sha256: SHA256.Digest)]
     /// The files to drop from the file cache once the load is done with them.
     private let cached: CachedWeightFiles?
 
@@ -65,12 +67,14 @@ final class VerifiedWeightFiles: Sendable {
     var entries: [String: Entry] { files.mapValues(\.entry) }
 
     private init(digest: String, files: [String: File], roots: [String], failures: ReadFailures,
-                 readers: [ChunkVerifiedWeightFile], cached: CachedWeightFiles?) {
+                 readers: [ChunkVerifiedWeightFile], held: [(tensors: HeldWeightTensors, sha256: SHA256.Digest)],
+                 cached: CachedWeightFiles?) {
         self.digest = digest
         self.files = files
         self.roots = roots
         self.failures = failures
         self.readers = readers
+        self.held = held
         self.cached = cached
     }
 
@@ -78,8 +82,26 @@ final class VerifiedWeightFiles: Sendable {
     /// installed its weights, and the file cache the read and the load
     /// filled; a later read reopens its file and checks it again.
     func releaseUntilNextRead() {
+        dropHeldWeights()
         for reader in readers { reader.releaseUntilNextRead() }
         cached?.drop()
+    }
+
+    /// Lets the load that follows take the weights kept from this read.
+    /// `accepted` is the digest the caller accepted for the model; weights of
+    /// a read with any other digest stay shut, and the load then reads the
+    /// files, checking each chunk, as it does without them.
+    func openHeldWeights(accepted: String) {
+        guard accepted == digest else { return }
+        for file in held { file.tensors.open(for: file.sha256) }
+    }
+
+    /// Frees the weights no load took. False when there were none.
+    @discardableResult
+    func dropHeldWeights() -> Bool {
+        let bytes = held.reduce(0) { $0 + $1.tensors.byteCount }
+        for file in held { file.tensors.close() }
+        return bytes > 0
     }
 
     /// Reads every integrity file of `snapshotDir` once. Nil when it has none
@@ -118,22 +140,27 @@ final class VerifiedWeightFiles: Sendable {
         for ((_, name), file) in zip(sorted, measured) {
             file.sha256.withUnsafeBytes { combined.update(bufferPointer: $0) }
             files[name] = File(
-                reader: RecordingReader(reader: file.reader, failures: failures),
+                reader: RecordingReader(reader: file.reader, heldTensors: file.held, failures: failures),
                 entry: Entry(sha256: hex(file.sha256), byteCount: file.reader.byteCount),
                 sha256: file.sha256)
         }
         return VerifiedWeightFiles(
             digest: hex(combined.finalize()), files: files, roots: roots, failures: failures,
-            readers: measured.map(\.reader), cached: cached)
+            readers: measured.map(\.reader),
+            held: measured.compactMap { file in file.held.map { ($0, file.sha256) } }, cached: cached)
     }
 
     /// The load reads each file through the descriptor it was measured with.
     private static func measure(
         _ url: URL, blockRanges: [Range<Int>], _ mode: VerifiedReadMode
     ) throws -> MeasuredFile {
+        if mode.holds, url.pathExtension == "safetensors" {
+            let measured = try ChunkVerifiedWeightFile.measuringAndHolding(url: url, blockRanges: blockRanges)
+            return MeasuredFile(sha256: measured.sha256, reader: measured.file, held: measured.held)
+        }
         let measured = try ChunkVerifiedWeightFile.measuring(
             url: url, blockRanges: blockRanges, cached: mode.cached, readsAhead: mode.readsAhead)
-        return MeasuredFile(sha256: measured.sha256, reader: measured.file)
+        return MeasuredFile(sha256: measured.sha256, reader: measured.file, held: nil)
     }
 
     /// The file verified under `name`.
@@ -215,11 +242,13 @@ final class VerifiedWeightFiles: Sendable {
     }
 
     /// A verified reader that records the reads it refuses.
-    private final class RecordingReader: WeightFileDigestSource {
+    private final class RecordingReader: WeightFileDigestSource, HeldWeightSource {
         let reader: ChunkVerifiedWeightFile
+        let heldTensors: HeldWeightTensors?
         let failures: ReadFailures
-        init(reader: ChunkVerifiedWeightFile, failures: ReadFailures) {
+        init(reader: ChunkVerifiedWeightFile, heldTensors: HeldWeightTensors?, failures: ReadFailures) {
             self.reader = reader
+            self.heldTensors = heldTensors
             self.failures = failures
         }
         var byteCount: Int { reader.byteCount }
@@ -236,6 +265,7 @@ final class VerifiedWeightFiles: Sendable {
     private struct MeasuredFile: Sendable {
         let sha256: SHA256.Digest
         let reader: ChunkVerifiedWeightFile
+        let held: HeldWeightTensors?
     }
 
     private final class MeasuredFiles: @unchecked Sendable {

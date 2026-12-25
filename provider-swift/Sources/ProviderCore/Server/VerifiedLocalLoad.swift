@@ -41,17 +41,20 @@ final class VerifiedLocalLoad: Sendable {
     }
 
     /// Nil when a file cannot be read. `early` is this read, already done
-    /// (`StartupWeightReading`).
+    /// (`StartupWeightReading`). `mayHold`: the load may take the weights from
+    /// this read (`openHeldWeights`).
     static func read(
         directory: URL, mode: VerifiedReadMode? = nil, priority: TaskPriority = .utility,
-        early: VerifiedWeightFiles? = nil
+        early: VerifiedWeightFiles? = nil, mayHold: Bool = false
     ) async -> VerifiedLocalLoad? {
         if let early {
             return VerifiedLocalLoad(
                 directory: directory, registration: VerifiedWeightRegistry.shared.register(early))
         }
         return await Task.detached(priority: priority) {
-            VerifiedWeightFiles.read(snapshotDir: directory, mode: mode).map {
+            VerifiedReadMode.$mayHold.withValue(mayHold) {
+                VerifiedWeightFiles.read(snapshotDir: directory, mode: mode)
+            }.map {
                 VerifiedLocalLoad(
                     directory: directory, registration: VerifiedWeightRegistry.shared.register($0))
             }
@@ -60,6 +63,14 @@ final class VerifiedLocalLoad: Sendable {
 
     /// The model's digest as `read` found it.
     var digest: String { registration.files.digest }
+
+    /// Lets the load take the weights kept from the read, now that the caller
+    /// accepts the model by `digest`.
+    func openHeldWeights(accepted digest: String) { registration.files.openHeldWeights(accepted: digest) }
+
+    /// Frees weights kept from the read that no load took. False when there
+    /// were none.
+    func dropHeldWeights() -> Bool { registration.files.dropHeldWeights() }
 
     /// The files a load read through their verified sources.
     func didLoad(_ files: [URL]) {

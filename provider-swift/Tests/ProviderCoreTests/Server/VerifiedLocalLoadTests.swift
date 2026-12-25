@@ -178,6 +178,20 @@ extension TinyModelLoadTests {
             try await load(change, moment, mode: nil)
         }
 
+        /// The same where the load takes the weights from the read that verified
+        /// them (`HeldWeightTensors`): every change leads to exactly what it
+        /// leads to without that.
+        @Test(arguments: Change.allCases, Moment.allCases)
+        func aChangeToHeldWeightsIsRefusedOrDoesNotReachTheModel(change: Change, moment: Moment) async throws {
+            var mode = VerifiedReadMode.fast
+            mode.holds = true
+            let before = HeldWeightTensors.handOvers.loads
+            try await load(change, moment, mode: mode)
+            // Taken from memory unless the file had changed by then.
+            let changed = moment == .beforeTheLoad && [.weightByte, .weightFile, .removedWeights].contains(change)
+            #expect(HeldWeightTensors.handOvers.loads == before + (changed ? 0 : 1))
+        }
+
         /// `mode` nil: the load takes an early read.
         private func load(_ change: Change, _ moment: Moment, mode: VerifiedReadMode?) async throws {
             _ = LiveInferenceFixtures.ensureMetallibColocated()

@@ -75,6 +75,54 @@ private struct ModelFolder {
         #expect(readers.all.isEmpty)
     }
 
+    /// The first model of a start while nobody is served, with the switch at
+    /// exactly `1`; not the ones after it, and again at the next start.
+    @Test func onlyTheFirstModelOfAStartKeepsItsWeights() {
+        let key = StartupWeightReading.weightsInPlaceKey
+        for value in [nil, "0", "true", "yes", "2"] as [String?] {
+            let reading = StartupWeightReading(environment: value.map { [key: $0] } ?? [:]) { _ in }
+            reading.willLoad("a", next: nil, nobodyIsServed: true)
+            #expect(!reading.holdsWeights(of: "a"), "\(value ?? "unset")")
+        }
+        let reading = StartupWeightReading(environment: [key: "1"]) { _ in }
+        #expect(!reading.holdsWeights(of: "a"), "before the start says so")
+        for _ in 0 ..< 2 {
+            reading.willLoad("a", next: nil, nobodyIsServed: true)
+            #expect(reading.holdsWeights(of: "a") && !reading.holdsWeights(of: "b"))
+            reading.weightsAreInPlace { _, _ in nil }
+            #expect(!reading.holdsWeights(of: "a"), "once")
+            reading.willLoad("b", next: nil, nobodyIsServed: true)
+            #expect(!reading.holdsWeights(of: "b"))
+            reading.end()
+        }
+        reading.willLoad("a", next: nil, nobodyIsServed: false)
+        #expect(!reading.holdsWeights(of: "a"))
+        reading.willLoad("b", next: nil, nobodyIsServed: true)
+        #expect(!reading.holdsWeights(of: "b"), "not the first of the start")
+    }
+
+    /// A digest the caller didn't accept opens nothing, and what no load took
+    /// is freed.
+    @Test func keptWeightsOpenOnlyForTheAcceptedDigest() throws {
+        let folder = try ModelFolder()
+        defer { folder.remove() }
+        var mode = VerifiedReadMode.fast
+        mode.holds = true
+        for (name, count) in [(ModelFolder.shard, 40_000), ("model-00002-of-00002.safetensors", 7)] {
+            let header = Data(#"{"w":{"dtype":"U8","shape":[\#(count)],"data_offsets":[0,\#(count)]}}"#.utf8)
+            var length = UInt64(header.count).littleEndian
+            let file = withUnsafeBytes(of: &length) { Data($0) } + header + Data(repeating: 5, count: count)
+            try file.write(to: folder[name])
+        }
+        let files = try #require(VerifiedWeightFiles.read(snapshotDir: folder.url, mode: mode))
+        #expect(files.digest == WeightHasher.computeHash(snapshotDir: folder.url))
+        files.openHeldWeights(accepted: String(repeating: "0", count: 64))
+        #expect(files.dropHeldWeights(), "nothing was kept")
+        #expect(!files.dropHeldWeights())
+        let plain = try #require(VerifiedWeightFiles.read(snapshotDir: folder.url, mode: .fast))
+        #expect(plain.digest == files.digest && !plain.dropHeldWeights())
+    }
+
     @Test func theNextModelTakesTheEarlyReadOnce() async throws {
         let folder = try ModelFolder()
         defer { folder.remove() }

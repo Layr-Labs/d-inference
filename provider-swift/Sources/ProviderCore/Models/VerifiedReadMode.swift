@@ -16,6 +16,14 @@ struct VerifiedReadMode: Equatable, Sendable {
     /// them from memory instead of from disk a second time. They are dropped
     /// when the load is done with them (`CachedWeightFiles`).
     var cached: Bool
+    /// Keeps each tensor in the memory it was hashed in, so the load that
+    /// follows takes it from there once the files are accepted, instead of
+    /// reading them again (`HeldWeightTensors`).
+    var holds = false
+
+    /// Whether the read under way is one whose load may take the weights from
+    /// it (`StartupWeightReading.holdsWeights`).
+    @TaskLocal static var mayHold = false
 
     /// On unless exactly `0`, which reads four files at a time, without
     /// reading ahead, around the file cache and always at the lower priority.
@@ -35,16 +43,20 @@ struct VerifiedReadMode: Equatable, Sendable {
         return resolve(
             fileBytes: bytes, availableBytes: available,
             physicalMemory: ProcessInfo.processInfo.physicalMemory,
-            environment: ProcessInfo.processInfo.environment)
+            environment: ProcessInfo.processInfo.environment, mayHold: mayHold)
     }
 
     /// Caches the files only where memory that macOS can hand out without
     /// compressing or swapping anything holds them, the model beside them (up
     /// to 1.5 times its files while it loads) and an eighth of the Mac's
     /// memory to spare for what already runs. A size that is unknown (nil)
-    /// caches nothing.
+    /// caches nothing. Weights are held only where the files are cached too,
+    /// so that a load that can't take them reads them from memory as before,
+    /// and only on a Mac with more than 96 GB: unlike the file cache, held
+    /// memory can't be given back when something else needs it.
     static func resolve(
-        fileBytes: UInt64?, availableBytes: UInt64?, physicalMemory: UInt64, environment: [String: String]
+        fileBytes: UInt64?, availableBytes: UInt64?, physicalMemory: UInt64, environment: [String: String],
+        mayHold: Bool = false
     ) -> VerifiedReadMode {
         guard environment[environmentKey] != "0" else { return .plain }
         var mode = fast
@@ -53,6 +65,7 @@ struct VerifiedReadMode: Equatable, Sendable {
         } else {
             false
         }
+        mode.holds = mayHold && mode.cached && physicalMemory > 96 << 30
         return mode
     }
 

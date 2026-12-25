@@ -470,8 +470,14 @@ extension ProviderLoop {
             // Hashing and hooks may suspend; recheck this exact held owner with
             // current policy and coherent usage before shard allocation begins.
             if let acceptedLoad = pendingLoad, !(await kvBudget.recheckPendingLoad(acceptedLoad)) {
-                throw InferenceError.modelLoadFailed(
-                    "Insufficient memory for '\(modelId)' at allocation: load headroom changed")
+                // Weights kept from the read count as used memory here, beside
+                // the room asked for the same weights: go on without them.
+                let dropped = verifiedWeightFiles[modelId]?.files.dropHeldWeights() == true
+                let fits = dropped ? await kvBudget.recheckPendingLoad(acceptedLoad) : false
+                guard fits else {
+                    throw InferenceError.modelLoadFailed(
+                        "Insufficient memory for '\(modelId)' at allocation: load headroom changed")
+                }
             }
             try validateSovereignModelLoadAdmission(modelId: modelId, directory: modelPath)
             guard Qwen4ExpLoadFootprint.isCurrent(modelInfo, directory: modelPath) else {

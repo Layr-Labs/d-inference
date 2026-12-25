@@ -2,10 +2,11 @@
 
 import Foundation
 import MLX
+import MLXLMCommon
 
-/// Two ways to load the models of a start sooner while nobody is served. Both
-/// are off unless their switch is exactly `1`, the default on an M5 Ultra
-/// (`SDKFeatureDefaults.m5UltraOnly`), and neither replaces a check.
+/// Three ways to load the models of a start sooner while nobody is served. Each
+/// is off unless its switch is exactly `1`, the default of the first two on an
+/// M5 Ultra (`SDKFeatureDefaults.m5UltraOnly`), and none replaces a check.
 ///
 /// - Early read: once the weights of one model are in place, the disk and most
 ///   cores wait until it has checked itself. The read that verifies the next
@@ -17,12 +18,18 @@ import MLX
 ///   since an ordinary read is.
 /// - Many readers: MLX reads 16 arrays of the weights at a time instead of 4
 ///   (`ArrayReaders`), each checked by its reader as before.
+/// - Weights in place: the read that verifies the first model of the start
+///   keeps every tensor in the memory it hashed (`HeldWeightTensors`), and the
+///   load takes it over instead of reading the files a second time. Before the
+///   model's digest is accepted nothing can reach that memory. Whatever is in
+///   doubt, the load reads and checks the files as before.
 ///
 /// A server calls `willLoad` before each model of its start and `end` after the
 /// last one, which leaves MLX with 4 readers and drops a read nobody took.
 final class StartupWeightReading: @unchecked Sendable {
     static let earlyReadKey = "DARKBLOOM_STARTUP_EARLY_READ"
     static let manyReadersKey = "DARKBLOOM_STARTUP_MANY_READERS"
+    static let weightsInPlaceKey = "DARKBLOOM_STARTUP_WEIGHTS_IN_PLACE"
 
     typealias Read = @Sendable (_ directory: URL, _ modelID: String) -> VerifiedWeightFiles?
 
@@ -39,10 +46,16 @@ final class StartupWeightReading: @unchecked Sendable {
 
     private let readsEarly: Bool
     private let usesManyReaders: Bool
+    private let putsInPlace: Bool
     private let setManyReaders: @Sendable (Bool) -> Void
     private let lock = NSLock()
     private var next: Model?
     private var early: EarlyRead?
+    /// Set by the first load of the start.
+    private var hasBegun = false
+    /// The model whose weights its load may take from the read, and how many
+    /// loads had done so before it.
+    private var holding: (modelID: String, handOvers: Int)?
     private let reading = DispatchGroup()
 
     init(
@@ -51,6 +64,7 @@ final class StartupWeightReading: @unchecked Sendable {
     ) {
         readsEarly = environment[Self.earlyReadKey] == "1"
         usesManyReaders = environment[Self.manyReadersKey] == "1"
+        putsInPlace = environment[Self.weightsInPlaceKey] == "1"
         self.setManyReaders = setManyReaders
     }
 
@@ -63,12 +77,28 @@ final class StartupWeightReading: @unchecked Sendable {
             self.next = readsEarly && nobodyIsServed ? next : nil
             // A read for a model the start left out.
             if early?.model.id != modelID { early = nil }
+            holding = putsInPlace && nobodyIsServed && !hasBegun
+                ? (modelID, HeldWeightTensors.handOvers.loads) : nil
+            hasBegun = true
         }
     }
+
+    /// Whether the read of `modelID` may keep the weights for its load.
+    func holdsWeights(of modelID: String) -> Bool { lock.withLock { holding?.modelID == modelID } }
 
     /// The loading model has every weight in memory and reads its files no more
     /// (`WeightLoadObserver.didReadWeights`).
     func weightsAreInPlace(read: @escaping Read) {
+        let held = lock.withLock {
+            defer { holding = nil }
+            return holding
+        }
+        if let held {
+            let taken = HeldWeightTensors.handOvers
+            Self.say(
+                "\(held.modelID) weights "
+                    + (taken.loads > held.handOvers ? "taken over from the read" : "read again, as without the switch"))
+        }
         lock.withLock {
             guard let model = next, early == nil else { return }
             next = nil
@@ -103,7 +133,7 @@ final class StartupWeightReading: @unchecked Sendable {
     /// After the last model of the start, or when the start stops.
     func end() {
         if usesManyReaders { setManyReaders(false) }
-        lock.withLock { (next, early) = (nil, nil) }
+        lock.withLock { (next, early, holding, hasBegun) = (nil, nil, nil, false) }
     }
 
     private static func say(_ line: String) {

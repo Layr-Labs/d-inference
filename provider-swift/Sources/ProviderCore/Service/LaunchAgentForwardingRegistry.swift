@@ -242,9 +242,11 @@ public enum LaunchAgentForwardingRegistry {
             // when the build reaches it.
             EarlyEnginePreparation.environmentKey: binary,
             // Off unless exactly `1`: what a start reads sooner, and in how
-            // many threads, while nobody is served.
+            // many threads, while nobody is served, and whether the first
+            // model's load takes its weights from the read that verified them.
             StartupWeightReading.earlyReadKey: binary,
             StartupWeightReading.manyReadersKey: binary,
+            StartupWeightReading.weightsInPlaceKey: binary,
             // On unless exactly `0`, which decodes base64 media character by
             // character.
             FastBase64Media.environmentKey: binary,

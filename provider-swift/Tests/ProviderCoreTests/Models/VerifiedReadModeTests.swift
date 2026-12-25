@@ -37,6 +37,22 @@ import Testing
             == VerifiedReadMode(workers: 8, readsAhead: true, cached: false))
     }
 
+    /// Only for a load that may take them, where the files are cached as well,
+    /// and on a Mac with more than 96 GB.
+    @Test func weightsAreHeldOnlyWithMemoryToSpare() {
+        func holds(_ mayHold: Bool, files: UInt64 = 32, available: UInt64 = 200, ram: UInt64 = 256,
+                   _ environment: [String: String] = [:]) -> Bool {
+            VerifiedReadMode.resolve(
+                fileBytes: files * Self.gib, availableBytes: available * Self.gib,
+                physicalMemory: ram * Self.gib, environment: environment, mayHold: mayHold).holds
+        }
+        #expect(holds(true) && !holds(false))
+        #expect(holds(true, available: 96, ram: 128) && !holds(true, available: 95, ram: 128))
+        #expect(!holds(true, files: 8, available: 90, ram: 96) && holds(true, files: 8, available: 90, ram: 97))
+        #expect(!holds(true, ["DARKBLOOM_FAST_WEIGHT_READ": "0"]))
+        #expect(!VerifiedReadMode.plain.holds && !VerifiedReadMode.fast.holds && !VerifiedReadMode.mayHold)
+    }
+
     @Test func onlyZeroRestoresTheOldRead() {
         let key = "DARKBLOOM_FAST_WEIGHT_READ"
         #expect(mode(files: 1, available: 100, [key: "0"]) == .plain)

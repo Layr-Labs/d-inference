@@ -28,8 +28,11 @@ extension ProviderLoop {
         let reader = loadWeightReader
         let priority = VerifiedReadMode.priority(anotherModelIsLoaded: !modelSlots.isEmpty)
         let early = await startupReading.take(modelId, directory: modelPath)
+        let mayHold = startupReading.holdsWeights(of: modelId)
         let files: VerifiedWeightFiles? = if let early { early } else {
-            await Task.detached(priority: priority) { reader(modelPath, modelId) }.value
+            await Task.detached(priority: priority) {
+                VerifiedReadMode.$mayHold.withValue(mayHold) { reader(modelPath, modelId) }
+            }.value
         }
         try Task.checkCancellation()
         if isShuttingDown { throw CancellationError() }
@@ -38,6 +41,9 @@ extension ProviderLoop {
         let named = try await catalogNamedWeightDigest(modelId: modelId, files: files)
         verifiedWeightFiles[modelId] = files.map { VerifiedWeightRegistry.shared.register($0) }
         if let named { logger.info("Weights of \(modelId) read and verified: \(named.prefix(16))") }
+        // The digest is an accepted one and the names are the catalog's: from
+        // here on, and not before, the weights may come from this read.
+        if let named { files?.openHeldWeights(accepted: named) }
         return named
     }
 

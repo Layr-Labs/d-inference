@@ -2213,7 +2213,8 @@ public actor StandaloneServer {
                 ? await VerifiedLocalLoad.read(
                     directory: modelPath, mode: verifiedLoadTestHooks?.readMode,
                     priority: VerifiedReadMode.priority(anotherModelIsLoaded: !slots.isEmpty),
-                    early: await startupReading.take(modelId, directory: modelPath)) : nil
+                    early: await startupReading.take(modelId, directory: modelPath),
+                    mayHold: startupReading.holdsWeights(of: modelId)) : nil
             var preLoadArtifactHash: String?
             if let verifiedLoad {
                 preLoadArtifactHash = SSDPrefixCacheFactory.verifiedWeightHash(verifiedLoad.digest)
@@ -2230,8 +2231,14 @@ public actor StandaloneServer {
             _ = try GPUEnforcement.requireMetal()
             let slotIsVLM = ProviderLoop.modelIsVLM(at: modelPath, modelID: modelId)
             if let acceptedLoad = pendingLoad, !(await kvBudget.recheckPendingLoad(acceptedLoad)) {
-                throw StandaloneServerError.capacityUnavailable(
-                    "Insufficient memory for '\(modelId)' at allocation: load headroom changed")
+                // Weights kept from the read count as used memory here, beside
+                // the room asked for the same weights: go on without them.
+                let dropped = verifiedLoad?.dropHeldWeights() == true
+                let fits = dropped ? await kvBudget.recheckPendingLoad(acceptedLoad) : false
+                guard fits else {
+                    throw StandaloneServerError.capacityUnavailable(
+                        "Insufficient memory for '\(modelId)' at allocation: load headroom changed")
+                }
             }
             guard Qwen4ExpLoadFootprint.isCurrent(modelInfo, directory: modelPath) else {
                 throw StandaloneServerError.capacityUnavailable(
@@ -2267,6 +2274,9 @@ public actor StandaloneServer {
                     ImageResizeWarmup.waitUntilResized()
                     PagedKernelPreflight.waitForEarly()
                 })
+            // The model has its digest and nothing refused the load: from here
+            // on, and not before, its weights may come from the read.
+            if let accepted = preLoadArtifactHash { verifiedLoad?.openHeldWeights(accepted: accepted) }
             let newcomer = EngineV2NewcomerBox(
                 try await WeightLoadObserver.$current.withValue(observer) {
                     try await ModelContainerLoading.loadServingContainer(

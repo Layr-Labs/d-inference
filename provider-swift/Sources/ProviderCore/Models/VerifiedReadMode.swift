@@ -20,6 +20,9 @@ struct VerifiedReadMode: Equatable, Sendable {
     /// follows takes it from there once the files are accepted, instead of
     /// reading them again (`HeldWeightTensors`).
     var holds = false
+    /// Checks a file this build knows by its parts, on several cores
+    /// (`KnownWeightFiles`).
+    var knownParts = false
 
     /// The tensors the read under way may keep for its load; nil for a read
     /// that keeps none (`StartupWeightReading.holdsWeights`).
@@ -60,6 +63,7 @@ struct VerifiedReadMode: Equatable, Sendable {
     ) -> VerifiedReadMode {
         guard environment[environmentKey] != "0" else { return .plain }
         var mode = fast
+        mode.knownParts = environment[KnownWeightFiles.environmentKey] == "1"
         mode.cached = if let fileBytes, let availableBytes {
             Double(availableBytes) >= 2.5 * Double(fileBytes) + Double(physicalMemory) / 8
         } else {

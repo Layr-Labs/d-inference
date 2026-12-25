@@ -238,6 +238,9 @@ public enum LaunchAgentForwardingRegistry {
             // On unless exactly `0`, which reads a load's files as before:
             // fewer at once and around the file cache.
             VerifiedReadMode.environmentKey: binary,
+            // Off unless exactly `1`, which checks a weight file this build
+            // knows by its parts.
+            KnownWeightFiles.environmentKey: binary,
             // On unless exactly `0`, which starts each step of an engine build
             // when the build reaches it.
             EarlyEnginePreparation.environmentKey: binary,

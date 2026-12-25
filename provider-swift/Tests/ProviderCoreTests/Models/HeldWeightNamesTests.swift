@@ -2,6 +2,7 @@
 
 import Foundation
 import MLXLLM
+import ProviderCoreFoundation
 import Testing
 
 @testable import ProviderCore
@@ -48,6 +49,19 @@ import Testing
         #expect(taken("model-1.safetensors", Self.text))
         #expect(!Self.never.contains { taken("model-1.safetensors", $0) })
         #expect(!taken("mtp.safetensors", Self.text), "a file this load doesn't read")
+    }
+
+    /// Inkling 2's vision tower lies in the file its load reads, and its
+    /// drafter in a file of its own beside it.
+    @Test func inklingsTowerAndDrafterAreNotKept() throws {
+        let folder = try Folder(["model_type": Inkling2ModelIdentity.modelType])
+        defer { folder.remove() }
+        let taken = try #require(HeldWeightNames.taken(byLoadOf: nil, in: folder.url))
+        for name in ["model.llm.layers.0.attn.q_proj.weight", "model.visuals.weight", "lm_head.weight"] {
+            #expect(taken("model-1.safetensors", name), "\(name)")
+            #expect(!taken("mtp.safetensors", name), "a file this load doesn't read")
+        }
+        #expect(!taken("model-1.safetensors", "model.visual.blocks.0.attn.qkv.weight"))
     }
 
     @Test func nothingIsKeptForALoadNobodyKnowsBeforehand() throws {

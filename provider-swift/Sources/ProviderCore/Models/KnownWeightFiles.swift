@@ -71,13 +71,21 @@ struct KnownWeightFiles: Sendable {
 
     /// The file at `url` once its parts prove it is a known one. Nil for any
     /// other file, and for one that could not be read: it is then read as if
-    /// this build knew none.
-    func verified(_ url: URL, cached: Bool) -> (file: ChunkVerifiedWeightFile, sha256: Data)? {
+    /// this build knew none. With `holds` the tensors it passes stay in the
+    /// memory they were checked in, for the load to take (`HeldWeightTensors`).
+    func verified(
+        _ url: URL, cached: Bool, holds: ((String) -> Bool)? = nil
+    ) -> (file: ChunkVerifiedWeightFile, sha256: Data, held: HeldWeightTensors?)? {
         guard !files.isEmpty else { return nil }
         let start = ContinuousClock.now
         let name = url.lastPathComponent
         do {
-            switch try ChunkVerifiedWeightFile.checkingParts(url: url, known: files, cached: cached) {
+            let (check, held) = if let holds {
+                try ChunkVerifiedWeightFile.checkingPartsAndHolding(url: url, known: files, holds: holds)
+            } else {
+                (try ChunkVerifiedWeightFile.checkingParts(url: url, known: files, cached: cached), nil)
+            }
+            switch check {
             case .unknown:
                 return nil
             case .different:
@@ -85,7 +93,7 @@ struct KnownWeightFiles: Sendable {
                 return nil
             case .matched(let file, let known):
                 Self.logger.info("\(name) verified by its parts in \(start.duration(to: .now))")
-                return (file, known.sha256)
+                return (file, known.sha256, held)
             }
         } catch {
             Self.logger.warning("\(name) could not be checked by its parts (\(error)); reading it in full")

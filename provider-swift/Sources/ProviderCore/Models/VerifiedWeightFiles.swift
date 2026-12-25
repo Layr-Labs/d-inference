@@ -160,13 +160,19 @@ final class VerifiedWeightFiles: Sendable {
         _ url: URL, named name: String, blockRanges: [Range<Int>], _ mode: VerifiedReadMode,
         _ kept: HeldWeightNames.Filter?, _ known: KnownWeightFiles
     ) throws -> MeasuredFile {
-        if mode.knownParts, blockRanges.isEmpty, let file = known.verified(url, cached: mode.cached) {
-            return MeasuredFile(sha256: file.sha256, reader: file.file, held: nil)
+        let holds: ((String) -> Bool)? = if let kept, url.pathExtension == "safetensors" {
+            { kept(name, $0) }
+        } else {
+            nil
         }
-        if let kept, url.pathExtension == "safetensors" {
-            let measured = try ChunkVerifiedWeightFile.measuringAndHolding(url: url, blockRanges: blockRanges) {
-                kept(name, $0)
-            }
+        if mode.knownParts, blockRanges.isEmpty,
+            let file = known.verified(url, cached: mode.cached, holds: holds)
+        {
+            return MeasuredFile(sha256: file.sha256, reader: file.file, held: file.held)
+        }
+        if let holds {
+            let measured = try ChunkVerifiedWeightFile.measuringAndHolding(
+                url: url, blockRanges: blockRanges, holds: holds)
             return MeasuredFile(sha256: Data(measured.sha256), reader: measured.file, held: measured.held)
         }
         let measured = try ChunkVerifiedWeightFile.measuring(

@@ -219,7 +219,7 @@ extension TinyModelLoadTests {
                     if moment == .beforeTheLoad { try Self.apply(change, in: snapshot) }
                 }
                 await server.setVerifiedLoadTestHooks(.init(
-                    readMode: mode,
+                    readMode: mode, kept: { _, _ in true },
                     afterRead: { if mode != nil, moment == .beforeTheLoad { try Self.apply(change, in: $0) } },
                     afterWeights: { url in
                         if moment == .afterTheWeights {

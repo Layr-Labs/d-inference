@@ -28,10 +28,11 @@ extension ProviderLoop {
         let reader = loadWeightReader
         let priority = VerifiedReadMode.priority(anotherModelIsLoaded: !modelSlots.isEmpty)
         let early = await startupReading.take(modelId, directory: modelPath)
-        let mayHold = startupReading.holdsWeights(of: modelId)
+        let kept = startupReading.holdsWeights(of: modelId)
+            ? HeldWeightNames.taken(byLoadOf: modelId, in: modelPath) : nil
         let files: VerifiedWeightFiles? = if let early { early } else {
             await Task.detached(priority: priority) {
-                VerifiedReadMode.$mayHold.withValue(mayHold) { reader(modelPath, modelId) }
+                VerifiedReadMode.$kept.withValue(kept) { reader(modelPath, modelId) }
             }.value
         }
         try Task.checkCancellation()

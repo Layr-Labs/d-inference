@@ -22,7 +22,9 @@ import MLXLMCommon
 ///   keeps every tensor in the memory it hashed (`HeldWeightTensors`), and the
 ///   load takes it over instead of reading the files a second time. Before the
 ///   model's digest is accepted nothing can reach that memory. Whatever is in
-///   doubt, the load reads and checks the files as before.
+///   doubt, the load reads and checks the files as before. Only for a model
+///   whose load is known beforehand (`HeldWeightNames`), so that no memory is
+///   kept for a tensor it leaves out.
 ///
 /// A server calls `willLoad` before each model of its start and `end` after the
 /// last one, which leaves MLX with 4 readers and drops a read nobody took.
@@ -97,7 +99,8 @@ final class StartupWeightReading: @unchecked Sendable {
             let taken = HeldWeightTensors.handOvers
             Self.say(
                 "\(held.modelID) weights "
-                    + (taken.loads > held.handOvers ? "taken over from the read" : "read again, as without the switch"))
+                    + (taken.loads > held.handOvers
+                        ? "taken over from the read" : "read again, as without the switch"))
         }
         lock.withLock {
             guard let model = next, early == nil else { return }

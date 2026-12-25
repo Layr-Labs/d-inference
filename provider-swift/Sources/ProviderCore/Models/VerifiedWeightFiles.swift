@@ -119,6 +119,7 @@ final class VerifiedWeightFiles: Sendable {
         // the chunk-checked reader.
         let tableRanges = (try? Qwen4ExpPLETableRanges.byteRanges(inSnapshot: snapshotDir)) ?? [:]
         let mode = mode ?? .current(files: urls)
+        let kept = mode.holds ? VerifiedReadMode.kept : nil
         let results = MeasuredFiles(count: sorted.count)
         let count = min(max(1, mode.workers), sorted.count)
         // A load also fills the file cache when it reads around it: macOS
@@ -129,7 +130,8 @@ final class VerifiedWeightFiles: Sendable {
         DispatchQueue.concurrentPerform(iterations: count) { worker in
             for index in stride(from: worker, to: sorted.count, by: count) {
                 let (url, name) = sorted[index]
-                results.store(index: index, try? measure(url, blockRanges: tableRanges[name] ?? [], mode))
+                results.store(
+                    index: index, try? measure(url, named: name, blockRanges: tableRanges[name] ?? [], mode, kept))
             }
         }
         let measured = results.all.compactMap { $0 }
@@ -152,10 +154,13 @@ final class VerifiedWeightFiles: Sendable {
 
     /// The load reads each file through the descriptor it was measured with.
     private static func measure(
-        _ url: URL, blockRanges: [Range<Int>], _ mode: VerifiedReadMode
+        _ url: URL, named name: String, blockRanges: [Range<Int>], _ mode: VerifiedReadMode,
+        _ kept: HeldWeightNames.Filter?
     ) throws -> MeasuredFile {
-        if mode.holds, url.pathExtension == "safetensors" {
-            let measured = try ChunkVerifiedWeightFile.measuringAndHolding(url: url, blockRanges: blockRanges)
+        if let kept, url.pathExtension == "safetensors" {
+            let measured = try ChunkVerifiedWeightFile.measuringAndHolding(url: url, blockRanges: blockRanges) {
+                kept(name, $0)
+            }
             return MeasuredFile(sha256: measured.sha256, reader: measured.file, held: measured.held)
         }
         let measured = try ChunkVerifiedWeightFile.measuring(

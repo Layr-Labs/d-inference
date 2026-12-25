@@ -50,7 +50,7 @@ import Testing
         #expect(holds(true, available: 96, ram: 128) && !holds(true, available: 95, ram: 128))
         #expect(!holds(true, files: 8, available: 90, ram: 96) && holds(true, files: 8, available: 90, ram: 97))
         #expect(!holds(true, ["DARKBLOOM_FAST_WEIGHT_READ": "0"]))
-        #expect(!VerifiedReadMode.plain.holds && !VerifiedReadMode.fast.holds && !VerifiedReadMode.mayHold)
+        #expect(!VerifiedReadMode.plain.holds && !VerifiedReadMode.fast.holds && VerifiedReadMode.kept == nil)
     }
 
     @Test func onlyZeroRestoresTheOldRead() {

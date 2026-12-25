@@ -114,7 +114,10 @@ private struct ModelFolder {
             let file = withUnsafeBytes(of: &length) { Data($0) } + header + Data(repeating: 5, count: count)
             try file.write(to: folder[name])
         }
-        let files = try #require(VerifiedWeightFiles.read(snapshotDir: folder.url, mode: mode))
+        let kept: HeldWeightNames.Filter = { file, _ in file == ModelFolder.shard }
+        let files = try #require(VerifiedReadMode.$kept.withValue(kept) {
+            VerifiedWeightFiles.read(snapshotDir: folder.url, mode: mode)
+        })
         #expect(files.digest == WeightHasher.computeHash(snapshotDir: folder.url))
         files.openHeldWeights(accepted: String(repeating: "0", count: 64))
         #expect(files.dropHeldWeights(), "nothing was kept")

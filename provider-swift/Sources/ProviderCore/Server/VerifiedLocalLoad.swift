@@ -41,18 +41,18 @@ final class VerifiedLocalLoad: Sendable {
     }
 
     /// Nil when a file cannot be read. `early` is this read, already done
-    /// (`StartupWeightReading`). `mayHold`: the load may take the weights from
+    /// (`StartupWeightReading`). `kept`: the weights the load may take from
     /// this read (`openHeldWeights`).
     static func read(
         directory: URL, mode: VerifiedReadMode? = nil, priority: TaskPriority = .utility,
-        early: VerifiedWeightFiles? = nil, mayHold: Bool = false
+        early: VerifiedWeightFiles? = nil, kept: HeldWeightNames.Filter? = nil
     ) async -> VerifiedLocalLoad? {
         if let early {
             return VerifiedLocalLoad(
                 directory: directory, registration: VerifiedWeightRegistry.shared.register(early))
         }
         return await Task.detached(priority: priority) {
-            VerifiedReadMode.$mayHold.withValue(mayHold) {
+            VerifiedReadMode.$kept.withValue(kept) {
                 VerifiedWeightFiles.read(snapshotDir: directory, mode: mode)
             }.map {
                 VerifiedLocalLoad(
@@ -96,6 +96,8 @@ final class VerifiedLocalLoad: Sendable {
     /// its steps.
     struct TestHooks: Sendable {
         var readMode: VerifiedReadMode?
+        /// The weights the read keeps, in a mode that holds them.
+        var kept: HeldWeightNames.Filter?
         var afterRead: @Sendable (URL) throws -> Void = { _ in }
         var afterWeights: @Sendable (URL) -> Void = { _ in }
     }

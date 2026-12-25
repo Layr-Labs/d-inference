@@ -2214,7 +2214,8 @@ public actor StandaloneServer {
                     directory: modelPath, mode: verifiedLoadTestHooks?.readMode,
                     priority: VerifiedReadMode.priority(anotherModelIsLoaded: !slots.isEmpty),
                     early: await startupReading.take(modelId, directory: modelPath),
-                    mayHold: startupReading.holdsWeights(of: modelId)) : nil
+                    kept: startupReading.holdsWeights(of: modelId)
+                        ? HeldWeightNames.taken(byLoadOf: modelId, in: modelPath) : verifiedLoadTestHooks?.kept) : nil
             var preLoadArtifactHash: String?
             if let verifiedLoad {
                 preLoadArtifactHash = SSDPrefixCacheFactory.verifiedWeightHash(verifiedLoad.digest)

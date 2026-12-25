@@ -21,9 +21,9 @@ struct VerifiedReadMode: Equatable, Sendable {
     /// reading them again (`HeldWeightTensors`).
     var holds = false
 
-    /// Whether the read under way is one whose load may take the weights from
-    /// it (`StartupWeightReading.holdsWeights`).
-    @TaskLocal static var mayHold = false
+    /// The tensors the read under way may keep for its load; nil for a read
+    /// that keeps none (`StartupWeightReading.holdsWeights`).
+    @TaskLocal static var kept: HeldWeightNames.Filter?
 
     /// On unless exactly `0`, which reads four files at a time, without
     /// reading ahead, around the file cache and always at the lower priority.
@@ -43,7 +43,7 @@ struct VerifiedReadMode: Equatable, Sendable {
         return resolve(
             fileBytes: bytes, availableBytes: available,
             physicalMemory: ProcessInfo.processInfo.physicalMemory,
-            environment: ProcessInfo.processInfo.environment, mayHold: mayHold)
+            environment: ProcessInfo.processInfo.environment, mayHold: kept != nil)
     }
 
     /// Caches the files only where memory that macOS can hand out without

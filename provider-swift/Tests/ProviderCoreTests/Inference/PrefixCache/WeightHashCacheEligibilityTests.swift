@@ -24,6 +24,16 @@ private struct CacheHashStubProcessor: UserInputProcessor {
     }
 }
 
+/// What the last weight read returned, for as long as somebody else holds it.
+private final class LastRead: @unchecked Sendable {
+    private let lock = NSLock()
+    private weak var last: VerifiedWeightFiles?
+    var files: VerifiedWeightFiles? {
+        get { lock.withLock { last } }
+        set { lock.withLock { last = newValue } }
+    }
+}
+
 /// A catalog whose cached entry a forced refresh replaces.
 private actor RefreshingCatalog: SpecDecCatalogLooking {
     private var cached: CatalogModel?
@@ -234,6 +244,57 @@ struct WeightHashCacheEligibilityTests {
         let unregistered = try await makeLoop(modelHash: nil)
         #expect(await unregistered.acceptedWeightDigests(modelId: Self.modelID).isEmpty)
         try await unregistered.requireAcceptedWeightDigest(modelId: Self.modelID, preLoadHash: digest)
+    }
+
+    /// A start may keep the weights its read hashed (`HeldWeightTensors`). A
+    /// damaged file is refused as without that, and nothing of the refused
+    /// read stays kept.
+    @Test("a damaged file is refused though its weights were kept, and none of them stay",
+          arguments: ["none", "tensor", "name", "length"])
+    func damagedFileKeepsNothing(damage: String) async throws {
+        let path = try makeSnapshot("kept")
+        defer { try? FileManager.default.removeItem(at: path) }
+        let weights = path.appendingPathComponent("model.safetensors")
+        let header = Data(#"{"w":{"dtype":"U8","shape":[40000],"data_offsets":[0,40000]}}"#.utf8)
+        var length = UInt64(header.count).littleEndian
+        var bytes = withUnsafeBytes(of: &length) { Data($0) } + header + Data(repeating: 5, count: 40_000)
+        try bytes.write(to: weights)
+        let digest = try #require(WeightHasher.computeHash(snapshotDir: path))
+        switch damage {
+        case "tensor": bytes[8 + header.count + 20_000] ^= 1
+        case "name": bytes[10] ^= 1
+        case "length": bytes[0] ^= 1
+        default: break
+        }
+        try bytes.write(to: weights)
+
+        let loop = try await makeLoop(catalog: RefreshingCatalog(
+            cached: catalogModel(weightHash: digest), refreshed: catalogModel(weightHash: digest)))
+        let read = LastRead()
+        await loop.setLoadWeightReaderForTesting { directory, _ in
+            var mode = VerifiedReadMode.fast
+            mode.holds = true
+            let kept: HeldWeightNames.Filter = { _, _ in true }
+            let files = VerifiedReadMode.$kept.withValue(kept) {
+                VerifiedWeightFiles.read(snapshotDir: directory, mode: mode)
+            }
+            read.files = files
+            return files
+        }
+        if damage == "none" {
+            #expect(try await loop.readVerifiedWeights(modelId: Self.modelID, modelPath: path) == digest)
+            #expect(read.files?.dropHeldWeights() == true, "nothing was kept, so the other cases show nothing")
+            await loop.dropVerifiedWeights(Self.modelID)
+        } else {
+            await #expect(throws: InferenceError.self) {
+                _ = try await loop.readVerifiedWeights(modelId: Self.modelID, modelPath: path)
+            }
+            #expect(await loop.modelLoadingLastLoadError()?.message.contains("match no accepted digest") == true)
+            #expect(!(await loop.hasVerifiedWeightFilesForTesting(Self.modelID)))
+        }
+        // The task that read may let go of its result a moment after it returned it.
+        for _ in 0 ..< 500 where read.files != nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(read.files == nil, "the read and what it kept are still there")
     }
 
     @Test("a newer catalog revision is accepted after one catalog refresh")

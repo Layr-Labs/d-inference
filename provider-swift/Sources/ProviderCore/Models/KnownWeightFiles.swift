@@ -12,6 +12,8 @@ import MLXLMCommon
 /// The load goes on with that SHA-256 exactly as with one it calculated: the
 /// coordinator must accept the model's digest, the catalog manifest must list
 /// the file, and every chunk is checked again in the buffer it is loaded into.
+/// Weights kept from the check (`HeldWeightTensors`) are not read a second
+/// time: they are the checked bytes, and read-only until the load takes them.
 ///
 /// Nothing notices a wrong pair in this table, so a line only comes from
 /// `scripts/weight-file-parts.py`, which takes both sums from one read and
@@ -31,7 +33,12 @@ struct KnownWeightFiles: Sendable {
 
     static let shipped = KnownWeightFiles(shippedLines)
 
-    static let shippedLines: [Line] = []
+    static let shippedLines: [Line] = [
+        // Inkling 2 Mini, model-00001-of-00001.safetensors
+        .init(sha256: "65e60f51aa1284d4fb022584908c315270334d991828bb774af60584523539d1",
+              byteCount: 19_526_019_168, chunkSize: 1_048_576,
+              partSum: "6cf860a834cecfb40e14ae93715dded0f3a3f7b2bd9ee12dbb761f2383b9202d"),
+    ]
 
     private static let logger = Logger(label: "darkbloom.KnownWeightFiles")
 

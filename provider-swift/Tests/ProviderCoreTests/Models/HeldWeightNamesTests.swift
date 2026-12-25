@@ -29,9 +29,9 @@ import Testing
         func remove() { try? FileManager.default.removeItem(at: url) }
     }
 
-    private static let moe: [String: Any] = [
-        "model_type": "qwen4_moe", "text_config": ["model_type": "qwen4_moe_text"],
-    ]
+    private static var moe: [String: Any] {
+        ["model_type": "qwen4_moe", "text_config": ["model_type": "qwen4_moe_text"]]
+    }
 
     @Test(arguments: [Qwen4ExpPLEResidencyMode.memory, .ssd])
     func tablesThatStayOnDiskAreNotKept(mode: Qwen4ExpPLEResidencyMode) throws {

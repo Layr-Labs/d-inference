@@ -101,7 +101,8 @@ final class KernelWarmup: Sendable {
 
     /// The recording for this model and GPU, or nil. A list holds the kernels
     /// of the GPU it was recorded on (M5 Ultra, M5 Max, M3 Ultra): another GPU
-    /// compiles others.
+    /// compiles others. Inkling 2's list for an M3 Ultra was recorded without the
+    /// layer step that chip starts with now, so it is used only where that is taken back.
     static func list(
         modelType: String?, architecture: String, environment: [String: String]
     ) -> Data? {
@@ -119,7 +120,9 @@ final class KernelWarmup: Sendable {
             embedded = darkbloom_gemma4_m3_ultra_kernel_list(&size)
         case ("inkling2_loop", "applegpu_g17d") where environment[inkling2Key] != "0":
             embedded = darkbloom_inkling2_m5_ultra_kernel_list(&size)
-        case ("inkling2_loop", "applegpu_g15d") where environment[inkling2Key] != "0":
+        case ("inkling2_loop", "applegpu_g15d")
+            where environment[inkling2Key] != "0"
+                && environment[SDKFeatureDefaults.inklingLayerOutputsKey] != SDKFeatureDefaults.inklingLayerOutputs:
             embedded = darkbloom_inkling2_m3_ultra_kernel_list(&size)
         default: return nil
         }

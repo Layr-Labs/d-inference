@@ -393,6 +393,14 @@ public enum SDKFeatureDefaults {
     /// `DARKBLOOM_FASTER_0113=0` leaves it on.
     static let inklingOutputHeadKey = "DARKBLOOM_INKLING2_CERTIFIED_HEAD"
 
+    /// Inkling 2's joined layer step with 32 outputs in a threadgroup, which adds up
+    /// inside one SIMD group. With 8 or 16 it stores matrix products in threadgroup
+    /// memory and reads them behind a SIMD-group barrier, an order Metal's rules do
+    /// not promise. Shown to hold on an M5 only, so every other chip starts with this.
+    /// A repair, so `DARKBLOOM_FASTER_0113=0` leaves it on; `0` takes it back.
+    static let inklingLayerOutputsKey = "DARKBLOOM_INKLING2_MIXDOWN_OUTS"
+    static let inklingLayerOutputs = "32"
+
     /// `keys` for a GPU without a 64-bit atomic maximum. The small output head's
     /// programs need one, and Apple's compiler refuses to build them without it.
     /// Inkling 2 takes the full output layer instead, and its rounds the draft count
@@ -878,7 +886,8 @@ public enum SDKFeatureDefaults {
     }
 
     static func defaultValue(for key: String) -> String {
-        inklingDrafterValues[key] ?? (key == qwen4CohortRowsKey ? "2" : key == inklingOutputHeadKey ? "0" : "1")
+        if key == inklingLayerOutputsKey { return inklingLayerOutputs }
+        return inklingDrafterValues[key] ?? (key == qwen4CohortRowsKey ? "2" : key == inklingOutputHeadKey ? "0" : "1")
     }
 
     // The SDK still owns architecture eligibility and per-kind sparse self-checks.
@@ -892,11 +901,13 @@ public enum SDKFeatureDefaults {
 
     /// `m3Ultra` is `m3UltraOnly` unless a test passes a list.
     static func chipScopedOnByDefault(chipName: String, m3Ultra: [String] = m3UltraOnly) -> [String] {
+        let measuring = inklingOnOtherChips.filter { !inklingFixedCount.contains($0) }
         switch parseChipIdentity(chipName) {
         case (.m5, .ultra): return onByDefault + m5UltraOnly + inklingDrafterKeys
-        case (.m3, .ultra): return onByDefault + m3Ultra + inklingDrafterKeys
+        case (.m3, .ultra): return onByDefault + m3Ultra + inklingDrafterKeys + [inklingLayerOutputsKey]
         case (.m5, .max): return onByDefault + m5MaxDefaults + inklingOnOtherChips
-        default: return onByDefault + inklingOnOtherChips.filter { !inklingFixedCount.contains($0) }
+        case (.m5, _): return onByDefault + measuring
+        default: return onByDefault + measuring + [inklingLayerOutputsKey]
         }
     }
 
@@ -950,7 +961,7 @@ public enum SDKFeatureDefaults {
         qwen4CohortRowsKey,
         "DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS",
     ]).union(m5UltraOnly).union(m3UltraOnly).union(m5MaxDefaults).union(providerPromotions.keys)
-        .union(inklingDrafterKeys).union([inklingOutputHeadKey])
+        .union(inklingDrafterKeys).union([inklingOutputHeadKey, inklingLayerOutputsKey])
 
     /// The keys a parent `darkbloom` injected: named in `environment`'s marker
     /// and still set, injectable at the release value, or a shipping-profile
@@ -1234,7 +1245,7 @@ public enum SDKFeatureDefaults {
                         logprobBuilds: Set<String> = [],
                         logitBiasBuilds: Set<String> = []) -> String? {
         var on = injected.sorted().map { key in
-            if [qwen4CohortRowsKey, inklingBannedTokenHeadKey, inklingOutputHeadKey].contains(key)
+            if [qwen4CohortRowsKey, inklingBannedTokenHeadKey, inklingOutputHeadKey, inklingLayerOutputsKey].contains(key)
                 || inklingDrafterValues[key] != nil {
                 return "\(key)=\(defaultValue(for: key))"
             }

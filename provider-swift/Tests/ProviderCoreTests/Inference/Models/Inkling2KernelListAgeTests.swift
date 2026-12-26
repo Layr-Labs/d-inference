@@ -34,10 +34,13 @@ import Testing
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
+    /// What each list was recorded with: an M3 Ultra's is used only where the operator takes the
+    /// layer step's 32 outputs back.
     static func settings() -> [String] {
         gpus.flatMap { chip, _ in
             SDKFeatureDefaults.plan(
-                onByDefault: SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip), environment: [:]
+                onByDefault: SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip),
+                environment: [SDKFeatureDefaults.inklingLayerOutputsKey: "0"]
             ).set.filter { $0.key.contains("INKLING") }.map { "\(chip) \($0.key)=\($0.value)" }.sorted()
         }
     }

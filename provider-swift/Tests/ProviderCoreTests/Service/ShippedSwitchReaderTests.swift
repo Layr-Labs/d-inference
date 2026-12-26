@@ -29,7 +29,7 @@ import Testing
         Set(SDKFeatureDefaults.shippingProfiles.values.flatMap(\.keys))
             .union(SDKFeatureDefaults.onByDefault).union(SDKFeatureDefaults.m5UltraOnly)
             .union(SDKFeatureDefaults.m3UltraOnly).union(SDKFeatureDefaults.inklingDrafterKeys)
-            .union([SDKFeatureDefaults.inklingOutputHeadKey])
+            .union([SDKFeatureDefaults.inklingOutputHeadKey, SDKFeatureDefaults.inklingLayerOutputsKey])
     }
 
     /// The keys whose literal no line of code spells. Comments do not count.

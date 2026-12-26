@@ -100,7 +100,9 @@ final class StartupWeightReading: @unchecked Sendable {
             Self.say(
                 "\(held.modelID) weights "
                     + (taken.loads > held.handOvers
-                        ? "taken over from the read" : "read again, as without the switch"))
+                        ? "taken over from the read"
+                        : "read again, as without the switch: "
+                            + (HeldWeightTensors.refusal ?? "nothing was kept")))
         }
         lock.withLock {
             guard let model = next, early == nil else { return }

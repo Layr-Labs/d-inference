@@ -193,7 +193,7 @@ struct SDKChipScopedDefaultsTests {
         }
         for chip in ["Apple M3 Max", "Apple M4 Max", "Unknown"] {
             #expect(SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip)
-                == SDKFeatureDefaults.onByDefault + measuring + [SDKFeatureDefaults.inklingLayerOutputsKey], "\(chip)")
+                == SDKFeatureDefaults.onByDefault + measuring + SDKFeatureDefaults.inklingBeforeM5, "\(chip)")
         }
     }
 
@@ -226,7 +226,7 @@ struct SDKChipScopedDefaultsTests {
             SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip, m3Ultra: [key])
         }
         #expect(on("Apple M3 Ultra") == SDKFeatureDefaults.onByDefault + [key] + SDKFeatureDefaults.inklingDrafterKeys
-            + [SDKFeatureDefaults.inklingLayerOutputsKey])
+            + SDKFeatureDefaults.inklingBeforeM5)
         for chip in ["Apple M5 Ultra", "Apple M5 Max", "Apple M4 Max", "Apple M3 Max", "Apple M3", "Unknown"] {
             #expect(!on(chip).contains(key), "\(chip)")
         }

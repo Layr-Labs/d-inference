@@ -2,60 +2,66 @@ import Foundation
 @testable import ProviderCore
 import Testing
 
-/// Inkling 2's layer step with 32 outputs in a threadgroup is a repair for chips older
-/// than an M5: every other chip starts with it, an M5 never does, and an operator's
-/// value wins.
+/// Two settings keep Inkling 2 from handing matrices over in threadgroup memory: 32
+/// outputs in her layer step and the small drafter's attention loading from the cache.
+/// Every chip but an M5 starts with both, an M5 with neither, and an operator's value wins.
 @Suite struct InklingLayerOutputsDefaultsTests {
     static let key = SDKFeatureDefaults.inklingLayerOutputsKey
+    static let shipped = [key: "32", "DARKBLOOM_INKLING2_DSPARK_SDPA_DIRECT": "1"]
     static let m5 = ["Apple M5", "Apple M5 Pro", "Apple M5 Max", "Apple M5 Ultra"]
     static let others = ["M1", "M2", "M3", "M4"].flatMap { chip in
         ["", " Pro", " Max", " Ultra"].map { "Apple \(chip)\($0)" }
     } + ["Apple M6", "Apple M1 (Virtual)", "Unknown", ""]
 
-    /// What the library reads after a start, with a GPU that has no 64-bit atomic maximum.
-    static func read(_ values: [String: String] = [:], chip: String, installed: Bool) -> String? {
-        SDKGPULimitDefaultsTests.started(values, chip: chip, installed: installed)[key]
+    /// What the library reads of the two after a start, with a GPU that has no 64-bit atomic maximum.
+    static func read(_ values: [String: String] = [:], chip: String, installed: Bool) -> [String: String] {
+        SDKGPULimitDefaultsTests.started(values, chip: chip, installed: installed)
+            .filter { shipped.keys.contains($0.key) }
     }
 
     @Test(arguments: others, [false, true])
     func everyOtherChipStartsWithItAndAnOperatorsValueWins(chip: String, installed: Bool) {
-        #expect(Self.read(chip: chip, installed: installed) == "32")
-        for own in ["0", "8", "16"] {
-            #expect(Self.read([Self.key: own], chip: chip, installed: installed) == own)
+        #expect(Set(SDKFeatureDefaults.inklingBeforeM5) == Set(Self.shipped.keys))
+        #expect(Self.read(chip: chip, installed: installed) == Self.shipped)
+        for (key, own) in [(Self.key, "0"), (Self.key, "8"), (Self.key, "16"),
+                           (SDKFeatureDefaults.inklingDrafterDirectKey, "0")] {
+            #expect(Self.read([key: own], chip: chip, installed: installed)
+                == Self.shipped.merging([key: own]) { $1 }, "\(key)=\(own)")
         }
     }
 
     @Test(arguments: m5, [false, true])
     func anM5StartsWithoutIt(chip: String, installed: Bool) {
-        #expect(Self.read(chip: chip, installed: installed) == nil)
-        #expect(!SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip).contains(Self.key))
-        #expect(Self.read([Self.key: "32"], chip: chip, installed: installed) == "32")
+        #expect(Self.read(chip: chip, installed: installed).isEmpty)
+        #expect(Self.read(Self.shipped, chip: chip, installed: installed) == Self.shipped)
     }
 
-    /// A repair, not a speed setting: the emergency off leaves it on.
+    /// Repairs, not speed settings: the emergency off leaves them on.
     @Test(arguments: others, [false, true])
     func theEmergencyOffKeepsTheRepair(chip: String, installed: Bool) {
-        #expect(!SDKFeatureDefaults.fasterIn0113.contains(Self.key))
-        #expect(Self.read([SDKFeatureDefaults.faster0113Key: "0"], chip: chip, installed: installed) == "32")
+        #expect(SDKFeatureDefaults.fasterIn0113.isDisjoint(with: Self.shipped.keys))
+        #expect(Self.read([SDKFeatureDefaults.faster0113Key: "0"], chip: chip, installed: installed) == Self.shipped)
     }
 
-    /// A child process decides again, and the start line names it with its value.
+    /// A child process decides again, and the start line names each with its value.
     @Test func aChildDecidesAgainAndTheStartLineNamesIt() throws {
         let parent = SDKFeatureDefaults.plan(
             onByDefault: SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M3 Ultra"), environment: [:])
-        #expect(parent.set[Self.key] == "32")
-        #expect(LaunchAgent.passthroughEnvironment(from: parent.set, injected: [])[Self.key] == nil)
-        for chip in Self.m5 {
-            let child = SDKFeatureDefaults.plan(
-                onByDefault: SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip), environment: parent.set)
-            #expect(child.unset.contains(Self.key) && child.set[Self.key] == nil, "\(chip)")
+        let forwarded = LaunchAgent.passthroughEnvironment(from: parent.set, injected: [])
+        let line = try #require(SDKFeatureDefaults.summary(environment: Self.shipped, injected: Set(Self.shipped.keys)))
+        for (key, value) in Self.shipped {
+            #expect(parent.set[key] == value && forwarded[key] == nil, "\(key)")
+            #expect(line.contains("\(key)=\(value)"))
+            for chip in Self.m5 {
+                let child = SDKFeatureDefaults.plan(
+                    onByDefault: SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip), environment: parent.set)
+                #expect(child.unset.contains(key) && child.set[key] == nil, "\(chip) \(key)")
+            }
         }
-        let line = try #require(SDKFeatureDefaults.summary(environment: [Self.key: "32"], injected: [Self.key]))
-        #expect(line.contains("\(Self.key)=32"))
     }
 
-    /// An M3 Ultra's list of GPU programs holds the ones without the repair, so with it
-    /// the practice texts run, as before the list. An M5 Ultra keeps its list.
+    /// An M3 Ultra's list of GPU programs holds the ones without the layer step's repair, so with
+    /// it the practice texts run, as before the list. An M5 Ultra keeps its list.
     @Test func anM3UltraUsesItsListOnlyWithoutTheRepair() {
         func list(_ gpu: String, _ value: String?) -> Data? {
             KernelWarmup.list(

@@ -34,13 +34,13 @@ import Testing
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    /// What each list was recorded with: an M3 Ultra's is used only where the operator takes the
-    /// layer step's 32 outputs back.
+    /// What each list was recorded with: an M3 Ultra's is older than the two settings every chip
+    /// before an M5 starts with, and is used only where the operator takes the first one back.
     static func settings() -> [String] {
         gpus.flatMap { chip, _ in
             SDKFeatureDefaults.plan(
                 onByDefault: SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip),
-                environment: [SDKFeatureDefaults.inklingLayerOutputsKey: "0"]
+                environment: Dictionary(uniqueKeysWithValues: SDKFeatureDefaults.inklingBeforeM5.map { ($0, "0") })
             ).set.filter { $0.key.contains("INKLING") }.map { "\(chip) \($0.key)=\($0.value)" }.sorted()
         }
     }

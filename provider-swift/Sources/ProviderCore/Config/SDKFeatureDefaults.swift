@@ -401,6 +401,12 @@ public enum SDKFeatureDefaults {
     static let inklingLayerOutputsKey = "DARKBLOOM_INKLING2_MIXDOWN_OUTS"
     static let inklingLayerOutputs = "32"
 
+    /// Inkling 2's small drafter loads its attention's matrices from the cache itself
+    /// instead of copying them into threadgroup memory first. A repair for the same
+    /// chips; only drafts could differ, and every draft is verified exactly.
+    static let inklingDrafterDirectKey = "DARKBLOOM_INKLING2_DSPARK_SDPA_DIRECT"
+    static let inklingBeforeM5 = [inklingLayerOutputsKey, inklingDrafterDirectKey]
+
     /// `keys` for a GPU without a 64-bit atomic maximum. The small output head's
     /// programs need one, and Apple's compiler refuses to build them without it.
     /// Inkling 2 takes the full output layer instead, and its rounds the draft count
@@ -904,10 +910,10 @@ public enum SDKFeatureDefaults {
         let measuring = inklingOnOtherChips.filter { !inklingFixedCount.contains($0) }
         switch parseChipIdentity(chipName) {
         case (.m5, .ultra): return onByDefault + m5UltraOnly + inklingDrafterKeys
-        case (.m3, .ultra): return onByDefault + m3Ultra + inklingDrafterKeys + [inklingLayerOutputsKey]
+        case (.m3, .ultra): return onByDefault + m3Ultra + inklingDrafterKeys + inklingBeforeM5
         case (.m5, .max): return onByDefault + m5MaxDefaults + inklingOnOtherChips
         case (.m5, _): return onByDefault + measuring
-        default: return onByDefault + measuring + [inklingLayerOutputsKey]
+        default: return onByDefault + measuring + inklingBeforeM5
         }
     }
 
@@ -961,7 +967,7 @@ public enum SDKFeatureDefaults {
         qwen4CohortRowsKey,
         "DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS",
     ]).union(m5UltraOnly).union(m3UltraOnly).union(m5MaxDefaults).union(providerPromotions.keys)
-        .union(inklingDrafterKeys).union([inklingOutputHeadKey, inklingLayerOutputsKey])
+        .union(inklingDrafterKeys).union([inklingOutputHeadKey]).union(inklingBeforeM5)
 
     /// The keys a parent `darkbloom` injected: named in `environment`'s marker
     /// and still set, injectable at the release value, or a shipping-profile
@@ -1245,8 +1251,8 @@ public enum SDKFeatureDefaults {
                         logprobBuilds: Set<String> = [],
                         logitBiasBuilds: Set<String> = []) -> String? {
         var on = injected.sorted().map { key in
-            if [qwen4CohortRowsKey, inklingBannedTokenHeadKey, inklingOutputHeadKey, inklingLayerOutputsKey].contains(key)
-                || inklingDrafterValues[key] != nil {
+            if [qwen4CohortRowsKey, inklingBannedTokenHeadKey, inklingOutputHeadKey].contains(key)
+                || inklingBeforeM5.contains(key) || inklingDrafterValues[key] != nil {
                 return "\(key)=\(defaultValue(for: key))"
             }
             // A built-in shipping-profile setting, with its value.

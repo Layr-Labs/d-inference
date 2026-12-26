@@ -14,6 +14,7 @@ extension Start {
     ) -> RegistrationRead? {
         guard RegistrationRead.isOn(environment: environment), !autopilot.hasConsent else { return nil }
         return RegistrationRead(
+            loadsModelByModel: StartupModelReads.isOn(environment: environment),
             makeReadOnce: { readOnce(for: models, environment: environment, resolveLocalPath: resolveLocalPath) },
             read: { model, readOnce in
                 let (_, hashes, fingerprints) = attachWeightHashes(

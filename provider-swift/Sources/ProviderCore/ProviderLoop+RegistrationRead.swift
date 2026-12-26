@@ -28,6 +28,7 @@ extension ProviderLoop {
         writeDaemonState()
         let liveness = startPreloadLivenessRefresh()
         defer { liveness.cancel() }
+        if let reads = modelReads(of: registrationRead) { return await readFirstModel(reads) }
 
         let models = loopConfig.models
         let result = RegistrationReadResult()
@@ -89,7 +90,7 @@ extension ProviderLoop {
 
     /// Only where this start goes on to load that model: the load takes the
     /// list over (`EarlyKernelList`), and every way out without one ends it.
-    private func beginKernelListBesideRead() {
+    func beginKernelListBesideRead() {
         guard loopConfig.config.backend.startupPreload, !servingDrain.refusing, !isClusterMember,
             let first = startupPreloadPlan().first.flatMap({ advertisedModels[$0.modelId] })
         else { return }

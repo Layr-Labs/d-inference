@@ -658,7 +658,8 @@ struct Start: AsyncParsableCommand {
                 bootSecuritySnapshot: readBootSecurity(),
                 serving: serving
             )
-            try await setUpToolsBesideDaemon(serving: serving, coordinatorURL: effectiveCoordinator)
+            try await setUpToolsBesideDaemon(serving: serving, coordinatorURL: effectiveCoordinator,
+                                             waitSeconds: Self.toolWaitSecondsBesideDarkbloom())
         }
     }
 

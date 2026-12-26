@@ -35,15 +35,19 @@ public struct RegistrationRead: Sendable {
         }
     }
 
+    /// Whether the first model loads while the others are read (`StartupModelReads`).
+    let loadsModelByModel: Bool
     let makeReadOnce: @Sendable () -> StartupReadOnce?
     let read: @Sendable (_ model: ModelInfo, _ readOnce: StartupReadOnce?) -> Numbers
 
     /// `makeReadOnce`: a fresh one for each service that reads. `read`: the
     /// numbers of one model.
     public init(
+        loadsModelByModel: Bool = false,
         makeReadOnce: @escaping @Sendable () -> StartupReadOnce?,
         read: @escaping @Sendable (_ model: ModelInfo, _ readOnce: StartupReadOnce?) -> Numbers
     ) {
+        self.loadsModelByModel = loadsModelByModel
         self.makeReadOnce = makeReadOnce
         self.read = read
     }

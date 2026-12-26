@@ -485,6 +485,10 @@ public actor ProviderLoop {
     /// nil until then, and where the start command read it.
     public internal(set) var registrationNumbers: RegistrationRead.Numbers?
     internal var earlyKernelList = EarlyKernelList.shared
+    /// Set while, and after, this start loads model by model.
+    internal var startupModelReads: StartupModelReads?
+    /// The local API's place in the start has passed while models were read.
+    internal var opensLocalAPIOnceRead = false
 
     /// Guards against concurrent loads. `modelsLoading` tracks which models
     /// are mid-load; waiters suspend until the first loader finishes.

@@ -135,6 +135,12 @@ final class StartupWeightReading: @unchecked Sendable {
     /// For a model about to time its kernels, which a read beside it would disturb.
     func waitUntilRead() { reading.wait() }
 
+    /// A local API has opened in the middle of a load: the arrays not begun yet
+    /// are read as while somebody may be served.
+    func localAPIHasOpened() {
+        if usesManyReaders { setManyReaders(false) }
+    }
+
     /// After the last model of the start, or when the start stops.
     func end() {
         if usesManyReaders { setManyReaders(false) }

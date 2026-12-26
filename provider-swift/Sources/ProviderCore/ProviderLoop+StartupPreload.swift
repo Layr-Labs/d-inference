@@ -251,17 +251,21 @@ extension ProviderLoop {
         if backend.startupSelftest {
             selfTestClosure = { modelId in try await me.startupPreloadSelfTest(modelId: modelId) }
         }
+        let modelReads = startupModelReads
         let onSelfTestFailed: @Sendable (String, String) -> Void = { modelId, message in
-            TelemetryClient.shared.emit(
-                kind: .engineHealth,
-                severity: .warn,
-                message: "startup self-test decode failed",
-                fields: [
-                    "model": .string(modelId),
-                    "error": .string(message),
-                    "fail_closed": .bool(failClosed),
-                ]
-            )
+            let send: @Sendable () -> Void = {
+                TelemetryClient.shared.emit(
+                    kind: .engineHealth,
+                    severity: .warn,
+                    message: "startup self-test decode failed",
+                    fields: [
+                        "model": .string(modelId),
+                        "error": .string(message),
+                        "fail_closed": .bool(failClosed),
+                    ]
+                )
+            }
+            if let modelReads { modelReads.report(send) } else { send() }
         }
         let deps = StartupPreloader.Dependencies(
             freeMemoryGb: { await me.startupPreloadFreeMemoryGb() },
@@ -288,6 +292,7 @@ extension ProviderLoop {
         let started = clock.now
         let driver = Task {
             let summary = await preloader.run(candidates: plan)
+            await modelReads?.readTheRest()
             await me.startupReading.end()
             await me.startupReadOnce?.end()
             await me.earlyKernelList.end()
@@ -383,16 +388,24 @@ extension ProviderLoop {
     }
 
     /// Nobody is served before registration, except by the local endpoint with
-    /// a model of this start that is already loaded.
+    /// a model of this start that is already loaded. A start that loads model
+    /// by model opens that endpoint later, and begins every read itself.
     private func startupPreloadWillLoad(_ modelID: String, next: String?) {
+        let isModelByModel = startupModelReads != nil
         startupReading.willLoad(
             modelID,
-            next: next.flatMap { startupEarlyRead(of: $0) },
+            next: isModelByModel ? nil : next.flatMap { startupEarlyRead(of: $0) },
             nobodyIsServed: startupPreloadGateWaiter != nil && !servingDrain.refusing
-                && (modelSlots.isEmpty || loopConfig.localEndpoint == nil))
+                && (modelSlots.isEmpty || loopConfig.localEndpoint == nil
+                    || (isModelByModel && localServerTask == nil)))
     }
 
     private func startupPreloadLoad(modelId: String) async throws {
+        defer { startupModelReads?.loadEnds() }
+        if let modelReads = startupModelReads {
+            guard await modelReads.loadBegins(modelId) else { throw CancellationError() }
+            try Task.checkCancellation()
+        }
         if let override = startupPreloadLoadOverride {
             try await override(modelId)
             return

@@ -29,6 +29,7 @@ extension ProviderLoop {
         stopLocalEndpoint()
         startupPreloadTask?.cancel()
         startupPreloadGateWaiter?.cancel()
+        startupModelReads?.stop()
         startupReadOnce?.end()
         earlyKernelList.end()
         cancelLoadWaiters()

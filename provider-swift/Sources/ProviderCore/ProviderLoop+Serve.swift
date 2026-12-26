@@ -137,7 +137,7 @@ extension ProviderLoop {
         // models. It starts after the bounded metadata prewarm, but still before
         // the coordinator connection, so local serving keeps coordinator
         // independence while a cached assistant can join the first target load.
-        if let localEndpoint = loopConfig.localEndpoint {
+        if let localEndpoint = loopConfig.localEndpoint, mayOpenLocalAPI() {
             startLocalEndpoint(localEndpoint)
         }
         defer { stopLocalEndpoint() }
@@ -169,7 +169,15 @@ extension ProviderLoop {
         writeDaemonState()
         let preloadLivenessRefresh = startPreloadLivenessRefresh()
         // A control-only member loads no solo models at startup or ever.
-        if !isClusterMember { await runStartupPreloadGate() }
+        if !isClusterMember {
+            let modelReads = startupModelReads
+            await withTaskCancellationHandler {
+                await runStartupPreloadGate()
+                await finishRegistrationReads()
+            } onCancel: {
+                modelReads?.stop()
+            }
+        }
         // The placement record exists from the first start that serves, even
         // when the preload gate returned before reading it.
         ensureAutopilotPlacementRecordExists()

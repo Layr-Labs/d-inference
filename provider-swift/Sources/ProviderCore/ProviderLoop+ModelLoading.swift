@@ -37,7 +37,7 @@ extension ProviderLoop {
         modelId: String, allowEviction: Bool = true, revisionUpdate: Bool = false,
         revisionDirectory: URL? = nil, autopilotCommandId: String? = nil, autopilotRelaunch: Bool = false
     ) async throws {
-        try requireRegistrationNumbers()
+        try requireRegistrationNumbers(for: modelId)
         try FlashNextLoadRefusal.check(modelId, type: (advertisedModels[modelId] ?? autopilotInventoryModels[modelId])?.modelType)
         if isClusterMember {
             // A member loads nothing: only its live pair slot is resident, and
@@ -527,11 +527,13 @@ extension ProviderLoop {
                         EarlyEnginePreparation.startKernelTest(
                             for: $0, modelID: modelId, modelType: modelInfo.modelType)
                     },
-                    didReadWeights: { [startupReading, weightReaderFromDisk] _ in
+                    didReadWeights: { [startupReading, startupModelReads, weightReaderFromDisk] _ in
                         startupReading.weightsAreInPlace(read: weightReaderFromDisk)
+                        startupModelReads?.goOn()
                     },
-                    willTimeKernels: { [startupReading] in
+                    willTimeKernels: { [startupReading, startupModelReads] in
                         startupReading.waitUntilRead()
+                        startupModelReads?.timingBegins()
                         kernelWarmup.waitUntilCompiled()
                         ImageResizeWarmup.waitUntilResized()
                         PagedKernelPreflight.waitForEarly()
@@ -542,6 +544,8 @@ extension ProviderLoop {
                             from: modelPath, modelID: modelId, verifiedArtifacts: vaultedArtifacts,
                             requireVerifiedArtifacts: requireVerifiedArtifacts)
                     })
+                // A model times its kernels as the last step of that call.
+                startupModelReads?.timingEnds()
             }
             if requireVerifiedArtifacts {
                 do {

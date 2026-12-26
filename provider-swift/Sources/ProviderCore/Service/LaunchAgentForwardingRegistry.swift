@@ -1066,6 +1066,7 @@ public enum LaunchAgentForwardingRegistry {
         "DARKBLOOM_INKLING2_GATE_FEW",
         "DARKBLOOM_INKLING2_CERTIFIED_VERIFY",
         "DARKBLOOM_INKLING2_CERTIFIED_BAN",
+        "DARKBLOOM_INKLING2_CERTIFIED_HEAD",
         "DARKBLOOM_INKLING2_PREP_ANY_LENGTH",
         "DARKBLOOM_INKLING2_ROW_SKIP",
         "DARKBLOOM_INKLING2_SIBLING_VERIFY",
@@ -1128,7 +1129,7 @@ public enum LaunchAgentForwardingRegistry {
         // charges its state what it then holds at most; off unless set.
         "DARKBLOOM_INKLING2_DSPARK_BOUNDED_ROWS",
         // SDK-read, once per process: the parts of Inkling 2's small drafter, on by
-        // default on an M5 Ultra and an M3 Ultra (`inklingDrafterSettings`). A `0`
+        // default on every chip (`inklingDrafterSettings`). A `0`
         // turns each off; `DARKBLOOM_FASTER_0113=0` turns all of them off.
         "DARKBLOOM_INKLING2_ADAPTIVE_DEPTH",
         "DARKBLOOM_INKLING2_DSPARK_APPROX_BASE",

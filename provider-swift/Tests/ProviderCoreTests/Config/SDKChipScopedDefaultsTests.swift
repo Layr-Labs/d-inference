@@ -243,7 +243,7 @@ struct SDKChipScopedDefaultsTests {
             #expect(read([SDKFeatureDefaults.faster0113Key: "0", key: "1"]) == "1")
             for chip in [
                 "Apple M5 Max", "Apple M5 Pro", "Apple M5", "Apple M4 Max", "Apple M3 Max", "Apple M3",
-                "Apple M2 Ultra", "Apple M1 Ultra", "Unknown",
+                "Apple M2 Ultra", "Unknown",
             ] {
                 #expect(read([:], chip) == "1", "\(chip)")
                 #expect(read([key: "0"], chip) == "0", "\(chip)")

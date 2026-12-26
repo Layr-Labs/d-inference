@@ -3,7 +3,8 @@ import Foundation
 @testable import ProviderCore
 import Testing
 
-/// Inkling 2 Mini's small drafter is on by default on every chip. No other model
+/// Inkling 2 Mini's small drafter is on by default on every chip, on an M1 without its
+/// fixed draft count (`SDKGPULimitDefaultsTests`). No other model
 /// gets any of it, and an operator's off arrives, from a terminal and in the
 /// installed service.
 @Suite struct InklingDrafterDefaultsTests {
@@ -11,7 +12,7 @@ import Testing
     static let ultras = ["Apple M5 Ultra", "Apple M3 Ultra"]
     static let otherChips = [
         "Apple M5", "Apple M5 Pro", "Apple M5 Max", "Apple M4 Max", "Apple M3", "Apple M3 Max", "Apple M2 Ultra",
-        "Apple M1 Ultra", "Unknown",
+        "Unknown",
     ]
     static let chips = ultras + otherChips
     static let inkling = "thinkingmachines/Inkling-2-Mini"

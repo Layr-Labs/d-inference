@@ -380,6 +380,29 @@ public enum SDKFeatureDefaults {
     static let inklingOnOtherChips: [String] =
         inklingDrafterKeys + [inklingAnyPromptLengthKey, inklingBannedTokenHeadKey]
 
+    /// `0` gives Inkling 2 the full output layer it had before 0.11.0. A repair, so
+    /// `DARKBLOOM_FASTER_0113=0` leaves it on.
+    static let inklingOutputHeadKey = "DARKBLOOM_INKLING2_CERTIFIED_HEAD"
+
+    /// `keys` for a GPU without a 64-bit atomic maximum. The small output head's
+    /// programs need one: macOS cannot build them there, and the load would end the
+    /// process. Inkling 2 takes the full output layer instead, and its rounds the
+    /// draft count that measured time picks: the fixed one belongs to the small head.
+    static func withoutAtomicMaximum64(_ keys: [String]) -> [String] {
+        keys.filter { $0 != Inkling2MTPProfilePolicy.fixedDraftKey && $0 != "DARKBLOOM_INKLING2_ADAPTIVE_DEPTH" }
+            + [inklingOutputHeadKey]
+    }
+
+    /// Whether the GPU has a 64-bit atomic maximum: from an M2 on (Apple's Metal
+    /// Feature Set Tables, family Apple8). Any other chip's GPU is asked. No answer
+    /// means no: the full output layer runs everywhere.
+    static func hasAtomicMaximum64(chipName: String, gpu: () -> Bool?) -> Bool {
+        switch parseChipIdentity(chipName).0 {
+        case .m2, .m3, .m4, .m5, .m6: return true
+        case .m1, .unknown: return gpu() ?? false
+        }
+    }
+
     /// One shipping-profile setting: the value the profile sets and the value
     /// an operator sets to roll that one key back, which reaches an installed
     /// service wherever it differs from the value. A rollback reproduces the
@@ -847,7 +870,7 @@ public enum SDKFeatureDefaults {
     }
 
     static func defaultValue(for key: String) -> String {
-        inklingDrafterValues[key] ?? (key == qwen4CohortRowsKey ? "2" : "1")
+        inklingDrafterValues[key] ?? (key == qwen4CohortRowsKey ? "2" : key == inklingOutputHeadKey ? "0" : "1")
     }
 
     // The SDK still owns architecture eligibility and per-kind sparse self-checks.
@@ -870,9 +893,16 @@ public enum SDKFeatureDefaults {
     }
 
     /// The running Mac's list: `onByDefault` plus its chip's switches
-    /// (`machdep.cpu.brand_string`). `apply` turns these on.
+    /// (`machdep.cpu.brand_string`) and what its GPU cannot run. `apply` sets these.
     public static var resolvedOnByDefault: [String] {
-        chipScopedOnByDefault(chipName: MTPAutomaticVerificationPolicy.resolvedChipName(nil))
+        startOnByDefault(
+            chipName: MTPAutomaticVerificationPolicy.resolvedChipName(nil),
+            gpuHasAtomicMaximum64: { MTLCreateSystemDefaultDevice()?.supportsFamily(.apple8) })
+    }
+
+    static func startOnByDefault(chipName: String, gpuHasAtomicMaximum64: () -> Bool?) -> [String] {
+        let keys = chipScopedOnByDefault(chipName: chipName)
+        return hasAtomicMaximum64(chipName: chipName, gpu: gpuHasAtomicMaximum64) ? keys : withoutAtomicMaximum64(keys)
     }
 
     static let constraintSpansKey = "DARKBLOOM_CONSTRAINT_SPANS"
@@ -912,7 +942,7 @@ public enum SDKFeatureDefaults {
         qwen4CohortRowsKey,
         "DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS",
     ]).union(m5UltraOnly).union(m3UltraOnly).union(m5MaxDefaults).union(providerPromotions.keys)
-        .union(inklingDrafterKeys)
+        .union(inklingDrafterKeys).union([inklingOutputHeadKey])
 
     /// The keys a parent `darkbloom` injected: named in `environment`'s marker
     /// and still set, injectable at the release value, or a shipping-profile
@@ -1196,7 +1226,8 @@ public enum SDKFeatureDefaults {
                         logprobBuilds: Set<String> = [],
                         logitBiasBuilds: Set<String> = []) -> String? {
         var on = injected.sorted().map { key in
-            if [qwen4CohortRowsKey, inklingBannedTokenHeadKey].contains(key) || inklingDrafterValues[key] != nil {
+            if [qwen4CohortRowsKey, inklingBannedTokenHeadKey, inklingOutputHeadKey].contains(key)
+                || inklingDrafterValues[key] != nil {
                 return "\(key)=\(defaultValue(for: key))"
             }
             // A built-in shipping-profile setting, with its value.

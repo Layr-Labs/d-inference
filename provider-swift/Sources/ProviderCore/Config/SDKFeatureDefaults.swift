@@ -396,7 +396,7 @@ public enum SDKFeatureDefaults {
     /// Inkling 2's joined layer step with 32 outputs in a threadgroup, which adds up
     /// inside one SIMD group. With 8 or 16 it stores matrix products in threadgroup
     /// memory and reads them behind a SIMD-group barrier, an order Metal's rules do
-    /// not promise. Shown to hold on an M5 only, so every other chip starts with this.
+    /// not promise. An M5 has given the same words that way; other chips start with this.
     /// A repair, so `DARKBLOOM_FASTER_0113=0` leaves it on; `0` takes it back.
     static let inklingLayerOutputsKey = "DARKBLOOM_INKLING2_MIXDOWN_OUTS"
     static let inklingLayerOutputs = "32"

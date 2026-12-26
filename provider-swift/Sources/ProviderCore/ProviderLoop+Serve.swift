@@ -65,6 +65,14 @@ extension ProviderLoop {
             return
         }
 
+        // Behind that decision, and before anything loads, listens or connects.
+        guard await readForRegistration() else {
+            guard await shutdownBeforeRegistration() else {
+                throw InferenceError.modelLoadFailed("Native MiMo startup shutdown remains pending or requires process restart")
+            }
+            return
+        }
+
         // Maintain the entire encrypted SSD-cache root even when no model is
         // loaded. This is metadata/file-only work: no weights or KV arrays are
         // constructed. It closes TTL and shared disk-budget gaps for unloaded dirs.
@@ -207,7 +215,8 @@ extension ProviderLoop {
         // through the live advertised set: identical to loopConfig.models at
         // defaults, minus any model the startup self-test retired when the
         // operator opted into startup_selftest_fail_closed.
-        let registrationModels = loopConfig.models.filter { advertisedModels[$0.id] != nil }
+        try requireRegistrationNumbers()
+        let registrationModels = registeredConfig.models.filter { advertisedModels[$0.id] != nil }
         let coordinatorConfig = CoordinatorClientConfig(
             url: loopConfig.coordinatorURL,
             hardware: loopConfig.hardware,
@@ -219,7 +228,7 @@ extension ProviderLoop {
             registrationAttestation: registrationAttestation,
             authToken: loopConfig.authToken,
             runtimeHashes: runtimeWithMetallib,
-            modelHashes: loopConfig.modelHashes,
+            modelHashes: registeredConfig.modelHashes,
             privacyCapabilities: privacyCapabilitiesForRegistration(),
             runtimeCapabilities: loopConfig.runtimeCapabilities,
             privateOnly: loopConfig.config.coordinator.privateOnly,

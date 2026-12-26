@@ -5,7 +5,7 @@ import ProviderCore
 /// model selection and Autopilot policy are live across scheduled windows;
 /// all other inputs stay frozen.
 struct ScheduledWindowSelection {
-    private let startup: ProviderLoopConfig
+    private var startup: ProviderLoopConfig
     private var hasOpenedWindow = false
     private var hasSeenConfigFile: Bool
     private var usesSavedSelection = false
@@ -17,6 +17,13 @@ struct ScheduledWindowSelection {
     init(startup: ProviderLoopConfig, configFileExists: Bool) {
         self.startup = startup
         self.hasSeenConfigFile = configFileExists
+    }
+
+    /// The numbers a window's provider read for its registration, as the read
+    /// gave them: every later window registers them as the start's own. A window
+    /// that closed during its read has none, and the next one reads.
+    mutating func noteRegistrationNumbers(_ numbers: RegistrationRead.Numbers) {
+        startup = startup.registering(numbers)
     }
 
     /// The start doesn't go straight on to its loads: they read in full.

@@ -479,6 +479,12 @@ public actor ProviderLoop {
     /// Why that server couldn't listen, for `status` and `local` (`DaemonState.localAPIFailure`); nil while it
     /// listens or there is none.
     internal var localEndpointFailure: DaemonState.LocalAPIFailure?
+    /// A local API this start opens only once its models are checked.
+    internal var awaitsLocalAPI = false
+    /// What this service read for its registration itself (`RegistrationRead`);
+    /// nil until then, and where the start command read it.
+    public internal(set) var registrationNumbers: RegistrationRead.Numbers?
+    internal var earlyKernelList = EarlyKernelList.shared
 
     /// Guards against concurrent loads. `modelsLoading` tracks which models
     /// are mid-load; waiters suspend until the first loader finishes.

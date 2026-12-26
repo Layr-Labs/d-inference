@@ -32,6 +32,10 @@ extension ProviderLoop {
     /// is on before the endpoint can take a request.
     func startLocalEndpoint(_ cfg: LocalInferenceHTTPConfig) {
         guard localServerTask == nil else { return }
+        guard hasRegistrationNumbers else {
+            logger.error("Local OpenAI endpoint not started: this start is still checking its model files")
+            return
+        }
         do {
             try LocalBindPolicy.validateBind(host: cfg.host, authRequired: cfg.requiresAuth)
         } catch {
@@ -85,6 +89,7 @@ extension ProviderLoop {
 
     /// Records why the local endpoint isn't up, and publishes it at once.
     private func noteLocalEndpointFailure(_ failure: DaemonState.LocalAPIFailure) {
+        awaitsLocalAPI = false
         localEndpointFailure = failure
         writeDaemonState()
     }
@@ -191,6 +196,7 @@ extension ProviderLoop {
         let mode = isClusterMember ? "the pair's leader, beside Darkbloom" : "unified mode"
         logger.info("Local OpenAI endpoint listening on \(cfg.host):\(port) (\(mode))")
         localEndpointFailure = nil
+        awaitsLocalAPI = false
         try? LocalEndpoint.writeInfo(LocalEndpoint.Info(
             host: cfg.host,
             port: port,

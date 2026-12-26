@@ -69,7 +69,7 @@ struct DoctorLocalAPI {
         guard let state = facts.running else { return nil }
         if state.servesOnlyItsOwner { return .local }
         if facts.live?.pid == state.pid { return .both }
-        return state.localAPIFailure != nil ? .both : .network
+        return state.localAPIFailure != nil || state.localAPIStarting == true ? .both : .network
     }
 
     /// How this Mac serves on its own: the running provider's way, else the saved choice; nil when neither says.
@@ -234,6 +234,9 @@ struct DoctorLocalAPI {
                 return line("address", .fail, "\(LocalEndpoint.baseURL(host: failure.host, port: failure.port)) isn't up",
                             fix: LocalFirstWords.whyNotUp(failure, nextFree: facts.nextFreePort(failure.port),
                                                           server: .singleMac(paired: facts.pair.paired)))
+            }
+            if state.localAPIStarting == true {
+                return line("address", .info, "\(shown) — \(Status.localAPIStartingWords)")
             }
             return line("address", .warn, "\(shown) — not listening yet", fix: "`\(cli) status` shows how this Mac serves")
         }

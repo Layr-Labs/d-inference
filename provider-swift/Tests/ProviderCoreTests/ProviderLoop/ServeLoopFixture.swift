@@ -48,7 +48,11 @@ struct ServeLoopFixture: Sendable {
         models: [ModelInfo] = [],
         backend: BackendSettings = BackendSettings(),
         modelType: String? = nil,
-        artifactHashes: [String: String] = [:]
+        artifactHashes: [String: String] = [:],
+        modelHashes: [String: String] = [:],
+        modelHashFingerprints: [String: String] = [:],
+        registrationRead: RegistrationRead? = nil,
+        localEndpoint: LocalInferenceHTTPConfig? = nil
     ) async throws -> ServeLoopFixture {
         let mock = MockCoordinator()
         let localURL = try await mock.start().mockProviderWebSocketURL()
@@ -75,7 +79,9 @@ struct ServeLoopFixture: Sendable {
                     coordinator: .init(
                         url: coordinatorURL,
                         heartbeatIntervalSecs: heartbeatIntervalSecs,
-                        privateOnly: privateOnly))),
+                        privateOnly: privateOnly)),
+                modelHashes: modelHashes, modelHashFingerprints: modelHashFingerprints,
+                localEndpoint: localEndpoint, registrationRead: registrationRead),
             attestationSigner: signer, kvBudgetForTesting: budget)
         await loop.setServeUsesHostServicesForTesting(false)
         await loop.setDaemonStateFileForTesting(directory.appendingPathComponent("state.json"))

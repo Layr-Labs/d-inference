@@ -37,6 +37,7 @@ extension ProviderLoop {
         modelId: String, allowEviction: Bool = true, revisionUpdate: Bool = false,
         revisionDirectory: URL? = nil, autopilotCommandId: String? = nil, autopilotRelaunch: Bool = false
     ) async throws {
+        try requireRegistrationNumbers()
         try FlashNextLoadRefusal.check(modelId, type: (advertisedModels[modelId] ?? autopilotInventoryModels[modelId])?.modelType)
         if isClusterMember {
             // A member loads nothing: only its live pair slot is resident, and
@@ -437,7 +438,8 @@ extension ProviderLoop {
             // engine build the coordinator's cold-load routing pays for.
             let loadStartedAt = ContinuousClock.now
             CoreImageProgramFolder.shared.prepare()
-            let kernelWarmup = KernelWarmup.start(modelID: modelId, modelType: modelInfo.modelType)
+            let kernelWarmup = KernelWarmup.start(
+                modelID: modelId, modelType: modelInfo.modelType, early: earlyKernelList)
             ImageResizeWarmup.start(modelID: modelId, directory: modelPath)
             defer {
                 kernelWarmup.finish()

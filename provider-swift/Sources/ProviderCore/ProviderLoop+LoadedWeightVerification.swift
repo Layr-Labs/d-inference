@@ -152,6 +152,7 @@ extension ProviderLoop {
     /// while this process ran. A refusal is recorded and thrown as an ordinary
     /// load failure. A model with no accepted digest passes.
     func requireAcceptedWeightDigest(modelId: String, preLoadHash: String?) async throws {
+        try requireRegistrationNumbers()
         let accepted = await acceptedWeightDigests(modelId: modelId)
         if accepted.isEmpty { return }
         if let preLoadHash {

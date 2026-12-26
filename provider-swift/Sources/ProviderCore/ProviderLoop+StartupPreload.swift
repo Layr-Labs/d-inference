@@ -214,7 +214,12 @@ extension ProviderLoop {
     internal func runStartupPreloadGate() async -> StartupPreloadGateOutcome {
         // Loads that go on after the timeout still take their reads.
         var loadsGoOn = false
-        defer { if !loadsGoOn { startupReadOnce?.end() } }
+        defer {
+            if !loadsGoOn {
+                startupReadOnce?.end()
+                earlyKernelList.end()
+            }
+        }
         if servingDrain.owner == .addonHold {
             logger.info("Startup preload skipped: an add-on holds this Mac; models load after it releases")
         }
@@ -285,6 +290,7 @@ extension ProviderLoop {
             let summary = await preloader.run(candidates: plan)
             await me.startupReading.end()
             await me.startupReadOnce?.end()
+            await me.earlyKernelList.end()
             await me.finishStartupPreload(summary: summary, elapsed: clock.now - started)
         }
         startupPreloadTask = driver

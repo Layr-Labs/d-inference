@@ -253,6 +253,9 @@ public enum LaunchAgentForwardingRegistry {
             // Off unless exactly `1`: a load of the start takes the full read
             // made for the registration instead of making a second one.
             StartupReadOnce.environmentKey: binary,
+            // Off unless exactly `1`, and only with the one above: the service
+            // makes that read, its first model's kernel list beside it.
+            RegistrationRead.environmentKey: binary,
             // On unless exactly `0`, which decodes base64 media character by
             // character.
             FastBase64Media.environmentKey: binary,

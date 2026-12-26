@@ -30,6 +30,7 @@ extension ProviderLoop {
         startupPreloadTask?.cancel()
         startupPreloadGateWaiter?.cancel()
         startupReadOnce?.end()
+        earlyKernelList.end()
         cancelLoadWaiters()
         guard await stopAppAttestWorkerAndWait() else {
             writeDaemonState()

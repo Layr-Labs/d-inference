@@ -71,6 +71,7 @@ extension DaemonState {
         case pressure, pressureShedRefusals
         // The state file's snake-case coder writes `local_api_failure` and reads it back as `localApiFailure`.
         case localAPIFailure = "localApiFailure"
+        case localAPIStarting = "localApiStarting"
         case bootSecurityHold
     }
 
@@ -120,6 +121,7 @@ extension DaemonState {
         addonHold = try c.decodeIfPresent(AddonHoldSnapshot.self, forKey: .addonHold)
         meFirst = try c.decodeIfPresent(MeFirstSnapshot.self, forKey: .meFirst)
         localAPIFailure = try c.decodeIfPresent(LocalAPIFailure.self, forKey: .localAPIFailure)
+        localAPIStarting = try c.decodeIfPresent(Bool.self, forKey: .localAPIStarting)
         bootSecurityHold = try c.decodeIfPresent([String].self, forKey: .bootSecurityHold)
         pressure = try c.decodeIfPresent(DaemonPressureCoding.self, forKey: .pressure)?.signal
         pressureShedRefusals = try c.decodeIfPresent(UInt64.self, forKey: .pressureShedRefusals)
@@ -170,6 +172,7 @@ extension DaemonState {
         try c.encodeIfPresent(addonHold, forKey: .addonHold)
         try c.encodeIfPresent(meFirst, forKey: .meFirst)
         try c.encodeIfPresent(localAPIFailure, forKey: .localAPIFailure)
+        try c.encodeIfPresent(localAPIStarting, forKey: .localAPIStarting)
         try c.encodeIfPresent(bootSecurityHold, forKey: .bootSecurityHold)
         try c.encodeIfPresent(pressure.map(DaemonPressureCoding.init), forKey: .pressure)
         try c.encodeIfPresent(pressureShedRefusals, forKey: .pressureShedRefusals)

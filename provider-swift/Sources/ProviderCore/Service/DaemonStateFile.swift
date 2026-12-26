@@ -161,6 +161,11 @@ public struct DaemonState: Codable, Sendable, Equatable {
     /// absence as "Darkbloom network only". Nil while it listens or there is
     /// none, and for older daemons.
     public var localAPIFailure: LocalAPIFailure?
+    /// True while this provider still checks its models and opens its local
+    /// API only behind that (`RegistrationRead`), so `status`, `doctor` and
+    /// `local` don't read its absence as "Darkbloom network only". Nil
+    /// otherwise, and for older daemons.
+    public var localAPIStarting: Bool?
     /// While this service holds Darkbloom serving off for boot security, the
     /// refusals it holds for (`BootSecurityIssue.Kind` raw values, from its
     /// own checks). Nil otherwise, and for older daemons.

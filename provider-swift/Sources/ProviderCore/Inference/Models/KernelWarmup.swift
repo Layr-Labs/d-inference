@@ -37,18 +37,24 @@ final class KernelWarmup: Sendable {
     private let started: Bool
     /// The model whose kernels stay ready after its load.
     private let keptFor: String?
+    private let freeAll: @Sendable () -> Void
 
-    private init(started: Bool, keptFor: String? = nil) {
+    init(started: Bool, keptFor: String? = nil, free: @escaping @Sendable () -> Void = { KernelWarmup.free() }) {
         self.started = started
         self.keptFor = keptFor
+        freeAll = free
     }
 
-    /// Call after the runtime metallib is bound to MLX.
+    var isStarted: Bool { started }
+
+    /// Call after the runtime metallib is bound to MLX. A list begun before
+    /// this load for its model goes on as this load's (`EarlyKernelList`).
     static func start(
         modelID: String, modelType: String?,
-        environment: [String: String] = ProcessInfo.processInfo.environment
+        environment: [String: String] = ProcessInfo.processInfo.environment, early: EarlyKernelList = .shared
     ) -> KernelWarmup {
         record(environment)
+        if let begun = early.takeOver(modelID: modelID, modelType: modelType) { return begun }
         KeptKernels.shared.free()
         guard
             let list = list(
@@ -88,7 +94,12 @@ final class KernelWarmup: Sendable {
     /// when the load ends, also when it failed.
     func finish() {
         guard started else { return }
-        if let keptFor { KeptKernels.shared.keep(for: keptFor) } else { Self.free() }
+        if let keptFor { KeptKernels.shared.keep(for: keptFor) } else { freeAll() }
+    }
+
+    /// Ends a list no load goes on with.
+    func abandon() {
+        if started { freeAll() }
     }
 
     fileprivate static func free() {

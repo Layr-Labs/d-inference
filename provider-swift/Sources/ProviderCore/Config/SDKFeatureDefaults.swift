@@ -383,8 +383,10 @@ public enum SDKFeatureDefaults {
     /// Inkling 2's draft count by a fixed price table instead of measured time. The
     /// prices are the two Ultras' and it never goes below two drafts, so a chip whose
     /// speed nobody measured goes on measuring, down to none where drafts do not pay.
+    /// The small head beside a ban goes with it: the engine offers the head to a round
+    /// with drafts only while their count is fixed.
     static let inklingFixedCount: Set<String> = [
-        Inkling2MTPProfilePolicy.fixedDraftKey, "DARKBLOOM_INKLING2_ADAPTIVE_DEPTH",
+        Inkling2MTPProfilePolicy.fixedDraftKey, "DARKBLOOM_INKLING2_ADAPTIVE_DEPTH", inklingBannedTokenHeadKey,
     ]
 
     /// `0` gives Inkling 2 the full output layer it had before 0.11.0. A repair, so

@@ -69,7 +69,7 @@ import Testing
         let length = SDKFeatureDefaults.inklingAnyPromptLengthKey, ban = SDKFeatureDefaults.inklingBannedTokenHeadKey
         for chip in Self.otherChips {
             let read = Self.started(chip: chip, installed: installed)
-            #expect(read[length] == "1" && read[ban] == "1", "\(chip)")
+            #expect(read[length] == "1" && read[ban] == (Self.fixedCountChips.contains(chip) ? "1" : nil), "\(chip)")
             let off = Self.started([SDKFeatureDefaults.faster0113Key: "0"], chip: chip, installed: installed)
             #expect(off[length] == nil && off[ban] == nil, "\(chip)")
         }

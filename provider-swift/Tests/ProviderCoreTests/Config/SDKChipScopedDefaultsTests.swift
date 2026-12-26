@@ -228,11 +228,11 @@ struct SDKChipScopedDefaultsTests {
         #expect(SDKFeatureDefaults.m3UltraOnly == ["DARKBLOOM_INKLING2_CERTIFIED_BAN"])
     }
 
-    /// Inkling 2's small output head beside a banned token is on by default everywhere but on an M5 Ultra, whose kernel
-    /// list was recorded without it. An operator's value arrives, from a terminal and in the installed service, the
+    /// Inkling 2's small output head beside a banned token acts only with a fixed draft count: it is on by default on an
+    /// M3 Ultra and an M5 Max, not on an M5 Ultra, whose kernel list was recorded without it. An operator's value arrives, from a terminal and in the installed service, the
     /// emergency off leaves it out, an M5 Ultra clears what another chip's parent process passed on, and the start line
     /// names it with its value.
-    @Test func inklingsBannedTokenHeadIsOffOnAnM5UltraOnly() throws {
+    @Test func inklingsBannedTokenHeadIsOnWithAFixedDraftCountOnly() throws {
         let key = "DARKBLOOM_INKLING2_CERTIFIED_BAN", ultra = "Apple M3 Ultra"
         #expect(SDKFeatureDefaults.injectableKeys.contains(key) && SDKFeatureDefaults.fasterIn0113.contains(key))
         for installed in [false, true] {
@@ -243,12 +243,12 @@ struct SDKChipScopedDefaultsTests {
             #expect(read([key: "0"]) == "0")
             #expect(read([SDKFeatureDefaults.faster0113Key: "0"]) == nil)
             #expect(read([SDKFeatureDefaults.faster0113Key: "0", key: "1"]) == "1")
+            #expect(read([:], "Apple M5 Max") == "1")
             for chip in [
-                "Apple M5 Max", "Apple M5 Pro", "Apple M5", "Apple M4 Max", "Apple M3 Max", "Apple M3",
-                "Apple M2 Ultra", "Unknown",
+                "Apple M5 Pro", "Apple M5", "Apple M4 Max", "Apple M3 Max", "Apple M3", "Apple M2 Ultra", "Unknown",
             ] {
-                #expect(read([:], chip) == "1", "\(chip)")
-                #expect(read([key: "0"], chip) == "0", "\(chip)")
+                #expect(read([:], chip) == nil, "\(chip)")
+                #expect(read([key: "1"], chip) == "1", "\(chip)")
             }
             #expect(read([:], "Apple M5 Ultra") == nil)
             #expect(read([key: "1"], "Apple M5 Ultra") == "1")

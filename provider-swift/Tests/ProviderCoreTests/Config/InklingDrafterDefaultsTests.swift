@@ -3,10 +3,9 @@ import Foundation
 @testable import ProviderCore
 import Testing
 
-/// Inkling 2 Mini's small drafter is on by default on every chip, on an M1 without its
-/// fixed draft count (`SDKGPULimitDefaultsTests`). No other model
-/// gets any of it, and an operator's off arrives, from a terminal and in the
-/// installed service.
+/// Inkling 2 Mini's small drafter is on by default on every chip, its fixed draft count
+/// on three of them only (an M1: `SDKGPULimitDefaultsTests`). No other model gets any
+/// of it, and an operator's off arrives, from a terminal and in the installed service.
 @Suite struct InklingDrafterDefaultsTests {
     static let settings = SDKFeatureDefaults.inklingDrafterSettings
     static let ultras = ["Apple M5 Ultra", "Apple M3 Ultra"]
@@ -15,6 +14,7 @@ import Testing
         "Unknown",
     ]
     static let chips = ultras + otherChips
+    static let fixedCountChips = ultras + ["Apple M5 Max"]
     static let inkling = "thinkingmachines/Inkling-2-Mini"
     static let sdkStride = GemmaLayerSubmission.sdkEnvironmentKey
 
@@ -49,10 +49,18 @@ import Testing
         ])
     }
 
+    /// The fixed count's prices are the Ultras': a chip nobody measured measures itself.
+    static func gets(_ key: String, _ chip: String) -> Bool {
+        fixedCountChips.contains(chip) || !SDKFeatureDefaults.inklingFixedCount.contains(key)
+    }
+
     @Test(arguments: chips, [false, true])
-    func everyChipGetsAllOfIt(chip: String, installed: Bool) {
+    func everyChipGetsItAndThreeTheFixedCount(chip: String, installed: Bool) {
         let read = Self.started(chip: chip, installed: installed)
-        for setting in Self.settings { #expect(read[setting.key] == setting.value, "\(setting.key)") }
+        for setting in Self.settings {
+            #expect(read[setting.key] == (Self.gets(setting.key, chip) ? setting.value : nil), "\(setting.key)")
+        }
+        #expect(read["DARKBLOOM_INKLING2_SIBLING_VERIFY"] == "0", "with the small drafter it could change a word")
     }
 
     /// The two Ultras keep the settings their kernel lists were recorded with.
@@ -119,7 +127,8 @@ import Testing
                 let read = Self.started([setting.key: value], chip: chip, installed: installed)
                 #expect(read[setting.key] == value, "\(setting.key)=\(value)")
                 for other in Self.settings where other.key != setting.key {
-                    #expect(read[other.key] == other.value, "\(other.key) beside \(setting.key)")
+                    let value = Self.gets(other.key, chip) ? other.value : nil
+                    #expect(read[other.key] == value, "\(other.key) beside \(setting.key)")
                 }
             }
         }

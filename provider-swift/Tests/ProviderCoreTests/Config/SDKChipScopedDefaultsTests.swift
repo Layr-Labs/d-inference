@@ -185,9 +185,11 @@ struct SDKChipScopedDefaultsTests {
         }
         #expect(SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Ultra")
             == SDKFeatureDefaults.onByDefault + scoped + SDKFeatureDefaults.inklingDrafterKeys)
+        let measuring = SDKFeatureDefaults.inklingOnOtherChips
+            .filter { !SDKFeatureDefaults.inklingFixedCount.contains($0) }
         for chip in ["Apple M5", "Apple M5 Pro", "Apple M3 Max", "Apple M4 Max", "Unknown"] {
             #expect(SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip)
-                == SDKFeatureDefaults.onByDefault + SDKFeatureDefaults.inklingOnOtherChips, "\(chip)")
+                == SDKFeatureDefaults.onByDefault + measuring, "\(chip)")
         }
     }
 
@@ -302,7 +304,7 @@ struct SDKChipScopedDefaultsTests {
         let forwarded = LaunchAgent.passthroughEnvironment(from: parent.set, injected: [])
         let pro = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Pro")
         let child = SDKFeatureDefaults.plan(onByDefault: pro, environment: parent.set)
-        #expect(Set(child.unset) == expected)
+        #expect(Set(child.unset) == expected.union(SDKFeatureDefaults.inklingFixedCount))
         for key in expected {
             #expect(parent.set[key] == "1" && forwarded[key] == nil, "\(key)")
             for word in ["0", "off", "false", "no"] {

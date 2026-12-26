@@ -380,17 +380,23 @@ public enum SDKFeatureDefaults {
     static let inklingOnOtherChips: [String] =
         inklingDrafterKeys + [inklingAnyPromptLengthKey, inklingBannedTokenHeadKey]
 
+    /// Inkling 2's draft count by a fixed price table instead of measured time. The
+    /// prices are the two Ultras' and it never goes below two drafts, so a chip whose
+    /// speed nobody measured goes on measuring, down to none where drafts do not pay.
+    static let inklingFixedCount: Set<String> = [
+        Inkling2MTPProfilePolicy.fixedDraftKey, "DARKBLOOM_INKLING2_ADAPTIVE_DEPTH",
+    ]
+
     /// `0` gives Inkling 2 the full output layer it had before 0.11.0. A repair, so
     /// `DARKBLOOM_FASTER_0113=0` leaves it on.
     static let inklingOutputHeadKey = "DARKBLOOM_INKLING2_CERTIFIED_HEAD"
 
     /// `keys` for a GPU without a 64-bit atomic maximum. The small output head's
-    /// programs need one: macOS cannot build them there, and the load would end the
-    /// process. Inkling 2 takes the full output layer instead, and its rounds the
-    /// draft count that measured time picks: the fixed one belongs to the small head.
+    /// programs need one, and Apple's compiler refuses to build them without it.
+    /// Inkling 2 takes the full output layer instead, and its rounds the draft count
+    /// that measured time picks: the fixed one belongs to the small head.
     static func withoutAtomicMaximum64(_ keys: [String]) -> [String] {
-        keys.filter { $0 != Inkling2MTPProfilePolicy.fixedDraftKey && $0 != "DARKBLOOM_INKLING2_ADAPTIVE_DEPTH" }
-            + [inklingOutputHeadKey]
+        keys.filter { !inklingFixedCount.contains($0) } + [inklingOutputHeadKey]
     }
 
     /// Whether the GPU has a 64-bit atomic maximum: from an M2 on (Apple's Metal
@@ -888,7 +894,7 @@ public enum SDKFeatureDefaults {
         case (.m5, .ultra): return onByDefault + m5UltraOnly + inklingDrafterKeys
         case (.m3, .ultra): return onByDefault + m3Ultra + inklingDrafterKeys
         case (.m5, .max): return onByDefault + m5MaxDefaults + inklingOnOtherChips
-        default: return onByDefault + inklingOnOtherChips
+        default: return onByDefault + inklingOnOtherChips.filter { !inklingFixedCount.contains($0) }
         }
     }
 

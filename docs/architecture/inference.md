@@ -4799,9 +4799,14 @@ enters it both after a comma and without one, so an optional nested object
 costs its own size once however many optional siblings precede it; a
 grammar's state count grows with the schema, as its cost does. The
 100,000-state limit is checked while the automaton is built
-(`GemmaByteNFABuilder.maxStates`), so a schema past it is refused within one
-value of the limit, before the minimum-distance pass, instead of after
-building the whole grammar
+(`GemmaByteNFABuilder.maxStates`), so building stops within one value of the
+limit, before the minimum-distance pass, instead of after the whole grammar.
+A forced call past it is built again compacted (`GemmaByteNFABuilder.forced`):
+an array without `maxItems` repeats one item instead of holding 16 copies, and
+if that is still too large, free strings also give up line breaks, tabs and
+`<` (`GemmaGrammarText`). A grammar within the limit is never compacted; the
+`auto` grammar is not either, and its request goes on without one. What the
+grammar still cannot hold is refused as `unsupported_forced_tool_choice`
 (`provider-swift/Sources/ProviderCore/Inference/Tools/GemmaToolConstraintGrammar.swift`,
 `provider-swift/Sources/ProviderCore/Inference/Tools/GemmaToolCallTokenConstraint.swift`).
 

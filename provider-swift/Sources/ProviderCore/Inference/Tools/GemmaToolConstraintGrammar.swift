@@ -36,6 +36,11 @@ struct GemmaByteNFABuilder {
         "compiled tool grammar exceeds the \(maxStates)-state safety limit")
 
     var nodes: [GemmaByteNFA.Node] = []
+    /// A list without `maxItems` repeats its last written item after a comma
+    /// instead of holding `maxArrayItems` copies (`forced`).
+    var repeatsOpenLists = false
+    /// Free text in the alphabet of `GemmaGrammarText` off (`forced`).
+    var narrowsText = false
     private struct MemberKey: Hashable {
         let scope: Int
         let index: Int
@@ -152,6 +157,8 @@ struct GemmaByteNFABuilder {
                 try objectMembers(properties),
                 literal("}"),
             ])
+        case .array(let items, let minItems, nil, _) where repeatsOpenLists:
+            core = try openList(items: items, minItems: minItems)
         case .array(let items, let minItems, let maxItems, _):
             let upper = maxItems ?? ToolConstraintSchemaCompiler.maxArrayItems
             core = try array(items: items, minItems: minItems, maxItems: upper)
@@ -349,6 +356,27 @@ struct GemmaByteNFABuilder {
         return .init(start: start.start, end: end)
     }
 
+    /// At least `minItems` items and no upper bound, as a list without
+    /// `maxItems` is declared: the last item written out repeats after a comma.
+    private mutating func openList(items: ToolValueSchema, minItems: Int) throws -> Fragment {
+        let start = literal("[")
+        var item = try value(items)
+        epsilon(start.end, item.start)
+        for _ in 0 ..< max(minItems - 1, 0) {
+            let comma = literal(",")
+            epsilon(item.end, comma.start)
+            item = try value(items)
+            epsilon(comma.end, item.start)
+        }
+        let comma = literal(",")
+        epsilon(item.end, comma.start)
+        epsilon(comma.end, item.start)
+        let close = literal("]")
+        epsilon(item.end, close.start)
+        if minItems == 0 { epsilon(start.end, close.start) }
+        return .init(start: start.start, end: close.end)
+    }
+
     private mutating func boundedRepetition(
         ranges: [ClosedRange<UInt8>],
         minimum: Int,
@@ -372,7 +400,7 @@ struct GemmaByteNFABuilder {
     /// (reserved as the Gemma quote-marker opener); with `GemmaGrammarText`
     /// on, `wideUTF8StringContent`.
     private mutating func utf8StringContent() -> Fragment {
-        if GemmaGrammarText.enabled { return wideUTF8StringContent() }
+        if GemmaGrammarText.enabled, !narrowsText { return wideUTF8StringContent() }
         let start = node()
         let end = node()
         nodes[start].permissiveStringLoop = true
@@ -530,6 +558,25 @@ struct GemmaByteNFABuilder {
             start: start,
             accepting: [accept],
             minBytesToAccept: Self.minimumByteDistances(nodes: nodes, accepting: [accept]))
+    }
+
+    /// `build` for a forced call, which cannot be served without its grammar.
+    /// One within `maxStates` is exactly the one `build` returns. Past it, lists
+    /// without `maxItems` repeat an item (`repeatsOpenLists`), and only if that
+    /// is still too large is free text narrowed too (`narrowsText`):
+    /// `ToolConstraintSchemaCompiler.grammarCost` charges a free string 24, near
+    /// the narrow one's 32 states and far from the wide one's 182.
+    static func forced(tools: [CompiledToolSchema], allowsParallel: Bool) throws -> GemmaByteNFA {
+        for (repeatsOpenLists, narrowsText) in [(false, false), (true, false), (true, true)] {
+            var builder = GemmaByteNFABuilder()
+            builder.repeatsOpenLists = repeatsOpenLists
+            builder.narrowsText = narrowsText
+            do {
+                let nfa = try builder.build(tools: tools, allowsParallel: allowsParallel)
+                if nfa.nodes.count <= maxStates { return nfa }
+            } catch let error as ToolConstraintSchemaError where error == stateLimitError {}
+        }
+        throw stateLimitError
     }
 
     private static func minimumByteDistances(

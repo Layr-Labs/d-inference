@@ -108,7 +108,7 @@ final class GemmaToolCallTokenConstraint: CBv2TokenConstraint, @unchecked Sendab
         vocabulary: GemmaTokenVocabulary,
         masksEnabled: Bool,
         minimumBudget: Int = 1, autoPlanning: Bool = false,
-        forcedScan: Bool = GemmaForcedCallScan.isEnabled
+        forcedScan: Bool = GemmaForcedCallScan.isEnabled, compactsOversized: Bool = false
     ) throws -> CompiledSeed {
         let seedBudget = max(seedBudgetFloor, minimumBudget)
         let proto = try GemmaToolCallTokenConstraint(
@@ -117,7 +117,8 @@ final class GemmaToolCallTokenConstraint: CBv2TokenConstraint, @unchecked Sendab
             allowsParallel: allowsParallel,
             maxTokens: seedBudget,
             vocabulary: vocabulary,
-            masksEnabled: masksEnabled, autoPlanning: autoPlanning, forcedScan: forcedScan)
+            masksEnabled: masksEnabled, autoPlanning: autoPlanning, forcedScan: forcedScan,
+            compactsOversized: compactsOversized)
         let minLength = proto.completionCache[0]?.length ?? 1
         let envelopeRequired = proto.viabilityEnvelopeCache[0]?.requiredRemaining ?? 0
         let initialClosure = proto.dfaStates[0]
@@ -196,7 +197,7 @@ final class GemmaToolCallTokenConstraint: CBv2TokenConstraint, @unchecked Sendab
         maxTokens: Int,
         vocabulary: GemmaTokenVocabulary,
         masksEnabled: Bool = ToolConstraintMasks.isEnabled, autoPlanning: Bool = false,
-        forcedScan: Bool = GemmaForcedCallScan.isEnabled
+        forcedScan: Bool = GemmaForcedCallScan.isEnabled, compactsOversized: Bool = false
     ) throws {
         self.masksEnabled = masksEnabled
         self.forcedScan = forcedScan
@@ -212,9 +213,13 @@ final class GemmaToolCallTokenConstraint: CBv2TokenConstraint, @unchecked Sendab
         self.maxTokens = maxTokens
         self.vocabulary = vocabulary
         self.fallbackTokenID = vocabulary.fallbackTokenID
-        var builder = GemmaByteNFABuilder()
-        let nfa = try builder.build(
-            tools: tools, allowsParallel: allowsParallel)
+        let nfa: GemmaByteNFA
+        if compactsOversized {
+            nfa = try GemmaByteNFABuilder.forced(tools: tools, allowsParallel: allowsParallel)
+        } else {
+            var builder = GemmaByteNFABuilder()
+            nfa = try builder.build(tools: tools, allowsParallel: allowsParallel)
+        }
         guard nfa.nodes.count <= GemmaByteNFABuilder.maxStates else {
             throw GemmaByteNFABuilder.stateLimitError
         }

@@ -45,9 +45,11 @@ import Testing
             onByDefault: SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M3 Ultra"), environment: [:])
         #expect(parent.set[Self.key] == "32")
         #expect(LaunchAgent.passthroughEnvironment(from: parent.set, injected: [])[Self.key] == nil)
-        let child = SDKFeatureDefaults.plan(
-            onByDefault: SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Ultra"), environment: parent.set)
-        #expect(child.unset.contains(Self.key) && child.set[Self.key] == nil)
+        for chip in Self.m5 {
+            let child = SDKFeatureDefaults.plan(
+                onByDefault: SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip), environment: parent.set)
+            #expect(child.unset.contains(Self.key) && child.set[Self.key] == nil, "\(chip)")
+        }
         let line = try #require(SDKFeatureDefaults.summary(environment: [Self.key: "32"], injected: [Self.key]))
         #expect(line.contains("\(Self.key)=32"))
     }

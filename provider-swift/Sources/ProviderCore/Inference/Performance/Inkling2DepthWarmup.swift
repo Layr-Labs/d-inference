@@ -240,11 +240,13 @@ enum Inkling2PracticeTexts: Equatable, Sendable {
     }
 
     /// What a load still runs once the list is ready. The lists are recorded on
-    /// an M5 Ultra and an M3 Ultra with everything as shipped there: one other
+    /// an M5 Ultra and an M3 Ultra with everything as shipped there then: one other
     /// Inkling setting can ask for kernels no list has. The shipped drafter
     /// picks each round's count from accepted drafts and a fixed cost table, so
     /// a slow first round does not move it. With one more, one missing or one
-    /// other value, or on another chip, every text stays.
+    /// other value, or on another chip, every text stays. An M3 Ultra's list is
+    /// older than its layer step and never ready with it (`KernelWarmup.list`),
+    /// so every text runs there too.
     static func afterKernelList(
         chipName: String? = nil, environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Inkling2PracticeTexts {

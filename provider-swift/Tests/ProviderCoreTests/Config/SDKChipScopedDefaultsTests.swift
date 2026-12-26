@@ -155,9 +155,9 @@ struct SDKChipScopedDefaultsTests {
     }
 
     @Test func rowBlocksRollbackClearsOnlyAParentsMarkedDefault() {
-        // On a chip where this release leaves it off.
+        // In a build without the default: every chip has it on since 0.11.3.
         let key = "DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS"
-        let ultra = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Pro")
+        let ultra = SDKFeatureDefaults.onByDefault
         #expect(!SDKFeatureDefaults.m5UltraOnly.contains(key))
         #expect(SDKFeatureDefaults.injectableKeys.contains(key))
         let parent = [SDKFeatureDefaults.injectedMarkerKey: key, key: "1"]
@@ -186,7 +186,8 @@ struct SDKChipScopedDefaultsTests {
         #expect(SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Ultra")
             == SDKFeatureDefaults.onByDefault + scoped + SDKFeatureDefaults.inklingDrafterKeys)
         for chip in ["Apple M5", "Apple M5 Pro", "Apple M3 Max", "Apple M4 Max", "Unknown"] {
-            #expect(SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip) == SDKFeatureDefaults.onByDefault, "\(chip)")
+            #expect(SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip)
+                == SDKFeatureDefaults.onByDefault + SDKFeatureDefaults.inklingOnOtherChips, "\(chip)")
         }
     }
 
@@ -225,10 +226,11 @@ struct SDKChipScopedDefaultsTests {
         #expect(SDKFeatureDefaults.m3UltraOnly == ["DARKBLOOM_INKLING2_CERTIFIED_BAN"])
     }
 
-    /// Inkling 2's small output head beside a banned token is on by default on an M3 Ultra only. An operator's value
-    /// arrives, from a terminal and in the installed service, the emergency off leaves it out, every other chip clears
-    /// what an M3 Ultra's parent process passed on, and the start line names it with its value.
-    @Test func inklingsBannedTokenHeadIsOnOnAnM3UltraOnly() throws {
+    /// Inkling 2's small output head beside a banned token is on by default everywhere but on an M5 Ultra, whose kernel
+    /// list was recorded without it. An operator's value arrives, from a terminal and in the installed service, the
+    /// emergency off leaves it out, an M5 Ultra clears what another chip's parent process passed on, and the start line
+    /// names it with its value.
+    @Test func inklingsBannedTokenHeadIsOffOnAnM5UltraOnly() throws {
         let key = "DARKBLOOM_INKLING2_CERTIFIED_BAN", ultra = "Apple M3 Ultra"
         #expect(SDKFeatureDefaults.injectableKeys.contains(key) && SDKFeatureDefaults.fasterIn0113.contains(key))
         for installed in [false, true] {
@@ -240,20 +242,20 @@ struct SDKChipScopedDefaultsTests {
             #expect(read([SDKFeatureDefaults.faster0113Key: "0"]) == nil)
             #expect(read([SDKFeatureDefaults.faster0113Key: "0", key: "1"]) == "1")
             for chip in [
-                "Apple M5 Ultra", "Apple M5 Max", "Apple M5 Pro", "Apple M5", "Apple M4 Max", "Apple M3 Max", "Apple M3",
+                "Apple M5 Max", "Apple M5 Pro", "Apple M5", "Apple M4 Max", "Apple M3 Max", "Apple M3",
                 "Apple M2 Ultra", "Apple M1 Ultra", "Unknown",
             ] {
-                #expect(read([:], chip) == nil, "\(chip)")
-                #expect(read([key: "1"], chip) == "1", "\(chip)")
+                #expect(read([:], chip) == "1", "\(chip)")
+                #expect(read([key: "0"], chip) == "0", "\(chip)")
             }
+            #expect(read([:], "Apple M5 Ultra") == nil)
+            #expect(read([key: "1"], "Apple M5 Ultra") == "1")
         }
         let parent = SDKFeatureDefaults.plan(
             onByDefault: SDKFeatureDefaults.chipScopedOnByDefault(chipName: ultra), environment: [:])
-        for chip in ["Apple M5 Ultra", "Apple M5 Max", "Unknown"] {
-            let child = SDKFeatureDefaults.plan(
-                onByDefault: SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip), environment: parent.set)
-            #expect(child.unset.contains(key), "\(chip)")
-        }
+        let child = SDKFeatureDefaults.plan(
+            onByDefault: SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Ultra"), environment: parent.set)
+        #expect(child.unset.contains(key))
         let line = try #require(SDKFeatureDefaults.summary(environment: [key: "1"], injected: [key]))
         #expect(line.contains("\(key)=1"))
     }
@@ -294,7 +296,8 @@ struct SDKChipScopedDefaultsTests {
             "DARKBLOOM_QWEN4_QSA_SELECTOR_V2", "DARKBLOOM_QWEN4_QSA_GATHER_V2",
             "DARKBLOOM_QWEN4_MIRROR_BOUNDED", "DARKBLOOM_QWEN4_SPARSE_VERIFY_BATCH"])
         let defaults = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Max")
-        #expect(Set(defaults) == Set(SDKFeatureDefaults.onByDefault).union(expected))
+        #expect(Set(defaults)
+            == Set(SDKFeatureDefaults.onByDefault).union(expected).union(SDKFeatureDefaults.inklingOnOtherChips))
         let parent = SDKFeatureDefaults.plan(onByDefault: defaults, environment: [:])
         let forwarded = LaunchAgent.passthroughEnvironment(from: parent.set, injected: [])
         let pro = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Pro")

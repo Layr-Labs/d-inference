@@ -1,7 +1,6 @@
 // Copyright © 2026 Eigen Labs.
 
-/// Inkling 2 Mini's small drafter, on by default on an M5 Ultra and an M3
-/// Ultra, the two chips it was measured and compared on. Off on every other.
+/// Inkling 2 Mini's small drafter, on by default on every chip.
 extension SDKFeatureDefaults {
     /// Read by Inkling 2 alone: the names below by its own files, the adaptive
     /// draft count and the command buffers in shared code that asks whether the

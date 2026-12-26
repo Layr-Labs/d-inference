@@ -307,7 +307,7 @@ public enum SDKFeatureDefaults {
     /// 0.10.20, drained): four rows with 32K-token prompts decode 1.16x per
     /// row (19.2 -> 22.2 tok/s; run-to-run noise 0.02); a lone long prompt
     /// and four short ones are unchanged (1.02x, 1.00x). On by default as part
-    /// of the small drafter (`inklingDrafterSettings`: M5 Ultra and M3 Ultra).
+    /// of the small drafter (`inklingDrafterSettings`).
     static let inklingRowBlocks: [String] = ["DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS"]
 
     /// Gemma 4's checked M5 decode kernels (`DARKBLOOM_GEMMA4_FUSED_NORMS`, read
@@ -345,7 +345,8 @@ public enum SDKFeatureDefaults {
 
     /// Inkling 2's prepared prompt projections read the prompt's length at run
     /// time instead of compiling a kernel for each one (SDK-read, once per
-    /// process). Outputs have the same bits; shown on an M5 Ultra, so on there only.
+    /// process). Outputs have the same bits. Off on an M3 Ultra only, whose
+    /// kernel list was recorded without it.
     static let inklingAnyPromptLengthKey = "DARKBLOOM_INKLING2_PREP_ANY_LENGTH"
 
     /// A restored prompt's byte planes joined by the element
@@ -370,9 +371,14 @@ public enum SDKFeatureDefaults {
     /// Inkling 2's own files alone; tokens are unchanged.
     static let inklingBannedTokenHeadKey = "DARKBLOOM_INKLING2_CERTIFIED_BAN"
 
-    /// Process-wide switches on by default only on an M3 Ultra, the one chip
-    /// their speed was measured on.
+    /// What an M3 Ultra adds to every chip's switches.
     static let m3UltraOnly: [String] = [inklingBannedTokenHeadKey]
+
+    /// Inkling 2's speed settings on every chip but the two Ultras, whose kernel
+    /// lists were recorded with the settings `chipScopedOnByDefault` gives them.
+    /// Which Macs may serve Inkling 2 is decided by the catalog's `min_ram_gb`.
+    static let inklingOnOtherChips: [String] =
+        inklingDrafterKeys + [inklingAnyPromptLengthKey, inklingBannedTokenHeadKey]
 
     /// One shipping-profile setting: the value the profile sets and the value
     /// an operator sets to roll that one key back, which reaches an installed
@@ -858,8 +864,8 @@ public enum SDKFeatureDefaults {
         switch parseChipIdentity(chipName) {
         case (.m5, .ultra): return onByDefault + m5UltraOnly + inklingDrafterKeys
         case (.m3, .ultra): return onByDefault + m3Ultra + inklingDrafterKeys
-        case (.m5, .max): return onByDefault + m5MaxDefaults
-        default: return onByDefault
+        case (.m5, .max): return onByDefault + m5MaxDefaults + inklingOnOtherChips
+        default: return onByDefault + inklingOnOtherChips
         }
     }
 

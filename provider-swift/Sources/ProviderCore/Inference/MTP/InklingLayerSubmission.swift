@@ -8,7 +8,7 @@ import Foundation
 enum InklingLayerSubmission {
     /// An on word gives Inkling 2's engine the measured stride; `0`, `off`,
     /// `false`, `no`, unset or anything else leaves the SDK's default. A start
-    /// sets it on an M5 Ultra and an M3 Ultra (`inklingDrafterSettings`).
+    /// sets it on every chip (`inklingDrafterSettings`).
     static let environmentKey = "DARKBLOOM_INKLING_LAYER_SUBMIT"
     /// The value `DARKBLOOM_CBV2_LAYER_SUBMIT=1` sets for every engine.
     static let measuredStride = 1

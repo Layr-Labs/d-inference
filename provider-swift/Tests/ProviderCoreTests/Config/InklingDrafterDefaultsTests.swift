@@ -3,12 +3,17 @@ import Foundation
 @testable import ProviderCore
 import Testing
 
-/// Inkling 2 Mini's small drafter is on by default on an M5 Ultra and an M3
-/// Ultra. No other chip and no other model gets any of it, and an operator's
-/// off arrives, from a terminal and in the installed service.
+/// Inkling 2 Mini's small drafter is on by default on every chip. No other model
+/// gets any of it, and an operator's off arrives, from a terminal and in the
+/// installed service.
 @Suite struct InklingDrafterDefaultsTests {
     static let settings = SDKFeatureDefaults.inklingDrafterSettings
-    static let chips = ["Apple M5 Ultra", "Apple M3 Ultra"]
+    static let ultras = ["Apple M5 Ultra", "Apple M3 Ultra"]
+    static let otherChips = [
+        "Apple M5", "Apple M5 Pro", "Apple M5 Max", "Apple M4 Max", "Apple M3", "Apple M3 Max", "Apple M2 Ultra",
+        "Apple M1 Ultra", "Unknown",
+    ]
+    static let chips = ultras + otherChips
     static let inkling = "thinkingmachines/Inkling-2-Mini"
     static let sdkStride = GemmaLayerSubmission.sdkEnvironmentKey
 
@@ -44,18 +49,25 @@ import Testing
     }
 
     @Test(arguments: chips, [false, true])
-    func bothUltrasGetAllOfIt(chip: String, installed: Bool) {
+    func everyChipGetsAllOfIt(chip: String, installed: Bool) {
         let read = Self.started(chip: chip, installed: installed)
         for setting in Self.settings { #expect(read[setting.key] == setting.value, "\(setting.key)") }
     }
 
-    @Test(arguments: [
-        "Apple M5", "Apple M5 Pro", "Apple M5 Max", "Apple M4 Max", "Apple M3", "Apple M3 Max", "Apple M2 Ultra",
-        "Apple M1 Ultra", "Unknown",
-    ])
-    func noOtherChipGetsAnyOfIt(chip: String) {
-        let read = Self.started(chip: chip, installed: false)
-        for setting in Self.settings { #expect(read[setting.key] == nil, "\(setting.key)") }
+    /// The two Ultras keep the settings their kernel lists were recorded with.
+    @Test(arguments: [false, true])
+    func theTwoSettingsBesideTheDrafterAreOnWhereNoListForbidsThem(installed: Bool) {
+        let length = SDKFeatureDefaults.inklingAnyPromptLengthKey, ban = SDKFeatureDefaults.inklingBannedTokenHeadKey
+        for chip in Self.otherChips {
+            let read = Self.started(chip: chip, installed: installed)
+            #expect(read[length] == "1" && read[ban] == "1", "\(chip)")
+            let off = Self.started([SDKFeatureDefaults.faster0113Key: "0"], chip: chip, installed: installed)
+            #expect(off[length] == nil && off[ban] == nil, "\(chip)")
+        }
+        let m5 = Self.started(chip: Self.ultras[0], installed: installed)
+        let m3 = Self.started(chip: Self.ultras[1], installed: installed)
+        #expect(m5[length] == "1" && m5[ban] == nil)
+        #expect(m3[length] == nil && m3[ban] == "1")
     }
 
     /// Every name says Inkling, none is a process-wide switch of the engine, and
@@ -127,7 +139,7 @@ import Testing
 
     /// The library leaves the second candidate out on every chip; no start turns
     /// it on, `DARKBLOOM_FASTER_0113=0` included, and an operator's `1` arrives.
-    @Test(arguments: chips + ["Apple M5 Max", "Apple M5 Pro", "Apple M5", "Apple M4 Max", "Apple M3 Max", "Unknown"])
+    @Test(arguments: chips)
     func noStartBringsTheSecondCandidateBack(chip: String) {
         let key = "DARKBLOOM_INKLING2_SIBLING_VERIFY"
         for installed in [false, true] {
@@ -138,7 +150,7 @@ import Testing
         }
     }
 
-    /// A child on another chip, or a build without the default, drops what its parent set.
+    /// A build without the default drops what its parent set.
     @Test func aChildDropsWhatAParentSet() {
         let parent = Self.started(chip: Self.chips[0], installed: false)
         #expect(LaunchAgent.passthroughEnvironment(from: parent, injected: [])

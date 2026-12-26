@@ -2,6 +2,8 @@
 
 import Foundation
 import MLXLLM
+import MLXLMCommon
+import MLXVLM
 import ProviderCoreFoundation
 import Testing
 
@@ -51,17 +53,32 @@ import Testing
         #expect(!taken("mtp.safetensors", Self.text), "a file this load doesn't read")
     }
 
-    /// Inkling 2's vision tower lies in the file its load reads, and its
-    /// drafter in a file of its own beside it.
-    @Test func inklingsTowerAndDrafterAreNotKept() throws {
-        let folder = try Folder(["model_type": Inkling2ModelIdentity.modelType])
+    /// Inkling 2's picture tower lies in the file its load reads, and the load
+    /// reads it when it builds the model with the tower: as published, and not
+    /// for a text-only configuration. Its drafter has a file of its own.
+    @Test(arguments: ["as published", "text only", "no tower"])
+    func inklingsTowerIsKeptWhenItsLoadReadsIt(which: String) throws {
+        var config = try Inkling2PromptContractTests.configuration()
+        if which == "text only" { config["language_model_only"] = true }
+        if which == "no tower" { config["vision_config"] = nil }
+        let folder = try Folder(config)
         defer { folder.remove() }
-        let taken = try #require(HeldWeightNames.taken(byLoadOf: nil, in: folder.url))
+        let id = Inkling2ModelIdentity.upstreamModelID
+        let taken = try #require(HeldWeightNames.taken(byLoadOf: id, in: folder.url))
         for name in ["model.llm.layers.0.attn.q_proj.weight", "model.visuals.weight", "lm_head.weight"] {
             #expect(taken("model-1.safetensors", name), "\(name)")
             #expect(!taken("mtp.safetensors", name), "a file this load doesn't read")
         }
-        #expect(!taken("model-1.safetensors", "model.visual.blocks.0.attn.qkv.weight"))
+        // The model that load builds says itself what it leaves out. Nothing
+        // evaluates its parameters here.
+        _ = LiveInferenceFixtures.ensureMetallibColocated()
+        let built = try JSONDecoder().decode(
+            Inkling2VLMConfiguration.self, from: JSONSerialization.data(withJSONObject: config))
+        let buildsVLM = ModelContainerLoading.factorySelection(for: config, modelID: id) == .vision
+        let model: any BaseLanguageModel = buildsVLM ? Inkling2VLM(built) : Inkling2Model(built.model)
+        let tower = "model.visual.blocks.0.attn.qkv.weight"
+        #expect(taken("model-1.safetensors", tower) == !model.excludedCheckpointNamespaces.contains("model.visual"))
+        #expect(taken("model-1.safetensors", tower) == (which == "as published"))
     }
 
     @Test func nothingIsKeptForALoadNobodyKnowsBeforehand() throws {

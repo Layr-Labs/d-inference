@@ -32,16 +32,19 @@ enum HeldWeightNames {
         else { return nil }
         let modelType = config["model_type"] as? String
         let files = Set(weightMap.values)
+        // Whether the load builds the model with its picture tower, and so reads it.
+        let servesVision = ModelContainerLoading.factorySelection(for: config, modelID: modelID) == .vision
+            && config["vision_config"] is [String: Any] && config["language_model_only"] as? Bool != true
         if Inkling2ModelIdentity.isNativeType(modelType) {
-            // Its drafter's file is not in the index and is loaded by itself.
-            let unread = CheckpointNameMapping(Inkling2Model.unreadNamespaces.map { .excludePrefix($0) })
+            // What `Inkling2VLM` and `Inkling2Model` leave out. Its drafter's
+            // file is not in the index and is loaded by itself.
+            let unread = CheckpointNameMapping(
+                (servesVision ? [] : Inkling2Model.unreadNamespaces).map { .excludePrefix($0) })
             return { file, tensor in files.contains(file) && unread.mapName(tensor) != nil }
         }
         guard Qwen4ExpPLEResidency.isQwen4ExpModelType(modelType) else { return nil }
         // What `Qwen4Exp` and `Qwen4ExpTextModel` decide when they are built.
         let text = (config["text_config"] as? [String: Any])?["model_type"] ?? config["model_type"]
-        let servesVision = ModelContainerLoading.factorySelection(for: config, modelID: modelID) == .vision
-            && config["vision_config"] is [String: Any] && config["language_model_only"] as? Bool != true
         let isRead = Qwen4ExpCheckpointLoad.filter(
             mmapPLE: Qwen4ExpPLEResidency.useMmap(forModelType: text as? String), keepVisionTower: servesVision)
         return { file, tensor in files.contains(file) && isRead(tensor) }

@@ -457,7 +457,7 @@ extension ProviderLoop {
                 glmIdentitiesBeforeLoad = VerifiedWeightHashStore.fileIdentities(snapshotDir: modelPath)
                 try glmPlan.weights.recheck()
             } else {
-                verifiedDigest = try await readVerifiedWeights(modelId: modelId, modelPath: modelPath)
+                verifiedDigest = try await readWeightsForLoad(modelId: modelId, modelPath: modelPath)
             }
 
             if let beforeModelLoad {
@@ -525,8 +525,8 @@ extension ProviderLoop {
                         EarlyEnginePreparation.startKernelTest(
                             for: $0, modelID: modelId, modelType: modelInfo.modelType)
                     },
-                    didReadWeights: { [startupReading, loadWeightReader] _ in
-                        startupReading.weightsAreInPlace(read: loadWeightReader)
+                    didReadWeights: { [startupReading, weightReaderFromDisk] _ in
+                        startupReading.weightsAreInPlace(read: weightReaderFromDisk)
                     },
                     willTimeKernels: { [startupReading] in
                         startupReading.waitUntilRead()
@@ -552,6 +552,14 @@ extension ProviderLoop {
             }
             try Task.checkCancellation()
             if isShuttingDown { throw CancellationError() }
+
+            do {
+                try await confirmStartupRead(modelId: modelId)
+            } catch {
+                await newcomer.releaseAfterExternalResources()
+                clearCacheAfterConfirmedNativeOwnership()
+                throw error
+            }
 
             // The container holds only verified bytes: publish their digest.
             // The slot installs with it, and the signed challenge reports it.

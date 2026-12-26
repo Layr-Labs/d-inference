@@ -19,6 +19,9 @@ struct ScheduledWindowSelection {
         self.hasSeenConfigFile = configFileExists
     }
 
+    /// The start doesn't go straight on to its loads: they read in full.
+    func noteWaitsForWindow() { startup.readOnce?.end() }
+
     mutating func notePersistedSwitch() {
         usesSavedSelection = true
         hasSeenConfigFile = true

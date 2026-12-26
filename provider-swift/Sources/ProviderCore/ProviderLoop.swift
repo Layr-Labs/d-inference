@@ -990,6 +990,10 @@ public actor ProviderLoop {
     /// the preload driver is inside a slow model load.
     internal var startupPreloadGateWaiter: OneShotBoolContinuation?
     internal var startupReading = StartupWeightReading()
+    /// Full reads made for the registration that loads of this start take.
+    internal var startupReadOnce: StartupReadOnce?
+    /// Those a load took, until its files were compared once more.
+    internal var startupReadsInUse: [String: StartupReadOnce.KeptRead] = [:]
     /// Coalesces pre-registration teardown requested by the serve task and a
     /// concurrent signal handler. Detached from a cancelled schedule task.
     internal var preRegistrationCleanupTask: Task<Bool, Never>?
@@ -1356,6 +1360,7 @@ public actor ProviderLoop {
         self.preloadTaskStarted = preloadTaskStarted
         self.beforeModelLoad = beforeModelLoad
         self.liveModelHashes = config.modelHashes
+        self.startupReadOnce = config.readOnce
         self.modelHashFingerprints = config.modelHashFingerprints
         // Phase-1 complete — safe to touch self.logger now.
         // Operator-visible record of the resolved floor: on a measured-only

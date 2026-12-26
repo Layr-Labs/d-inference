@@ -104,5 +104,8 @@ final class CachedWeightFiles: @unchecked Sendable {
         }
     }
 
+    /// They leave the cache another way, or not at all.
+    func forget() { lock.withLock { files = [] } }
+
     deinit { drop() }
 }

@@ -250,6 +250,9 @@ public enum LaunchAgentForwardingRegistry {
             StartupWeightReading.earlyReadKey: binary,
             StartupWeightReading.manyReadersKey: binary,
             StartupWeightReading.weightsInPlaceKey: binary,
+            // Off unless exactly `1`: a load of the start takes the full read
+            // made for the registration instead of making a second one.
+            StartupReadOnce.environmentKey: binary,
             // On unless exactly `0`, which decodes base64 media character by
             // character.
             FastBase64Media.environmentKey: binary,

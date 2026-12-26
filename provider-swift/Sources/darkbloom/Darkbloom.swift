@@ -300,20 +300,31 @@ private let weightHashLogger = Logger(label: "darkbloom.WeightHasher")
 /// `VerifiedWeightHashStore` record while every file identity still matches,
 /// instead of reading its weights before the load reads them again; other
 /// models, and every changed snapshot, are hashed in full.
-func attachWeightHashes(to models: [ModelInfo], verifiedWeightHashesFile: URL? = nil) -> (
+///
+/// `readOnce` makes that read for each model in `chosen` whose load may take
+/// it (`mayTakeRegistrationRead`), and keeps it for the load of this start.
+func attachWeightHashes(
+    to models: [ModelInfo], verifiedWeightHashesFile: URL? = nil, readOnce: StartupReadOnce? = nil,
+    chosen: Set<String> = [], resolveLocalPath: (String) -> URL? = { ModelScanner.resolveLocalPath(modelID: $0) }
+) -> (
     [ModelInfo], hashes: [String: String], fingerprints: [String: String]
 ) {
     var hashes: [String: String] = [:]
     var fingerprints: [String: String] = [:]
     let withHashes = models.map { model -> ModelInfo in
         var updated = model
-        guard let snapshotDir = ModelScanner.resolveLocalPath(modelID: model.id) else {
+        guard let snapshotDir = resolveLocalPath(model.id) else {
             return updated
         }
+        let once = chosen.contains(model.id) && model.mayTakeRegistrationRead ? readOnce : nil
         // Capture before hashing so a concurrent change invalidates the observation.
         let fingerprint = WeightHasher.snapshotFingerprint(snapshotDir: snapshotDir)
         if let hash = registrationWeightHash(
-            for: model, snapshotDir: snapshotDir, verifiedWeightHashesFile: verifiedWeightHashesFile)
+            for: model, snapshotDir: snapshotDir, verifiedWeightHashesFile: verifiedWeightHashesFile,
+            computeHash: { directory, modelID in
+                if let once { return once.computeHash(snapshotDir: directory, modelID: modelID) }
+                return WeightHasher.computeHash(snapshotDir: directory, modelID: modelID)
+            })
         {
             updated.weightHash = hash
             hashes[model.id] = hash

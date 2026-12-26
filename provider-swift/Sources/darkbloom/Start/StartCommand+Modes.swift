@@ -333,8 +333,11 @@ extension Start {
                     && Qwen4NetworkPolicy.flashNextWithheldReason($0) == nil
             } : []
         let combined = selectedModels + inventory.filter { !selectedIDs.contains($0.id) }
+        let readOnce = StartupReadOnce.forStart(directories: selectedModels.filter(\.mayTakeRegistrationRead)
+            .compactMap { ModelScanner.resolveLocalPath(modelID: $0.id) })
         let (verified, modelHashes, modelHashFingerprints) = attachWeightHashes(
-            to: combined, verifiedWeightHashesFile: VerifiedWeightHashStore.path())
+            to: combined, verifiedWeightHashesFile: VerifiedWeightHashStore.path(),
+            readOnce: readOnce, chosen: selectedIDs)
         let models = verified.filter { selectedIDs.contains($0.id) }
         // Saved consent: the Autopilot set is the persisted selection plus
         // every verified catalog build in the cache this Mac can run. Builds
@@ -442,7 +445,8 @@ extension Start {
             autopilotInventory: autopilotInventory,
             autopilotPendingCandidates: autopilotPending,
             apnsRelayAvailable: Self.servingAPNsAvailable,
-            localOnlyModelIDs: localOnlyModelIDs
+            localOnlyModelIDs: localOnlyModelIDs,
+            readOnce: readOnce
         )
 
         do {
@@ -611,6 +615,7 @@ extension Start {
                 return
             }
             if !schedule.isActiveNow() {
+                selection.noteWaitsForWindow()
                 let wait = schedule.durationUntilNextActive()
                 print("Outside availability schedule; next window opens in \(formatDuration(wait)).")
                 if try await waitOutsideSchedule(seconds: wait, coordinatorURL: loopConfig.coordinatorURL) { return }

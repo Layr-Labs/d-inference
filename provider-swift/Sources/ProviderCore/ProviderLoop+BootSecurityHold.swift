@@ -21,6 +21,7 @@ extension ProviderLoop {
     /// next try, and drains serving had begun don't end it.
     internal func holdWithoutDarkbloomServing(_ refusals: [BootSecurityIssue], afterServing: Bool = false) async {
         if !afterServing { logServingOff(refusals) }
+        startupReadOnce?.end()
         let activity = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiatedAllowingIdleSystemSleep, .suddenTerminationDisabled, .automaticTerminationDisabled],
             reason: "Darkbloom provider waiting: boot security keeps serving off")

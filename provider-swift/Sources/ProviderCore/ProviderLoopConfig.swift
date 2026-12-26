@@ -62,6 +62,9 @@ public struct ProviderLoopConfig: Sendable {
     /// Catalog model IDs marked `metadata["local_only"] == true`, excluded from
     /// coordinator advertisement, network loading, switch, and Autopilot.
     public let localOnlyModelIDs: Set<String>
+    /// The full reads the start made for `modelHashes` that its loads may take;
+    /// nil without the switch.
+    public let readOnce: StartupReadOnce?
 
     public init(
         coordinatorURL: String,
@@ -84,7 +87,8 @@ public struct ProviderLoopConfig: Sendable {
         apnsRelayAvailable: Bool = false,
         enforceSovereignWeightAdmission: Bool = false,
         appAttestServingMode: String = AppAttestServingMode.serve,
-        localOnlyModelIDs: Set<String> = []
+        localOnlyModelIDs: Set<String> = [],
+        readOnce: StartupReadOnce? = nil
     ) {
         self.coordinatorURL = coordinatorURL
         self.hardware = hardware
@@ -107,6 +111,7 @@ public struct ProviderLoopConfig: Sendable {
         self.enforceSovereignWeightAdmission = enforceSovereignWeightAdmission
         self.appAttestServingMode = appAttestServingMode
         self.localOnlyModelIDs = localOnlyModelIDs
+        self.readOnce = readOnce
     }
 
     /// The owner's idle time where me first applies to this provider (`LocalSettings.meFirstIdle`), else nil. A

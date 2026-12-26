@@ -31,6 +31,7 @@ import MLX
 import MLXLLM
 import MLXLMCommon
 import ProviderCoreFoundation
+import os
 
 final class VerifiedWeightFiles: Sendable {
     fileprivate struct File: Sendable {
@@ -58,6 +59,7 @@ final class VerifiedWeightFiles: Sendable {
     private let held: [(tensors: HeldWeightTensors, sha256: Data)]
     /// The files to drop from the file cache once the load is done with them.
     private let cached: CachedWeightFiles?
+    private let fromMemory = os.OSAllocatedUnfairLock(initialState: false)
 
     /// The first read these files refused: bytes that changed since they
     /// were verified, or a file that was not among them.
@@ -103,6 +105,24 @@ final class VerifiedWeightFiles: Sendable {
         for file in held { file.tensors.close() }
         return bytes > 0
     }
+
+    /// Closes the files and leaves them in the file cache for the load that
+    /// takes this read; a later read reopens its file and checks it again.
+    func closeUntilNextRead() {
+        for reader in readers { reader.releaseUntilNextRead() }
+    }
+
+    /// Leaves clearing the file cache to the caller (`StartupReadOnce`).
+    func forgetFileCache() { cached?.forget() }
+
+    /// Whether some of these bytes may have come from the file cache instead of
+    /// the disk (`ProviderLoop.weightReaderFromDisk`). Noted before the read is
+    /// handed on, and stays with it.
+    var mayBeFromMemory: Bool { fromMemory.withLock { $0 } }
+    func noteMayBeFromMemory() { fromMemory.withLock { $0 = true } }
+
+    /// How the read came to its digests, for the log.
+    var howRead: String { "whole files" }
 
     /// Reads every integrity file of `snapshotDir` once. Nil when it has none
     /// or one cannot be read.

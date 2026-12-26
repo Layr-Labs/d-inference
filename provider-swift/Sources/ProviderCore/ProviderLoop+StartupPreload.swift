@@ -212,6 +212,9 @@ extension ProviderLoop {
     /// the background (`startupPreloadTask`); shutdown cancels it.
     @discardableResult
     internal func runStartupPreloadGate() async -> StartupPreloadGateOutcome {
+        // Loads that go on after the timeout still take their reads.
+        var loadsGoOn = false
+        defer { if !loadsGoOn { startupReadOnce?.end() } }
         if servingDrain.owner == .addonHold {
             logger.info("Startup preload skipped: an add-on holds this Mac; models load after it releases")
         }
@@ -228,6 +231,7 @@ extension ProviderLoop {
             return .nothingToPreload
         }
         startupPreloadPendingModels = plan.map(\.modelId)
+        startupReadOnce?.keepOnly(startupPreloadPendingModels)
         writeDaemonState()
 
         let timeout = Duration.seconds(Int64(max(1, backend.startupPreloadTimeoutSecs)))
@@ -280,6 +284,7 @@ extension ProviderLoop {
         let driver = Task {
             let summary = await preloader.run(candidates: plan)
             await me.startupReading.end()
+            await me.startupReadOnce?.end()
             await me.finishStartupPreload(summary: summary, elapsed: clock.now - started)
         }
         startupPreloadTask = driver
@@ -303,6 +308,7 @@ extension ProviderLoop {
         logger.warning(
             "Startup preload gate: exceeded \(backend.startupPreloadTimeoutSecs)s — registering now; "
                 + "remaining loads continue in the background (cold requests use the lazy-load path)")
+        loadsGoOn = true
         return .timedOut
     }
 
@@ -375,10 +381,7 @@ extension ProviderLoop {
     private func startupPreloadWillLoad(_ modelID: String, next: String?) {
         startupReading.willLoad(
             modelID,
-            next: next.flatMap { id -> StartupWeightReading.Model? in
-                guard !GLM5NextCoordinatorServing.isManagedModelID(id) else { return nil }
-                return ModelScanner.resolveLocalPath(modelID: id).map { .init(id: id, directory: $0) }
-            },
+            next: next.flatMap { startupEarlyRead(of: $0) },
             nobodyIsServed: startupPreloadGateWaiter != nil && !servingDrain.refusing
                 && (modelSlots.isEmpty || loopConfig.localEndpoint == nil))
     }

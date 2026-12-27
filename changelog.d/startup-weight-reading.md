@@ -1,4 +1,4 @@
-### Several models are ready sooner after a start, on M5 Ultra
+### The next model is read while the one before it finishes loading, on M5 Ultra
 
 - A start that loads several models now reads and verifies the next model's
   files while the model before it checks itself, and puts weights in place with

@@ -389,7 +389,7 @@ public enum SDKFeatureDefaults {
         Inkling2MTPProfilePolicy.fixedDraftKey, "DARKBLOOM_INKLING2_ADAPTIVE_DEPTH", inklingBannedTokenHeadKey,
     ]
 
-    /// `0` gives Inkling 2 the full output layer it had before 0.11.0. A repair, so
+    /// `0` gives Inkling 2 its full output layer. A repair, so
     /// `DARKBLOOM_FASTER_0113=0` leaves it on.
     static let inklingOutputHeadKey = "DARKBLOOM_INKLING2_CERTIFIED_HEAD"
 

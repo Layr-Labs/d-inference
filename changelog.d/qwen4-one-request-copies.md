@@ -1,4 +1,0 @@
-### Qwen4 takes text it repeats as drafts on M5 Ultra
-
-- A Qwen4-35B-A3B request that writes alone and repeats an earlier stretch of its own text, as a JSON answer often repeats the model's thoughts, takes up to five words of that stretch as drafts in one step. In our test with an early build of this release, one request at a time and about a third of the words JSON, the JSON was written about 22% faster and whole answers almost 5% faster; the thinking before it was up to 0.5% slower. The model still checks every word, so answers stay the same. `DARKBLOOM_QWEN4_MTP_COPY_STEP=0` turns this off.
-- The draft model looks at an answer's whole history up to 16,384 tokens instead of selecting parts of it, which makes its steps shorter in long answers (`DARKBLOOM_QWEN4_MTP_DENSE_HISTORY=0`), and three kernels of the sparse attention layers run with shorter machine code (`DARKBLOOM_QWEN4_SHORT_ATTENTION_CODE=0`).

@@ -122,8 +122,9 @@ decode together are unchanged.
 ### Gemma 4: larger draft rounds round like small steps (opt-in)
 
 `DARKBLOOM_GEMMA4_MTP_WIDE_WINDOWS=1` (off by default) lets a draft round of 8 to
-12 rows give the answers of the same requests without drafts. No shipped draft
-table has rounds that large yet.
+11 rows give the answers of the same requests without drafts. We have only seen
+this hold on an M5 Ultra; on other chips it may not. No shipped draft table has
+rounds that large yet.
 
 ### Fixes a rare crash with images when a Mac runs out of memory
 
@@ -146,7 +147,7 @@ table has rounds that large yet.
 
 ### Inkling 2 can draft a fixed number of tokens per round
 
-- `DARKBLOOM_INKLING_MTP_FIXED_DRAFT=<1 to 7>`: Inkling 2 Mini drafts the same number every round instead of adapting it, for measurements. Off by default; answers do not change.
+- `DARKBLOOM_INKLING_MTP_FIXED_DRAFT=<1 to 7>` sets how many tokens Inkling 2 Mini drafts per round instead of choosing by measured time. The default is `7` on an M5 Ultra, an M5 Max and an M3 Ultra, where a request drafts fewer when its drafts are turned down (`DARKBLOOM_INKLING2_ADAPTIVE_DEPTH`); on other chips it is off. Answers do not change.
 
 ### Inkling 2 uses its full output layer on an M1
 
@@ -164,7 +165,7 @@ table has rounds that large yet.
 
 ### Inkling 2 Mini's smaller drafter runs on every Mac that serves it
 
-- Its drafter runs in fewer bits and drafts each request over its own context. That no longer depends on the chip: any Mac with enough memory for Inkling 2 Mini uses it. On an M5 Ultra, an M3 Ultra and an M5 Max it also follows how many drafts each request accepts; other chips go on measuring how many pay off. The words stay the same. We measured its speed only on an M5 Ultra and an M5 Max. Other models are unchanged.
+- Its drafter runs in fewer bits and drafts each request over its own context. Both are new as defaults in 0.11.3, on every chip: any Mac with enough memory for Inkling 2 Mini uses them. On an M5 Ultra, an M3 Ultra and an M5 Max it also follows how many drafts each request accepts; other chips go on measuring how many pay off. The words stay the same. We measured its speed only on an M5 Ultra and an M5 Max. Other models are unchanged.
 - `DARKBLOOM_FASTER_0113=0` turns all of it off, and each part has a switch of its own. An operator's value also reaches an installed service.
 
 ### A Mac can report how much room it really has for Inkling 2
@@ -291,9 +292,9 @@ The map on the leaderboard names the source of its places, "IP Geolocation by DB
   to a conversation, and have to leave: when memory runs short, or before a
   model is unloaded. Smaller Macs and Only me write as before.
 - They use at most two thirds of the memory left for prompts, and no more than
-  24 GiB (48 GiB on Macs with 256 GB or more). They give it back before anything
-  else does, as soon as a request, a model load or another program needs it.
-  Restores from them need no disk read.
+  24 GiB (48 GiB on Macs with 256 GB or more). They are built to give their
+  memory back first when something else needs it; we haven't shown that in a test
+  yet. Restores from them need no disk read.
 - With `DARKBLOOM_PREFIX_CACHE_SSD_HOLD_SMALL=1` they also wait where only 10 to
   16 GiB fit, as beside a third model on a 96 GB Mac (off by default).
 - `DARKBLOOM_PREFIX_CACHE_SSD_HOLD_MAX_MB` changes the memory limit. Files keep

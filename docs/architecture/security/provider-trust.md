@@ -1,6 +1,6 @@
 # Provider trust with App Attest
 
-> Last updated: 2026-12-21
+> Last updated: 2026-12-28
 
 Qualified App Attest is the only provider authorization path. This explanation separates App Attest authorization from the shared dispatch checks, from the legacy evidence fields that remain, and from claims App Attest does not prove. The [authorization reference](../../reference/provider-authorization.md) owns configuration, deadlines and migration procedures.
 
@@ -298,9 +298,15 @@ serving uses (`ServingProcessEnvironment.scrubAtLaunch`), before the SDK
 defaults or MLX read it: MLX keeps some settings, such as its GPU
 architecture, from their first read. The forwarded-value check comes first: a
 key the LaunchAgent forwards stays only at a value the installed service would
-carry, so `MLX_ENABLE_TF32` stays only at exactly `0` or `1`. Only the MLX
-settings the provider documents (`ServingProcessEnvironment.honouredMLXKeys`)
-that the LaunchAgent does not forward stay at any value. A setting that writes request content
+carry, so `MLX_ENABLE_TF32` stays only at exactly `0` or `1`. A start that
+leaves a setting out for this reason says so once on standard error: the
+setting's name and the values the service takes, never the value it was given
+(`ServingProcessEnvironment.ignoredLine`). Where a Qwen4 profile setting is
+turned off by another value than `0`, `0` stands for that value, as in the
+installed service's own file (`LaunchAgentForwardingRegistry.zeroStandsFor`).
+Only the MLX settings the provider documents
+(`ServingProcessEnvironment.honouredMLXKeys`) that the LaunchAgent does not
+forward stay at any value. A setting that writes request content
 (logits, token IDs or error text: `ServingProcessEnvironment.requestDataKeys`)
 is removed there by a release build, whether or not that build reads it; a
 debug build keeps it for diagnosis. For example, the scrub uses

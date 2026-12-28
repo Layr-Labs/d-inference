@@ -1,6 +1,6 @@
 # SSD KV cache reference
 
-> Last updated: 2026-12-21
+> Last updated: 2026-12-28
 
 Set `DARKBLOOM_USAGE_SQLITE=0` and restart the provider to resume JSON snapshot writes.
 Existing SQLite history remains readable. Restoring the default imports JSON on the next write.

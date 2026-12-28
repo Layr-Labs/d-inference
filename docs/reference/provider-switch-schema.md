@@ -1,6 +1,6 @@
 # Provider switch schema matrix
 
-> Last updated: 2026-12-17
+> Last updated: 2026-12-28
 
 Generated from `ProviderSwitchSchema.entries` (schema `darkbloom_provider_switch_schema_v1`) by
 `darkbloom config-schema --format markdown`. Do not edit by hand. Scope is

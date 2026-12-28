@@ -1,6 +1,6 @@
 # Release A Provider Version
 
-> Last updated: 2026-12-22
+> Last updated: 2026-12-28
 
 Build, sign, notarize and publish an explicitly authorized provider artifact.
 The pipeline registers its exact official identity through the external platform

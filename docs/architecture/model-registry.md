@@ -1,6 +1,6 @@
 # Provider Model Registry Boundary
 
-> Last updated: 2026-12-22
+> Last updated: 2026-12-28
 
 Providers discover model identity through external registry manifests, then
 download and verify model bytes locally. The database and catalog API are owned
@@ -76,6 +76,16 @@ resumes the waiter once; cancellation closes the writer and leaves received
 bytes in the resumable `.part` file. `ModelDownloader.downloadFile` propagates
 `CancellationError` without retrying, allowing download tasks and their artifact
 writer lease to unwind.
+
+A model download and a file copy first compare the bytes they still need with
+the free space of the volume (`ModelDownloader.ensureAvailableCapacity`).
+Too little is an error of its own, `ModelCatalogError.insufficientDiskSpace`,
+with the bytes needed and the bytes free. A volume that does not report its free
+space is not refused. When a model revision the coordinator asks for ends that
+way, the provider keeps how much it needed
+(`ProviderLoop.noteModelRevisionFailure`). While the volume still has less, it
+does not hash the files again for another attempt
+(`ProviderLoop.modelRevisionStillLacksDisk`).
 
 Media discovery uses `ModelMediaPolicy.advertisesMedia` in
 `provider-swift/Sources/ProviderCoreFoundation/ModelMediaPolicy.swift`.

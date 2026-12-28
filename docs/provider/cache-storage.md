@@ -1,6 +1,6 @@
 # Set provider cache writes and storage
 
-> Last updated: 2026-12-20
+> Last updated: 2026-12-28
 
 Set a persistent write limit and optionally store encrypted inference caches on
 a separate disk. These commands affect cache payloads; use

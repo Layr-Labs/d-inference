@@ -1,6 +1,6 @@
 # Inkling 2 Mini provider contract reference
 
-> Last updated: 2026-12-03
+> Last updated: 2026-12-28
 
 Reference for the provider's side of Thinking Machines' Inkling 2 Mini (`inkling2_loop`): identity, prompt, output, cache and drafter contracts read from the pinned checkpoint `thinkingmachines/Inkling-2-Mini` at `6e7c8248f75265bdd4fbab5273304243b5d8c2cb`. The native model lives in the SDK (`Inkling2Model`, and the `Inkling2VLM` wrapper with its vision tower); nothing here publishes a model, approves a catalog entry or qualifies hardware.
 

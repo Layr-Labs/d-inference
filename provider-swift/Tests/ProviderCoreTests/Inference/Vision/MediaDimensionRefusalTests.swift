@@ -95,6 +95,16 @@ struct MediaDimensionRefusalTests {
             #expect(!decision.classification.allowsCoordinatorFailover)
             #expect(!decision.classification.countsAsProviderFault)
             #expect(events.isEmpty, "no refusal event")
+            // The frame of the coordinator's `TestSanitizeProviderErrorKeepsOnlyKnownRefusalReasons`
+            // and `TestHandleInferenceErrorClientShapeRejectionIsNotAProviderFailure`.
+            let data = try ProviderProtocolCodec.encodeProviderMessage(
+                .inferenceError(.init(requestId: "req-refusal", failure: decision.failure)))
+            let frame = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(frame["error"] as? String == "Invalid media input.")
+            #expect(frame["status_code"] as? Int == 400)
+            #expect(frame["failure_code"] as? String == "invalid_media")
+            #expect(frame["error_reason"] as? String == "client_error")
+            #expect(frame["rejection_reason"] == nil && frame["terminal_cause"] == nil)
         }
     }
 

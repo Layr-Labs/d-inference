@@ -127,7 +127,7 @@ Since 0.11.0 Inkling 2 could not load on a Mac with an M1 chip. It now uses its 
 
 **Before:** each time a Mac met a new prompt length, it built a GPU program for exactly that length first. On an M5 Ultra that took about 130 ms before the first word, in a test with an early build of this release.
 
-**Now:** one program serves every length above 8 tokens, on every chip but an M3 Ultra. The answers are the same.
+**Now:** one program serves almost every length, on every chip but an M3 Ultra. Only when the last piece of a prompt has 15 tokens or fewer can a Mac still have to build a small one, once for each such length. The answers are the same.
 
 ### Faster on M5 Max with one request
 
@@ -170,7 +170,7 @@ The new way gives the same answers and the same files as the old one. Gemma 4 ma
 
 ### An M5 Ultra is ready sooner after a start or an update
 
-This goes for a Mac that serves Darkbloom, alone or beside its owner.
+This goes for a Mac that serves DarkBloom, alone or beside its owner.
 
 **Before:** DarkBloom read every model twice before it was ready, once to check it and once to load it.
 
@@ -358,7 +358,7 @@ These come with 0.11.3 but do nothing until you set them. They're for trying out
 | All | the same | The daily write limit on Macs that serve the network is then a quarter of the disk's size, at most 240 GB, instead of 4,000 GB. Prompts the Mac has seen before and conversations go first when it runs short (`DARKBLOOM_PREFIX_CACHE_SSD_WRITE_ORDER=0` turns the order off). A limit you set yourself stays as it is. `darkbloom cache status` names the one that applies. |
 | All | `DARKBLOOM_PREFIX_CACHE_SSD_HOLD_SMALL=1` | Together with the first one: prompts also wait where little memory is left for them. |
 | All | `DARKBLOOM_PREFIX_CACHE_SSD_HOLD_MAX_MB` | Changes how much memory waiting prompts may use. |
-| All, on an M5 Ultra | `DARKBLOOM_START_LIST_WITH_READ=1` | On a Mac that serves Darkbloom: the first model's GPU programs are prepared while its files are still being checked, and with several models it loads as soon as it's checked, unless one of them is loaded in its own way, like GLM or Nemotron Super. The local address then opens a little later. Doesn't apply while Autopilot may change the models. |
+| All, on an M5 Ultra | `DARKBLOOM_START_LIST_WITH_READ=1` | On a Mac that serves DarkBloom: the first model's GPU programs are prepared while its files are still being checked, and with several models it loads as soon as it's checked, unless one of them is loaded in its own way, like GLM or Nemotron Super. The local address then opens a little later. Doesn't apply while Autopilot may change the models. |
 | Inkling 2 Mini | `DARKBLOOM_INKLING2_DSPARK_BOUNDED_ROWS=1` | A long request reserves less memory for the helper model. Requests under about 3,140 tokens, prompt and answer limit together, reserve slightly more. |
 | Inkling 2 Mini | `DARKBLOOM_INKLING_TRUTHFUL_BUDGET=1` | The free room a Mac reports counts the helper model's memory as the Mac itself does. What the Mac reserves and accepts doesn't change. |
 | Gemma 4 | `DARKBLOOM_GEMMA_MTP_GROUP_DRAFTS=1` | On an M5 Ultra, Gemma 4 also drafts while up to four requests write. |

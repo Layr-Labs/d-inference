@@ -285,7 +285,7 @@ Use the name of the model that crashed; Gemma 4 is only the example. Take these 
 
 ## For operators: turning a change off
 
-You don't need any of this for normal use. Set these in the shell that runs `darkbloom start`. They also reach the installed service.
+You don't need any of this for normal use. Set these in the shell that runs `darkbloom start`. They also reach the installed service. Changing one of them can make the prompts saved so far unusable, for every model; they are then read fresh once and saved again.
 
 **Most of it at once:** `DARKBLOOM_FASTER_0113=0` turns off most of this version's new speed settings, on every chip and for every model. A value you set yourself for one of them wins. Not included are the repairs, what changed without a setting, the lists of GPU programs and the early test of the GPU programs.
 

@@ -1340,6 +1340,9 @@ public enum LaunchAgentForwardingRegistry {
         // pair's (`capacity` / `request_exceeds_context`); `0` restores
         // `invalid_request` / `client_error` (`ContextRefusalAsPair`, PE-1).
         ContextRefusalAsPair.environmentKey,
+        // Media every provider refuses the same way is a 400; `0` restores the
+        // retryable refusal (`FinalMediaRefusals`).
+        FinalMediaRefusals.environmentKey,
         // Qwen4's reasoning_tokens counts the thought's generated token ids;
         // `0` re-tokenizes the reasoning text (`ReasoningTokensFromIDs`, UD-1).
         ReasoningTokensFromIDs.environmentKey,

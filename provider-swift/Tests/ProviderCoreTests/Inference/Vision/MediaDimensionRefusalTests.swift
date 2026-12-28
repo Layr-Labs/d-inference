@@ -4,6 +4,7 @@
 // fault: 400 `invalid_media`, never the retryable refusal another provider
 // would only repeat. The real ingest and Qwen4 processor; no model weights.
 
+@preconcurrency import AVFoundation
 import Foundation
 import MLXLMCommon
 import MLXLMServer
@@ -95,6 +96,47 @@ struct MediaDimensionRefusalTests {
             #expect(!decision.classification.countsAsProviderFault)
             #expect(events.isEmpty, "no refusal event")
         }
+    }
+
+    @Test("DARKBLOOM_FINAL_MEDIA_REFUSALS=0 brings 0.11.2's retryable refusal back, and only for what changed")
+    func wayBack() async throws {
+        func avFoundation(_ code: AVError.Code) -> NSError { NSError(domain: AVFoundationErrorDomain, code: code.rawValue) }
+        var changed: [any Error] = [
+            Inkling2ImageLimitError(images: 65, limit: 64),
+            EngineV2VisionPrefillError.towerBudgetExceeded(.artifact, "GLM aggregate patch limit"),
+            EngineV2VisionPrefillError.videoPlaceholderUnavailable,
+            EngineV2VisionPrefillError.unsupportedMedia(EngineV2VisionPrefill.qwen4UnsupportedVideoDetail),
+            avFoundation(.fileFailedToParse), avFoundation(.outOfMemory), avFoundation(.unknown),
+        ]
+        do {
+            _ = try await Qwen4MediaDimensionFixture.prepare(width: 6432, height: 32)
+            Issue.record("a 201:1 image was accepted")
+        } catch { changed.append(error) }
+        #expect(changed.count == 8)
+        for error in changed {
+            FinalMediaRefusals.$override.withValue(true) {
+                #expect(MediaFailure.disposition(of: error) != .constructionRefusal, "on: \(error)")
+            }
+            FinalMediaRefusals.$override.withValue(false) {
+                #expect(MediaFailure.disposition(of: error) == .constructionRefusal, "off: \(error)")
+                #expect(EngineV2VisionPrefill.clientFault(for: error) == nil)
+            }
+        }
+        let same: [any Error] = [
+            VLMError.imageProcessingFailure("a geometry"), VLMError.singleImageAllowed, VLMError.videoNotDecodable,
+            EngineV2VisionPrefillError.noProcessedMedia, EngineV2VisionPrefillError.unsupportedMedia("a fixed detail"),
+            EngineV2VisionPrefillError.towerBudgetExceeded(.device, "GLM tower buffer exceeds Metal limit"),
+            VideoReaderFailure(status: AVAssetReader.Status.failed.rawValue, error: avFoundation(.decodeFailed), medium: .video),
+        ]
+        for error in same {
+            let on = FinalMediaRefusals.$override.withValue(true) { MediaFailure.disposition(of: error) }
+            let off = FinalMediaRefusals.$override.withValue(false) { MediaFailure.disposition(of: error) }
+            #expect(on == off, "\(error)")
+        }
+        let key = FinalMediaRefusals.environmentKey
+        #expect(key == "DARKBLOOM_FINAL_MEDIA_REFUSALS" && FinalMediaRefusals.isEnabled([:]))
+        for word in ["0", "false", "no", "off", " OFF "] { #expect(!FinalMediaRefusals.isEnabled([key: word]), "\(word)") }
+        for word in ["1", "", "yes"] { #expect(FinalMediaRefusals.isEnabled([key: word]), "\(word)") }
     }
 
     /// (width, height) and the patch grid the image keeps.

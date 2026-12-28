@@ -13241,7 +13241,8 @@ configuration declares, and answers each request shape as one Mac does.
    (`MediaLimitOwner.artifact`), and video for a checkpoint without a video
    placeholder (`videoPlaceholderUnavailable`) or, on Qwen4, without video
    settings (`validateQwen4Media`). An AVFoundation error from outside a reader
-   pass follows the reader's rule (`MediaFailure.readerFailure(in:)`). Only
+   pass follows the reader's rule (`MediaFailure.readerFailure(in:)`).
+   `DARKBLOOM_FINAL_MEDIA_REFUSALS=0` answers these as 0.11.2 did. Only
    construction faults (processor configuration, MLX, this GPU's or this
    operator's tower budget, span agreement) remain the retriable 503 refusal,
    error reason

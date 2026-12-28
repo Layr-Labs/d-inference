@@ -91,6 +91,7 @@ enum MediaFailure {
     /// over 200:1), a video without a decodable track, a media count it does
     /// not take. An error no arm knows is this provider's construction failure.
     static func disposition(of error: Error) -> Disposition {
+        if !FinalMediaRefusals.enabled, FinalMediaRefusals.covers(error) { return .constructionRefusal }
         if let readerFailure = readerFailure(in: error) {
             return readerFailure.isTransient
                 ? .decodeUnavailable

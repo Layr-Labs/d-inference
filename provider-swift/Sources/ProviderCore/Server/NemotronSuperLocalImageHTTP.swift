@@ -410,10 +410,12 @@ enum SuperHTTPErrors {
             return MultiModelBatchSchedulerEngineError.conflictingReasoningEfforts
         }
         // The request's controls, tools and prompt: a request fault on both
-        // routes, whether or not the request carries media.
+        // routes, whether or not the request carries media. A refusal the chat
+        // template itself raises is one only with media; without, it may be the
+        // template's own fault.
         if error is DecodingError || error is NemotronSuperPromptContract.Failure
             || error is NemotronSuperRequestPlan.Failure || error is NemotronSuperOrderedJSON.Failure
-            || error is JinjaError || (FinalMediaRefusals.enabled && error is TemplateException) {
+            || error is JinjaError || (media && FinalMediaRefusals.enabled && error is TemplateException) {
             return invalidRequest
         }
         return MultiModelBatchSchedulerEngineError.generationFailed(

@@ -348,6 +348,7 @@ The map on the leaderboard names the source of its places, "IP Geolocation by DB
 - An image or video that every provider refuses the same way is now the request's `400`, no longer a `503` that is tried again on other Macs: a Qwen4 image above a 200:1 aspect ratio (6,400 x 32 still works), a Qwen 3.5 or 3.8 video whose frames do not decode on two reads, media past GLM's limit, more images than Inkling 2 takes, and a video for a model build without video input.
 - A Mac's own trouble, such as a busy decoder, a full disk or too little memory, stays retryable.
 - Gemma 4 serves very thin images (above about 280:1) with their long side held to its image budget. It counts each video frame's tokens from that frame's size, so a clip that changes its frame size is served.
+- Gemma 4 refuses a request when no frame of one of its clips can be read because the decoder fails. If the request had other pictures or clips, it was answered without that clip until now.
 - `DARKBLOOM_FINAL_MEDIA_REFUSALS=0` brings the old answers for refused media back, also in the installed service.
 
 ## v0.11.2 — candidate (unpublished)

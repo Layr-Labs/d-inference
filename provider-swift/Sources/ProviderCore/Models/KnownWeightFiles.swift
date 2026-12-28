@@ -41,6 +41,20 @@ struct KnownWeightFiles: Sendable {
     ]
 
     private static let logger = Logger(label: "darkbloom.KnownWeightFiles")
+    private static let warned = OnceEach()
+
+    /// The warnings given in this process, each once: a load that fails is
+    /// tried again with the next request and would only repeat them.
+    final class OnceEach: @unchecked Sendable {
+        private let lock = NSLock()
+        private var lines: Set<String> = []
+        func isFirst(_ line: String) -> Bool { lock.withLock { lines.insert(line).inserted } }
+    }
+
+    /// `url` tells two files of one name apart, and isn't logged.
+    private static func warn(_ line: String, about url: URL) {
+        if warned.isFirst("\(url.path)\n\(line)") { logger.warning("\(line)") }
+    }
 
     /// Empty when any line is unusable: every file is then read as if this
     /// build knew none.
@@ -96,14 +110,14 @@ struct KnownWeightFiles: Sendable {
             case .unknown:
                 return nil
             case .different:
-                Self.logger.warning("\(name) has the size of a known file and other parts; reading it in full")
+                Self.warn("\(name) has the size of a known file and other parts; reading it in full", about: url)
                 return nil
             case .matched(let file, let known):
                 Self.logger.info("\(name) verified by its parts in \(start.duration(to: .now))")
                 return (file, known.sha256, held)
             }
         } catch {
-            Self.logger.warning("\(name) could not be checked by its parts (\(error)); reading it in full")
+            Self.warn("\(name) could not be checked by its parts (\(error)); reading it in full", about: url)
             return nil
         }
     }

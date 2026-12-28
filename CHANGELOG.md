@@ -20,7 +20,7 @@ Prepared on 2026-12-26; tagging and publication are separate steps.
 
 ### Pins
 
-- MLX Swift LM SDK `8f113932`, MLX Swift `41b34e7b`, MLX `b6122e10`.
+- MLX Swift LM SDK `a9173c18`, MLX Swift `41b34e7b`, MLX `b6122e10`.
 
 ### Short Qwen4 requests no longer wait behind a long prompt
 

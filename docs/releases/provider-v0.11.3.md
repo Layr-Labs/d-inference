@@ -390,7 +390,7 @@ These come with 0.11.3 but do nothing until you set them. They're for trying out
 
 ### Settings
 
-- There are about 100 new settings, all in the configuration reference (`docs/reference/configuration.md`).
+- There are more than 100 new settings, all in the configuration reference (`docs/reference/configuration.md`).
 - `DARKBLOOM_INKLING_MTP_FIXED_DRAFT` sets how many tokens Inkling 2 Mini drafts per round. The default is `7` on an M5 Ultra, an M5 Max and an M3 Ultra, where a request drafts fewer when its drafts are turned down (`DARKBLOOM_INKLING2_ADAPTIVE_DEPTH`). On other chips it's off, and measured time decides.
 - `0` now turns each of this version's speed settings off, also where the earlier value is another number.
 - `DARKBLOOM_INKLING2_SIBLING_VERIFY` is off by default on every chip. `1` brings it back.
@@ -402,7 +402,7 @@ These come with 0.11.3 but do nothing until you set them. They're for trying out
 | SwiftNIO | 2.99.0 | 2.100.0 |
 | SwiftNIO Extras | 1.34.0 | 1.34.1 |
 | SwiftNIO HTTP/2 | 1.43.0 | 1.44.0 |
-| MLX Swift LM | `44a9929b` | `8f113932` |
+| MLX Swift LM | `44a9929b` | `a9173c18` |
 | MLX Swift | `b44b8989` | `41b34e7b` |
 | MLX | `62b02d87` | `b6122e10` |
 

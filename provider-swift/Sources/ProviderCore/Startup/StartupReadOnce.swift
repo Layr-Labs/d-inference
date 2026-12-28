@@ -24,7 +24,8 @@ import ProviderCoreFoundation
 /// While another program holds a file there, such a read counts only if the
 /// catalog's manifest names its digest and every file.
 public final class StartupReadOnce: @unchecked Sendable {
-    /// Off unless exactly `1`.
+    /// Off unless exactly `1`, the default on an M5 Ultra
+    /// (`SDKFeatureDefaults.startupReadsOnce`).
     public static let environmentKey = "DARKBLOOM_START_READ_ONCE"
 
     public static func isOn(environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {

@@ -4,7 +4,7 @@ import Foundation
 import Hub
 import yyjson
 
-/// `DARKBLOOM_FAST_TOKENIZER_JSON=1` (off by default): the captured `tokenizer.json` goes from yyjson straight into
+/// `DARKBLOOM_FAST_TOKENIZER_JSON=1` (the default on an M5 Ultra only): the captured `tokenizer.json` goes from yyjson straight into
 /// swift-transformers' `Config`, the same value as `Config(CapturedTokenizerJSON.object(_:))`. yyjson keeps U+FEFF, so
 /// nothing has to stand in for it, and no Foundation dictionary is built and converted.
 ///

@@ -362,9 +362,19 @@ public enum SDKFeatureDefaults {
     /// checks itself, and 16 arrays at a time instead of 4.
     static let startupReadsSooner = [StartupWeightReading.earlyReadKey, StartupWeightReading.manyReadersKey]
 
+    /// A start that serves Darkbloom is ready sooner after an update: each chosen
+    /// model is read in full once, beside the kernel list of the first one, which loads
+    /// as soon as it is read and takes its weights from that read; a listed file is
+    /// checked by its parts, and `tokenizer.json` is read with yyjson. Read by the
+    /// provider. No check is left out. The second needs the first, the third both.
+    static let startupReadsOnce = [
+        StartupReadOnce.environmentKey, RegistrationRead.environmentKey, StartupModelReads.environmentKey,
+        StartupWeightReading.weightsInPlaceKey, KnownWeightFiles.environmentKey, FastTokenizerJSON.environmentKey,
+    ]
+
     static let m5UltraOnly: [String] =
         gemmaFusedDecode + [gemmaGroup32Experts] + [inklingAnyPromptLengthKey]
-            + [fastRestorePlanes] + startupReadsSooner
+            + [fastRestorePlanes] + startupReadsSooner + startupReadsOnce
 
     /// Inkling 2's small output head while it checks drafts of a request with
     /// thinking off, whose thought opener is banned by a logit bias. Read by

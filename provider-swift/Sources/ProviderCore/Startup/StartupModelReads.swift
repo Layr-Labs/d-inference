@@ -17,7 +17,9 @@ import Foundation
 /// Until every model is read, the start opens no local API, doesn't connect and
 /// sends nothing (`ProviderLoop.hasRegistrationNumbers`, `report`).
 public final class StartupModelReads: @unchecked Sendable {
-    /// Off unless exactly `1`; acts only together with `RegistrationRead`.
+    /// Off unless exactly `1`, the default on an M5 Ultra
+    /// (`SDKFeatureDefaults.startupReadsOnce`); acts only
+    /// together with `RegistrationRead`.
     public static let environmentKey = "DARKBLOOM_START_MODEL_BY_MODEL"
 
     public static func isOn(environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {

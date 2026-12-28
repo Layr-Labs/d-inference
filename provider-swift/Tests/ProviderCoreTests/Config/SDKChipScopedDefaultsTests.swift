@@ -175,7 +175,10 @@ struct SDKChipScopedDefaultsTests {
     @Test func ultraKeepsBothGemmaDefaultsAndOlderChipsKeepGlobalDefaults() {
         let scoped = ["DARKBLOOM_GEMMA4_FUSED_NORMS", "DARKBLOOM_GEMMA_LAYER_SUBMIT", "DARKBLOOM_GEMMA4_NAX_GROUP32",
                       "DARKBLOOM_INKLING2_PREP_ANY_LENGTH", "DARKBLOOM_PREFIX_CACHE_SSD_FAST_PLANES",
-                      "DARKBLOOM_STARTUP_EARLY_READ", "DARKBLOOM_STARTUP_MANY_READERS"]
+                      "DARKBLOOM_STARTUP_EARLY_READ", "DARKBLOOM_STARTUP_MANY_READERS",
+                      "DARKBLOOM_START_READ_ONCE", "DARKBLOOM_START_LIST_WITH_READ", "DARKBLOOM_START_MODEL_BY_MODEL",
+                      "DARKBLOOM_STARTUP_WEIGHTS_IN_PLACE", "DARKBLOOM_KNOWN_WEIGHT_FILES",
+                      "DARKBLOOM_FAST_TOKENIZER_JSON"]
         #expect(SDKFeatureDefaults.m5UltraOnly == scoped)
         for key in scoped {
             #expect(!SDKFeatureDefaults.onByDefault.contains(key), "\(key)")
@@ -199,7 +202,7 @@ struct SDKChipScopedDefaultsTests {
 
     /// A start reads its models sooner on an M5 Ultra only. Every other chip leaves it out and clears what an M5
     /// Ultra's parent process passed on; an operator's value wins everywhere, and the emergency off leaves it out.
-    @Test(arguments: SDKFeatureDefaults.startupReadsSooner)
+    @Test(arguments: SDKFeatureDefaults.startupReadsSooner + SDKFeatureDefaults.startupReadsOnce)
     func aStartReadsSoonerOnAnM5UltraOnly(_ key: String) {
         let ultra = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Ultra")
         let parent = SDKFeatureDefaults.plan(onByDefault: ultra, environment: [:])
@@ -217,6 +220,34 @@ struct SDKChipScopedDefaultsTests {
             #expect(!list.contains(key), "\(chip)")
             #expect(SDKFeatureDefaults.plan(onByDefault: list, environment: [:]).set[key] == nil, "\(chip)")
             #expect(SDKFeatureDefaults.plan(onByDefault: list, environment: parent.set).unset.contains(key), "\(chip)")
+        }
+    }
+
+    /// The readers of a start take what an M5 Ultra's start sets, in the terminal and in the installed service, and
+    /// each `0` and the emergency off reach them there. A switch that needs another one is off with it.
+    @Test func aStartReadsOnceOnAnM5UltraAndEachPartHasItsWayBack() {
+        let once = StartupReadOnce.environmentKey, list = RegistrationRead.environmentKey
+        let each = StartupModelReads.environmentKey, inPlace = StartupWeightReading.weightsInPlaceKey
+        let ultra = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Ultra")
+        for installed in [false, true] {
+            func on(_ own: [String: String]) -> [Bool] {
+                let given = installed ? LaunchAgent.passthroughEnvironment(from: own, injected: []) : own
+                let start = given.merging(SDKFeatureDefaults.plan(onByDefault: ultra, environment: given).set) { $1 }
+                return [
+                    StartupReadOnce.isOn(environment: start), RegistrationRead.isOn(environment: start),
+                    StartupModelReads.isOn(environment: start), start[inPlace] == "1",
+                    start[KnownWeightFiles.environmentKey] == "1", start[FastTokenizerJSON.environmentKey] == "1",
+                ]
+            }
+            #expect(on([:]) == [true, true, true, true, true, true])
+            #expect(on([once: "0"]) == [false, false, false, true, true, true])
+            #expect(on([list: "0"]) == [true, false, false, true, true, true])
+            #expect(on([each: "0"]) == [true, true, false, true, true, true])
+            #expect(on([inPlace: "0"]) == [true, true, true, false, true, true])
+            #expect(on([KnownWeightFiles.environmentKey: "0"]) == [true, true, true, true, false, true])
+            #expect(on([FastTokenizerJSON.environmentKey: "0"]) == [true, true, true, true, true, false])
+            #expect(!on([SDKFeatureDefaults.faster0113Key: "0"]).contains(true))
+            #expect(on([SDKFeatureDefaults.faster0113Key: "0", once: "1"]) == [true, false, false, false, false, false])
         }
     }
 

@@ -28,7 +28,8 @@ struct KnownWeightFiles: Sendable {
         var partSum: String
     }
 
-    /// Off unless exactly `1`.
+    /// Off unless exactly `1`, the default on an M5 Ultra
+    /// (`SDKFeatureDefaults.startupReadsOnce`).
     static let environmentKey = "DARKBLOOM_KNOWN_WEIGHT_FILES"
 
     static let shipped = KnownWeightFiles(shippedLines)

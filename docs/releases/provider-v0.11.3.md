@@ -12,7 +12,7 @@ The speed gains with a figure were measured with early builds of this release on
 
 | Your Mac | What you may notice |
 |---|---|
-| M5 Ultra | Several Qwen4 requests at once write faster. Short Qwen4 requests no longer wait behind a long prompt. Photos are prepared side by side. Prompts saved on the SSD are back sooner. The first image after an update no longer stops every loaded model. Inkling 2 Mini starts sooner at a new prompt length. |
+| M5 Ultra | Your models are ready sooner after a start or an update. Several Qwen4 requests at once write faster. Short Qwen4 requests no longer wait behind a long prompt. Photos are prepared side by side. Prompts saved on the SSD are back sooner. The first image after an update no longer stops every loaded model. Inkling 2 Mini starts sooner at a new prompt length. |
 | M5 Max | A single Inkling 2 Mini request writes faster. |
 | M3 Ultra | The first image after an update no longer stops every loaded model. |
 | M1 | Inkling 2 Mini loads again, if the Mac has enough memory for it. |
@@ -168,6 +168,25 @@ The new way gives the same answers and the same files as the old one. Gemma 4 ma
 
 ## Starting and switching models
 
+### An M5 Ultra is ready sooner after a start or an update
+
+This goes for a Mac that serves Darkbloom, alone or beside its owner.
+
+**Before:** DarkBloom read every model twice before it was ready, once to check it and once to load it.
+
+**Now:** nearly every model you chose is read in full only once. Inkling 2 Mini's one large file is checked in parts, on several processor cores at once. The file that splits text into tokens is read with a faster reader; anything unusual in it goes to the reader used before.
+
+Every byte of a model is still checked before it's used. If a file has changed or memory is short, DarkBloom reads the files as before.
+
+We measured the first start after an update with an early build of this release, on one M5 Ultra, three starts each:
+
+| Chosen models | Models ready | Local address opens |
+|---|---|---|
+| Qwen4 and Gemma 4 | about 3.7 seconds sooner | about as soon as before (7.3 to 7.5 instead of 7.4 to 7.7 seconds after the start) |
+| Inkling 2 Mini alone | about 8 seconds sooner | about 3 seconds sooner (5.2 to 5.3 instead of 8.4 to 8.5 seconds) |
+
+### Other changes
+
 - **A switch is no longer refused because of memory that was just freed.** macOS can report freed memory up to a second late. A request for another model could be refused with "This Mac is at capacity" right after the loaded model had been unloaded for it. DarkBloom now looks again for up to 2 seconds before it refuses or unloads another model.
 - **A switch no longer waits for practice.** The local server doesn't refuse a switch anymore because the loaded model is running its idle warm-up. It ends the warm-up. Requests of users are never ended for a switch.
 - **A start with several models reads ahead (M5 Ultra).** While one model checks itself, the next model's files are already read and verified, and weights are put in place with 16 readers instead of 4. Both only happen before anybody is served, and every byte is still checked.
@@ -187,6 +206,8 @@ The new way gives the same answers and the same files as the old one. Gemma 4 ma
 - **Possible crash fixed.** The app could end when a Mac ran out of memory while Qwen answered about a picture. The request is now read again with what it has written, as other requests are. We know of no case in real use.
 - **Damaged cache folder or full disk.** DarkBloom no longer quits at its first start. Text works, and pictures come back once the folder does. Until then, picture requests from the network go to another Mac. One from the Mac itself is refused, unless your `darkbloom route` setting sends it on to other Macs.
 - **Repair of a damaged cache folder.** Such a folder also made every start slow, because macOS had to build the GPU programs again each time, and answers about pictures could come out slightly differently. DarkBloom now replaces it with a new one when it starts and keeps the old one beside it. If that isn't possible, for example on a full disk, the log, `darkbloom doctor` and `darkbloom status` say what to do.
+- **Images and videos a model can't take are refused at once.** If every Mac would refuse an image or video for the same reason, the request now gets a clear error right away. Before, DarkBloom tried it again on other Macs first. That goes for a Qwen4 or Bonsai 2 9B image more than 200 times as wide as it is high, or the other way round, for a damaged Qwen 3.5 or 3.8 video, for more images than Inkling 2 takes, for media beyond GLM's limit, and for a video sent to a model without video input. If only one Mac has a problem, such as a full disk, the request still goes to another one.
+- **Three Gemma 4 answers change.** Very thin images, above about 280:1, are now made smaller to fit her limit; before, parts of them were dropped. She may answer such an image in other words than before, and she can also miss details she used to see: in one of our test images she named four of six colors, before all six. A video that changes its picture size halfway is now served. And if none of a video's pictures can be read, the request is refused, even if it has other images. Before, Gemma 4 answered without that video and didn't say so.
 
 ### Models and updates
 
@@ -322,6 +343,8 @@ The parts of "Several requests at once" each have their own switch:
 | Tool number ranges without the wait | `DARKBLOOM_TOOL_INTEGER_RANGES=0` |
 | Repair of a damaged cache folder | `DARKBLOOM_PROGRAM_FOLDER_REPAIR=0` |
 | Long thoughts that end at their limit | `DARKBLOOM_CONSTRAINT_SPAN_BUDGET=0` |
+| Ready sooner after a start (M5 Ultra) | `DARKBLOOM_START_READ_ONCE=0`, `DARKBLOOM_STARTUP_WEIGHTS_IN_PLACE=0`, `DARKBLOOM_KNOWN_WEIGHT_FILES=0`, `DARKBLOOM_FAST_TOKENIZER_JSON=0` |
+| Clear error for media no Mac can take | `DARKBLOOM_FINAL_MEDIA_REFUSALS=0` (the three Gemma 4 changes stay) |
 
 The fixes for switching models, the possible crash and updates that don't fit have no switch.
 
@@ -335,6 +358,7 @@ These come with 0.11.3 but do nothing until you set them. They're for trying out
 | All | the same | The daily write limit on Macs that serve the network is then a quarter of the disk's size, at most 240 GB, instead of 4,000 GB. Prompts the Mac has seen before and conversations go first when it runs short (`DARKBLOOM_PREFIX_CACHE_SSD_WRITE_ORDER=0` turns the order off). A limit you set yourself stays as it is. `darkbloom cache status` names the one that applies. |
 | All | `DARKBLOOM_PREFIX_CACHE_SSD_HOLD_SMALL=1` | Together with the first one: prompts also wait where little memory is left for them. |
 | All | `DARKBLOOM_PREFIX_CACHE_SSD_HOLD_MAX_MB` | Changes how much memory waiting prompts may use. |
+| All, on an M5 Ultra | `DARKBLOOM_START_LIST_WITH_READ=1` | On a Mac that serves Darkbloom: the first model's GPU programs are prepared while its files are still being checked, and with several models it loads as soon as it's checked, unless one of them is loaded in its own way, like GLM or Nemotron Super. The local address then opens a little later. Doesn't apply while Autopilot may change the models. |
 | Inkling 2 Mini | `DARKBLOOM_INKLING2_DSPARK_BOUNDED_ROWS=1` | A long request reserves less memory for the helper model. Requests under about 3,140 tokens, prompt and answer limit together, reserve slightly more. |
 | Inkling 2 Mini | `DARKBLOOM_INKLING_TRUTHFUL_BUDGET=1` | The free room a Mac reports counts the helper model's memory as the Mac itself does. What the Mac reserves and accepts doesn't change. |
 | Gemma 4 | `DARKBLOOM_GEMMA_MTP_GROUP_DRAFTS=1` | On an M5 Ultra, Gemma 4 also drafts while up to four requests write. |
@@ -354,6 +378,7 @@ These come with 0.11.3 but do nothing until you set them. They're for trying out
 - A request for another model right after an unload no longer gets "This Mac is at capacity" only because macOS reports the freed memory late. It may wait up to 2 seconds instead.
 - A Qwen request with thinking and a `response_format` ends its thought at the same token whatever runs beside it.
 - The messages to the coordinator keep the same fields.
+- Media that every provider refuses the same way is answered with `400` and the code `invalid_media`, no longer with a `503` that is tried again.
 
 ### Command line and metrics
 

@@ -155,13 +155,6 @@ import Testing
     /// The SHA-256 comes from the table, so a wrong one (or another model's
     /// beside the right parts) gives a digest no catalog lists, and the load is
     /// refused. With the switch off the table is not looked at.
-    /// A load that fails is tried again with the next request.
-    @Test func aWarningIsGivenOnce() {
-        let warned = KnownWeightFiles.OnceEach()
-        #expect(warned.isFirst("one") && !warned.isFirst("one"))
-        #expect(warned.isFirst("two") && !warned.isFirst("one") && !warned.isFirst("two"))
-    }
-
     @Test func aWrongChecksumInTheTableIsRefused() async throws {
         let folder = try Folder()
         defer { folder.remove() }
@@ -176,6 +169,13 @@ import Testing
         #expect(ProviderLoop.catalogNameMismatch(files.entries, manifest: manifest) == "model.safetensors")
         let right = try Self.read(folder, [Self.line(folder.bytes)])
         #expect(ProviderLoop.catalogNameMismatch(right.entries, manifest: manifest) == nil)
+    }
+
+    /// A load that fails is tried again with the next request.
+    @Test func aWarningIsGivenOnce() {
+        let warned = KnownWeightFiles.OnceEach()
+        #expect(warned.isFirst("one") && !warned.isFirst("one"))
+        #expect(warned.isFirst("two") && !warned.isFirst("one") && !warned.isFirst("two"))
     }
 
     /// Both ways at once, with a listed file, a file nobody listed, a wrong

@@ -19,7 +19,8 @@
 - Every byte of the weights is still checked before it is used.
   `DARKBLOOM_FASTER_0113=0` turns all of it off. On other chips it is off by default,
   and `1` turns each part on.
-- Off by default everywhere: with `DARKBLOOM_START_LIST_WITH_READ=1` such a start
-  prepares its first model's GPU programs while it still checks the model files, and
-  with several models it loads the first one as soon as that one is checked. The local
-  API then opens a little later. It doesn't apply while Autopilot has consent.
+- Off by default everywhere: with `DARKBLOOM_START_LIST_WITH_READ=1` such a start on
+  an M5 Ultra prepares its first model's GPU programs while it still checks the model
+  files, and with several models it loads the first one as soon as that one is
+  checked. The local API then opens a little later. It doesn't apply while Autopilot
+  has consent, and on other chips it also needs `DARKBLOOM_START_READ_ONCE=1`.

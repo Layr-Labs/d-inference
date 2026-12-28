@@ -98,6 +98,11 @@ final class VerifiedWeightFiles: Sendable {
         for file in held { file.tensors.open(for: file.sha256) }
     }
 
+    /// Whether weights kept from this read are still there for a load.
+    var keepsWeights: Bool { held.contains { $0.tensors.byteCount > 0 } }
+    /// Whether a load may take any of them.
+    var opensWeights: Bool { held.contains { $0.tensors.isOpen } }
+
     /// Frees the weights no load took. False when there were none.
     @discardableResult
     func dropHeldWeights() -> Bool {
@@ -108,6 +113,7 @@ final class VerifiedWeightFiles: Sendable {
 
     /// Closes the files and leaves them in the file cache for the load that
     /// takes this read; a later read reopens its file and checks it again.
+    /// Weights kept from the read stay, shut as they are.
     func closeUntilNextRead() {
         for reader in readers { reader.releaseUntilNextRead() }
     }
@@ -122,7 +128,10 @@ final class VerifiedWeightFiles: Sendable {
     func noteMayBeFromMemory() { fromMemory.withLock { $0 = true } }
 
     /// How the read came to its digests, for the log.
-    var howRead: String { "whole files" }
+    var howRead: String {
+        let bytes = held.reduce(0) { $0 + $1.tensors.byteCount }
+        return bytes == 0 ? "whole files" : "whole files, \(bytes) bytes of weights kept"
+    }
 
     /// Reads every integrity file of `snapshotDir` once. Nil when it has none
     /// or one cannot be read.

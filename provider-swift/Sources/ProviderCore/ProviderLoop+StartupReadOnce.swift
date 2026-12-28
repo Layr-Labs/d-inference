@@ -59,8 +59,42 @@ extension ProviderLoop {
         readOnce.goesOn(with: modelId)
         verifiedWeightFiles[modelId] = VerifiedWeightRegistry.shared.register(read.files)
         startupReadsInUse[modelId] = read
+        // As behind a read of the load's own (`readVerifiedWeights`): the digest
+        // is an accepted one and the names are the catalog's, so from here on,
+        // and not before, the weights may come from this read.
+        if startupReading.holdsWeights(of: modelId) {
+            read.files.openHeldWeights(accepted: digest)
+        } else {
+            read.files.dropHeldWeights()
+        }
         StartupReadOnce.say("\(modelId) loads with the digests of that read")
         return digest
+    }
+
+    /// Weights kept from the read made for the registration lie in memory
+    /// already, and every gate of a load counts them as used, beside the room it
+    /// asks for the same weights. Where the load, its draft model included,
+    /// doesn't fit beside them they go before the first gate looks, so that none
+    /// refuses the model or leaves something out because of them.
+    func dropKeptWeightsWithoutRoom(
+        for modelId: String, targetWeightsGb: Double, preparation: SpecDecPreparation
+    ) async {
+        guard let readOnce = startupReadOnce, readOnce.keepsWeights(of: modelId) else { return }
+        do {
+            try await evictUntilAvailable(weightsGb: targetWeightsGb, allowEviction: false, targetModelId: modelId)
+            let artifact = preparation.artifact.flatMap { $0.additionalWeightBytes > 0 ? $0 : nil }
+            guard Self.assistantMemoryFits(
+                availableGb: await availableMemoryGb(),
+                targetRequiredGb: ModelLoadAdmission.requiredToLoadGb(
+                    weightsGb: targetWeightsGb, headroomGb: loadHeadroomGb),
+                assistantBytes: artifact?.residentBytes ?? 0)
+            else {
+                readOnce.dropKeptWeights()
+                return
+            }
+        } catch {
+            readOnce.dropKeptWeights()
+        }
     }
 
     /// Once the weights are loaded: the snapshot is still the one that was

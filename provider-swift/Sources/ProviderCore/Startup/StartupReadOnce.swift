@@ -10,9 +10,10 @@ import ProviderCoreFoundation
 /// A start that serves Darkbloom reads every chosen model in full for its
 /// registration and each one it loads in full again. With the switch the first
 /// read is made as the load's is (`VerifiedWeightFiles`), and the load takes
-/// its digests instead of reading everything a second time. Only digests are
-/// kept, never weights, and only in this process; the load still checks every
-/// chunk against them before it uses a byte.
+/// its digests instead of reading everything a second time. They are kept only
+/// in this process, and the load still checks every chunk against them before
+/// it uses a byte. Weights are kept for one model at most (`keepWeights`), in
+/// the memory they were hashed in and shut until its load accepts the digest.
 ///
 /// A load may take a read once, while every file is still the one that was
 /// read, and only when the catalog's manifest names its digest. In every other
@@ -49,6 +50,11 @@ public final class StartupReadOnce: @unchecked Sendable {
         var hasTables: @Sendable (_ snapshotDir: URL) -> Bool = {
             (try? Qwen4ExpPLETableRanges.byteRanges(inSnapshot: $0))?.isEmpty == false
         }
+        /// The tensors the load of a model takes; nil where that isn't known.
+        var weightsTaken: @Sendable (_ modelID: String, _ snapshotDir: URL) -> HeldWeightNames.Filter? = {
+            HeldWeightNames.taken(byLoadOf: $0, in: $1)
+        }
+        var physicalMemory = ProcessInfo.processInfo.physicalMemory
     }
 
     struct KeptRead: Sendable {
@@ -74,6 +80,7 @@ public final class StartupReadOnce: @unchecked Sendable {
     private let hooks: Hooks
     private let lock = NSLock()
     private var kept: [String: Entry] = [:]
+    private var modelKeepingWeights: String?
     /// The files each read may have left in the file cache, until they are
     /// cleared or a load goes on with the read. They outlive `end`.
     private var leftovers: [String: [URL]] = [:]
@@ -123,6 +130,15 @@ public final class StartupReadOnce: @unchecked Sendable {
         }
     }
 
+    /// Before the first read: the one of `modelID` also keeps the weights its
+    /// load will take, in the memory they are hashed in (`HeldWeightTensors`),
+    /// so that load doesn't read them a second time. Only for the model that
+    /// loads right behind its read while nobody is served
+    /// (`ProviderLoop.modelKeepingWeights`). Where the read can't keep them
+    /// (`VerifiedReadMode.holdingWeights`, `HeldWeightNames`), or anybody does
+    /// away with it, the load reads them as without this.
+    func keepWeights(of modelID: String) { lock.withLock { modelKeepingWeights = modelID } }
+
     /// The digest `WeightHasher.computeHash` gives, from one full read that is
     /// kept for the load of `modelID`. A snapshot that can't be read this way
     /// is hashed as without the switch, and nothing is kept.
@@ -130,7 +146,12 @@ public final class StartupReadOnce: @unchecked Sendable {
         let identities = VerifiedWeightHashStore.fileIdentities(snapshotDir: snapshotDir)
         // Before the read: one that breaks off leaves files in the cache too.
         lock.withLock { leftovers[modelID] = Self.files(of: [snapshotDir]) }
-        guard let identities, let files = hooks.read(snapshotDir, mode) else {
+        let weights = lock.withLock { modelKeepingWeights == modelID }
+            ? hooks.weightsTaken(modelID, snapshotDir) : nil
+        let mode = weights == nil ? mode : mode.holdingWeights(physicalMemory: hooks.physicalMemory)
+        guard let identities,
+            let files = VerifiedReadMode.$kept.withValue(weights, operation: { hooks.read(snapshotDir, mode) })
+        else {
             _ = clearBeforeOwnRead(modelID)
             return WeightHasher.computeHash(snapshotDir: snapshotDir, modelID: modelID)
         }
@@ -155,6 +176,23 @@ public final class StartupReadOnce: @unchecked Sendable {
 
     func holds(_ modelID: String) -> Bool { lock.withLock { kept[modelID] != nil } }
 
+    /// Whether weights kept from the read of `modelID` still wait for its load.
+    func keepsWeights(of modelID: String) -> Bool {
+        lock.withLock { kept[modelID]?.read.files.keepsWeights == true }
+    }
+
+    /// Frees kept weights whose load needs their room; the digests stay. False
+    /// when there are none.
+    @discardableResult
+    func dropKeptWeights() -> Bool {
+        let reads = lock.withLock { kept.map { ($0.key, $0.value.read) } }
+        let freed = reads.filter { $0.1.files.dropHeldWeights() }
+        for (modelID, _) in freed {
+            Self.say("\(modelID) doesn't fit beside the weights kept from that read: its load reads them again")
+        }
+        return !freed.isEmpty
+    }
+
     /// The read of `modelID`, once; nil when there is none, or when a file or
     /// the list of files is no longer the one that was read.
     func take(_ modelID: String, directory: URL) -> KeptRead? {
@@ -174,6 +212,7 @@ public final class StartupReadOnce: @unchecked Sendable {
     /// A read nobody goes on with. Its files leave the file cache in the
     /// background, where `clearBeforeOwnRead` waits for them.
     func throwAway(_ read: KeptRead, of modelID: String) {
+        read.files.dropHeldWeights()
         read.files.forgetFileCache()
         clearing.async { _ = self.clear(modelID) }
     }

@@ -284,7 +284,7 @@ extension ProviderLoop {
             onCandidateStarted: { modelId in await me.markStartupPreloadReached(modelId) },
             onInsufficientMemory: { log.warning(.startupPreloadInsufficientMemory) },
             willLoad: { modelId, next in await me.startupPreloadWillLoad(modelId, next: next) },
-            reclaimBeforeSkip: { await me.releaseReclaimableMemoryForLoad() }
+            reclaimBeforeSkip: { await me.reclaimForStartupPreload() }
         )
 
         let preloader = StartupPreloader(deps: deps)
@@ -385,6 +385,13 @@ extension ProviderLoop {
             return await override()
         }
         return await availableMemoryGb()
+    }
+
+    /// Before a model is skipped for its size: weights kept from its own read
+    /// count as used here, beside the room asked for the same weights.
+    private func reclaimForStartupPreload() async {
+        startupReadOnce?.dropKeptWeights()
+        await releaseReclaimableMemoryForLoad()
     }
 
     /// Nobody is served before registration, except by the local endpoint with

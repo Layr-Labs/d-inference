@@ -53,10 +53,7 @@ struct VerifiedReadMode: Equatable, Sendable {
     /// compressing or swapping anything holds them, the model beside them (up
     /// to 1.5 times its files while it loads) and an eighth of the Mac's
     /// memory to spare for what already runs. A size that is unknown (nil)
-    /// caches nothing. Weights are held only where the files are cached too,
-    /// so that a load that can't take them reads them from memory as before,
-    /// and only on a Mac with more than 96 GB: unlike the file cache, held
-    /// memory can't be given back when something else needs it.
+    /// caches nothing.
     static func resolve(
         fileBytes: UInt64?, availableBytes: UInt64?, physicalMemory: UInt64, environment: [String: String],
         mayHold: Bool = false
@@ -69,7 +66,17 @@ struct VerifiedReadMode: Equatable, Sendable {
         } else {
             false
         }
-        mode.holds = mayHold && mode.cached && physicalMemory > 96 << 30
+        return mayHold ? mode.holdingWeights(physicalMemory: physicalMemory) : mode
+    }
+
+    /// This mode for a read whose weights a load may take (`kept`). They are
+    /// held only where the files are cached too, so that a load that can't take
+    /// them reads them from memory as before, and only on a Mac with more than
+    /// 96 GB: unlike the file cache, held memory can't be given back when
+    /// something else needs it.
+    func holdingWeights(physicalMemory: UInt64) -> VerifiedReadMode {
+        var mode = self
+        mode.holds = cached && physicalMemory > 96 << 30
         return mode
     }
 

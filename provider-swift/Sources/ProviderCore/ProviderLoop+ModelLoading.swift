@@ -367,6 +367,8 @@ extension ProviderLoop {
                 estimatedWeightsGb: nativeLoad?.estimatedWeightsGb
                     ?? GLM5NextLoadFunnel.estimatedWeightsGb(scanned: modelInfo.estimatedMemoryGb, plan: glmPlan),
                 extraWeightBytes: 0)
+            await dropKeptWeightsWithoutRoom(
+                for: modelId, targetWeightsGb: targetWeightsGb, preparation: mtpPreparation)
             do {
                 // Super's LOAD claim keeps its own system reserve; its gate
                 // evaluates that claim's ledger room instead.
@@ -414,6 +416,10 @@ extension ProviderLoop {
                     scanned: modelInfo.estimatedMemoryGb, plan: glmPlan, extra: extraWeightBytes)
                 pendingLoad = await kvBudget.claimPendingLoad(
                     requestID: pendingLoadID, weightBytes: pendingLoadBytes)
+                if pendingLoad == nil, startupReadOnce?.dropKeptWeights() == true {
+                    pendingLoad = await kvBudget.claimPendingLoad(
+                        requestID: pendingLoadID, weightBytes: pendingLoadBytes)
+                }
                 if pendingLoad == nil, extraWeightBytes > 0 {
                     // A concurrent engine may consume only the assistant's margin.
                     // Retry the independently serveable target once, without eviction.

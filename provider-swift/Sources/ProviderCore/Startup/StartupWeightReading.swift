@@ -85,6 +85,9 @@ final class StartupWeightReading: @unchecked Sendable {
         }
     }
 
+    /// Whether the first model of a start may take its weights from a read.
+    var putsWeightsInPlace: Bool { putsInPlace }
+
     /// Whether the read of `modelID` may keep the weights for its load.
     func holdsWeights(of modelID: String) -> Bool { lock.withLock { holding?.modelID == modelID } }
 

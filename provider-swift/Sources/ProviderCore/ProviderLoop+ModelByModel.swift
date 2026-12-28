@@ -22,7 +22,12 @@ extension ProviderLoop {
         let planned = plan.compactMap { id in models.first { $0.id == id } }
         guard let first = plan.first, planned.first?.id == first else { return nil }
 
-        let once = MadeReadOnce(make: registrationRead.makeReadOnce)
+        let keepsWeights = modelKeepingWeights
+        let once = MadeReadOnce {
+            let readOnce = registrationRead.makeReadOnce()
+            if let keepsWeights { readOnce?.keepWeights(of: keepsWeights) }
+            return readOnce
+        }
         return StartupModelReads(
             models: planned + models.filter { !plan.contains($0.id) },
             read: { model in

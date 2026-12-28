@@ -7,16 +7,19 @@
   (`DARKBLOOM_START_LIST_WITH_READ=0` turns it off, and the next one with it).
 - With several models it loads the first one as soon as that one is checked and
   checks the others meanwhile. The local API opens once all are checked, a few
-  seconds later than before (`DARKBLOOM_START_MODEL_BY_MODEL=0`).
+  seconds later than before (`DARKBLOOM_START_MODEL_BY_MODEL=0`). Neither this nor
+  the point before it applies while Autopilot has consent.
 - The first model's weights, if it is a Qwen4 model or Inkling 2 Mini, stay in the
   memory they were checked in, and the load takes them over from there instead of
   reading the files a second time. Nothing can reach that memory before the check
   is accepted. After a changed file, with a header in doubt or with too little
   memory the load reads and checks the files as before. Only on Macs with more than
-  128 GB of memory (`DARKBLOOM_STARTUP_WEIGHTS_IN_PLACE=0`).
+  128 GB of memory. While Autopilot has consent, only for a model whose load reads
+  its files itself (`DARKBLOOM_STARTUP_WEIGHTS_IN_PLACE=0`).
 - Inkling 2 Mini's one big weight file is checked by the sum over its 1 MiB parts,
   on several cores. A file whose parts do not fit is read in full as before
-  (`DARKBLOOM_KNOWN_WEIGHT_FILES=0`).
+  (`DARKBLOOM_KNOWN_WEIGHT_FILES=0`, which also ends keeping this model's weights
+  in memory).
 - A connected provider reads a model's checked `tokenizer.json` with the yyjson
   library; a file that isn't ordinary goes to the ordinary reader whole. The
   tokenizer is the same (`DARKBLOOM_FAST_TOKENIZER_JSON=0`).

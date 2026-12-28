@@ -190,8 +190,9 @@ enum NemotronSuperVideoDecode {
         }
     }
 
-    /// AVFoundation errors may describe the media; they leave as `invalidVideo`.
-    /// A `VideoReaderFailure` holds the reader's status and error codes only.
+    /// AVFoundation errors may describe the media; they leave as `invalidVideo`,
+    /// or as a `VideoReaderFailure`, which holds the reader's status and error
+    /// codes only, when this Mac's decoder is at fault (`refusal`).
     fileprivate static func reading<Result>(_ body: () async throws -> Result) async throws -> Result {
         do {
             return try await body()
@@ -206,8 +207,14 @@ enum NemotronSuperVideoDecode {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            throw Failure.invalidVideo
+            throw refusal(error)
         }
+    }
+
+    /// What AVFoundation's error on loading a track or making a reader says.
+    fileprivate static func refusal(_ error: Error) -> Error {
+        if let failure = MediaFailure.readerFailure(in: error), failure.isTransient { return failure }
+        return Failure.invalidVideo
     }
 
     fileprivate static func videoTrack(_ movie: AVAsset) async throws -> AVAssetTrack {
@@ -217,18 +224,26 @@ enum NemotronSuperVideoDecode {
         return track
     }
 
-    /// A started BGRA reader of `track`; AVFoundation's refusal leaves as `invalidVideo`.
+    /// Why `reader` did not start: this Mac's decoder failing just now leaves as
+    /// the reader's failure, anything else as `invalidVideo`.
+    fileprivate static func startFailure(_ reader: AVAssetReader) -> Error {
+        let failure = VideoReaderFailure(reader: reader)
+        return failure.isTransient ? failure : Failure.invalidVideo
+    }
+
+    /// A started BGRA reader of `track`; AVFoundation's refusal leaves as
+    /// `invalidVideo`, unless its decoder is busy (`startFailure`).
     fileprivate static func decodedReader(_ movie: AVAsset, track: AVAssetTrack) throws
         -> (AVAssetReader, AVAssetReaderOutput) {
         let reader: AVAssetReader
-        do { reader = try AVAssetReader(asset: movie) } catch { throw Failure.invalidVideo }
+        do { reader = try AVAssetReader(asset: movie) } catch { throw refusal(error) }
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
         ])
         output.alwaysCopiesSampleData = false
         guard reader.canAdd(output) else { throw Failure.invalidVideo }
         reader.add(output)
-        guard reader.startReading() else { throw Failure.invalidVideo }
+        guard reader.startReading() else { throw startFailure(reader) }
         return (reader, output)
     }
 
@@ -246,7 +261,7 @@ enum NemotronSuperVideoDecode {
         output.alwaysCopiesSampleData = false
         guard reader.canAdd(output) else { throw Failure.invalidVideo }
         reader.add(output)
-        guard reader.startReading() else { throw Failure.invalidVideo }
+        guard reader.startReading() else { throw startFailure(reader) }
         let samples = SerialReader(reader, output: output, source: source)
         var frames = 0
         var markers = 0

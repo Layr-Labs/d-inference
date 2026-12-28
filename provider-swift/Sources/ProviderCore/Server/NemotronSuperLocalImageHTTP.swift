@@ -413,7 +413,7 @@ enum SuperHTTPErrors {
         // routes, whether or not the request carries media.
         if error is DecodingError || error is NemotronSuperPromptContract.Failure
             || error is NemotronSuperRequestPlan.Failure || error is NemotronSuperOrderedJSON.Failure
-            || error is JinjaError {
+            || error is JinjaError || error is TemplateException {
             return invalidRequest
         }
         return MultiModelBatchSchedulerEngineError.generationFailed(

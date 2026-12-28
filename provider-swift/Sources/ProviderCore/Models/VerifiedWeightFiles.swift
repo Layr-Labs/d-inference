@@ -189,7 +189,7 @@ final class VerifiedWeightFiles: Sendable {
         _ url: URL, named name: String, blockRanges: [Range<Int>], _ mode: VerifiedReadMode,
         _ kept: HeldWeightNames.Filter?, _ known: KnownWeightFiles
     ) throws -> MeasuredFile {
-        let holds: ((String) -> Bool)? = if let kept, url.pathExtension == "safetensors" {
+        var holds: ((String) -> Bool)? = if let kept, url.pathExtension == "safetensors" {
             { kept(name, $0) }
         } else {
             nil
@@ -199,6 +199,9 @@ final class VerifiedWeightFiles: Sendable {
         {
             return MeasuredFile(sha256: file.sha256, reader: file.file, held: file.held)
         }
+        // Another state of a known file is read as without any of this: its
+        // weights are kept from the check of its parts or not at all.
+        if mode.knownParts, known.hasSize(of: url) { holds = nil }
         if let holds {
             let measured = try ChunkVerifiedWeightFile.measuringAndHolding(
                 url: url, blockRanges: blockRanges, holds: holds)

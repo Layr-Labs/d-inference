@@ -30,19 +30,19 @@ struct KeptRegistrationWeightsTests {
 
     // MARK: - Whose weights
 
-    @Test("they are kept for the named model alone, on a Mac with more than 96 GB that keeps the files cached; its number stays")
+    @Test("they are kept for the named model alone, on a Mac with more than 128 GB that keeps the files cached; its number stays")
     func whoseWeights() throws {
         let sandbox = try ModelLoadingSandbox()
         defer { sandbox.remove() }
         let snapshot = try Self.snapshot(sandbox)
         let number = try #require(WeightHasher.computeHash(snapshotDir: snapshot))
         let cases: [(what: String, named: String?, memoryGB: UInt64, mode: VerifiedReadMode, isKnown: Bool, keeps: Bool)] = [
-            ("the named model", Self.modelID, 128, .fast, true, true),
-            ("nobody is named", nil, 128, .fast, true, false),
-            ("another model is", "test/other", 128, .fast, true, false),
-            ("96 GB of memory", Self.modelID, 96, .fast, true, false),
-            ("files that aren't cached", Self.modelID, 128, .plain, true, false),
-            ("a load nobody knows beforehand", Self.modelID, 128, .fast, false, false),
+            ("the named model", Self.modelID, 256, .fast, true, true),
+            ("nobody is named", nil, 256, .fast, true, false),
+            ("another model is", "test/other", 256, .fast, true, false),
+            ("128 GB of memory", Self.modelID, 128, .fast, true, false),
+            ("files that aren't cached", Self.modelID, 256, .plain, true, false),
+            ("a load nobody knows beforehand", Self.modelID, 256, .fast, false, false),
         ]
         for one in cases {
             let reads = KeptReads()
@@ -399,7 +399,7 @@ private final class KeptReads: @unchecked Sendable {
     }
 
     func readOnce(
-        memoryGB: UInt64 = 128, mode: VerifiedReadMode = .fast, taken: HeldWeightNames.Filter? = KeptRegistrationWeightsTests.all
+        memoryGB: UInt64 = 256, mode: VerifiedReadMode = .fast, taken: HeldWeightNames.Filter? = KeptRegistrationWeightsTests.all
     ) -> StartupReadOnce {
         var hooks = StartupReadOnce.Hooks()
         hooks.read = { self.add(VerifiedWeightFiles.read(snapshotDir: $0, mode: $1), of: $0) }

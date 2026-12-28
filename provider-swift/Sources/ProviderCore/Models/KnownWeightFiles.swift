@@ -90,6 +90,12 @@ struct KnownWeightFiles: Sendable {
         return Data(stride(from: 0, to: 64, by: 2).map { digits[$0] << 4 | digits[$0 + 1] })
     }
 
+    /// Whether the file at `url` is as large as a known one.
+    func hasSize(of url: URL) -> Bool {
+        let size = (try? url.resolvingSymlinksInPath().resourceValues(forKeys: [.fileSizeKey]))?.fileSize
+        return files.contains { $0.byteCount == size }
+    }
+
     /// The file at `url` once its parts prove it is a known one. Nil for any
     /// other file, and for one that could not be read: it is then read as if
     /// this build knew none. With `holds` the tensors it passes stay in the

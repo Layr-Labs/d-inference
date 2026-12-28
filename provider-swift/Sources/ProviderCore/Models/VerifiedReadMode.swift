@@ -72,11 +72,11 @@ struct VerifiedReadMode: Equatable, Sendable {
     /// This mode for a read whose weights a load may take (`kept`). They are
     /// held only where the files are cached too, so that a load that can't take
     /// them reads them from memory as before, and only on a Mac with more than
-    /// 96 GB: unlike the file cache, held memory can't be given back when
-    /// something else needs it.
+    /// 128 GB: unlike the file cache, held memory can't be given back when
+    /// something else needs it, and no smaller Mac was measured.
     func holdingWeights(physicalMemory: UInt64) -> VerifiedReadMode {
         var mode = self
-        mode.holds = cached && physicalMemory > 96 << 30
+        mode.holds = cached && physicalMemory > 128 << 30
         return mode
     }
 

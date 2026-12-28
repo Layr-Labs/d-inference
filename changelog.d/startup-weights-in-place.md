@@ -13,4 +13,4 @@
   since the read, a header in doubt, or too little memory: the load reads the
   files and checks every chunk as before.
 - No memory is kept for a tensor the load leaves out, such as n-gram tables that
-  stay on disk. Only on Macs with more than 96 GB of memory.
+  stay on disk. Only on Macs with more than 128 GB of memory.

@@ -38,7 +38,7 @@ import Testing
     }
 
     /// Only for a load that may take them, where the files are cached as well,
-    /// and on a Mac with more than 96 GB.
+    /// and on a Mac with more than 128 GB.
     @Test func weightsAreHeldOnlyWithMemoryToSpare() {
         func holds(_ mayHold: Bool, files: UInt64 = 32, available: UInt64 = 200, ram: UInt64 = 256,
                    _ environment: [String: String] = [:]) -> Bool {
@@ -47,8 +47,8 @@ import Testing
                 physicalMemory: ram * Self.gib, environment: environment, mayHold: mayHold).holds
         }
         #expect(holds(true) && !holds(false))
-        #expect(holds(true, available: 96, ram: 128) && !holds(true, available: 95, ram: 128))
-        #expect(!holds(true, files: 8, available: 90, ram: 96) && holds(true, files: 8, available: 90, ram: 97))
+        #expect(holds(true, available: 112) && !holds(true, available: 111))
+        #expect(!holds(true, files: 8, available: 90, ram: 128) && holds(true, files: 8, available: 90, ram: 129))
         #expect(!holds(true, ["DARKBLOOM_FAST_WEIGHT_READ": "0"]))
         #expect(!VerifiedReadMode.plain.holds && !VerifiedReadMode.fast.holds && VerifiedReadMode.kept == nil)
     }

@@ -178,9 +178,9 @@ import Testing
         #expect(warned.isFirst("two") && !warned.isFirst("one") && !warned.isFirst("two"))
     }
 
-    /// Both ways at once, with a listed file, a file nobody listed, a wrong
-    /// part sum, a wrong checksum and a changed bit. The weights are kept
-    /// either way, and open only for the digest the model is accepted by.
+    /// Both ways at once. A listed file and one nobody listed keep their
+    /// weights, open only for the digest the model is accepted by; a file as
+    /// large as a listed one with other parts keeps none and is read in full.
     @Test func aFileCheckedByItsPartsKeepsItsWeightsToo() throws {
         let folder = try Folder(bytes: Self.safetensors())
         defer { folder.remove() }
@@ -204,13 +204,15 @@ import Testing
         let listed = Self.line(folder.bytes)
         var wrongSum = listed
         wrongSum.partSum = String(listed.partSum.reversed())
-        for lines in [[listed], [], [wrongSum]] {
+        for lines in [[listed], []] {
             let files = try read(lines)
             #expect(files.digest == digest)
             #expect(try !opens(files, for: String(repeating: "0", count: 64)))
             #expect(try opens(files, for: digest))
             #expect(files.dropHeldWeights(), "nothing was kept")
         }
+        let otherParts = try read([wrongSum])
+        #expect(otherParts.digest == digest && !otherParts.keepsWeights)
         var wrongFile = listed
         wrongFile.sha256 = Self.hex(SHA256.hash(data: Data("another model".utf8)))
         let wrong = try read([wrongFile])
@@ -222,7 +224,7 @@ import Testing
         try changed.write(to: folder.weights)
         let files = try read([listed])
         #expect(files.digest == WeightHasher.computeHash(snapshotDir: folder.url) && files.digest != digest)
-        #expect(try !opens(files, for: digest))
+        #expect(!files.keepsWeights)
     }
 
     /// Changed after the check: the read that loads the weights refuses it.

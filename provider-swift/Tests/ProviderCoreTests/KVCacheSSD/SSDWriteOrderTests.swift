@@ -117,9 +117,11 @@ struct SSDWriteOrderTests {
         let held = SSDHeldFiles(), daily = CacheStorage.defaultDailyWriteBytes(root: root)
         let limits = try limits(held, root: root, memoryGiB: memoryGiB)
         #expect(!held.isActive && limits.waitingApplies())
-        #expect(limiter(limits).consume(bytes: daily / 5, repeated: true, priority: .proven) == .accepted)
-        #expect(limiter(limits).consume(bytes: daily / 10, repeated: true, priority: .proven) == .rateLimited,
-                "a second model shares the quarter that may go at once")
+        // A quarter of the day's limit may go at once, but never less than 16 GB: on a small disk that counts.
+        let atOnce = max(daily / 4, 16 * Self.gb)
+        #expect(limiter(limits).consume(bytes: atOnce / 5 * 4, repeated: true, priority: .proven) == .accepted)
+        #expect(limiter(limits).consume(bytes: atOnce / 5 * 2, repeated: true, priority: .proven) == .rateLimited,
+                "a second model shares what may go at once")
         let off = try self.limits(nil, root: root, memoryGiB: memoryGiB)
         #expect(off.waiting == nil && off.bytesPerDay == 4_000 * Self.gb)
         #expect(limiter(off).consume(bytes: 3_500 * Self.gb, repeated: false, priority: .unproven) == .accepted)

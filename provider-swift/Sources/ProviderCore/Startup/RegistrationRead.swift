@@ -15,9 +15,7 @@ import Foundation
 /// Not under Autopilot consent, whose inventory needs its numbers when the
 /// service is made.
 public struct RegistrationRead: Sendable {
-    /// Off unless exactly `1`, the default on an M5 Ultra
-    /// (`SDKFeatureDefaults.startupReadsOnce`); acts only
-    /// together with `StartupReadOnce`.
+    /// Off unless exactly `1`; acts only together with `StartupReadOnce`.
     public static let environmentKey = "DARKBLOOM_START_LIST_WITH_READ"
 
     public static func isOn(environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {

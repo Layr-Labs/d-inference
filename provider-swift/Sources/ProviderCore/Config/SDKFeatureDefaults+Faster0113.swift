@@ -16,7 +16,7 @@ extension SDKFeatureDefaults {
         "DARKBLOOM_CBV2_FILTERED_DRAW", "DARKBLOOM_CBV2_TOPK_ROWS",
         inklingAnyPromptLengthKey, inklingBannedTokenHeadKey, fastRestorePlanes, StartupWeightReading.earlyReadKey,
         StartupWeightReading.manyReadersKey,
-        StartupReadOnce.environmentKey, RegistrationRead.environmentKey, StartupModelReads.environmentKey,
+        StartupReadOnce.environmentKey, StartupModelReads.environmentKey,
         StartupWeightReading.weightsInPlaceKey, KnownWeightFiles.environmentKey, FastTokenizerJSON.environmentKey,
         "DARKBLOOM_QWEN4_ATTENTION_PLACES", "DARKBLOOM_QWEN4_CACHE_ATTENTION", "DARKBLOOM_QWEN4_CACHE_ATTENTION_ALONE",
         "DARKBLOOM_QWEN4_COHORT_MIXER_ROWS", "DARKBLOOM_QWEN4_COHORT_ONE_WINDOW", "DARKBLOOM_QWEN4_COHORT_WINDOW_ROWS",

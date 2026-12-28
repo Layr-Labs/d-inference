@@ -21,7 +21,13 @@ enum HeldWeightNames {
     typealias Filter = @Sendable (_ file: String, _ tensor: String) -> Bool
 
     /// Nil for a model whose load is not known here: nothing is kept for it.
-    static func taken(byLoadOf modelID: String?, in directory: URL) -> Filter? {
+    /// Nor for Inkling 2 without the check of its big file by its parts
+    /// (`KnownWeightFiles`): keeping weights was only ever measured together
+    /// with that for it.
+    static func taken(
+        byLoadOf modelID: String?, in directory: URL, known: KnownWeightFiles = .shipped,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Filter? {
         func object(_ name: String) -> [String: Any]? {
             Qwen4ExpMmapFootprint.boundedIndex(directory.appendingPathComponent(name)).flatMap {
                 (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any]
@@ -36,6 +42,13 @@ enum HeldWeightNames {
         let servesVision = ModelContainerLoading.factorySelection(for: config, modelID: modelID) == .vision
             && config["vision_config"] is [String: Any] && config["language_model_only"] as? Bool != true
         if Inkling2ModelIdentity.isNativeType(modelType) {
+            guard environment[KnownWeightFiles.environmentKey] == "1",
+                files.allSatisfy({ name in
+                    let file = directory.appendingPathComponent(name).resolvingSymlinksInPath()
+                    let bytes = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
+                    return known.files.contains { $0.byteCount == bytes }
+                })
+            else { return nil }
             // What `Inkling2VLM` and `Inkling2Model` leave out. Its drafter's
             // file is not in the index and is loaded by itself.
             let unread = CheckpointNameMapping(

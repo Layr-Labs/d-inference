@@ -64,7 +64,9 @@ import Testing
         let folder = try Folder(config)
         defer { folder.remove() }
         let id = Inkling2ModelIdentity.upstreamModelID
-        let taken = try #require(HeldWeightNames.taken(byLoadOf: id, in: folder.url))
+        try Data(count: 40).write(to: folder.url.appendingPathComponent("model-1.safetensors"))
+        let taken = try #require(
+            HeldWeightNames.taken(byLoadOf: id, in: folder.url, known: Self.known, environment: Self.byParts))
         for name in ["model.llm.layers.0.attn.q_proj.weight", "model.visuals.weight", "lm_head.weight"] {
             #expect(taken("model-1.safetensors", name), "\(name)")
             #expect(!taken("mtp.safetensors", name), "a file this load doesn't read")
@@ -79,6 +81,35 @@ import Testing
         let tower = "model.visual.blocks.0.attn.qkv.weight"
         #expect(taken("model-1.safetensors", tower) == !model.excludedCheckpointNamespaces.contains("model.visual"))
         #expect(taken("model-1.safetensors", tower) == (which == "as published"))
+    }
+
+    private static let byParts = [KnownWeightFiles.environmentKey: "1"]
+    /// A file of 40 bytes; which ones doesn't matter here.
+    private static let known = KnownWeightFiles([
+        .init(sha256: String(repeating: "a", count: 64), byteCount: 40, chunkSize: 8,
+              partSum: String(repeating: "b", count: 64)),
+    ])
+
+    /// Its weights are kept only where its file is checked by its parts.
+    @Test(arguments: [
+        ("by its parts", "1", 40, true), ("switched off", "0", 40, false), ("not set", nil, 40, false),
+        ("another file", "1", 41, false), ("no file", "1", nil, false),
+    ] as [(String, String?, Int?, Bool)])
+    func inklingsWeightsAreKeptOnlyWithTheCheckByParts(what: String, value: String?, bytes: Int?, isKept: Bool) throws {
+        let folder = try Folder(try Inkling2PromptContractTests.configuration())
+        defer { folder.remove() }
+        if let bytes { try Data(count: bytes).write(to: folder.url.appendingPathComponent("model-1.safetensors")) }
+        let taken = HeldWeightNames.taken(
+            byLoadOf: Inkling2ModelIdentity.upstreamModelID, in: folder.url, known: Self.known,
+            environment: value.map { [KnownWeightFiles.environmentKey: $0] } ?? [:])
+        #expect((taken != nil) == isKept, "\(what)")
+    }
+
+    /// Qwen4's don't need that check: its files are many and none is listed.
+    @Test func qwen4sWeightsAreKeptWithoutIt() throws {
+        let folder = try Folder(Self.moe)
+        defer { folder.remove() }
+        #expect(HeldWeightNames.taken(byLoadOf: nil, in: folder.url, environment: [:]) != nil)
     }
 
     @Test func nothingIsKeptForALoadNobodyKnowsBeforehand() throws {

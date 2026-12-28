@@ -74,16 +74,16 @@ struct KeptRegistrationWeightsTests {
         let loop = try await ModelLoadingFixtures.makeLoop(
             sandbox: sandbox, models: [ModelLoadingFixtures.model(Self.modelID, weightHash: accepted)],
             modelHashes: [Self.modelID: accepted])
+        let files = try #require(reads.all.first)
+        #expect(files.keepsWeights && !files.opensWeights, "shut until a load accepts them")
         let manifest = try ModelLoadingFixtures.catalogManifest(modelID: Self.modelID, snapshot: snapshot)
-        await loop.setSpecDecFunnelForTesting(SpecDecArtifactFunnel(
-            resolver: SpecDecResolver(), catalog: ManifestCatalog(load == .unlisted ? nil : manifest)))
+        let catalog = WatchingCatalog(manifest: load == .unlisted ? nil : manifest, files: files)
+        await loop.setSpecDecFunnelForTesting(SpecDecArtifactFunnel(resolver: SpecDecResolver(), catalog: catalog))
         await loop.keep(once, reading: KeptReads.reading(of: Self.modelID, nobodyIsServed: load != .somebodyIsServed))
         let own = KeptReads()
         await loop.setLoadWeightReaderForTesting { directory, _ in
             own.add(VerifiedWeightFiles.read(snapshotDir: directory))
         }
-        let files = try #require(reads.all.first)
-        #expect(files.keepsWeights && !files.opensWeights, "shut until a load accepts them")
 
         if load == .otherDigest {
             await #expect(throws: InferenceError.self) {
@@ -94,6 +94,13 @@ struct KeptRegistrationWeightsTests {
             #expect(try await loop.readWeightsForLoad(modelId: Self.modelID, modelPath: snapshot) == number)
             #expect(files.opensWeights == (load == .accepted) && files.keepsWeights == (load == .accepted))
         }
+        // Once more behind the load's own read where there is no manifest.
+        let asked = switch load {
+        case .otherDigest: 0
+        case .unlisted: 2
+        case .accepted, .somebodyIsServed: 1
+        }
+        #expect(await catalog.wereOpen == Array(repeating: false, count: asked), "shut while the catalog is asked")
         // Without a manifest two full reads have to agree, as without the weights.
         #expect(own.all.count == (load == .unlisted ? 1 : 0))
         await loop.dropVerifiedWeights(Self.modelID)
@@ -177,14 +184,14 @@ struct KeptRegistrationWeightsTests {
     func inAStart(kind: Kind) async throws {
         let sandbox = try ModelLoadingSandbox()
         defer { sandbox.remove() }
-        let ids = kind == .oneModel ? ["test/one"] : ["test/one", "test/two"]
+        let ids = [.oneModel, .noPreload].contains(kind) ? ["test/one"] : ["test/one", "test/two"]
         var (found, manifests): ([String: URL], [ModelManifest]) = ([:], [])
         for id in ids {
             let snapshot = try Self.snapshot(sandbox, String(id.dropFirst("test/".count)))
             manifests.append(try ModelLoadingFixtures.catalogManifest(modelID: id, snapshot: snapshot))
             found[id] = snapshot
         }
-        let (snapshots, reads, loaded) = (found, KeptReads(), KeptReads.Names())
+        let (snapshots, reads, kept, loaded) = (found, KeptReads(), KeptReads.Names(), KeptReads.Names())
         let loop = try ProviderLoop(
             config: ProviderLoopConfig(
                 coordinatorURL: "ws://127.0.0.1:0/ignored", hardware: ModelLoadingFixtures.defaultHardware,
@@ -196,6 +203,7 @@ struct KeptRegistrationWeightsTests {
                     loadsModelByModel: kind != .allReadBeforeTheFirstLoad, makeReadOnce: { reads.readOnce() },
                     read: { model, readOnce in
                         let hash = snapshots[model.id].flatMap { readOnce?.computeHash(snapshotDir: $0, modelID: model.id) }
+                        if readOnce?.keepsWeights(of: model.id) == true { kept.add(model.id) }
                         return .init(hashes: hash.map { [model.id: $0] } ?? [:])
                     })),
             attestationSigner: nil)
@@ -218,6 +226,7 @@ struct KeptRegistrationWeightsTests {
         #expect(await loop.readForRegistration())
         #expect(await loop.runStartupPreloadGateForTesting() == (kind == .noPreload ? .disabled : .warm))
         let keeps = [.oneModel, .modelByModel].contains(kind)
+        #expect(kept.all == (keeps || kind == .memoryFull ? ["test/one"] : []), "\(kept.all)")
         let first = keeps ? "test/one with its weights" : "test/one"
         #expect(loaded.all == (kind == .noPreload ? [] : [first] + ids.dropFirst()), "\(loaded.all)")
         #expect(reads.all.count == ids.count, "one read each")
@@ -335,6 +344,25 @@ extension TinyModelLoadTests {
                 #expect(reads.all.allSatisfy { !$0.keepsWeights })
             }
         }
+    }
+}
+
+/// A catalog that looks whether the kept weights are open while it is asked.
+private actor WatchingCatalog: SpecDecCatalogLooking {
+    private let manifest: ModelManifest?
+    private let files: VerifiedWeightFiles
+    private(set) var wereOpen: [Bool] = []
+
+    init(manifest: ModelManifest?, files: VerifiedWeightFiles) {
+        self.manifest = manifest
+        self.files = files
+    }
+
+    func model(id: String) async throws -> CatalogModel? { nil }
+
+    func manifest(id: String, aggregateSHA256: String) async throws -> ModelManifest? {
+        wereOpen.append(files.opensWeights)
+        return manifest
     }
 }
 

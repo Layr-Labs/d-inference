@@ -179,7 +179,8 @@ public struct LocalTokenizerLoader: TokenizerLoader, Sendable {
         }
         return try bridge(
             config: Config(tokenizerConfigFields),
-            data: Config(try fields("tokenizer.json")),
+            data: FastTokenizerJSON.config(verified.requiredBytes(for: "tokenizer.json"))
+                ?? Config(fields("tokenizer.json")),
             template: jinjaTemplate,
             modelType: modelType, configFiles: configFiles)
     }

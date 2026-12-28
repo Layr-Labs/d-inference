@@ -259,6 +259,9 @@ public enum LaunchAgentForwardingRegistry {
             // Off unless exactly `1`, and only with both above: each model
             // loads as soon as it is read.
             StartupModelReads.environmentKey: binary,
+            // Off unless exactly `1`: a captured `tokenizer.json` is read with
+            // yyjson straight into the tokenizer's configuration.
+            FastTokenizerJSON.environmentKey: binary,
             // On unless exactly `0`, which decodes base64 media character by
             // character.
             FastBase64Media.environmentKey: binary,

@@ -57,6 +57,8 @@ let package = Package(
         // checkpoints (see PR #296). Sticking on 0.1.x makes Qwen 3.5
         // models fail to load with `.unsupportedTokenizer("TokenizersBackend")`.
         .package(url: "https://github.com/huggingface/swift-transformers", from: "1.3.0"),
+        // The JSON reader swift-transformers already brings, at the version Package.resolved has: FastTokenizerJSON.
+        .package(url: "https://github.com/ibireme/yyjson.git", exact: "0.12.0"),
         // swift-huggingface 0.13.0 isolates the OAuth UI (which imports AppKit
         // for NSApp/NSWindow) in the separate HuggingFaceOAuth product so Hub
         // and Tokenizers link zero AppKit into darkbloom and darkbloom-enclave.
@@ -257,6 +259,7 @@ let package = Package(
                 .product(name: "Transformers", package: "swift-transformers"),
                 // Tokenizer configurations for the prompt token cache.
                 .product(name: "Hub", package: "swift-transformers"),
+                .product(name: "yyjson", package: "yyjson"),
                 .product(name: "Jinja", package: "swift-jinja"),
                 .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "Sodium", package: "swift-sodium"),

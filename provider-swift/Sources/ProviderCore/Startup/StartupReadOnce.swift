@@ -181,14 +181,20 @@ public final class StartupReadOnce: @unchecked Sendable {
         lock.withLock { kept[modelID]?.read.files.keepsWeights == true }
     }
 
-    /// Frees kept weights whose load needs their room; the digests stay. False
-    /// when there are none.
+    /// Why kept weights go before their load has taken them.
+    enum Drop: String {
+        case noRoom = "leave its load too little room: it reads its files again"
+        case loadIsOver = "are freed: its first load ended without them"
+    }
+
+    /// Frees kept weights no load has taken; the digests stay. False when there
+    /// are none.
     @discardableResult
-    func dropKeptWeights() -> Bool {
+    func dropKeptWeights(_ reason: Drop) -> Bool {
         let reads = lock.withLock { kept.map { ($0.key, $0.value.read) } }
         let freed = reads.filter { $0.1.files.dropHeldWeights() }
         for (modelID, _) in freed {
-            Self.say("\(modelID) doesn't fit beside the weights kept from that read: its load reads them again")
+            Self.say("the weights kept for \(modelID) \(reason.rawValue)")
         }
         return !freed.isEmpty
     }

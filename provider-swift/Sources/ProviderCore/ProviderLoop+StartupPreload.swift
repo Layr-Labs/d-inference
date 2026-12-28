@@ -390,7 +390,7 @@ extension ProviderLoop {
     /// Before a model is skipped for its size: weights kept from its own read
     /// count as used here, beside the room asked for the same weights.
     private func reclaimForStartupPreload() async {
-        startupReadOnce?.dropKeptWeights()
+        startupReadOnce?.dropKeptWeights(.noRoom)
         await releaseReclaimableMemoryForLoad()
     }
 
@@ -408,7 +408,12 @@ extension ProviderLoop {
     }
 
     private func startupPreloadLoad(modelId: String) async throws {
-        defer { startupModelReads?.loadEnds() }
+        defer {
+            // The first load took its kept weights or never will: however it
+            // ended, they mustn't stand in the way of the next model.
+            startupReadOnce?.dropKeptWeights(.loadIsOver)
+            startupModelReads?.loadEnds()
+        }
         if let modelReads = startupModelReads {
             guard await modelReads.loadBegins(modelId) else { throw CancellationError() }
             try Task.checkCancellation()

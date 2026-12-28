@@ -89,11 +89,11 @@ extension ProviderLoop {
                     weightsGb: targetWeightsGb, headroomGb: loadHeadroomGb),
                 assistantBytes: artifact?.residentBytes ?? 0)
             else {
-                readOnce.dropKeptWeights()
+                readOnce.dropKeptWeights(.noRoom)
                 return
             }
         } catch {
-            readOnce.dropKeptWeights()
+            readOnce.dropKeptWeights(.noRoom)
         }
     }
 

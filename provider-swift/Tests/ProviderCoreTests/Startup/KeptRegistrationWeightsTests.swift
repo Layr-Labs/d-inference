@@ -132,9 +132,9 @@ struct KeptRegistrationWeightsTests {
             let taken = once.take(Self.modelID, directory: snapshot)
             #expect(taken?.files.digest == nil)
         case .noRoom:
-            #expect(once.dropKeptWeights())
+            #expect(once.dropKeptWeights(.noRoom))
             #expect(once.holds(Self.modelID), "the digests stay, so the load reads its files once and not twice")
-            #expect(!once.dropKeptWeights())
+            #expect(!once.dropKeptWeights(.noRoom))
         }
         #expect(!files.keepsWeights && !files.opensWeights)
         once.end()
@@ -177,6 +177,8 @@ struct KeptRegistrationWeightsTests {
 
     enum Kind: String, CaseIterable, Sendable {
         case oneModel, modelByModel, allReadBeforeTheFirstLoad, switchOff, noPreload, memoryFull
+        /// Before the load of the first model gets to its read.
+        case firstLoadRefused
     }
 
     @Test("a start keeps them for the model it loads right behind its read and for no other; a full memory skips no model for them",
@@ -218,7 +220,10 @@ struct KeptRegistrationWeightsTests {
         }
         await loop.setStartupPreloadLoadOverrideForTesting { id in
             if id == "test/one" { await loop.startupModelReads?.goOn() }
-            guard let snapshot = snapshots[id] else { throw InferenceError.noModelLoaded }
+            guard let snapshot = snapshots[id], kind != .firstLoadRefused || id != "test/one" else {
+                throw InferenceError.noModelLoaded
+            }
+            #expect(id == "test/one" || reads.all.allSatisfy { !$0.keepsWeights || $0.opensWeights }, "room for the next model")
             _ = try await loop.readWeightsForLoad(modelId: id, modelPath: snapshot)
             loaded.add(reads.of(snapshot).contains(where: \.opensWeights) ? "\(id) with its weights" : id)
         }
@@ -226,9 +231,14 @@ struct KeptRegistrationWeightsTests {
         #expect(await loop.readForRegistration())
         #expect(await loop.runStartupPreloadGateForTesting() == (kind == .noPreload ? .disabled : .warm))
         let keeps = [.oneModel, .modelByModel].contains(kind)
-        #expect(kept.all == (keeps || kind == .memoryFull ? ["test/one"] : []), "\(kept.all)")
+        #expect(kept.all == (keeps || [.memoryFull, .firstLoadRefused].contains(kind) ? ["test/one"] : []), "\(kept.all)")
         let first = keeps ? "test/one with its weights" : "test/one"
-        #expect(loaded.all == (kind == .noPreload ? [] : [first] + ids.dropFirst()), "\(loaded.all)")
+        let expected = switch kind {
+        case .noPreload: [String]()
+        case .firstLoadRefused: ["test/two"]
+        default: [first] + ids.dropFirst()
+        }
+        #expect(loaded.all == expected, "\(loaded.all)")
         #expect(reads.all.count == ids.count, "one read each")
         for id in ids { await loop.dropVerifiedWeights(id) }
         #expect(reads.all.filter(\.keepsWeights).count == (keeps ? 1 : 0), "only what its load would have taken")

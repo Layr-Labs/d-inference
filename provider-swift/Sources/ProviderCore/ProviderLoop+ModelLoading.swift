@@ -416,7 +416,7 @@ extension ProviderLoop {
                     scanned: modelInfo.estimatedMemoryGb, plan: glmPlan, extra: extraWeightBytes)
                 pendingLoad = await kvBudget.claimPendingLoad(
                     requestID: pendingLoadID, weightBytes: pendingLoadBytes)
-                if pendingLoad == nil, startupReadOnce?.dropKeptWeights() == true {
+                if pendingLoad == nil, startupReadOnce?.dropKeptWeights(.noRoom) == true {
                     pendingLoad = await kvBudget.claimPendingLoad(
                         requestID: pendingLoadID, weightBytes: pendingLoadBytes)
                 }

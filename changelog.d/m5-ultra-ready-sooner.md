@@ -22,4 +22,4 @@
 - Off by default everywhere: with `DARKBLOOM_START_LIST_WITH_READ=1` such a start
   prepares its first model's GPU programs while it still checks the model files, and
   with several models it loads the first one as soon as that one is checked. The local
-  API then opens a few seconds later. It doesn't apply while Autopilot has consent.
+  API then opens a little later. It doesn't apply while Autopilot has consent.

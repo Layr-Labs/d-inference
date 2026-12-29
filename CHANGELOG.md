@@ -151,7 +151,7 @@ rounds that large yet.
 
 ### Inkling 2 uses its full output layer on an M1
 
-- Since 0.11.0 Inkling 2 could not load on a Mac with an M1 chip. It now uses its full output layer there. Answers are unchanged.
+- Since 0.11.0 Inkling 2 could not load on a Mac with an M1 chip. It now uses its full output layer there and should load again. We had no M1 Mac to try it on. On an M5 Ultra, the GPU programs for an M1 gave the same answers.
 - `DARKBLOOM_INKLING2_CERTIFIED_HEAD=0` does the same on any Mac. An operator's value also reaches an installed service.
 
 ### Inkling 2 without thinking checks its drafts with the small output head

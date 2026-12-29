@@ -4,7 +4,7 @@
 The GitHub release notes of provider v0.11.3.
 -->
 
-DarkBloom 0.11.3 makes Qwen4 faster on M5 Ultra, lets Inkling 2 Mini load on M1 Macs again, and fixes several problems with switching models, updates, images and tool calls.
+DarkBloom 0.11.3 makes Qwen4 faster on M5 Ultra, should let Inkling 2 Mini load on M1 Macs again, and fixes several problems with switching models, updates, images and tool calls. We had no M1 Mac to try Inkling on.
 
 The speed gains with a figure were measured with early builds of this release on an M5 Ultra, unless another chip is named. Everything is compared with 0.11.2, unless another version is named.
 
@@ -15,7 +15,7 @@ The speed gains with a figure were measured with early builds of this release on
 | M5 Ultra | Your models are ready sooner after a start or an update. Several Qwen4 requests at once write faster. Short Qwen4 requests no longer wait behind a long prompt. Photos are prepared side by side. Prompts saved on the SSD are back sooner. The first image after an update no longer stops every loaded model. Inkling 2 Mini starts sooner at a new prompt length. |
 | M5 Max | A single Inkling 2 Mini request writes faster. |
 | M3 Ultra | The first image after an update no longer stops every loaded model. |
-| M1 | Inkling 2 Mini loads again, if the Mac has enough memory for it. |
+| M1 | Inkling 2 Mini should load again, if the Mac has enough memory for it. We had no M1 Mac to try it on. |
 | Every Mac | The fixes for switching models, model updates, damaged cache folders, tool calls and long thoughts. |
 
 ## Qwen4-35B-A3B
@@ -117,11 +117,11 @@ When Gemma 4 answers several requests at once, some answers are worded different
 
 ## Inkling 2 Mini
 
-It runs on every Mac with Apple silicon that has enough memory for it, whichever chip it has.
+It's made for every Mac with Apple silicon that has enough memory for it, whichever chip it has.
 
-### It loads on M1 Macs again
+### It should load on M1 Macs again
 
-Since 0.11.0 Inkling 2 could not load on a Mac with an M1 chip. It now uses its full output layer there. The answers are the same.
+Since 0.11.0 Inkling 2 could not load on a Mac with an M1 chip. It now uses its full output layer there and should load again. We had no M1 Mac to try it on. On an M5 Ultra, the GPU programs for an M1 gave the same answers.
 
 ### The first word comes sooner at a new prompt length
 
@@ -212,7 +212,7 @@ We measured the first start after an update with an early build of this release,
 ### Models and updates
 
 - **Updates that don't fit.** A model update that doesn't fit on the disk now waits for free space instead of reading tens of gigabytes again every few minutes. The old version of the model goes on serving, and the update starts by itself when there is enough room.
-- **Inkling 2 Mini on an M1.** It loads again; see "Inkling 2 Mini".
+- **Inkling 2 Mini on an M1.** It should load again; see "Inkling 2 Mini".
 
 ### Exactness
 

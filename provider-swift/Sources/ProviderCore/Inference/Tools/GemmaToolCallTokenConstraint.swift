@@ -44,6 +44,11 @@ final class GemmaToolCallTokenConstraint: CBv2TokenConstraint, @unchecked Sendab
     private var completionCache: [Int: CompletionPlan] = [:]
     private var impossibleCompletionStates = Set<Int>()
     private var viabilityEnvelopeCache: [Int: ViabilityEnvelope] = [:]
+    /// The states whose lists of allowed tokens hold much of the vocabulary, oldest first.
+    /// Past `wideStateLimit` the oldest one's go: built again, they are the same.
+    private var wideStates: [Int] = []
+    @TaskLocal static var wideStateLimit = 32
+    @TaskLocal static var wideListTokens = 1_024
     /// Per state, the bytes that lead from it back to itself
     /// (`selfLoopBytesUnlocked`). A token of those bytes alone stays in the
     /// state, read without an NFA walk: a format value's loops (a URI path,
@@ -340,6 +345,15 @@ final class GemmaToolCallTokenConstraint: CBv2TokenConstraint, @unchecked Sendab
         return dfaStates.count
     }
 
+    /// Tests only: the wide lists kept, of all three kinds.
+    var wideListsForTesting: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        let lists = Array(allowedCache.values) + pureAllowedCache.values
+            + viabilityEnvelopeCache.values.map(\.tokens)
+        return lists.count { $0.count >= Self.wideListTokens }
+    }
+
     /// Tests only: the viability envelopes built (at most one per state).
     var envelopeCountForTesting: Int {
         lock.lock()
@@ -359,6 +373,7 @@ final class GemmaToolCallTokenConstraint: CBv2TokenConstraint, @unchecked Sendab
         defer { lock.unlock() }
         guard state >= 0, state < dfaStates.count else { return [] }
         if let cached = pureAllowedCache[state] { return cached }
+        defer { boundWideListsUnlocked(state) }
         if fastScan {
             if let cached = allowedCache[state] { return cached }
             if let scan = scanPieces(state, planning: false) {
@@ -431,6 +446,7 @@ final class GemmaToolCallTokenConstraint: CBv2TokenConstraint, @unchecked Sendab
 
     private func allowedTokensUnlocked(from state: Int) -> [Int] {
         if let cached = allowedCache[state] { return cached }
+        defer { boundWideListsUnlocked(state) }
         if forcedScan, let scan = scanPieces(state, planning: false, limit: Self.forcedScanLimit) {
             allowedCache[state] = scan.ids
             return scan.ids
@@ -456,10 +472,24 @@ final class GemmaToolCallTokenConstraint: CBv2TokenConstraint, @unchecked Sendab
         return allowed
     }
 
+    private func boundWideListsUnlocked(_ state: Int) {
+        let tokens = max(
+            allowedCache[state]?.count ?? 0, pureAllowedCache[state]?.count ?? 0,
+            viabilityEnvelopeCache[state]?.tokens.count ?? 0)
+        guard tokens >= Self.wideListTokens, !wideStates.contains(state) else { return }
+        wideStates.append(state)
+        guard wideStates.count > Self.wideStateLimit else { return }
+        let oldest = wideStates.removeFirst()
+        allowedCache[oldest] = nil
+        pureAllowedCache[oldest] = nil
+        viabilityEnvelopeCache[oldest] = nil
+    }
+
     private func viabilityEnvelopeUnlocked(
         from state: Int
     ) -> ViabilityEnvelope {
         if let cached = viabilityEnvelopeCache[state] { return cached }
+        defer { boundWideListsUnlocked(state) }
         if forcedScan, let envelope = scannedEnvelopeUnlocked(from: state) {
             viabilityEnvelopeCache[state] = envelope
             return envelope

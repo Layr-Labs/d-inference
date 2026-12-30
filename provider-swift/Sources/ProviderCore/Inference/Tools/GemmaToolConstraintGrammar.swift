@@ -35,7 +35,16 @@ struct GemmaByteNFABuilder {
     static let stateLimitError = ToolConstraintSchemaError.unsupported(
         "compiled tool grammar exceeds the \(maxStates)-state safety limit")
 
+    /// The most properties one path through a tool's parameters may hold: those
+    /// of an object one behind the other, and those of a nested object behind
+    /// the property that holds it. A list's or a reference's copies lie side by
+    /// side and count once.
+    static let maxPathProperties = 768
+    static let pathLimitError = ToolConstraintSchemaError.unsupported(
+        "tool parameters nest more than \(maxPathProperties) properties")
+
     var nodes: [GemmaByteNFA.Node] = []
+    private var pathProperties = 0
     /// A list without `maxItems` repeats its last written item after a comma
     /// instead of holding `maxArrayItems` copies (`forced`).
     var repeatsOpenLists = false
@@ -234,6 +243,9 @@ struct GemmaByteNFABuilder {
             epsilon(result.start, result.end)
             return result
         }
+        pathProperties += 1
+        defer { pathProperties -= 1 }
+        guard pathProperties <= Self.maxPathProperties else { throw Self.pathLimitError }
         // The comma is built before the member so its edge points to a later
         // state; the reverse-order distance pass needs a sweep per backward edge.
         let comma = emitted ? literal(",") : nil

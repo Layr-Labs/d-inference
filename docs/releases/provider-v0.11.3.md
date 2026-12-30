@@ -81,7 +81,6 @@ It counts for less with longer prompts; we didn't measure prompts above 6,143 to
 - **Long requests beside a short one.** Requests over 2,048 tokens now keep their joint attention while a shorter one answers beside them. Before, one short request sent every request of the step through an attention of its own. In tests with an early build of this release, with two and three long requests, such steps took 8 to 10% less time, with the same answers.
 - **Between 1,024 and 2,048 tokens,** a request now checks its drafted words in one call instead of one after another.
 - **Sparse attention** now finds its blocks and their values in less work, for one, two and three requests at once.
-- **The draft model** looks at an answer's whole history up to 16,384 tokens instead of selecting parts of it.
 - **The recurrence step** now has the distances between its data in its program text instead of looking each one up. In a test with an early build of this release, two and three requests at once wrote about 1% faster, with the same answers. The app compares the new step with the old one while loading and keeps the old one at the slightest difference.
 
 ### Fewer GPU programs to build at the first request
@@ -305,7 +304,6 @@ You don't need any of this for normal use. Set these in the shell that runs `dar
 | Joint attention for long requests beside a short one | `DARKBLOOM_QWEN4_MIXED_LONG_ROWS=0` |
 | Drafts checked in one call from 1,024 tokens | `DARKBLOOM_QWEN4_DENSE_WINDOW_1K=0` |
 | Less work in the sparse attention | `DARKBLOOM_QWEN4_ATTENTION_PLACES=0`, `DARKBLOOM_QWEN4_CACHE_ATTENTION_ALONE=0`, `DARKBLOOM_QWEN4_SELECT_TILES=0` and `DARKBLOOM_QWEN4_SHORT_ATTENTION_CODE=0` |
-| Whole history for the draft model | `DARKBLOOM_QWEN4_MTP_DENSE_HISTORY=0` |
 | Distances in the program text | `DARKBLOOM_QWEN4_SPACING_IN_TEXT=0` |
 | Room for Gemma 4 on the same Mac | `DARKBLOOM_QWEN4_STEP_MASKS_MAKE_WAY=0` and `DARKBLOOM_QWEN4_PROMPT_ROOM_MS=0` |
 

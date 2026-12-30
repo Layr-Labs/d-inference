@@ -1248,7 +1248,6 @@ A profile value is not operator input: a Qwen4 kill switch forwards only its res
 | `DARKBLOOM_QWEN4_MTP_COPY_STEP` | `5` (not on an M5 Max) | `0` |
 | `DARKBLOOM_QWEN4_MTP_COPY_STEP_ALONE` | `1` (not on an M5 Max) | `0` |
 | `DARKBLOOM_QWEN4_MTP_COPY_STEP_MATCH` | `4` (not on an M5 Max) | `6` |
-| `DARKBLOOM_QWEN4_MTP_DENSE_HISTORY` | `16384` (not on an M5 Max) | `0` |
 | `DARKBLOOM_QWEN4_MTP_DEPTH_POLICY` | `1` | `0` |
 | `DARKBLOOM_QWEN4_MTP_DRAFTS_SUBMITTED_ONCE` | `1` (not on an M5 Max) | `0` |
 | `DARKBLOOM_QWEN4_MTP_DRAFT_PICK` | `1` | `0` |

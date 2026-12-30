@@ -525,7 +525,6 @@ public enum SDKFeatureDefaults {
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_COPY_STEP", value: "5", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_COPY_STEP_ALONE", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_COPY_STEP_MATCH", value: "4", rollback: "6"),
-        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_DENSE_HISTORY", value: "16384", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_DEPTH_POLICY", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_DRAFTS_SUBMITTED_ONCE", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_DRAFT_PICK", value: "1", rollback: "0"),

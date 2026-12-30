@@ -402,7 +402,7 @@ These come with 0.11.3 but do nothing until you set them. They're for trying out
 | SwiftNIO | 2.99.0 | 2.100.0 |
 | SwiftNIO Extras | 1.34.0 | 1.34.1 |
 | SwiftNIO HTTP/2 | 1.43.0 | 1.44.0 |
-| MLX Swift LM | `44a9929b` | `89209eaf` |
+| MLX Swift LM | `44a9929b` | `39d2da72` |
 | MLX Swift | `b44b8989` | `41b34e7b` |
 | MLX | `62b02d87` | `b6122e10` |
 

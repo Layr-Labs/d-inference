@@ -20,7 +20,7 @@ Prepared on 2026-12-26; tagging and publication are separate steps.
 
 ### Pins
 
-- MLX Swift LM SDK `89209eaf`, MLX Swift `41b34e7b`, MLX `b6122e10`.
+- MLX Swift LM SDK `39d2da72`, MLX Swift `41b34e7b`, MLX `b6122e10`.
 
 ### Short Qwen4 requests no longer wait behind a long prompt
 
@@ -73,6 +73,10 @@ Prepared on 2026-12-26; tagging and publication are separate steps.
 
 - A Gemma 4 request with `tool_choice` `required` or a named function no longer fails with 400 `invalid inference request` when its tools are ordinary but larger, such as lists of objects with many text fields. Since 0.11.0 free text in the call grammar may hold line breaks, tabs and `<`, which made each free text in it about six times as large, so such tools passed the size check and then exceeded the grammar's limit of 100,000 states. Past that limit, a list without `maxItems` now repeats one item in the grammar, and only if that is not enough does free text lose line breaks, tabs and `<`. Tools within the limit keep the grammar they had, and `auto` is unchanged.
 - A forced Gemma 4 call that the grammar cannot hold is refused as `unsupported_forced_tool_choice` instead of without a reason.
+
+### Many tool calls in one answer
+
+- Tool calls that arrive together in one piece are read one after the other, however many there are.
 
 ### Gemma 4 drafts in company (opt-in)
 

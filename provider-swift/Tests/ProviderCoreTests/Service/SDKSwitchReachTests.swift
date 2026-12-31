@@ -13,6 +13,8 @@ import Testing
     static let labOnly: [String: String] = [
         "DARKBLOOM_GEMMA4_MTP_GRAMMAR_STEP_MASKS":
             "the slower way of DARKBLOOM_GEMMA_MTP_JSON_DRAFTS, for comparison; that switch turns both off",
+        "DARKBLOOM_QWEN4_MTP_DENSE_HISTORY":
+            "Qwen4's draft model over its whole history, for comparison; it takes too much memory after a pause",
     ]
 
     /// The switches the SDK had before this rule and the app does not forward,

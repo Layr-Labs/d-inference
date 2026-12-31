@@ -46,9 +46,16 @@ struct GemmaToolPathLimitTests {
         return inner!
     }
 
+    /// On the large stack prompts are rendered on, because a debug build needs more than the 512 KiB of a
+    /// test's thread for a path at the limit. So these tests check the limit, not the stack a release build has left.
+    static func forced(_ tools: [CompiledToolSchema], allowsParallel: Bool) throws -> GemmaByteNFA {
+        try TemplateRenderStack.run {
+            try GemmaByteNFABuilder.forced(tools: tools, allowsParallel: allowsParallel)
+        }
+    }
+
     static func forced(_ parameters: ToolValueSchema) throws -> GemmaByteNFA {
-        try GemmaByteNFABuilder.forced(
-            tools: [CompiledToolSchema(name: "f", parameters: parameters)], allowsParallel: false)
+        try forced([CompiledToolSchema(name: "f", parameters: parameters)], allowsParallel: false)
     }
 
     @Test("a path at the limit builds, one property more is refused", arguments: Kind.allCases, [false, true])
@@ -82,7 +89,7 @@ struct GemmaToolPathLimitTests {
             properties: [Property(name: "rows", schema: list, required: true)], allowsAdditional: false, nullable: false))
         // Several tools and the objects of one object's properties lie beside each other too.
         let tools = (0 ..< 8).map { CompiledToolSchema(name: "f\($0)", parameters: Self.path(Self.limit / 4, .truth)) }
-        _ = try GemmaByteNFABuilder.forced(tools: tools, allowsParallel: true)
+        _ = try Self.forced(tools, allowsParallel: true)
         let beside = (0 ..< 10).map { Property(name: "o\($0)", schema: Self.path(100, .truth), required: false) }
         _ = try Self.forced(.object(properties: beside, allowsAdditional: false, nullable: false))
     }

@@ -255,7 +255,7 @@ The map on the leaderboard names the source of its places, "IP Geolocation by DB
 
 ### Qwen4 writes faster on M5 Ultra when a short request answers beside long ones
 
-- Requests over 2,048 tokens keep their joint attention while a shorter one answers beside them. One short request used to send every request of the step through an attention of its own. In tests with an early build of this release, with two and three long requests, such steps took 8 to 10% less time, with the same answers. `DARKBLOOM_QWEN4_MIXED_LONG_ROWS=0` turns it off.
+- Requests over 2,048 tokens keep their joint attention while a shorter one answers beside them. One short request used to send every request of the step through an attention of its own. Answers stay the same. `DARKBLOOM_QWEN4_MIXED_LONG_ROWS=0` turns it off.
 
 ### Qwen4 takes text it repeats as drafts on M5 Ultra
 
@@ -273,7 +273,7 @@ The map on the leaderboard names the source of its places, "IP Geolocation by DB
 
 ### Several Qwen4 requests at once write faster on M5 Ultra
 
-- When two to four Qwen4-35B-A3B requests are answered together, more of each step now uses kernels that until now only a single request got: the scores of the index, the search in the output head, the state updates, the small mixers and the choice of the drafts. In one test run of an early build of this release against 0.11.2, with the kinds of requests our users send and together with the drafting beside JSON answers, long answers about images wrote about 22% faster with two at once and about 34% faster with three, and texts beside them were finished 9 to 15% sooner. The speed with four at once was not measured. Answers stay the same.
+- When two to four Qwen4-35B-A3B requests are answered together, more of each step now uses kernels that until now only a single request got: the scores of the index, the search in the output head, the state updates, the small mixers and the choice of the drafts. In our test of this release against 0.11.2, two starts each, with the kinds of requests our users send and together with the drafting beside JSON answers, long answers about images wrote about 37% faster with two at once and about 57% faster with three, and texts beside them were finished about 15% sooner with two and 19% with three, measured on the Mac; a few very short ones came later. The speed with four at once was not measured. Answers stay the same.
 - Each part has its own way back, also in the installed service: `DARKBLOOM_QWEN4_COHORT_ONE_WINDOW=0`, `DARKBLOOM_QWEN4_COHORT_WINDOW_ROWS=4`, `DARKBLOOM_QWEN4_COHORT_MIXER_ROWS=0`, `DARKBLOOM_QWEN4_MTP_COHORT_DRAFT_LISTS=0`, `DARKBLOOM_QWEN4_GDN_MULTIROW_DEFERRED=0`, `DARKBLOOM_QWEN4_PLANE_HEAD_COHORT=0`, `DARKBLOOM_QWEN4_QSA_POOLED_KEY_KERNEL=0`, `DARKBLOOM_QWEN4_QSA_ROWS_WIDE_BN=32` and `DARKBLOOM_QWEN4_SPARSE_BATCH_OPT=0`. Other chips are unchanged.
 - Qwen4 requests with a temperature and a top-k of at most 64 pick their next word without sorting the whole vocabulary. The candidates and their order stay the same; `DARKBLOOM_CBV2_TOPK_ROWS=0` sorts again.
 - JSON answers draft at any temperature without leaving the step: the masks of the drafted words are built while the step's layers run. The masks, the draws and the random numbers stay the same; `DARKBLOOM_QWEN4_MTP_GRAMMAR_STEP_MASKS=0` samples as before.

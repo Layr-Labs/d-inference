@@ -6,7 +6,7 @@ The GitHub release notes of provider v0.11.3.
 
 DarkBloom 0.11.3 makes Qwen4 faster on M5 Ultra, should let Inkling 2 Mini load on M1 Macs again, and fixes several problems with switching models, updates, images and tool calls. We had no M1 Mac to try Inkling on.
 
-The speed gains with a figure were measured with early builds of this release on an M5 Ultra, unless another chip is named. Everything is compared with 0.11.2, unless another version is named.
+Unless a sentence says otherwise, the speed gains with a figure were measured with early builds of this release on an M5 Ultra. Everything is compared with 0.11.2, unless another version is named.
 
 ## What changes on your Mac
 
@@ -24,7 +24,7 @@ The changes in this section are for the M5 Ultra. Each has a switch; see "Turnin
 
 ### Several requests at once write faster
 
-On an M5 Ultra, two or three Qwen4 requests at once write faster. In one test run of an early build against 0.11.2, with this and the drafting beside tool calls and JSON described next, long answers about images wrote about 22% faster with two at once and about 34% faster with three. In the same run, texts beside them were finished 9 to 15% sooner. We didn't measure the speed with four at once.
+On an M5 Ultra, two or three Qwen4 requests at once write faster. In our test of this release against 0.11.2, two starts each, with this and the drafting beside tool calls and JSON described next, long answers about images wrote about 37% faster with two at once and about 57% faster with three. Texts beside them were finished about 15% sooner with two and 19% with three, measured on the Mac; a few very short ones came later. We didn't measure the speed with four at once.
 
 **Before:** a request that wrote alone got special GPU programs that several requests at once didn't get.
 
@@ -78,7 +78,7 @@ It counts for less with longer prompts; we didn't measure prompts above 6,143 to
 
 ### Long answers
 
-- **Long requests beside a short one.** Requests over 2,048 tokens now keep their joint attention while a shorter one answers beside them. Before, one short request sent every request of the step through an attention of its own. In tests with an early build of this release, with two and three long requests, such steps took 8 to 10% less time, with the same answers.
+- **Long requests beside a short one.** Requests over 2,048 tokens now keep their joint attention while a shorter one answers beside them. Before, one short request sent every request of the step through an attention of its own. Answers stay the same.
 - **Between 1,024 and 2,048 tokens,** a request now checks its drafted words in one call instead of one after another.
 - **Sparse attention** now finds its blocks and their values in less work, for one, two and three requests at once.
 - **The recurrence step** now has the distances between its data in its program text instead of looking each one up. In a test with an early build of this release, two and three requests at once wrote about 1% faster, with the same answers. The app compares the new step with the old one while loading and keeps the old one at the slightest difference.

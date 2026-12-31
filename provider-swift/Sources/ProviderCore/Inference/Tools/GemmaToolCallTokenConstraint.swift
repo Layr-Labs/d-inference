@@ -218,12 +218,12 @@ final class GemmaToolCallTokenConstraint: CBv2TokenConstraint, @unchecked Sendab
         self.maxTokens = maxTokens
         self.vocabulary = vocabulary
         self.fallbackTokenID = vocabulary.fallbackTokenID
-        let nfa: GemmaByteNFA
-        if compactsOversized {
-            nfa = try GemmaByteNFABuilder.forced(tools: tools, allowsParallel: allowsParallel)
-        } else {
+        let nfa: GemmaByteNFA = try GemmaGrammarStack.run {
+            if compactsOversized {
+                return try GemmaByteNFABuilder.forced(tools: tools, allowsParallel: allowsParallel)
+            }
             var builder = GemmaByteNFABuilder()
-            nfa = try builder.build(tools: tools, allowsParallel: allowsParallel)
+            return try builder.build(tools: tools, allowsParallel: allowsParallel)
         }
         guard nfa.nodes.count <= GemmaByteNFABuilder.maxStates else {
             throw GemmaByteNFABuilder.stateLimitError

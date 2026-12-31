@@ -4804,8 +4804,10 @@ limit, before the minimum-distance pass, instead of after the whole grammar.
 One path through a tool's parameters holds at most 768 properties
 (`GemmaByteNFABuilder.maxPathProperties`): those of an object one behind the
 other, and those of a nested object behind the property that holds it. Past it
-a forced call is refused and an `auto` request goes on without the grammar.
-A forced call past it is built again compacted (`GemmaByteNFABuilder.forced`):
+a forced call is refused and an `auto` request goes on without the grammar. The
+builder recurses once per property along a path, so it runs on a thread of its
+own with 16 MiB of stack (`GemmaGrammarStack`).
+A forced call past the state limit is built again compacted (`GemmaByteNFABuilder.forced`):
 an array without `maxItems` repeats one item instead of holding 16 copies, and
 if that is still too large, free strings also give up line breaks, tabs and
 `<` (`GemmaGrammarText`). A grammar within the limit is never compacted; the

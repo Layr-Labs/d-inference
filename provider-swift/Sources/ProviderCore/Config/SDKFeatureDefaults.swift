@@ -363,13 +363,12 @@ public enum SDKFeatureDefaults {
     static let startupReadsSooner = [StartupWeightReading.earlyReadKey, StartupWeightReading.manyReadersKey]
 
     /// A start that serves Darkbloom is ready sooner after an update: each chosen
-    /// model is read in full once, a listed file is checked by its parts, and
-    /// `tokenizer.json` is read with yyjson. Read by the provider. No check is left out.
-    /// Off unless asked for: the kernel list beside that read (`RegistrationRead`), which
-    /// makes the read itself longer. Without it `StartupModelReads` does nothing, and a
-    /// start that serves Darkbloom keeps weights only from a read its load makes itself.
+    /// model is read in full once, beside the kernel list of the first one, which loads
+    /// as soon as it is read and takes its weights from that read; a listed file is
+    /// checked by its parts, and `tokenizer.json` is read with yyjson. Read by the
+    /// provider. No check is left out. The second needs the first, the third both.
     static let startupReadsOnce = [
-        StartupReadOnce.environmentKey, StartupModelReads.environmentKey,
+        StartupReadOnce.environmentKey, RegistrationRead.environmentKey, StartupModelReads.environmentKey,
         StartupWeightReading.weightsInPlaceKey, KnownWeightFiles.environmentKey, FastTokenizerJSON.environmentKey,
     ]
 

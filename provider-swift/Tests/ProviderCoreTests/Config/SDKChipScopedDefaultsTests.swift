@@ -176,7 +176,7 @@ struct SDKChipScopedDefaultsTests {
         let scoped = ["DARKBLOOM_GEMMA4_FUSED_NORMS", "DARKBLOOM_GEMMA_LAYER_SUBMIT", "DARKBLOOM_GEMMA4_NAX_GROUP32",
                       "DARKBLOOM_INKLING2_PREP_ANY_LENGTH", "DARKBLOOM_PREFIX_CACHE_SSD_FAST_PLANES",
                       "DARKBLOOM_STARTUP_EARLY_READ", "DARKBLOOM_STARTUP_MANY_READERS",
-                      "DARKBLOOM_START_READ_ONCE", "DARKBLOOM_START_MODEL_BY_MODEL",
+                      "DARKBLOOM_START_READ_ONCE", "DARKBLOOM_START_LIST_WITH_READ", "DARKBLOOM_START_MODEL_BY_MODEL",
                       "DARKBLOOM_STARTUP_WEIGHTS_IN_PLACE", "DARKBLOOM_KNOWN_WEIGHT_FILES",
                       "DARKBLOOM_FAST_TOKENIZER_JSON"]
         #expect(SDKFeatureDefaults.m5UltraOnly == scoped)
@@ -239,13 +239,13 @@ struct SDKChipScopedDefaultsTests {
                     start[KnownWeightFiles.environmentKey] == "1", start[FastTokenizerJSON.environmentKey] == "1",
                 ]
             }
-            #expect(on([:]) == [true, false, false, true, true, true])
-            #expect(on([list: "1"]) == [true, true, true, true, true, true])
+            #expect(on([:]) == [true, true, true, true, true, true])
             #expect(on([once: "0"]) == [false, false, false, true, true, true])
-            #expect(on([list: "1", each: "0"]) == [true, true, false, true, true, true])
-            #expect(on([inPlace: "0"]) == [true, false, false, false, true, true])
-            #expect(on([KnownWeightFiles.environmentKey: "0"]) == [true, false, false, true, false, true])
-            #expect(on([FastTokenizerJSON.environmentKey: "0"]) == [true, false, false, true, true, false])
+            #expect(on([list: "0"]) == [true, false, false, true, true, true])
+            #expect(on([each: "0"]) == [true, true, false, true, true, true])
+            #expect(on([inPlace: "0"]) == [true, true, true, false, true, true])
+            #expect(on([KnownWeightFiles.environmentKey: "0"]) == [true, true, true, true, false, true])
+            #expect(on([FastTokenizerJSON.environmentKey: "0"]) == [true, true, true, true, true, false])
             #expect(!on([SDKFeatureDefaults.faster0113Key: "0"]).contains(true))
             #expect(on([SDKFeatureDefaults.faster0113Key: "0", once: "1"]) == [true, false, false, false, false, false])
         }

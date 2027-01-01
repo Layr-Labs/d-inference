@@ -82,7 +82,9 @@ struct ProviderSwitchActivationMatrixTests {
                 #expect(forwarded.contains(setting.value) == kill.restores(setting.value), "\(setting.key)")
             } else if LaunchAgentForwardingRegistry.shippingProfileRules[setting.key] != nil {
                 #expect(row.rule == .selectedValues, "\(setting.key)")
-                #expect(forwarded == [setting.rollback], "\(setting.key)")
+                // `0` too, where it stands for another way back.
+                let zero = LaunchAgentForwardingRegistry.zeroStandsFor[setting.key] == nil ? [] : ["0"]
+                #expect(Set(forwarded) == Set([setting.rollback] + zero), "\(setting.key)")
             } else {
                 // Keys with their own rule (scheduler sizes, the stripe, typed sweep
                 // values) forwarded the profile's value before the profile existed.

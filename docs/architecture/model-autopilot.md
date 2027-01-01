@@ -1,6 +1,6 @@
 # Provider Autopilot
 
-> Last updated: 2026-12-22
+> Last updated: 2026-12-28
 
 Provider Autopilot offers an external controller the models of a Mac whose
 operator saved Autopilot consent: the saved selection plus every verified
@@ -43,7 +43,9 @@ progress) is named and kept, and the start goes on while another recorded build
 verified; the serving process hashes it again when it starts
 (`attachWeightHashes`), and only a hashed build joins the Autopilot set. A build
 that fails its check, a missing or ineligible build, or none verified, fails
-the start.
+the start. A check that ends for lack of free disk space
+(`ModelCatalogError.insufficientDiskSpace`) counts as a failed check; where only
+the class of a catalog failure is shown, it reads `catalog error`.
 
 | Responsibility | Provider source |
 |---|---|

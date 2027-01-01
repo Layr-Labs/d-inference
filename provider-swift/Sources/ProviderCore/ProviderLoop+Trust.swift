@@ -133,6 +133,7 @@ extension ProviderLoop {
             pressureShedRefusals: pressureShedRefusals == 0 ? nil : pressureShedRefusals
         )
         snapshot.recentUnloads = recentUnloads.isEmpty ? nil : recentUnloads
+        snapshot.localAPIStarting = awaitsLocalAPI ? true : nil
         return snapshot
     }
 

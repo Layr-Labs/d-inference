@@ -51,6 +51,22 @@ enum TruthfulAuxBudget {
         return modelTypes.contains(type)
     }
 
+    /// `DARKBLOOM_INKLING_TRUTHFUL_BUDGET=1`: the same for Inkling 2, whose
+    /// target declares no buffers. The engine charges its DSpark drafter's
+    /// undeclared request state 4x under Metal (155,648 B per token in all,
+    /// where the bridge's own price is 63,488), so an idle Mac reported room
+    /// for more than twice the tokens it admits. Reporting only: what the Mac
+    /// reserves and admits is unchanged. Off unless `1`, `true`, `yes` or
+    /// `on`; needs `enabled`; read when the slot is built.
+    static let inklingEnvironmentKey = "DARKBLOOM_INKLING_TRUTHFUL_BUDGET"
+
+    /// Whether a slot of `modelType` reports its drafter's charge although the
+    /// target declares no buffers.
+    static func coversLoneDrafter(modelType: String?, environment: [String: String]) -> Bool {
+        let raw = environment[inklingEnvironmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return ["1", "true", "yes", "on"].contains(raw ?? "") && Inkling2PromptContract.applies(modelType: modelType)
+    }
+
     /// The serve log's copy of a slot's first token budget (stderr, as
     /// `SDKFeatureDefaults.slotLogger`): the slot factory's own info sink is
     /// the unified log on the local server. Figures only.
@@ -88,7 +104,9 @@ public struct TargetAuxiliaryCharge: Equatable, Sendable {
         self.slackBytes = max(0, slackBytes)
     }
 
-    /// `.zero` when the target declares no buffers (the engine adds nothing).
+    /// `.zero` when the target declares no buffers (the engine adds nothing),
+    /// unless `pricesLoneDrafter`: then the drafter's own charge, less the
+    /// rounding and padding the bridge's request overhead already holds.
     /// Nil, so the heartbeat keeps the bridge's own price, when the
     /// allocator's geometry is unknown, a spec is invalid, the drafter's state
     /// is bounded (`boundedDrafter`: the engine prices it another way), or the
@@ -97,9 +115,9 @@ public struct TargetAuxiliaryCharge: Equatable, Sendable {
         targetSpecs: [CBv2AuxiliaryAllocationSpec], drafterBytesPerToken: Int,
         drafterTokenGranularity: Int, drafterTokenPadding: Int,
         drafterSpecs: [CBv2AuxiliaryAllocationSpec]?, boundedDrafter: Bool,
-        policy: AllocationFootprintPolicy?
+        pricesLoneDrafter: Bool = false, policy: AllocationFootprintPolicy?
     ) {
-        guard !targetSpecs.isEmpty else {
+        guard !targetSpecs.isEmpty || pricesLoneDrafter else {
             self = .zero
             return
         }
@@ -128,6 +146,12 @@ public struct TargetAuxiliaryCharge: Equatable, Sendable {
                 || rateOverflow || slackOverflow) else { return nil }
             rate = nextRate
             slack = nextSlack
+        }
+        if targetSpecs.isEmpty {
+            let (rows, rowsOverflow) = drafterTokenPadding.addingReportingOverflow(drafterTokenGranularity - 1)
+            let (held, heldOverflow) = rows.multipliedReportingOverflow(by: drafterBytesPerToken)
+            guard !rowsOverflow, !heldOverflow else { return nil }
+            slack -= min(slack, max(0, held))
         }
         self.init(bytesPerToken: rate - min(rate, drafterBytesPerToken), slackBytes: slack)
     }

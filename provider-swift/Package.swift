@@ -57,6 +57,8 @@ let package = Package(
         // checkpoints (see PR #296). Sticking on 0.1.x makes Qwen 3.5
         // models fail to load with `.unsupportedTokenizer("TokenizersBackend")`.
         .package(url: "https://github.com/huggingface/swift-transformers", from: "1.3.0"),
+        // The JSON reader swift-transformers already brings, at the version Package.resolved has: FastTokenizerJSON.
+        .package(url: "https://github.com/ibireme/yyjson.git", exact: "0.12.0"),
         // swift-huggingface 0.13.0 isolates the OAuth UI (which imports AppKit
         // for NSApp/NSWindow) in the separate HuggingFaceOAuth product so Hub
         // and Tokenizers link zero AppKit into darkbloom and darkbloom-enclave.
@@ -82,9 +84,9 @@ let package = Package(
         // target which declares `from: "2.23.0"` (introduced in upstream
         // PR #26, "Add OpenAI-compatible inference server").
         .package(url: "https://github.com/hummingbird-project/hummingbird.git", exact: "2.23.0"),
-        // Already resolved transitively at this version; make the transport
-        // ownership and embedded-channel test dependencies explicit.
-        .package(url: "https://github.com/apple/swift-nio.git", exact: "2.99.0"),
+        // Pinned for the local server's transport and the embedded-channel tests;
+        // swift-nio-extras and swift-nio-http2 follow it in Package.resolved.
+        .package(url: "https://github.com/apple/swift-nio.git", exact: "2.100.0"),
         // Test-only: WebSocket upgrade support so the mock coordinator under
         // Tests/ProviderCoreTests/Helpers can host a `/ws/provider` route.
         .package(url: "https://github.com/hummingbird-project/hummingbird-websocket.git", exact: "2.6.0"),
@@ -212,7 +214,8 @@ let package = Package(
         .target(
             name: "CKernelLists",
             path: "Sources/CKernelLists",
-            exclude: ["qwen4-m5-ultra.jsonl.xz", "qwen4-m5-max.jsonl.xz"],
+            exclude: ["qwen4-m5-ultra.jsonl.xz", "qwen4-m5-max.jsonl.xz", "gemma4-m5-ultra.jsonl.xz",
+                      "gemma4-m3-ultra.jsonl.xz", "inkling2-m5-ultra.jsonl.xz", "inkling2-m3-ultra.jsonl.xz"],
             publicHeadersPath: "include"
         ),
 
@@ -256,6 +259,7 @@ let package = Package(
                 .product(name: "Transformers", package: "swift-transformers"),
                 // Tokenizer configurations for the prompt token cache.
                 .product(name: "Hub", package: "swift-transformers"),
+                .product(name: "yyjson", package: "yyjson"),
                 .product(name: "Jinja", package: "swift-jinja"),
                 .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "Sodium", package: "swift-sodium"),

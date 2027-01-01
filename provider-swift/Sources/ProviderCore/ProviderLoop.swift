@@ -479,6 +479,16 @@ public actor ProviderLoop {
     /// Why that server couldn't listen, for `status` and `local` (`DaemonState.localAPIFailure`); nil while it
     /// listens or there is none.
     internal var localEndpointFailure: DaemonState.LocalAPIFailure?
+    /// A local API this start opens only once its models are checked.
+    internal var awaitsLocalAPI = false
+    /// What this service read for its registration itself (`RegistrationRead`);
+    /// nil until then, and where the start command read it.
+    public internal(set) var registrationNumbers: RegistrationRead.Numbers?
+    internal var earlyKernelList = EarlyKernelList.shared
+    /// Set while, and after, this start loads model by model.
+    internal var startupModelReads: StartupModelReads?
+    /// The local API's place in the start has passed while models were read.
+    internal var opensLocalAPIOnceRead = false
 
     /// Guards against concurrent loads. `modelsLoading` tracks which models
     /// are mid-load; waiters suspend until the first loader finishes.
@@ -692,6 +702,7 @@ public actor ProviderLoop {
     internal var modelRevisionMonitorTask: Task<Void, Never>?
     internal var modelRevisionAttempt: (entry: CoordinatorMessage.DesiredModelEntry, task: Task<Void, Never>)?
     internal var desiredModelRevisions: [String: CoordinatorMessage.DesiredModelEntry] = [:]
+    internal var modelRevisionDiskShortfalls: [String: ModelRevisionDiskShortfall] = [:]
     internal var revisionUpdatesInProgress = Set<String>()
     internal var modelRevisionActivationID: String?
     internal var failedModelRevisionRestores: [String: UUID] = [:]
@@ -750,6 +761,12 @@ public actor ProviderLoop {
     /// physical pages up to about a second after Metal drops them, so any
     /// load inside the window re-samples instead of refusing.
     internal var nemotronSuperMemoryRetirement: NativeMemoryRetirementWindow?
+    /// Set when this process gave memory back that a load can take: a model it
+    /// unloaded, checkpoints that waited in memory. macOS shows it up to a
+    /// second late (`host_statistics64` repeats its last answer to a program
+    /// that asks often), so a load samples again before it unloads another
+    /// model or refuses, and checks each new figure against macOS's current one.
+    internal var loadMemoryRetirement: NativeMemoryRetirementWindow?
 
     /// Serializes KV-GRANT mutations: the load-side re-slice
     /// (`resliceAndBuildEngineV2Slot` — snapshot grants → shrink → build →
@@ -982,6 +999,11 @@ public actor ProviderLoop {
     /// Wakes the registration gate when lifecycle draining starts, even if
     /// the preload driver is inside a slow model load.
     internal var startupPreloadGateWaiter: OneShotBoolContinuation?
+    internal var startupReading = StartupWeightReading()
+    /// Full reads made for the registration that loads of this start take.
+    internal var startupReadOnce: StartupReadOnce?
+    /// Those a load took, until its files were compared once more.
+    internal var startupReadsInUse: [String: StartupReadOnce.KeptRead] = [:]
     /// Coalesces pre-registration teardown requested by the serve task and a
     /// concurrent signal handler. Detached from a cancelled schedule task.
     internal var preRegistrationCleanupTask: Task<Bool, Never>?
@@ -1348,6 +1370,7 @@ public actor ProviderLoop {
         self.preloadTaskStarted = preloadTaskStarted
         self.beforeModelLoad = beforeModelLoad
         self.liveModelHashes = config.modelHashes
+        self.startupReadOnce = config.readOnce
         self.modelHashFingerprints = config.modelHashFingerprints
         // Phase-1 complete — safe to touch self.logger now.
         // Operator-visible record of the resolved floor: on a measured-only

@@ -25,16 +25,27 @@ extension ProviderLoop {
     /// be read or whose names could not be checked against its catalog
     /// manifest (`catalogNamedWeightDigest`): it serves with no digest.
     func readVerifiedWeights(modelId: String, modelPath: URL) async throws -> String? {
-        let reader = loadWeightReader
+        let reader = weightReaderFromDisk
         let priority = VerifiedReadMode.priority(anotherModelIsLoaded: !modelSlots.isEmpty)
-        let files = await Task.detached(priority: priority) { reader(modelPath, modelId) }.value
+        let early = await startupReading.take(modelId, directory: modelPath)
+        let kept = startupReading.holdsWeights(of: modelId)
+            ? HeldWeightNames.taken(byLoadOf: modelId, in: modelPath) : nil
+        let files: VerifiedWeightFiles? = if let early { early } else {
+            await Task.detached(priority: priority) {
+                VerifiedReadMode.$kept.withValue(kept) { reader(modelPath, modelId) }
+            }.value
+        }
         try Task.checkCancellation()
         if isShuttingDown { throw CancellationError() }
         let digest = SSDPrefixCacheFactory.verifiedWeightHash(files?.digest)
         try await requireAcceptedWeightDigest(modelId: modelId, preLoadHash: digest)
-        let named = try await catalogNamedWeightDigest(modelId: modelId, files: files)
+        let (named, isListed) = try await catalogNamedWeightDigest(modelId: modelId, files: files)
+        try requireFromDisk(files, modelId: modelId, isListed: isListed)
         verifiedWeightFiles[modelId] = files.map { VerifiedWeightRegistry.shared.register($0) }
         if let named { logger.info("Weights of \(modelId) read and verified: \(named.prefix(16))") }
+        // The digest is an accepted one and the names are the catalog's: from
+        // here on, and not before, the weights may come from this read.
+        if let named { files?.openHeldWeights(accepted: named) }
         return named
     }
 
@@ -46,29 +57,34 @@ extension ProviderLoop {
     /// with accepted digests is refused: the coordinator keeps routing to it
     /// by its registered digest, which a load with unchecked names must not
     /// answer for. A model with none serves with no digest, as one whose files
-    /// could not be read does.
-    func catalogNamedWeightDigest(modelId: String, files: VerifiedWeightFiles?) async throws -> String? {
-        guard let files, let digest = SSDPrefixCacheFactory.verifiedWeightHash(files.digest) else { return nil }
+    /// could not be read does. `isListed`: a manifest of the catalog names the
+    /// digest and every file.
+    func catalogNamedWeightDigest(
+        modelId: String, files: VerifiedWeightFiles?
+    ) async throws -> (digest: String?, isListed: Bool) {
+        guard let files, let digest = SSDPrefixCacheFactory.verifiedWeightHash(files.digest) else { return (nil, false) }
         let manifest: ModelManifest
         switch await specDecFunnel.catalogManifest(
             modelId: modelId, aggregateSHA256: digest, timeout: Self.catalogManifestTimeout)
         {
         case .absent:
-            return digest
+            return (digest, false)
         case .unavailable:
-            return try await uncheckedCatalogNames(modelId: modelId, reason: "its catalog manifest could not be fetched")
+            return (try await uncheckedCatalogNames(
+                modelId: modelId, reason: "its catalog manifest could not be fetched"), false)
         case .manifest(let fetched):
             manifest = fetched
         }
         guard manifest.modelID == modelId, manifest.aggregateSHA256.lowercased() == digest.lowercased() else {
-            return try await uncheckedCatalogNames(modelId: modelId, reason: "its catalog manifest is another revision's")
+            return (try await uncheckedCatalogNames(
+                modelId: modelId, reason: "its catalog manifest is another revision's"), false)
         }
         if let name = Self.catalogNameMismatch(files.entries, manifest: manifest) {
             let message = "Model '\(modelId)' file \(name) does not match its catalog manifest — not loaded"
             recordModelLoadError(model: modelId, message: message)
             throw InferenceError.modelLoadFailed(message)
         }
-        return digest
+        return (digest, true)
     }
 
     /// A load whose file names cannot be checked: refused, and recorded, for a
@@ -103,6 +119,7 @@ extension ProviderLoop {
     /// that installed no slot.
     func dropVerifiedWeights(_ modelId: String) {
         verifiedWeightFiles.removeValue(forKey: modelId)
+        startupReadsInUse.removeValue(forKey: modelId)
     }
 
     /// The ordinary load failure, recorded, for a load whose verified files
@@ -135,6 +152,7 @@ extension ProviderLoop {
     /// while this process ran. A refusal is recorded and thrown as an ordinary
     /// load failure. A model with no accepted digest passes.
     func requireAcceptedWeightDigest(modelId: String, preLoadHash: String?) async throws {
+        try requireRegistrationNumbers(for: modelId)
         let accepted = await acceptedWeightDigests(modelId: modelId)
         if accepted.isEmpty { return }
         if let preLoadHash {

@@ -52,7 +52,8 @@ extension SSDHybridCheckpointStore {
             let cursor = try SSDBlockChunkCursor(
                 url: fileURL(tag16), kekKey: kekKey, maximumChunkBytes: CBv2CompleteCheckpointManifest.maximumSegmentBytes,
                 maximumPlaintextBytes: config.maxReadBytes, maximumMetadataBytes: 1 << 20, maximumWrappedDEKBytes: 60,
-                tracksIdentity: tracksIdentity && position == candidate.chain.count - 1, beforeRead: beforeRead, onBytesRead: countRead) { metadata in
+                tracksIdentity: tracksIdentity && position == candidate.chain.count - 1, fastPlanes: config.fastPlanes,
+                beforeRead: beforeRead, onBytesRead: countRead) { metadata in
                     guard position == candidate.chain.count - 1 ? metadata.lookupTag == candidate.tag.hexString
                             : metadata.lookupTag.hasPrefix(tag16.hexString),
                         metadata.weightHash == self.identity.modelAggregateHash,

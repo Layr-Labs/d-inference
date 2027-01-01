@@ -218,6 +218,13 @@ extension Start {
     /// How long a background start waits for its local API before setting tools up.
     static let toolWaitSeconds = 30
 
+    /// The same beside Darkbloom, whose start opens its local API later when it loads model by model.
+    static func toolWaitSecondsBesideDarkbloom(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Int {
+        toolWaitSeconds + (StartupModelReads.isOn(environment: environment) ? 10 : 0)
+    }
+
     /// What the wait for a background start's local API found.
     enum LocalAPIWait: Equatable, Sendable {
         case ready(IntegrationEndpoint)

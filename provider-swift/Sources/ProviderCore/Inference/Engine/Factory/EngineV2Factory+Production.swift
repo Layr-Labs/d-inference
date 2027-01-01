@@ -277,6 +277,8 @@ extension EngineV2Factory {
         templateBoundaryRule: CBv2CanonicalBoundaryRule? = nil,
         engineShutdownTimeout: TimeInterval? = nil,
         layerSubmissionStride: Int? = nil,
+        neighborRules: EngineNeighborRules = .none,
+        mixedCarryRounds: Bool? = nil,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws -> ProductionBuild {
         if glm5NextTarget(model: model) != nil {
@@ -411,6 +413,8 @@ extension EngineV2Factory {
         var loopConfig = CBv2EngineLoopConfig(useLegacyRequestTimeout: Self.legacyRequestTimeoutEnabled())
         if let engineShutdownTimeout { loopConfig.shutdownTimeout = engineShutdownTimeout }
         GemmaLayerSubmission.apply(layerSubmissionStride, to: &loopConfig)
+        neighborRules.apply(to: &loopConfig)
+        loopConfig.mtpMixedCarryRounds = mixedCarryRounds
         let engine = EngineV2(
             model: steppable,
             layerKinds: preparedBackend.layerKinds,

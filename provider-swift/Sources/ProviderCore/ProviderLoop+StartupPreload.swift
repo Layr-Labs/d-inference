@@ -212,6 +212,14 @@ extension ProviderLoop {
     /// the background (`startupPreloadTask`); shutdown cancels it.
     @discardableResult
     internal func runStartupPreloadGate() async -> StartupPreloadGateOutcome {
+        // Loads that go on after the timeout still take their reads.
+        var loadsGoOn = false
+        defer {
+            if !loadsGoOn {
+                startupReadOnce?.end()
+                earlyKernelList.end()
+            }
+        }
         if servingDrain.owner == .addonHold {
             logger.info("Startup preload skipped: an add-on holds this Mac; models load after it releases")
         }
@@ -228,6 +236,7 @@ extension ProviderLoop {
             return .nothingToPreload
         }
         startupPreloadPendingModels = plan.map(\.modelId)
+        startupReadOnce?.keepOnly(startupPreloadPendingModels)
         writeDaemonState()
 
         let timeout = Duration.seconds(Int64(max(1, backend.startupPreloadTimeoutSecs)))
@@ -242,17 +251,21 @@ extension ProviderLoop {
         if backend.startupSelftest {
             selfTestClosure = { modelId in try await me.startupPreloadSelfTest(modelId: modelId) }
         }
+        let modelReads = startupModelReads
         let onSelfTestFailed: @Sendable (String, String) -> Void = { modelId, message in
-            TelemetryClient.shared.emit(
-                kind: .engineHealth,
-                severity: .warn,
-                message: "startup self-test decode failed",
-                fields: [
-                    "model": .string(modelId),
-                    "error": .string(message),
-                    "fail_closed": .bool(failClosed),
-                ]
-            )
+            let send: @Sendable () -> Void = {
+                TelemetryClient.shared.emit(
+                    kind: .engineHealth,
+                    severity: .warn,
+                    message: "startup self-test decode failed",
+                    fields: [
+                        "model": .string(modelId),
+                        "error": .string(message),
+                        "fail_closed": .bool(failClosed),
+                    ]
+                )
+            }
+            if let modelReads { modelReads.report(send) } else { send() }
         }
         let deps = StartupPreloader.Dependencies(
             freeMemoryGb: { await me.startupPreloadFreeMemoryGb() },
@@ -270,7 +283,8 @@ extension ProviderLoop {
             canLoadMore: { await me.startupPreloadCanLoadMore() },
             onCandidateStarted: { modelId in await me.markStartupPreloadReached(modelId) },
             onInsufficientMemory: { log.warning(.startupPreloadInsufficientMemory) },
-            reclaimBeforeSkip: { await me.releaseReclaimableMemoryForLoad() }
+            willLoad: { modelId, next in await me.startupPreloadWillLoad(modelId, next: next) },
+            reclaimBeforeSkip: { await me.reclaimForStartupPreload() }
         )
 
         let preloader = StartupPreloader(deps: deps)
@@ -278,6 +292,10 @@ extension ProviderLoop {
         let started = clock.now
         let driver = Task {
             let summary = await preloader.run(candidates: plan)
+            await modelReads?.readTheRest()
+            await me.startupReading.end()
+            await me.startupReadOnce?.end()
+            await me.earlyKernelList.end()
             await me.finishStartupPreload(summary: summary, elapsed: clock.now - started)
         }
         startupPreloadTask = driver
@@ -301,6 +319,7 @@ extension ProviderLoop {
         logger.warning(
             "Startup preload gate: exceeded \(backend.startupPreloadTimeoutSecs)s — registering now; "
                 + "remaining loads continue in the background (cold requests use the lazy-load path)")
+        loadsGoOn = true
         return .timedOut
     }
 
@@ -368,7 +387,37 @@ extension ProviderLoop {
         return await availableMemoryGb()
     }
 
+    /// Before a model is skipped for its size: weights kept from its own read
+    /// count as used here, beside the room asked for the same weights.
+    private func reclaimForStartupPreload() async {
+        startupReadOnce?.dropKeptWeights(.noRoom)
+        await releaseReclaimableMemoryForLoad()
+    }
+
+    /// Nobody is served before registration, except by the local endpoint with
+    /// a model of this start that is already loaded. A start that loads model
+    /// by model opens that endpoint later, and begins every read itself.
+    private func startupPreloadWillLoad(_ modelID: String, next: String?) {
+        let isModelByModel = startupModelReads != nil
+        startupReading.willLoad(
+            modelID,
+            next: isModelByModel ? nil : next.flatMap { startupEarlyRead(of: $0) },
+            nobodyIsServed: startupPreloadGateWaiter != nil && !servingDrain.refusing
+                && (modelSlots.isEmpty || loopConfig.localEndpoint == nil
+                    || (isModelByModel && localServerTask == nil)))
+    }
+
     private func startupPreloadLoad(modelId: String) async throws {
+        defer {
+            // The first load took its kept weights or never will: however it
+            // ended, they mustn't stand in the way of the next model.
+            startupReadOnce?.dropKeptWeights(.loadIsOver)
+            startupModelReads?.loadEnds()
+        }
+        if let modelReads = startupModelReads {
+            guard await modelReads.loadBegins(modelId) else { throw CancellationError() }
+            try Task.checkCancellation()
+        }
         if let override = startupPreloadLoadOverride {
             try await override(modelId)
             return

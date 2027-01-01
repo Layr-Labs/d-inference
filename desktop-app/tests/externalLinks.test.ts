@@ -26,7 +26,17 @@ function rendererTargets() {
 
 it('opens every link the renderer uses in the signed app', () => {
   const targets = rendererTargets();
-  expect(targets).toEqual(['console', 'docs', 'github', 'link', 'privacy', 'slack', 'terms', 'x']);
+  expect(targets).toEqual([
+    'console',
+    'dbip',
+    'docs',
+    'github',
+    'link',
+    'privacy',
+    'slack',
+    'terms',
+    'x',
+  ]);
   for (const target of targets) expect(externalURL(target, deviceLink)).toMatch(/^https:\/\//);
   expect(externalURL('docs', deviceLink)).toBe('https://docs.darkbloom.dev');
 });

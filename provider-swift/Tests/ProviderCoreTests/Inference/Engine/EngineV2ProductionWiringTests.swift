@@ -29,7 +29,7 @@ import MLXLMServer
 import MLXNN
 import Testing
 
-@testable import ProviderCore
+@_spi(Benchmarking) @testable import ProviderCore
 @testable import ProviderCoreFoundation
 
 // MARK: - Scripted CBv2Engine stub (same shape as EngineV2BridgeTests)
@@ -404,6 +404,31 @@ struct EngineV2SlotBuildTests {
                 chipName: "Apple M5 Max", m5UltraLoneRow: true, m5UltraLoneDrafts: drafts)
             #expect(max?.byDecodeRows == [2, 0])
         }
+    }
+
+    /// `DARKBLOOM_GEMMA_MTP_GROUP_DRAFTS=1` on M5 Ultra: a lone request's probe is as without it and two to
+    /// four requests draft by the table; with the probe off the table holds for every width.
+    @Test func gemmaGroupDraftsKeepTheLoneProbe() {
+        func build(_ chip: String, group: Bool, probe: String? = nil, kv: EngineV2KVQuantizationSelection = .native)
+            -> CBv2MTPConfig
+        {
+            EngineV2SlotFactory.productionMTPConfig(
+                hasAssistant: true, usesRequestStatefulDrafter: false, modelID: "gemma-4-26b-qat-4bit",
+                hasBenchmarkVerificationOverride: false, liveKVPrecision: kv,
+                verification: (.automatic, 8), acceptance: .exact,
+                environment: probe.map { [MTPAutomaticVerificationPolicy.gemmaRequestProbeEnvironmentKey: $0] } ?? [:],
+                chipName: chip, groupDrafts: group)
+        }
+        let (off, on) = (build("Apple M5 Ultra", group: false), build("Apple M5 Ultra", group: true))
+        #expect(off.maxSpeculativeBatch == 1 && off.probedDraftTokensByDecodeRows == nil)
+        #expect(on.maxSpeculativeBatch == 4 && on.probedDraftTokensByDecodeRows == [2, 2, 1, 1, 0])
+        #expect(on.requestProbeDepth == off.requestProbeDepth && on.requestProbeDepth == 2)
+        #expect(on.maxDraftTokens == off.maxDraftTokens && on.fixedDraftTokens == nil)
+        #expect(build("Apple M5 Max", group: true).probedDraftTokensByDecodeRows == nil)
+        #expect(build("Apple M5 Max", group: true).maxSpeculativeBatch == 1)
+        let fixed = build("Apple M5 Ultra", group: true, probe: "0")
+        #expect(fixed.requestProbeDepth == nil && fixed.probedDraftTokensByDecodeRows == nil)
+        #expect(fixed.fixedDraftTokens == 2 && fixed.maxSpeculativeBatch == 8)
     }
 
     @Test("production bounds adaptive Gemma QAT depth without widening other stateless models")
@@ -2936,6 +2961,46 @@ struct EngineV2InklingThinkingOffWiringTests {
             #expect(engine.submitted.count == 1)
             #expect(sampling?.logitBias == (switchedOn ? [7: 2.5, Self.opener: -100] : [7: 2.5]), "\(switchedOn)")
             #expect(sampling?.seed == 9)
+        }
+    }
+
+    /// `darkbloom benchmark --runtime-no-thinking` measures what a client gets:
+    /// the prompt and the sampling the engine receives from the server's path.
+    @Test("the benchmark submits a thinking-off request as the server does", arguments: [true, false])
+    func benchmarkMatchesTheServedRequest(switchedOn: Bool) async throws {
+        let ids = ["<|message_model|>": 200_001, "<|content_text|>": 200_004, "<|content_thinking|>": 200_008]
+        let tokenizer = TokenizerHandle(WiringStubTokenizer(specialTokenIds: ids))
+        let local: Inkling2AnswerPrefill.Override = switchedOn ? .on : .off
+        for (kwargs, thinks) in [(#","chat_template_kwargs":{"enable_thinking":false}"#, false), ("", true)] {
+            let body = Data((#"{"model":"thinkingmachines/Inkling-2-Mini","temperature":0,"seed":3,"max_tokens":64,"#
+                + #""logit_bias":{"0":0},"messages":[{"role":"user","content":"hi"}]"# + kwargs + "}").utf8)
+            let engine = Self.scriptedEngine()
+            let bridge = makeBridge(engine: engine, modelId: Self.model)
+            let providerEngine = MultiModelBatchSchedulerEngine(
+                registryProvider: { @Sendable in
+                    [Self.model: .init(tokenizer: tokenizer, modelType: Inkling2ModelIdentity.modelType,
+                                       engineV2Bridge: bridge)]
+                },
+                templateControls: ProviderLoop.extractChatTemplateControls(from: body))
+            let request = try ProviderLoop.decodeOpenAIRequest(body, modelType: Inkling2ModelIdentity.modelType)
+            let benchmark = try await Inkling2AnswerPrefill.$localOverride.withValue(local) {
+                try await Inkling2ThinkingOffPolicy.$switchedOn.withValue(switchedOn) {
+                    let stream = try await providerEngine.streamChatCompletion(request: request)
+                    _ = try? await recordServerStream(stream)
+                    return try EngineV2Factory.benchmarkPrompt(
+                        body: body, tokenizer: tokenizer.inner, modelType: Inkling2ModelIdentity.modelType,
+                        defaultDate: PromptRenderDate("2026-12-23")!)
+                }
+            }
+            let served = try #require(engine.submitted.last)
+            #expect(engine.submitted.count == 1)
+            #expect(benchmark.tokens == served.promptTokens)
+            #expect(benchmark.sampling.logitBias == served.sampling.logitBias)
+            #expect(benchmark.sampling.seed == served.sampling.seed)
+            #expect(benchmark.sampling.temperature == served.sampling.temperature)
+            let answersAtOnce = switchedOn && !thinks
+            #expect((benchmark.tokens.suffix(2) == [200_001, 200_004]) == answersAtOnce)
+            #expect((benchmark.sampling.logitBias[200_008] == -100) == answersAtOnce)
         }
     }
 }

@@ -35,6 +35,9 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
         var incrementalCheckpoints = false
         /// Reads and authenticates chunks ahead of the stage's copy; see `streamChain`.
         var parallelStage = true
+        /// Joins a compressed chunk's byte planes by the element (default off;
+        /// `DARKBLOOM_PREFIX_CACHE_SSD_FAST_PLANES` opts in). Same bytes.
+        var fastPlanes = false
         /// Byte-identical bounded checkpoint prefix digest and token-tensor range paths
         /// (default on; `DARKBLOOM_PREFIX_CACHE_SSD_FAST_CHECKPOINT_CODEC=0` disables).
         var fastCheckpointCodec = true
@@ -63,6 +66,8 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
         /// `SSDPrefixCachePolicy.coveredWritesMaxPosition`
         /// (`SSDPrefixCachePolicy.coveredWritesOnly`).
         var coveredWritesOnly = false
+        /// Where new checkpoints wait in memory; nil writes them at once.
+        var heldFiles: SSDHeldFiles? = nil
     }
 
     public let identity: CBv2CompleteCheckpointIdentity
@@ -153,6 +158,7 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
          writeBudget: SSDWriteBudget? = nil, speculativeWriteBudget: SSDWriteBudget? = nil,
          requiresSpeculativeLedger: Bool = false,
          sharedWriteBudgetAccount: SSDWriteRootBudget? = nil,
+         sharedWriteBudgetApplies: @escaping @Sendable () -> Bool = { true },
          donationRecorder: any PrefixCacheDonationRecording = PrefixCacheDonationTelemetry.shared,
          writeNowSeconds: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 }) {
         self.config = config
@@ -168,7 +174,7 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
             speculativeHeadroomFraction: requiresSpeculativeLedger && speculativeWriteBudget == nil
                 ? 0 : SSDPrefixCachePolicy.speculativeHeadroomFraction(ttlSeconds: config.ttlSeconds),
             writeBudget: writeBudget, speculativeBudget: speculativeWriteBudget,
-            sharedAccount: sharedWriteBudgetAccount, nowSeconds: writeNowSeconds)
+            sharedAccount: sharedWriteBudgetAccount, sharedApplies: sharedWriteBudgetApplies, nowSeconds: writeNowSeconds)
         self.writeDemand = SSDCheckpointDemand(ttlSeconds: config.ttlSeconds)
         self.stageCost = SSDCheckpointStageCost(
             priorOverheadMilliseconds: SSDCheckpointStageCost.priorOverheadMilliseconds(
@@ -324,10 +330,12 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
         pipeline.shutdown()
         speculativePipeline.shutdown()
         for stage in retiring.stages { stage.close() }
+        config.heldFiles?.releaseAll(owner: self)
         diskBudget.deregister(self)
     }
 
     public func closeAndWait() async {
+        await settleHeldFiles()
         close()
         await memoryOnlyTier?.closeAndWait()
         await pipeline.waitUntilDrained()

@@ -16,6 +16,17 @@ struct VerifiedReadMode: Equatable, Sendable {
     /// them from memory instead of from disk a second time. They are dropped
     /// when the load is done with them (`CachedWeightFiles`).
     var cached: Bool
+    /// Keeps each tensor in the memory it was hashed in, so the load that
+    /// follows takes it from there once the files are accepted, instead of
+    /// reading them again (`HeldWeightTensors`).
+    var holds = false
+    /// Checks a file this build knows by its parts, on several cores
+    /// (`KnownWeightFiles`).
+    var knownParts = false
+
+    /// The tensors the read under way may keep for its load; nil for a read
+    /// that keeps none (`StartupWeightReading.holdsWeights`).
+    @TaskLocal static var kept: HeldWeightNames.Filter?
 
     /// On unless exactly `0`, which reads four files at a time, without
     /// reading ahead, around the file cache and always at the lower priority.
@@ -35,7 +46,7 @@ struct VerifiedReadMode: Equatable, Sendable {
         return resolve(
             fileBytes: bytes, availableBytes: available,
             physicalMemory: ProcessInfo.processInfo.physicalMemory,
-            environment: ProcessInfo.processInfo.environment)
+            environment: ProcessInfo.processInfo.environment, mayHold: kept != nil)
     }
 
     /// Caches the files only where memory that macOS can hand out without
@@ -44,15 +55,28 @@ struct VerifiedReadMode: Equatable, Sendable {
     /// memory to spare for what already runs. A size that is unknown (nil)
     /// caches nothing.
     static func resolve(
-        fileBytes: UInt64?, availableBytes: UInt64?, physicalMemory: UInt64, environment: [String: String]
+        fileBytes: UInt64?, availableBytes: UInt64?, physicalMemory: UInt64, environment: [String: String],
+        mayHold: Bool = false
     ) -> VerifiedReadMode {
         guard environment[environmentKey] != "0" else { return .plain }
         var mode = fast
+        mode.knownParts = environment[KnownWeightFiles.environmentKey] == "1"
         mode.cached = if let fileBytes, let availableBytes {
             Double(availableBytes) >= 2.5 * Double(fileBytes) + Double(physicalMemory) / 8
         } else {
             false
         }
+        return mayHold ? mode.holdingWeights(physicalMemory: physicalMemory) : mode
+    }
+
+    /// This mode for a read whose weights a load may take (`kept`). They are
+    /// held only where the files are cached too, so that a load that can't take
+    /// them reads them from memory as before, and only on a Mac with more than
+    /// 128 GB: unlike the file cache, held memory can't be given back when
+    /// something else needs it, and no smaller Mac was measured.
+    func holdingWeights(physicalMemory: UInt64) -> VerifiedReadMode {
+        var mode = self
+        mode.holds = cached && physicalMemory > 128 << 30
         return mode
     }
 
@@ -86,6 +110,9 @@ final class CachedWeightFiles: @unchecked Sendable {
             for file in files { PageCache.drop(fileAt: file) }
         }
     }
+
+    /// They leave the cache another way, or not at all.
+    func forget() { lock.withLock { files = [] } }
 
     deinit { drop() }
 }

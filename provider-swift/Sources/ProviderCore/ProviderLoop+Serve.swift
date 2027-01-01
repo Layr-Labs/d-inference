@@ -65,6 +65,14 @@ extension ProviderLoop {
             return
         }
 
+        // Behind that decision, and before anything loads, listens or connects.
+        guard await readForRegistration() else {
+            guard await shutdownBeforeRegistration() else {
+                throw InferenceError.modelLoadFailed("Native MiMo startup shutdown remains pending or requires process restart")
+            }
+            return
+        }
+
         // Maintain the entire encrypted SSD-cache root even when no model is
         // loaded. This is metadata/file-only work: no weights or KV arrays are
         // constructed. It closes TTL and shared disk-budget gaps for unloaded dirs.
@@ -129,7 +137,7 @@ extension ProviderLoop {
         // models. It starts after the bounded metadata prewarm, but still before
         // the coordinator connection, so local serving keeps coordinator
         // independence while a cached assistant can join the first target load.
-        if let localEndpoint = loopConfig.localEndpoint {
+        if let localEndpoint = loopConfig.localEndpoint, mayOpenLocalAPI() {
             startLocalEndpoint(localEndpoint)
         }
         defer { stopLocalEndpoint() }
@@ -161,7 +169,15 @@ extension ProviderLoop {
         writeDaemonState()
         let preloadLivenessRefresh = startPreloadLivenessRefresh()
         // A control-only member loads no solo models at startup or ever.
-        if !isClusterMember { await runStartupPreloadGate() }
+        if !isClusterMember {
+            let modelReads = startupModelReads
+            await withTaskCancellationHandler {
+                await runStartupPreloadGate()
+                await finishRegistrationReads()
+            } onCancel: {
+                modelReads?.stop()
+            }
+        }
         // The placement record exists from the first start that serves, even
         // when the preload gate returned before reading it.
         ensureAutopilotPlacementRecordExists()
@@ -207,7 +223,8 @@ extension ProviderLoop {
         // through the live advertised set: identical to loopConfig.models at
         // defaults, minus any model the startup self-test retired when the
         // operator opted into startup_selftest_fail_closed.
-        let registrationModels = loopConfig.models.filter { advertisedModels[$0.id] != nil }
+        try requireRegistrationNumbers()
+        let registrationModels = registeredConfig.models.filter { advertisedModels[$0.id] != nil }
         let coordinatorConfig = CoordinatorClientConfig(
             url: loopConfig.coordinatorURL,
             hardware: loopConfig.hardware,
@@ -219,7 +236,7 @@ extension ProviderLoop {
             registrationAttestation: registrationAttestation,
             authToken: loopConfig.authToken,
             runtimeHashes: runtimeWithMetallib,
-            modelHashes: loopConfig.modelHashes,
+            modelHashes: registeredConfig.modelHashes,
             privacyCapabilities: privacyCapabilitiesForRegistration(),
             runtimeCapabilities: loopConfig.runtimeCapabilities,
             privateOnly: loopConfig.config.coordinator.privateOnly,

@@ -349,7 +349,8 @@ public enum MediaIngest {
         maxImagesPerRequest: Int? = nil,
         maxVideosPerRequest: Int = Self.maxVideosPerRequest,
         maxRequestVideoFramePixels: Int = Self.maxRequestVideoFramePixels,
-        qwen4ImageMaxTokens: Int? = Self.qwen4ImageMaxTokensInProcess
+        qwen4ImageMaxTokens: Int? = Self.qwen4ImageMaxTokensInProcess,
+        imagesSideBySide: Bool = false
     ) async throws -> UserInput {
         let maxImagesPerRequest = maxImagesPerRequest ?? imageCap(forModel: request.model)
         // A Qwen4-35B-A3B request's still images also stay under the opt-in
@@ -385,7 +386,8 @@ public enum MediaIngest {
                 maxRequestImagePixels: maxRequestImagePixels,
                 maxImagesPerRequest: maxImagesPerRequest,
                 maxVideosPerRequest: maxVideosPerRequest,
-                maxRequestVideoFramePixels: maxRequestVideoFramePixels)
+                maxRequestVideoFramePixels: maxRequestVideoFramePixels,
+                imagesSideBySide: imagesSideBySide)
             switch message.role {
             case .user:
                 chatMessages.append(.user(text, images: images, videos: videos))
@@ -482,7 +484,8 @@ public enum MediaIngest {
         maxRequestImagePixels: Int,
         maxImagesPerRequest: Int,
         maxVideosPerRequest: Int,
-        maxRequestVideoFramePixels: Int
+        maxRequestVideoFramePixels: Int,
+        imagesSideBySide: Bool = false
     ) async throws -> (text: String, images: [UserInput.Image], videos: [UserInput.Video]) {
         switch content {
         case .text(let string):
@@ -493,7 +496,13 @@ public enum MediaIngest {
             var text = ""
             var images: [UserInput.Image] = []
             var videos: [UserInput.Video] = []
-            for part in parts {
+            let opened = imagesSideBySide
+                ? openedSideBySide(
+                    parts, maxImagePixels: maxImagePixels,
+                    pixelsLeft: maxRequestImagePixels - totalPixels,
+                    imagesLeft: maxImagesPerRequest - imageCount)
+                : [:]
+            for (index, part) in parts.enumerated() {
                 switch part {
                 case .text(let string):
                     text += string
@@ -514,9 +523,12 @@ public enum MediaIngest {
                         throw MediaError.mediaTooLarge(
                             "request has \(imageCount) images; cap is \(maxImagesPerRequest)")
                     }
-                    let data = try dataFromDataURI(uri)
-                    try requireInProcessImageType(data)
-                    guard let headerPixels = imagePixelCount(data) else { throw MediaError.imageDecodeFailed }
+                    let ready = opened[index]
+                    let data = try ready?.data ?? dataFromDataURI(uri)
+                    if ready == nil { try requireInProcessImageType(data) }
+                    guard let headerPixels = ready?.headerPixels ?? imagePixelCount(data) else {
+                        throw MediaError.imageDecodeFailed
+                    }
                     guard headerPixels <= maxImagePixels else {
                         throw MediaError.mediaTooLarge(
                             "image is \(headerPixels) px; per-image cap is \(maxImagePixels) px")
@@ -530,7 +542,7 @@ public enum MediaIngest {
                                 + "\(maxRequestImagePixels) px")
                     }
                     // Within aggregate: now decode (per-image cap + extent backstop).
-                    let image = try decodeImageData(data, maxImagePixels: maxImagePixels)
+                    let image = try ready?.image ?? decodeImageData(data, maxImagePixels: maxImagePixels)
                     // A realized extent can enlarge the header-based charge.
                     if case .ciImage(let ci) = image.source {
                         let realized = safeExtentPixels(ci.extent)
@@ -573,6 +585,71 @@ public enum MediaIngest {
             }
             return (text, images, videos)
         }
+    }
+
+    private struct ImageFile: Sendable {
+        let data: Data
+        let pixels: Int
+    }
+
+    private struct OpenedImage: @unchecked Sendable {
+        let data: Data
+        let headerPixels: Int
+        /// A `CIImage`, which is immutable.
+        let image: UserInput.Image
+    }
+
+    /// A message's images, by the index of their part, read and decoded at the
+    /// same time as `parts(from:)` does one after another. Empty, so that every
+    /// image is read in turn and the caller gets that path's error, unless each
+    /// one can be read, passes the checks in front of its decoding, and is
+    /// small enough to be unpacked beside others. `pixelsLeft` and `imagesLeft`
+    /// are what the request's earlier messages left of its limits.
+    private static func openedSideBySide(
+        _ parts: [OpenAIContentPart], maxImagePixels: Int, pixelsLeft: Int, imagesLeft: Int
+    ) -> [Int: OpenedImage] {
+        let uris = parts.enumerated().compactMap { index, part -> (index: Int, uri: String)? in
+            if case .imageURL(let uri) = part { return (index, uri) }
+            return nil
+        }
+        guard uris.count > 1, uris.count <= imagesLeft,
+            uris.allSatisfy({ $0.uri.hasPrefix("data:") })
+        else { return [:] }
+        let files = sideBySide(uris.count) { index -> ImageFile? in
+            guard let data = try? dataFromDataURI(uris[index].uri),
+                (try? requireInProcessImageType(data)) != nil,
+                let pixels = imagePixelCount(data),
+                pixels <= min(maxImagePixels, QwenImagePipeline.aloneAbovePixels)
+            else { return nil }
+            return ImageFile(data: data, pixels: pixels)
+        }
+        guard files.count == uris.count,
+            files.reduce(0, { $0 + $1.pixels }) <= pixelsLeft
+        else { return [:] }
+        let images = sideBySide(files.count) { index -> OpenedImage? in
+            guard let image = try? decodeImageData(files[index].data, maxImagePixels: maxImagePixels)
+            else { return nil }
+            return OpenedImage(
+                data: files[index].data, headerPixels: files[index].pixels, image: image)
+        }
+        guard images.count == uris.count else { return [:] }
+        QwenImagePipeline.openedSideBySide(images.count)
+        return Dictionary(uniqueKeysWithValues: zip(uris.map(\.index), images))
+    }
+
+    /// `make` for every index at once, in order; fewer results where one is nil.
+    private static func sideBySide<T: Sendable>(
+        _ count: Int, _ make: @Sendable (Int) -> T?
+    ) -> [T] {
+        var made = [T?](repeating: nil, count: count)
+        made.withUnsafeMutableBufferPointer { buffer in
+            // Every index is written once, by the one iteration that owns it.
+            nonisolated(unsafe) let slots = buffer
+            DispatchQueue.concurrentPerform(iterations: count) { index in
+                slots[index] = autoreleasepool { make(index) }
+            }
+        }
+        return made.compactMap { $0 }
     }
 
     // MARK: - Media limits (decompression-bomb guard)
@@ -1068,11 +1145,13 @@ public enum MediaIngest {
     /// recognized type outside the set is unsupported media. Called before any
     /// raster is decoded, wherever encoded image bytes are admitted for decoding,
     /// and so first refuses every request image while a Core Image or ImageIO
-    /// diagnostic is on (`requireImageDiagnosticsOff`).
+    /// diagnostic is on (`requireImageDiagnosticsOff`) or Core Image can't draw
+    /// (`requireCoreImage`).
     static func requireInProcessImageType(
         _ data: Data, enforced: Bool = InProcessImageTypes.enforcedInThisBuild
     ) throws {
         try requireImageDiagnosticsOff()
+        try requireCoreImage()
         switch InProcessImageTypes.refusal(for: data, enforced: enforced) {
         case nil: return
         case .unrecognized: throw MediaError.imageDecodeFailed
@@ -1093,6 +1172,16 @@ public enum MediaIngest {
         let names = violations()
         guard !names.isEmpty else { return }
         mediaLogger.error("Refusing a request image while \(names.joined(separator: ", "), privacy: .public) is on")
+        throw MultiModelBatchSchedulerEngineError.mediaMemoryUnavailable
+    }
+
+    /// Refuses a request image or video while making a Core Image context would
+    /// end this process (`CoreImageProgramFolder`). Like the refusal above it is
+    /// this Mac's state, so it is retryable; text is served meanwhile.
+    static func requireCoreImage(_ folder: CoreImageProgramFolder = .shared) throws {
+        guard !folder.isUsable() else { return }
+        mediaLogger.error(
+            "Refusing a request image: macOS can't make \(folder.name, privacy: .public). Free disk space or repair its permissions")
         throw MultiModelBatchSchedulerEngineError.mediaMemoryUnavailable
     }
 
@@ -1128,6 +1217,7 @@ public enum MediaIngest {
         maxVideoDurationSeconds: Double = Self.maxVideoDurationSeconds,
         maxMediaDecodedBytes: Int = Self.maxMediaDecodedBytes
     ) async throws -> (video: UserInput.Video, framePixels: Int) {
+        try requireCoreImage()
         guard uri.hasPrefix("data:") else {
             throw MediaError.invalidURL(uri)
         }

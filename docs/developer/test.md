@@ -1,6 +1,6 @@
 # Test Provider And Native Contracts
 
-> Last updated: 2026-12-21
+> Last updated: 2026-12-28
 
 Run isolated Swift, native-resource, public-fixture and landing tests here.
 Backend integration and cross-implementation qualification are platform-owned.
@@ -1753,6 +1753,22 @@ reduced to `d`). `GPTOSSToolSchemaRenderTests` renders each through that
 template as the ingress repair forwards it and requires a byte-identical
 prompt and an unchanged cache context, and renders each as written without a
 template failure (`GPTOSSToolSchemaRender`).
+
+Three text files directly in `provider-swift/Tests/ProviderCoreTests/Fixtures/`
+record what a release was built from:
+
+- `profile-0.11.2.txt`: the 89 Qwen4-35B-A3B settings provider 0.11.2 made on an
+  M5 Ultra. `ReleaseSettingWayBackTests` checks with it that
+  `DARKBLOOM_FASTER_0113=0` brings back the settings of 0.11.2, from a terminal
+  and in the installed service.
+- `sdk-switches-not-forwarded.txt`: 781 older SDK switches the app does not
+  forward to the installed service. `SDKSwitchReachTests` fails for a new SDK
+  switch that is neither forwarded nor declared with a reason. The list only
+  gets shorter.
+- `inkling2-kernel-lists.txt`: one SHA-256 over the sources of the library and
+  MLX and Inkling 2's settings, written when its kernel lists were recorded.
+  `Inkling2KernelListAgeTests` fails once one of them has changed: record the
+  lists again, then write the digest the test names.
 
 `scripts/verify-prompt-parity.sh` uses `scripts/prepare-prompt-fixtures.py` to
 download only the committed manifests' hash-pinned public prompt assets, never
@@ -4211,7 +4227,9 @@ both answered with the invalid-media 400 and no outstanding host charge; the
 scheduler refuses a 16×16 image before any lease, and 32×32 is served with the
 single-Mac grid. `EngineV2VisionRoutingTests` pins the same 400 for every
 `VLMError` media case on the single-Mac route, and the retriable refusal for a
-processor configuration fault.
+processor configuration fault. It also sends a 201:1 PNG 15 times through the
+real ingest and Qwen4 processor, then an image at 200:1 on the same slot;
+`MediaDimensionRefusalTests` checks that refusal on every route.
 
 `DistributedQwenMediaLifetimeTests` and `DistributedQwenMediaHostMemoryTests`
 cover the two ownership fences, stale generation/request identity, cancellation,

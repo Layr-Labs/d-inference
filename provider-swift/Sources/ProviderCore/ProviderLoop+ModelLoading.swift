@@ -37,6 +37,7 @@ extension ProviderLoop {
         modelId: String, allowEviction: Bool = true, revisionUpdate: Bool = false,
         revisionDirectory: URL? = nil, autopilotCommandId: String? = nil, autopilotRelaunch: Bool = false
     ) async throws {
+        try requireRegistrationNumbers(for: modelId)
         try FlashNextLoadRefusal.check(modelId, type: (advertisedModels[modelId] ?? autopilotInventoryModels[modelId])?.modelType)
         if isClusterMember {
             // A member loads nothing: only its live pair slot is resident, and
@@ -366,6 +367,8 @@ extension ProviderLoop {
                 estimatedWeightsGb: nativeLoad?.estimatedWeightsGb
                     ?? GLM5NextLoadFunnel.estimatedWeightsGb(scanned: modelInfo.estimatedMemoryGb, plan: glmPlan),
                 extraWeightBytes: 0)
+            await dropKeptWeightsWithoutRoom(
+                for: modelId, targetWeightsGb: targetWeightsGb, preparation: mtpPreparation)
             do {
                 // Super's LOAD claim keeps its own system reserve; its gate
                 // evaluates that claim's ledger room instead.
@@ -413,6 +416,10 @@ extension ProviderLoop {
                     scanned: modelInfo.estimatedMemoryGb, plan: glmPlan, extra: extraWeightBytes)
                 pendingLoad = await kvBudget.claimPendingLoad(
                     requestID: pendingLoadID, weightBytes: pendingLoadBytes)
+                if pendingLoad == nil, startupReadOnce?.dropKeptWeights(.noRoom) == true {
+                    pendingLoad = await kvBudget.claimPendingLoad(
+                        requestID: pendingLoadID, weightBytes: pendingLoadBytes)
+                }
                 if pendingLoad == nil, extraWeightBytes > 0 {
                     // A concurrent engine may consume only the assistant's margin.
                     // Retry the independently serveable target once, without eviction.
@@ -436,7 +443,9 @@ extension ProviderLoop {
             // here to slot install — covering the weight load, sizing, and
             // engine build the coordinator's cold-load routing pays for.
             let loadStartedAt = ContinuousClock.now
-            let kernelWarmup = KernelWarmup.start(modelID: modelId, modelType: modelInfo.modelType)
+            CoreImageProgramFolder.shared.prepare()
+            let kernelWarmup = KernelWarmup.start(
+                modelID: modelId, modelType: modelInfo.modelType, early: earlyKernelList)
             ImageResizeWarmup.start(modelID: modelId, directory: modelPath)
             defer {
                 kernelWarmup.finish()
@@ -456,7 +465,7 @@ extension ProviderLoop {
                 glmIdentitiesBeforeLoad = VerifiedWeightHashStore.fileIdentities(snapshotDir: modelPath)
                 try glmPlan.weights.recheck()
             } else {
-                verifiedDigest = try await readVerifiedWeights(modelId: modelId, modelPath: modelPath)
+                verifiedDigest = try await readWeightsForLoad(modelId: modelId, modelPath: modelPath)
             }
 
             if let beforeModelLoad {
@@ -469,8 +478,14 @@ extension ProviderLoop {
             // Hashing and hooks may suspend; recheck this exact held owner with
             // current policy and coherent usage before shard allocation begins.
             if let acceptedLoad = pendingLoad, !(await kvBudget.recheckPendingLoad(acceptedLoad)) {
-                throw InferenceError.modelLoadFailed(
-                    "Insufficient memory for '\(modelId)' at allocation: load headroom changed")
+                // Weights kept from the read count as used memory here, beside
+                // the room asked for the same weights: go on without them.
+                let dropped = verifiedWeightFiles[modelId]?.files.dropHeldWeights() == true
+                let fits = dropped ? await kvBudget.recheckPendingLoad(acceptedLoad) : false
+                guard fits else {
+                    throw InferenceError.modelLoadFailed(
+                        "Insufficient memory for '\(modelId)' at allocation: load headroom changed")
+                }
             }
             try validateSovereignModelLoadAdmission(modelId: modelId, directory: modelPath)
             guard Qwen4ExpLoadFootprint.isCurrent(modelInfo, directory: modelPath) else {
@@ -518,7 +533,13 @@ extension ProviderLoop {
                         EarlyEnginePreparation.startKernelTest(
                             for: $0, modelID: modelId, modelType: modelInfo.modelType)
                     },
-                    willTimeKernels: {
+                    didReadWeights: { [startupReading, startupModelReads, weightReaderFromDisk] _ in
+                        startupReading.weightsAreInPlace(read: weightReaderFromDisk)
+                        startupModelReads?.goOn()
+                    },
+                    willTimeKernels: { [startupReading, startupModelReads] in
+                        startupReading.waitUntilRead()
+                        startupModelReads?.timingBegins()
                         kernelWarmup.waitUntilCompiled()
                         ImageResizeWarmup.waitUntilResized()
                         PagedKernelPreflight.waitForEarly()
@@ -529,6 +550,8 @@ extension ProviderLoop {
                             from: modelPath, modelID: modelId, verifiedArtifacts: vaultedArtifacts,
                             requireVerifiedArtifacts: requireVerifiedArtifacts)
                     })
+                // A model times its kernels as the last step of that call.
+                startupModelReads?.timingEnds()
             }
             if requireVerifiedArtifacts {
                 do {
@@ -541,6 +564,14 @@ extension ProviderLoop {
             }
             try Task.checkCancellation()
             if isShuttingDown { throw CancellationError() }
+
+            do {
+                try await confirmStartupRead(modelId: modelId)
+            } catch {
+                await newcomer.releaseAfterExternalResources()
+                clearCacheAfterConfirmedNativeOwnership()
+                throw error
+            }
 
             // The container holds only verified bytes: publish their digest.
             // The slot installs with it, and the signed challenge reports it.
@@ -1134,6 +1165,7 @@ extension ProviderLoop {
         // until restart.
         clearCacheAfterConfirmedNativeOwnership()
         if isQwen4 { qwen4MemoryRetirement = NativeMemoryRetirementWindow() }
+        loadMemoryRetirement = NativeMemoryRetirementWindow()
         // The unloaded model can no longer run a step: the serving-set floor
         // (advertised ∪ resident) may relax now — BEFORE the survivors regrow,
         // so their new grants are sized against the reserve they'll live under.
@@ -1203,8 +1235,8 @@ extension ProviderLoop {
     /// `internal` (not `private`): also the admission probe for the startup
     /// preload (`ProviderLoop+StartupPreload`), which must skip — never evict
     /// for — a preload candidate that doesn't fit.
-    internal func availableMemoryGb() async -> Double {
-        engineV2SlotHooks?.availableMemoryGb ?? kvBudget.availableForLoadGb()
+    internal func availableMemoryGb(checkingNow: Bool = false) async -> Double {
+        engineV2SlotHooks?.availableMemoryGb ?? kvBudget.availableForLoadGb(checkingNow: checkingNow)
     }
 
     /// The activation reserve resolved for the CURRENT serving set —
@@ -1336,7 +1368,10 @@ extension ProviderLoop {
     /// waits briefly), then MLX's buffer cache, which device-filled segments
     /// return to.
     func releaseReclaimableMemoryForLoad() async {
+        let releases = kvBudget.memoryOnlyPool.bytesInUse > 0
+        await kvBudget.memoryOnlyPool.settleHeldFilesForLoad()
         kvBudget.memoryOnlyPool.releaseAll(reason: .load)
+        if releases { loadMemoryRetirement = NativeMemoryRetirementWindow() }
         await GlobalKVCacheBudget.releaseRetainedKVSegments()
         clearCacheAfterConfirmedNativeOwnership()
     }
@@ -1379,7 +1414,7 @@ extension ProviderLoop {
             // Sample FIRST, resolve the requirement AFTER that suspension:
             // the exit decision must compare against the floor as it stands
             // when the sample returns, not as it stood before the await.
-            let available = await availableMemoryGb()
+            let available = await availableMemoryGb(checkingNow: loadMemoryRetirement?.nextDelay() != nil)
             let requiredGb = ModelLoadAdmission.requiredToLoadGb(
                 weightsGb: weightsGb, headroomGb: loadHeadroomGb)
             if available >= requiredGb { return }
@@ -1391,6 +1426,8 @@ extension ProviderLoop {
             if waitForQwen4Retirement, let retirement = qwen4MemoryRetirement,
                 try await retirement.pauseForRecheck() { continue }
             if let retirement = nemotronSuperMemoryRetirement,
+                try await retirement.pauseForRecheck() { continue }
+            if let retirement = loadMemoryRetirement,
                 try await retirement.pauseForRecheck() { continue }
             let evictable = evictableModelSlots()
             // Feasibility BEFORE the first eviction: if even evicting every

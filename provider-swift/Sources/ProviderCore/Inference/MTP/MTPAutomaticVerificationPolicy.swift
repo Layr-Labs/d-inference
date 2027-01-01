@@ -1,4 +1,5 @@
 import Foundation
+import MLXLLM
 import MLXLMCommon
 
 public enum MTPAutomaticVerificationPolicy {
@@ -169,18 +170,44 @@ public enum MTPAutomaticVerificationPolicy {
     /// envelope 3 gives two rows depth 0, ordinary chained decode (two rows
     /// drafting two did not beat plain decode on these chips). With
     /// `m5UltraLoneRow` off, M5 Ultra keeps its earlier table: one or two rows
-    /// draft two (`[2, 3]`, envelope 6).
+    /// draft two (`[2, 3]`, envelope 6). With `groupDrafts` on, that chip takes
+    /// `gemmaGroupTable`.
     /// Every other chip returns nil and keeps the lone-row policy.
     static func gemmaTwoDrafts(
-        chipName: String, m5UltraLoneRow: Bool? = nil, m5UltraLoneDrafts: Int = gemmaM5UltraLoneDrafts
+        chipName: String, m5UltraLoneRow: Bool? = nil, m5UltraLoneDrafts: Int = gemmaM5UltraLoneDrafts,
+        groupDrafts: Bool = gemmaGroupDraftsEnabled
     ) -> (byDecodeRows: [Int], tokens: Int)? {
         let m5UltraLoneRow = m5UltraLoneRow ?? gemmaM5UltraLoneRowEnabled
         switch parseChipIdentity(chipName) {
+        case (.m5, .ultra) where groupDrafts: return gemmaGroupTable()
         case (.m5, .ultra) where !m5UltraLoneRow: return ([2, 2, 0], 6)
         case (.m5, .ultra): return ([m5UltraLoneDrafts, 0], 3)
         case (.m3, .ultra), (.m5, .max): return ([2, 0], 3)
         default: return nil
         }
+    }
+
+    /// The depths in company with `groupDrafts` on: two for two rows, one for
+    /// three or four. Three need the next drafts behind the round: without it
+    /// the wait between rounds costs what the drafts bring. Four, eight rows a
+    /// window, need the small-step programs as well: without them their answers
+    /// part from those of plain steps. Both come with the switch
+    /// (`Gemma4GroupRounds`) unless an operator takes one out.
+    static func gemmaGroupTable(
+        _ rounds: Gemma4GroupRounds = Gemma4GroupRounds(environment: ProcessInfo.processInfo.environment)
+    ) -> (byDecodeRows: [Int], tokens: Int) {
+        guard rounds.draftsAhead else { return ([2, 2, 0], 6) }
+        return rounds.wideWindows ? ([2, 2, 1, 1, 0], 8) : ([2, 2, 1, 0], 6)
+    }
+
+    /// What the drafter of `modelID`'s engine gets for rounds of several requests
+    /// (`Gemma4CBv2MTPDrafter.groupRounds`); nil where Gemma rows draft alone.
+    static func gemmaGroupRounds(
+        modelID: String?, chipName: String? = nil, groupDrafts: Bool = gemmaGroupDraftsEnabled,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Gemma4GroupRounds? {
+        mixedCarryRounds(modelID: modelID, chipName: chipName, groupDrafts: groupDrafts) == nil
+            ? nil : Gemma4GroupRounds(environment: environment)
     }
 
     /// Tokens a lone Gemma row drafts every round on M5 Ultra: 2, or 0 for
@@ -194,6 +221,29 @@ public enum MTPAutomaticVerificationPolicy {
     public static let gemmaM5UltraLoneRowEnvironmentKey = "DARKBLOOM_GEMMA_MTP_M5_ULTRA_LONE_ROW"
     static let gemmaM5UltraLoneRowEnabled = gemmaLoneRowEnabled(
         ProcessInfo.processInfo.environment[gemmaM5UltraLoneRowEnvironmentKey])
+
+    /// `DARKBLOOM_GEMMA_MTP_GROUP_DRAFTS`: exactly `1` lets Gemma 4 26B QAT rows
+    /// on M5 Ultra draft in company, at a fixed depth by decode rows
+    /// (`gemmaGroupTable`), with all that such rounds need. A lone row keeps the request probe
+    /// (`probedDraftTokensByDecodeRows`). Read once per process.
+    public static let gemmaGroupDraftsEnvironmentKey = "DARKBLOOM_GEMMA_MTP_GROUP_DRAFTS"
+    static let gemmaGroupDraftsEnabled =
+        ProcessInfo.processInfo.environment[gemmaGroupDraftsEnvironmentKey]?
+        .trimmingCharacters(in: .whitespaces) == "1"
+
+    /// `CBv2EngineLoopConfig.mtpMixedCarryRounds` for `modelID`'s engine: false
+    /// where Gemma rows draft in company. A row that joins then takes its first
+    /// step together with the others, as it does without drafts: a step of its
+    /// own rounds differently and its answer could part from that one's. nil
+    /// leaves the SDK's setting, which counts for the whole process.
+    static func mixedCarryRounds(
+        modelID: String?, chipName: String? = nil, groupDrafts: Bool = gemmaGroupDraftsEnabled
+    ) -> Bool? {
+        guard groupDrafts, modelID == gemmaQATModelID, gemmaTwoDraftsEnabled,
+            case (.m5, .ultra) = parseChipIdentity(resolvedChipName(chipName))
+        else { return nil }
+        return false
+    }
 
     static func resolvedChipName(_ chipName: String?) -> String {
         chipName ?? (try? sysctlString("machdep.cpu.brand_string")) ?? "Unknown"
@@ -262,13 +312,14 @@ public enum MTPAutomaticVerificationPolicy {
     /// The per-row depth table for `modelID` on this chip, or nil.
     static func fixedDraftTokensByDecodeRows(
         modelID: String?, chipName: String? = nil, hasBenchmarkVerificationOverride: Bool = false,
-        twoDrafts: Bool? = nil, m5UltraLoneRow: Bool? = nil
+        twoDrafts: Bool? = nil, m5UltraLoneRow: Bool? = nil, groupDrafts: Bool = gemmaGroupDraftsEnabled
     ) -> [Int]? {
         guard modelID == MTPAcceptancePolicy.gemmaQATModelID, !hasBenchmarkVerificationOverride,
             twoDrafts ?? gemmaTwoDraftsEnabled
         else { return nil }
         return gemmaTwoDrafts(
-            chipName: resolvedChipName(chipName), m5UltraLoneRow: m5UltraLoneRow)?.byDecodeRows
+            chipName: resolvedChipName(chipName), m5UltraLoneRow: m5UltraLoneRow,
+            groupDrafts: groupDrafts)?.byDecodeRows
     }
 
     /// `DARKBLOOM_GEMMA_MTP_LONE_ROW`: on (unset, empty, `1`, `true`, `yes`,
@@ -321,6 +372,18 @@ public enum MTPAutomaticVerificationPolicy {
         return 2
     }
 
+    /// `CBv2MTPConfig.probedDraftTokensByDecodeRows` for `modelID`: the depth
+    /// table of `gemmaTwoDrafts` where Gemma rows draft in company. A lone
+    /// request keeps its probe, at most as deep as without the switch; nil
+    /// elsewhere.
+    static func probedDraftTokensByDecodeRows(
+        modelID: String?, chipName: String? = nil, groupDrafts: Bool = gemmaGroupDraftsEnabled
+    ) -> [Int]? {
+        guard groupDrafts, case (.m5, .ultra) = parseChipIdentity(resolvedChipName(chipName))
+        else { return nil }
+        return fixedDraftTokensByDecodeRows(modelID: modelID, chipName: chipName, groupDrafts: true)
+    }
+
     static let gemmaRequestProbeEnvironmentKey = "DARKBLOOM_GEMMA4_REQUEST_PROBE"
 
     public static func maxRectangularTokens(
@@ -329,14 +392,16 @@ public enum MTPAutomaticVerificationPolicy {
         modelID: String? = nil,
         gemmaLoneRow: Bool? = nil,
         gemmaTwoDrafts: Bool? = nil,
-        gemmaM5UltraLoneRow: Bool? = nil
+        gemmaM5UltraLoneRow: Bool? = nil,
+        gemmaGroupDrafts: Bool? = nil
     ) -> Int {
         let chip = Self.resolvedChipName(chipName)
         var certifiedMaximum = maxRectangularTokens(chipName: chip)
         if modelID == MTPAcceptancePolicy.gemmaQATModelID {
             if gemmaTwoDrafts ?? gemmaTwoDraftsEnabled,
                 let twoDrafts = Self.gemmaTwoDrafts(
-                    chipName: chip, m5UltraLoneRow: gemmaM5UltraLoneRow)
+                    chipName: chip, m5UltraLoneRow: gemmaM5UltraLoneRow,
+                    groupDrafts: gemmaGroupDrafts ?? gemmaGroupDraftsEnabled)
             {
                 certifiedMaximum = min(certifiedMaximum, twoDrafts.tokens)
             } else if gemmaLoneRow ?? gemmaLoneRowEnabled {

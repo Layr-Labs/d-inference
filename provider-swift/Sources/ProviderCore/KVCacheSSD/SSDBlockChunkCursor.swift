@@ -7,12 +7,13 @@ import Foundation
 final class SSDBlockChunkCursor {
     let metadata: SSDBlockMetadata
     let fileIV: Data
-    private let handle: FileHandle
+    private let handle: any SSDByteSource
     private let dek: SymmetricKey
     private let aad: Data
     private let identity: SSDAuthenticatedFileIdentity?
     private let beforeRead: ((Int) throws -> Void)?
     private let onBytesRead: (Int) -> Void
+    private let fastPlanes: Bool
     private(set) var nextIndex = 0
 
     var chunkCount: Int { metadata.chunkPlaintextSizes.count }
@@ -22,15 +23,18 @@ final class SSDBlockChunkCursor {
         url: URL, kekKey: SymmetricKey, maximumChunkBytes: Int, maximumPlaintextBytes: Int,
         maximumMetadataBytes: Int = SSDBlockStore.maxHeaderFieldBytes,
         maximumWrappedDEKBytes: Int = SSDBlockStore.maxHeaderFieldBytes, tracksIdentity: Bool = false,
+        fastPlanes: Bool = false,
         beforeRead: ((Int) throws -> Void)? = nil, onBytesRead: @escaping (Int) -> Void = { _ in },
         beforeOperation: (@Sendable (SSDActiveIOOperation) -> Void)? = nil,
         validateMetadata: (SSDBlockMetadata) throws -> Void
     ) throws {
-        guard SSDBlockStore.isSafeBlockURL(url), SSDBlockStore.isRealRegularFile(url) else {
+        let held = SSDHeldFiles.file(at: url)
+        guard SSDBlockStore.isSafeBlockURL(url), held != nil || SSDBlockStore.isRealRegularFile(url) else {
             throw SSDBlockStoreError.ioFailure("unsafe block path")
         }
-        handle = try SSDNoFollowIO.openRegularFileForReading(at: url, beforeOperation: beforeOperation)
-        identity = tracksIdentity ? try SSDAuthenticatedFileIdentity(handle: handle) : nil
+        handle = try held.map(SSDHeldFileReader.init)
+            ?? SSDNoFollowIO.openRegularFileForReading(at: url, beforeOperation: beforeOperation)
+        identity = tracksIdentity ? try SSDAuthenticatedFileIdentity(source: handle) : nil
         let header = try SSDBlockStore.readHeader(from: handle, maximumMetadataBytes: maximumMetadataBytes,
                                                   maximumWrappedDEKBytes: maximumWrappedDEKBytes, beforeRead: beforeRead)
         onBytesRead(Int(header.bodyOffset))
@@ -44,7 +48,7 @@ final class SSDBlockChunkCursor {
             throw SSDBlockStoreError.malformedHeader("streamed chunk count mismatch")
         }
         (metadata, aad, fileIV) = (header.metadata, header.metadataBytes, header.fileIV)
-        (self.beforeRead, self.onBytesRead) = (beforeRead, onBytesRead)
+        (self.beforeRead, self.onBytesRead, self.fastPlanes) = (beforeRead, onBytesRead, fastPlanes)
     }
 
     /// One read, still sealed chunk.
@@ -90,7 +94,8 @@ final class SSDBlockChunkCursor {
                 nonce: AES.GCM.Nonce(data: nonce), ciphertext: sealed.bytes.dropLast(SSDBlockStore.gcmTagLength),
                 tag: sealed.bytes.suffix(SSDBlockStore.gcmTagLength)), using: dek, authenticating: aad)
             guard metadata.chunkCodec != nil else { return payload }
-            return try SSDLosslessChunkCodec.decode(payload, nativeBytes: metadata.chunkPlaintextSizes[sealed.index])
+            return try SSDLosslessChunkCodec.decode(
+                payload, nativeBytes: metadata.chunkPlaintextSizes[sealed.index], fastPlanes: fastPlanes)
         } catch {
             throw SSDBlockStoreError.authenticationFailed("streamed chunk \(sealed.index): \(error)")
         }
@@ -103,11 +108,11 @@ final class SSDBlockChunkCursor {
         }
         if requireEOF {
             try beforeRead?(1)
-            guard try handle.read(upToCount: 1)?.isEmpty ?? true else {
+            guard try handle.readDrained(upToCount: 1)?.isEmpty ?? true else {
                 throw SSDBlockStoreError.malformedHeader("unexpected trailing encrypted data")
             }
         }
-        guard let identity, try SSDAuthenticatedFileIdentity(handle: handle) != identity else { return identity }
+        guard let identity, try SSDAuthenticatedFileIdentity(source: handle) != identity else { return identity }
         throw SSDAuthenticatedFileChange.changedDuringRead
     }
 }

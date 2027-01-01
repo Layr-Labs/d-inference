@@ -75,6 +75,7 @@ extension SSDHybridCheckpointStore {
             }
             guard installed else { staged.close(); return .init(.skippedPolicy) }
             if config.ttlMode.refreshesOnHit { index.touch(tags16: candidate.chain, now: config.nowSeconds()) }
+            config.heldFiles?.recordRead(candidate.chain.map(fileURL), now: config.nowSeconds())
             statsBox.update { $0.stages += 1 }
             return .init(.staged(matchedTokens: candidate.position, expectedPrefillTokensSaved: candidate.position,
                                 shortenedByCorruption: false), deviceBytes: loaded.destinationBytes)
@@ -155,6 +156,7 @@ extension SSDHybridCheckpointStore {
 
     /// A future or unreadable mtime is not current.
     private func recencyIsCurrent(at url: URL, now: Int64) -> Bool {
+        if SSDHeldFiles.holds(url) { return true }
         guard let modified = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
         else { return false }
         let age = now - Int64(modified.timeIntervalSince1970)

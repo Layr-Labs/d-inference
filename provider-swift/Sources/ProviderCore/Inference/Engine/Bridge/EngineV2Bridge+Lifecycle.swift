@@ -257,6 +257,8 @@ extension EngineV2Bridge {
         let live = pumpTasks
         pumpTasks.removeAll()
         for task in live.values { task.cancel() }
+        // Checkpoints waiting in memory go with the store: write the used ones first.
+        await ssdHybridCheckpointStore?.settleHeldFiles()
         // Cancel queued disk transfers without waiting on engine callbacks.
         ssdHybridCheckpointStore?.close()
         // No idle residency heartbeat on an engine that is shutting down.

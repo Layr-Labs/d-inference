@@ -14,21 +14,21 @@ no setting.
 
 | Group | Count |
 |---|---|
-| Total entries | 279 |
-| Environment switches | 274 |
+| Total entries | 292 |
+| Environment switches | 287 |
 | `provider.toml` toggles | 5 |
 | Changes capacity | 19 |
-| On by default | 181 |
-| Off or per-model by default | 97 |
+| On by default | 180 |
+| Off or per-model by default | 111 |
 | Automatic | 1 |
 
 | Family | Environment | `provider.toml` |
 |---|---|---|
 | qwen4 | 215 | 0 |
-| gemma4 | 47 | 2 |
+| gemma4 | 58 | 2 |
 | mtp | 0 | 1 |
 | provider | 0 | 2 |
-| shared | 12 | 0 |
+| shared | 14 | 0 |
 
 Role legend: `qwen4_kill_switch` is forwarded to an installed service only
 at a restoring value (and keeps a reviewed profile when it does not change
@@ -46,6 +46,8 @@ capacity); `gemma4_serving_profile` classifies reviewed serving profiles;
 | `DARKBLOOM_CBV2_PAGED_SHARED_ROW_TRANSFERS` | environment | shared | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_CBV2_RETAIN_CACHED_PREFIX` | environment | shared | environment_word | off_or_per_model | `0` (exact) | no | qwen4_kill_switch |
 | `DARKBLOOM_CBV2_STEP_HOTPATH` | environment | shared | environment_word | off | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
+| `DARKBLOOM_CBV2_TOPP_DRAW` | environment | shared | environment_word | off | `0` (exact) | no | gemma4_serving_profile |
+| `DARKBLOOM_CBV2_TOPP_VERIFY` | environment | shared | environment_word | off | `0` (exact) | no | gemma4_serving_profile |
 | `DARKBLOOM_EXACT_GEGLU` | environment | shared | environment_word | on | `0` (exact) | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA4_CBV2_BATCH_DECODE_SCOPE` | environment | gemma4 | environment_word | off | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA4_CB_OPS` | environment | gemma4 | environment_word | off | `0`, `100` | no | gemma4_serving_profile |
@@ -55,6 +57,9 @@ capacity); `gemma4_serving_profile` classifies reviewed serving profiles;
 | `DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD` | environment | gemma4 | environment_word | on | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD_SORTED` | environment | gemma4 | environment_word | on | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA4_DECODE_STEPS_BETWEEN_CHUNKS` | environment | gemma4 | environment_word | off | `0`, `2` | no | gemma4_serving_profile |
+| `DARKBLOOM_GEMMA4_EXPERT_DOWN` | environment | gemma4 | environment_word | off | `0` (exact) | no | gemma4_serving_profile |
+| `DARKBLOOM_GEMMA4_EXPERT_FRONT` | environment | gemma4 | environment_word | off | `0` (exact) | no | gemma4_serving_profile |
+| `DARKBLOOM_GEMMA4_FEWER_LAUNCHES_FROM_ROWS` | environment | gemma4 | environment_word | off | `0`, `1` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA4_FUSED_ATTENTION_PROLOGUE` | environment | gemma4 | environment_word | on | `0` (exact) | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA4_FUSED_EXPERT_REDUCTION` | environment | gemma4 | environment_word | on | `0` (exact) | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA4_FUSED_EXPERT_SUM` | environment | gemma4 | environment_word | on | `0` (exact) | no | gemma4_serving_profile |
@@ -63,9 +68,15 @@ capacity); `gemma4_serving_profile` classifies reviewed serving profiles;
 | `DARKBLOOM_GEMMA4_IDLE_WAKE` | environment | gemma4 | environment_word | off | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA4_IDLE_WAKE_COALESCE` | environment | gemma4 | environment_word | off | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA4_IDLE_WAKE_LONG_BACKOFF` | environment | gemma4 | environment_word | off | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
+| `DARKBLOOM_GEMMA4_JOINED_READS` | environment | gemma4 | environment_word | off | `0` (exact) | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA4_MTP_COMMAND_BUFFERS` | environment | gemma4 | environment_word | on | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA4_MTP_COUPLED` | environment | gemma4 | environment_word | off | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
+| `DARKBLOOM_GEMMA4_MTP_DRAFTS_AHEAD` | environment | gemma4 | environment_word | off | `0`, `1` | no | gemma4_serving_profile |
+| `DARKBLOOM_GEMMA4_MTP_EXACT_JSON` | environment | gemma4 | environment_word | off | `0`, `1` | no | gemma4_serving_profile |
+| `DARKBLOOM_GEMMA4_MTP_ROUND_COSTS` | environment | gemma4 | environment_word | off | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
+| `DARKBLOOM_GEMMA4_MTP_ROUND_COST_FACTORS` | environment | gemma4 | environment_word | off | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA4_MTP_ROW_WIDTHS` | environment | gemma4 | environment_word | off | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
+| `DARKBLOOM_GEMMA4_MTP_WIDE_WINDOWS` | environment | gemma4 | environment_word | off | `0`, `1` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA4_NATIVE_ENCODER` | environment | gemma4 | environment_word | off | `off`, `shadow`, `""` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA4_NAX_GROUP32` | environment | gemma4 | environment_word | off | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA4_NAX_ROW_MAP` | environment | gemma4 | environment_word | on | `0`, `""` | no | gemma4_serving_profile |
@@ -82,6 +93,8 @@ capacity); `gemma4_serving_profile` classifies reviewed serving profiles;
 | `DARKBLOOM_GEMMA_LAYER_SUBMIT` | environment | gemma4 | environment_word | off | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA_LENGTH_FINISH_WITH_CALLS` | environment | gemma4 | environment_word | off | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA_MEDIA_PREP_STREAM` | environment | gemma4 | environment_word | off | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
+| `DARKBLOOM_GEMMA_MTP_GROUP_DRAFTS` | environment | gemma4 | environment_word | off | `0`, `1` | no | gemma4_serving_profile |
+| `DARKBLOOM_GEMMA_MTP_JSON_DRAFTS` | environment | gemma4 | environment_word | off | `0`, `1`, `2` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA_MTP_LONE_ROW` | environment | gemma4 | environment_word | on | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA_MTP_M5_ULTRA_LONE_ROW` | environment | gemma4 | environment_word | on | `0` / `false` / `no` / `off` | no | gemma4_serving_profile |
 | `DARKBLOOM_GEMMA_MTP_MAX_PROMPT_TOKENS` | environment | gemma4 | environment_word | off | `0`, `16384` | no | gemma4_serving_profile |
@@ -198,7 +211,7 @@ capacity); `gemma4_serving_profile` classifies reviewed serving profiles;
 | `DARKBLOOM_QWEN4_MTP_DRAFT_VOCAB_CAP` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_MTP_EARLY_DRAFTS` | environment | qwen4 | environment_word | off_or_per_model | `0` (exact) | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_MTP_GRAMMAR` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
-| `DARKBLOOM_QWEN4_MTP_GRAMMAR_ALONE` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
+| `DARKBLOOM_QWEN4_MTP_GRAMMAR_ALONE` | environment | qwen4 | environment_word | off_or_per_model | `1`, `0`, `false`, `no`, `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_MTP_GRAMMAR_PAIR` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_MTP_HISTORY_COMPACT` | environment | qwen4 | environment_word | on | `0` / `false` / `no` / `off` | no | qwen4_kill_switch |
 | `DARKBLOOM_QWEN4_MTP_IMAGE_ALONE` | environment | qwen4 | environment_word | off_or_per_model | `1` / `true` / `yes` / `on` | no | qwen4_kill_switch |

@@ -232,6 +232,9 @@ extension ProviderLoop {
         loadWeightReader = reader
     }
 
+    /// Test seam: the startup reads, as with their switches on.
+    func setStartupReadingForTesting(_ reading: StartupWeightReading) { startupReading = reading }
+
     /// Whether `modelId`'s verified weight files are registered.
     func hasVerifiedWeightFilesForTesting(_ modelId: String) -> Bool {
         verifiedWeightFiles[modelId] != nil

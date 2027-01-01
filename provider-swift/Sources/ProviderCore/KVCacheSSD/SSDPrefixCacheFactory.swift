@@ -334,31 +334,26 @@ enum SSDPrefixCacheFactory {
             maxStageMillis: SSDPrefixCachePolicy.maxStageMillis(environment: environment),
             windowSidecar: windowSidecar,
             nowSeconds: { Int64(Date().timeIntervalSince1970) })
-        let maxWriteBytesPerDay = SSDPrefixCachePolicy.maxWriteBytesPerDay(environment: environment)
-        let writeBudget: SSDWriteBudget?
+        let limits: CacheStorage.WriteLimits
         do {
-            writeBudget = try CacheStorage.makeWriteBudget(
-                maxWriteBytesPerDay: maxWriteBytesPerDay,
-                payloadRoot: wholeRoot,
-                isolated: isolatedTestRoot(environment: environment) != nil)
+            limits = try CacheStorage.writeLimits(
+                payloadRoot: wholeRoot, isolated: isolatedTestRoot(environment: environment) != nil,
+                repeatReserveFraction: 0,
+                heldFiles: SSDHeldFilesPolicy.applies(material: material, environment: environment)
+                    ? kvBudget?.memoryOnlyPool.heldFiles ?? .shared : nil,
+                environment: environment)
         } catch {
             onConstructionFailure?(.writeBudgetUnavailable)
             return nil
         }
-        let sharedAccount = SSDPrefixCachePolicy.sharedWriteBudget(environment: environment)
-            ? SSDWriteSharedBudgetRegistry.shared.account(
-                root: wholeRoot,
-                capBytesPerDay: maxWriteBytesPerDay,
-                repeatReserveFraction: 0,
-                writeBudget: writeBudget)
-            : nil
         let cache = SSDPrefixCache(
             config: config,
             kekKey: kekKey,
             kvBudget: kvBudget,
-            maxWriteBytesPerDay: maxWriteBytesPerDay,
-            writeBudget: writeBudget,
-            sharedWriteBudgetAccount: sharedAccount,
+            maxWriteBytesPerDay: limits.bytesPerDay,
+            writeBudget: limits.budget,
+            sharedWriteBudgetAccount: limits.waiting,
+            sharedWriteBudgetApplies: limits.waitingApplies,
             strictFsync: SSDPrefixCachePolicy.strictFsync(environment: environment),
             diskBudgetBytes: { [wholeRoot, dir] in
                 PrefixCachePolicy.ssdDiskBudgetBytes(

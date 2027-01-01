@@ -84,6 +84,9 @@ public struct StartupPreloader: Sendable {
         /// Closed-category operational warning; detailed model and memory
         /// values remain in owner-only state/diagnostics, not public logs.
         public var onInsufficientMemory: (@Sendable () -> Void)?
+        /// Called right before each load with the candidate after it, for work
+        /// that may run beside the load (`StartupWeightReading`).
+        public var willLoad: (@Sendable (_ modelId: String, _ next: String?) async -> Void)?
         /// Returns memory a load reclaims without evicting (retained free KV
         /// segments, MLX's buffer cache) before a candidate is skipped; the
         /// requirement and free memory are then sampled again.
@@ -105,6 +108,7 @@ public struct StartupPreloader: Sendable {
             canLoadMore: (@Sendable () async -> Bool)? = nil,
             onCandidateStarted: (@Sendable (String) async -> Void)? = nil,
             onInsufficientMemory: (@Sendable () -> Void)? = nil,
+            willLoad: (@Sendable (_ modelId: String, _ next: String?) async -> Void)? = nil,
             reclaimBeforeSkip: (@Sendable () async -> Void)? = nil,
             onFailure: @escaping @Sendable (String, any Error) -> Void = { modelId, error in
                 GLM5NextWiredLimitNotice.report(error, modelID: modelId)
@@ -122,6 +126,7 @@ public struct StartupPreloader: Sendable {
             self.canLoadMore = canLoadMore
             self.onCandidateStarted = onCandidateStarted
             self.onInsufficientMemory = onInsufficientMemory
+            self.willLoad = willLoad
             self.reclaimBeforeSkip = reclaimBeforeSkip
             self.onFailure = onFailure
         }
@@ -189,6 +194,7 @@ public struct StartupPreloader: Sendable {
 
             let clock = ContinuousClock()
             let loadStart = clock.now
+            await deps.willLoad?(modelId, candidates.dropFirst(index + 1).first?.modelId)
             do {
                 try await deps.load(modelId)
                 deps.log("startup preload: loaded '\(modelId)' in \(Self.secs(clock.now - loadStart))")

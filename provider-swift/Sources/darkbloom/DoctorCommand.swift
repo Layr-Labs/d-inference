@@ -116,6 +116,7 @@ struct Doctor: AsyncParsableCommand {
         if let glmWiredLimit { checks.append(glmWiredLimit.check) }
         // Here too: a past crash report must not fail `verify`.
         checks.append(GuardCrashDiagnostics.liveDoctorCheck())
+        if let folder = programFolderCheck(CompiledProgramsFolder.notice()) { checks.append(folder) }
 
         // The high-signal diagnosis first (sectioned, with fixes).
         let color = DoctorTerminalStyle.enabled()
@@ -284,6 +285,11 @@ func serviceHoldCheck(_ kinds: [BootSecurityIssue.Kind], servesDarkbloom: Bool) 
         name: "service boot security",
         status: servesDarkbloom ? .fail : .warn,
         detail: "the running service holds Darkbloom serving off: \(kinds.map(\.displayName).joined(separator: ", "))")
+}
+
+/// A warning where macOS can't store this app's compiled GPU programs; no row otherwise.
+func programFolderCheck(_ notice: String?) -> DoctorCheck? {
+    notice.map { DoctorCheck(name: "compiled programs", status: .warn, detail: $0) }
 }
 
 /// The service's log (`~/.darkbloom/provider.log`) is owner-only (`ProviderLogFile`): a warning otherwise, which the

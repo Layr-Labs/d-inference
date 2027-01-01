@@ -145,6 +145,50 @@ struct GemmaForcedCallScanTests {
         }
     }
 
+    /// With room for the wide lists of two states, every lookup gives what it gives with all
+    /// of them kept, also where an answer comes back to a state whose lists were dropped.
+    @Test(arguments: Self.schemas.keys.sorted(), [false, true])
+    func droppedListsAreBuiltAgainTheSame(_ name: String, _ masks: Bool) throws {
+        let schema = try #require(Self.schemas[name])
+        func narrow<Value>(_ body: () throws -> Value) rethrows -> Value {
+            try GemmaToolCallTokenConstraint.$wideStateLimit.withValue(2) {
+                try GemmaToolCallTokenConstraint.$wideListTokens.withValue(8, operation: body)
+            }
+        }
+        let all = try Self.constraint(schema, scan: true, masks: masks, maxTokens: 400)
+        let few = try narrow { try Self.constraint(schema, scan: true, masks: masks, maxTokens: 400) }
+        var (a, b) = (all.initialState, few.initialState), seen: [(all: Int, few: Int)] = []
+        var random: UInt64 = 0x9E37_79B9_7F4A_7C15, cameBack = 0
+        func next(_ bound: Int) -> Int {
+            random ^= random << 13; random ^= random >> 7; random ^= random << 17
+            return Int(random % UInt64(bound))
+        }
+        for step in 0 ..< 300 {
+            seen.append((a, b))
+            // This state, and one the answer has left.
+            for (x, y) in [(a, b), seen[next(seen.count)]] {
+                if y != b { cameBack += 1 }
+                for budget in [400 - step, 20, 4_096] {
+                    let tokens = narrow { few.allowedTokenIDs(state: y, remainingTokens: budget) }
+                    try #require(tokens == all.allowedTokenIDs(state: x, remainingTokens: budget), "step \(step)")
+                }
+                let pure = narrow { few.pureAllowedTokenIDs(state: y) }
+                try #require(pure == all.pureAllowedTokenIDs(state: x), "step \(step)")
+                #expect(narrow { few.wideListsForTesting } <= 6, "step \(step)")
+            }
+            let allowed = all.allowedTokenIDs(state: a, remainingTokens: 400 - step)
+            let shortest = try #require(all.shortestCompletionFirstToken(state: a))
+            let token = next(3) == 0 ? shortest : allowed[next(allowed.count)]
+            let onwards = try #require(all.nextState(state: a, tokenID: token))
+            let beside = try #require(narrow { few.nextState(state: b, tokenID: token) })
+            try #require((onwards == -1) == (beside == -1), "step \(step)")
+            if onwards == -1 { break }
+            try #require(all.stateContentForTesting(onwards) == few.stateContentForTesting(beside))
+            (a, b) = (onwards, beside)
+        }
+        #expect(cameBack > 0)
+    }
+
     /// The stall: after a `<` in a text field, which could open the closing
     /// mark, nearly every token is still allowed but none stays in its state,
     /// so the walk read each of them byte by byte. The scan walks only the

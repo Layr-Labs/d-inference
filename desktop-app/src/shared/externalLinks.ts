@@ -9,4 +9,5 @@ export const externalLinks = {
   community: 'https://github.com/Layr-Labs/d-inference/discussions',
   terms: 'https://www.darkbloom.ai/terms',
   privacy: 'https://www.darkbloom.ai/privacy',
+  dbip: 'https://db-ip.com',
 } as const;

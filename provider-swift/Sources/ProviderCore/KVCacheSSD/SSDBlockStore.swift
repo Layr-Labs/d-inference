@@ -449,7 +449,7 @@ enum SSDBlockStore {
     }
 
     static func readHeader(
-        from handle: FileHandle, maximumMetadataBytes: Int = defaultMaximumMetadataBytes,
+        from handle: any SSDByteSource, maximumMetadataBytes: Int = defaultMaximumMetadataBytes,
         maximumWrappedDEKBytes: Int = exactWrappedDEKBytes,
         beforeRead: ((Int) throws -> Void)? = nil
     ) throws -> ParsedHeader {
@@ -496,7 +496,7 @@ enum SSDBlockStore {
             metadata: metadata, bodyOffset: UInt64(24 + wrappedLen + 4 + metadataLen))
     }
 
-    static func readExactly(_ count: Int, from handle: FileHandle, what: String,
+    static func readExactly(_ count: Int, from handle: any SSDByteSource, what: String,
                             beforeRead: ((Int) throws -> Void)? = nil) throws -> Data {
         guard count > 0 else { return Data() }
         try beforeRead?(count)

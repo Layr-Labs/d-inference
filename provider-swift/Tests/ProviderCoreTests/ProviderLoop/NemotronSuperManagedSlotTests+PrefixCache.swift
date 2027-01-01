@@ -125,7 +125,8 @@ extension NemotronSuperManagedSlotTests {
     func coordinatorRequestsWriteAndRestoreDurableCheckpoints(mode: MTPMode) async throws {
         let fixture = try await Self.fixture(mode: mode,
             environment: [NemotronSuperLocalPrefill.chunkKey: "256",
-                          SSDPrefixCachePolicy.minEffectiveTokensFlag: "512"],
+                          SSDPrefixCachePolicy.minEffectiveTokensFlag: "512",
+                          SSDHeldFilesPolicy.flag: "0"],
             tokenizer: { SuperBytePromptTokenizer(script: $0) })
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
         let loop = fixture.loop, script = fixture.script
@@ -199,6 +200,83 @@ extension NemotronSuperManagedSlotTests {
 
         #expect(await loop.unloadModel(Self.modelID))
         #expect(await fixture.budget.reservationBytesSnapshot().isEmpty)
+    }
+
+    /// Where a conversation's newest checkpoint, used by nobody yet, is when the
+    /// model goes. Only me (a key that outlives the process, no coordinator
+    /// hint): on disk since it was made, so the next start restores it. The
+    /// network (a key that ends with the process): in memory; a model unload
+    /// writes it, a stop does not, for nobody could read it again.
+    enum Leaving: CaseIterable { case ownRestart, networkUnload, networkStop }
+
+    @Test(.timeLimit(.minutes(3)), arguments: Leaving.allCases)
+    func aConversationsLastTurnOutlivesItsModel(leaving: Leaving) async throws {
+        let own = leaving == .ownRestart
+        let cache = FileManager.default.temporaryDirectory.appendingPathComponent("super-stop-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let key = cache.appendingPathComponent("cache.key")
+        #expect(FileManager.default.createFile(atPath: key.path,
+            contents: Data(repeating: 7, count: SSDDebugCacheKeyFile.keyByteCount), attributes: [.posixPermissions: 0o600]))
+        var environment = [NemotronSuperLocalPrefill.chunkKey: "256",
+                           SSDPrefixCachePolicy.minEffectiveTokensFlag: "512", SSDHeldFilesPolicy.flag: "1",
+                           SSDPrefixCacheFactory.testRootEnvironmentKey: cache.appendingPathComponent("root").path]
+        if own {
+            environment["DARKBLOOM_PREFIX_CACHE_TEST_PERSISTENT_KEY"] = "1"
+            environment[SSDDebugCacheKeyFile.environmentKey] = key.path
+        }
+        let held = SSDHeldFiles(), pool = MemoryOnlyCheckpointPool()
+        pool.heldFiles = held
+        let fixture = try await Self.fixture(mode: .off, environment: environment,
+            tokenizer: { SuperBytePromptTokenizer(script: $0) }, memoryOnlyPool: pool)
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let loop = fixture.loop, script = fixture.script
+        let question = String((0 ..< 560).map { index in
+            Character(UnicodeScalar(UInt8(97 + (index * 7) % 26)))
+        })
+        let recorder = Recorder(), consumer = NodeKeyPair.generate()
+        /// Loads the model and sends the conversation once.
+        func turn(_ nonce: String) async throws -> (store: SSDHybridCheckpointStore, usage: UsageInfo) {
+            try await loop.ensureModelLoaded(modelId: Self.modelID, allowEviction: false,
+                                             revisionDirectory: fixture.directory)
+            // The load sized the budget for the Mac the test runs on.
+            await held.setBudget(1 << 30)?.value
+            let owner = try #require(await loop.nemotronSuperOwnerForTesting(modelId: Self.modelID))
+            let store = try #require(owner.bridge.ssdHybridCheckpointStore)
+            let readyDeadline = ContinuousClock.now + .seconds(5)
+            while owner.bridge.prefixCacheModelStatus().state != .ready, ContinuousClock.now < readyDeadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            let sent = try await Self.send(
+                Self.body(["Sure", "."], script: script, ["messages": [
+                    ["role": "system", "content": "Be brief."], ["role": "user", "content": question],
+                    ["role": "assistant", "content": "Yes?"], ["role": "user", "content": "Go on."]]]),
+                to: loop, recorder: recorder, consumer: consumer, cacheReceiptNonce: nonce, prefixCacheProtocol: 2,
+                cacheRepeatedPrefixTokens: own ? nil : 0,
+                cacheReceiptBoundaryMode: PrefixCacheV2Capability.checkpointBoundaryMode)
+            return (store, try #require(Self.usage(sent.terminal)))
+        }
+        let (store, first) = try await turn("first")
+        #expect(first.cacheOutcome == .missAbsent)
+        let writeDeadline = ContinuousClock.now + .seconds(10)
+        while Self.ready(recorder, nonce: "first") == nil, ContinuousClock.now < writeDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(Self.ready(recorder, nonce: "first") != nil)
+        #expect((store.stats().filesWritten > 0) == own)
+        #expect((held.bytesInUse > 0) == !own)
+        if leaving == .networkUnload {
+            #expect(await loop.unloadModel(Self.modelID))
+        } else {
+            await loop.unloadAllModelsForShutdown()
+        }
+        #expect(held.bytesInUse == 0)
+        #expect((store.stats().filesWritten > 0) == (leaving != .networkStop))
+        guard own else { return }
+        let (_, again) = try await turn("again")
+        #expect(again.cacheOutcome == .hit && again.cachedTokens == 512)
+        await loop.unloadAllModelsForShutdown()
     }
 
     /// The operator's `[backend]` per-model checkpoint precision for Super

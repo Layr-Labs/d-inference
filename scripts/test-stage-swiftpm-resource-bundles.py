@@ -53,6 +53,19 @@ class SwiftPMResourceBundleTests(unittest.TestCase):
         original = source / "Contents/Resources/pagedattention.metal" if nested else source / "pagedattention.metal"
         self.assertEqual(original.read_bytes(), b"exact packed and native source\n")
 
+    def test_the_license_texts_of_the_open_source_code_are_in_the_app(self):
+        repository = self.script.resolve().parents[1]
+        check = subprocess.run([sys.executable, str(repository / "scripts/third-party-notices.py"), "check"], capture_output=True, text=True)
+        self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+        self.bundle("mlx-swift-lm_MLXLMCommon.bundle", False)
+        self.assertEqual(self.stage().returncode, 0)
+        staged = self.app / "Contents/Resources/ThirdPartyNotices"
+        source = repository / "provider-swift/ThirdPartyNotices"
+        names = sorted(path.name for path in source.iterdir() if path.is_file())
+        self.assertEqual(sorted(path.name for path in staged.iterdir()), names)
+        self.assertIn("splash.txt", names)
+        self.assertIn("Apache License", (staged / "splash.txt").read_text())
+
     def test_flat_layout_keeps_the_published_contract(self):
         self.check_layout(False)
 

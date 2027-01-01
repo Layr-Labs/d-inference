@@ -1,6 +1,6 @@
 # Build The Provider And Landing
 
-> Last updated: 2026-12-21
+> Last updated: 2026-12-28
 
 Build the provider, its source-matched native resources, and the independent
 landing site from this repository. Backend, sidecar, console and admin builds
@@ -103,6 +103,13 @@ make landing-install landing-build
 `libs/mlx-swift/Source/Cmlx/mlx`, matching the Cmlx target. Top-level `libs/mlx`
 is a separate dependency pin. Native resources must match the compiled host
 library; a warm cache cannot waive that requirement.
+
+`provider-swift/Package.swift` pins SwiftNIO at exactly 2.100.0 for the local
+server's transport and the embedded-channel tests; swift-nio-extras and
+swift-nio-http2 follow it in `Package.resolved`. The kernel lists in
+`provider-swift/Sources/CKernelLists` (Qwen4, Gemma 4 and Inkling 2) are embedded
+in the executable by `#embed`, so the target excludes each `.jsonl.xz` file as a
+resource. Name a new list there too.
 
 MLX's configure fetches Apple's metal-cpp headers from developer.apple.com,
 and CMake's FetchContent does not try again when the download fails. On a
@@ -350,6 +357,14 @@ SwiftPM bundles into `Contents/Resources`. It requires nonempty regular files
 for `pagedattention.metal` and the three Qwen4 preambles in the MLXLMCommon
 bundle. The SDK compiles the kernels from strings embedded in the binary;
 see [resource and release tooling checks](test.md#focused-tooling-checks).
+
+The script also copies the license texts of the open-source code in the app from
+`provider-swift/ThirdPartyNotices` to `Contents/Resources/ThirdPartyNotices`,
+without the `kept` folder, and fails when they are missing.
+`scripts/third-party-notices.py collect` writes them from the SwiftPM checkouts
+and `libs/`: run it when a dependency is added or updated. Its `check` needs no
+network and fails when a package, a vendored component or a source file with
+someone else's notice is not covered.
 
 ## CI Workflows
 

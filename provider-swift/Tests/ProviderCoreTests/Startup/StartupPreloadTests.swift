@@ -162,6 +162,18 @@ struct StartupPreloaderTests {
         )
     }
 
+    @Test("each load is announced with the candidate after it, a skipped one is not")
+    func announcesEachLoadWithTheNextCandidate() async {
+        let recorder = PreloadRecorder()
+        var deps = makeDeps(recorder: recorder, freeMemoryGb: 10)
+        deps.willLoad = { id, next in recorder.recordLog("\(id) then \(next ?? "none")") }
+        _ = await StartupPreloader(deps: deps).run(candidates: [
+            candidate("a"), candidate("too-big", requiredGb: 30), candidate("b"),
+        ])
+        #expect(recorder.loads == ["a", "b"])
+        #expect(recorder.logs.filter { $0.contains(" then ") } == ["a then too-big", "b then none"])
+    }
+
     @Test("loads run sequentially in the given order")
     func loadsSequentiallyInGivenOrder() async {
         let recorder = PreloadRecorder()

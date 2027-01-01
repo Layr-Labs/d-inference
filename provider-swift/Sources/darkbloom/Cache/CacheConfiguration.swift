@@ -19,7 +19,9 @@ struct CacheSettingsStatus: Encodable {
 
 func describeCacheWriteLimit(_ settings: CacheSettings) -> String {
     guard settings.dailyWriteGB != nil else {
-        return "not set; provider startup environment or default applies"
+        let waiting = CacheStorage.waitingDailyWriteBytes(settings: settings, environment: [:]) / 1_000_000_000
+        let ordinary = CacheStorage.dailyWriteBytes(settings: settings, environment: [:]) / 1_000_000_000
+        return "not set; \(waiting) GB per rolling day for this disk while new entries can wait in memory (on a Mac under 96 GB: while that is switched on), else \(ordinary) GB, unless the provider's startup environment sets one"
     }
     let bytes = CacheStorage.dailyWriteBytes(settings: settings, environment: [:])
     return bytes == 0 ? "unlimited" : "\(Double(bytes) / 1_000_000_000) GB per rolling day"

@@ -212,3 +212,75 @@ enum Inkling2DepthWarmup {
 
     struct WarmupCellError: Error { let message: String }
 }
+
+/// Which of Inkling 2's practice texts a load runs. They run only so that a
+/// first request finds its kernels compiled, so a recorded kernel list that has
+/// every program ready replaces them.
+enum Inkling2PracticeTexts: Equatable, Sendable {
+    /// The shape cells (`ModelCalibrationPolicy.inkling2Warmup`), then every
+    /// draft depth (`Inkling2DepthWarmup`).
+    case all
+    /// The first shape cell alone: one full prefill chunk, one short answer.
+    case oneShort
+    case none
+
+    /// Read by Inkling 2, and no kernel depends on them: the list's own switch
+    /// and the per-depth warm-up's.
+    static let settingsWithoutKernels: Set<String> = [
+        KernelWarmup.inkling2Key, Inkling2DepthWarmup.environmentKey,
+    ]
+
+    private static let prefix = "DARKBLOOM_INKLING"
+
+    /// Every Inkling setting a start on this chip makes by itself.
+    static func shippedSettings(chipName: String) -> [String: String] {
+        Dictionary(
+            SDKFeatureDefaults.chipScopedOnByDefault(chipName: chipName).filter { $0.hasPrefix(prefix) }
+                .map { ($0, SDKFeatureDefaults.defaultValue(for: $0)) }, uniquingKeysWith: { $1 })
+    }
+
+    /// What a load still runs once the list is ready. The lists are recorded on
+    /// an M5 Ultra and an M3 Ultra with everything as shipped there then: one other
+    /// Inkling setting can ask for kernels no list has. The shipped drafter
+    /// picks each round's count from accepted drafts and a fixed cost table, so
+    /// a slow first round does not move it. With one more, one missing or one
+    /// other value, or on another chip, every text stays. An M3 Ultra's list is
+    /// older than its layer step and never ready with it (`KernelWarmup.list`),
+    /// so every text runs there too.
+    static func afterKernelList(
+        chipName: String? = nil, environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Inkling2PracticeTexts {
+        let chip = MTPAutomaticVerificationPolicy.resolvedChipName(chipName)
+        let set = environment.filter {
+            $0.key.hasPrefix(prefix) && !$0.value.isEmpty && !settingsWithoutKernels.contains($0.key)
+        }
+        guard set == shippedSettings(chipName: chip) else { return .all }
+        switch parseChipIdentity(chip) {
+        case (.m5, .ultra): return .oneShort
+        case (.m3, .ultra): return .none
+        default: return .all
+        }
+    }
+
+    /// The texts of this start. `kernelsReady` waits for the list's programs and
+    /// is asked only where a ready list would leave a text out.
+    static func forStart(
+        modelID: String, chipName: String? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        kernelsReady: @Sendable (String) async -> Bool = {
+            await KernelWarmup.preparedInsteadOfPracticeTexts(modelID: $0)
+        }
+    ) async -> Inkling2PracticeTexts {
+        let left = afterKernelList(chipName: chipName, environment: environment)
+        guard left != .all, await kernelsReady(modelID) else { return .all }
+        return left
+    }
+
+    func shapeCells(_ cells: [ModelCalibrationPolicy.Cell]) -> [ModelCalibrationPolicy.Cell] {
+        switch self {
+        case .all: cells
+        case .oneShort: Array(cells.prefix(1))
+        case .none: []
+        }
+    }
+}

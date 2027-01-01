@@ -34,6 +34,9 @@ extension Status {
             // Only me's server reports itself from the start of its first load, before its local API listens.
             if state.servesOnlyItsOwner { return [onlyMeStartingLine] }
             guard let failure = state.localAPIFailure else {
+                if state.localAPIStarting == true {
+                    return ["Serving: Darkbloom and you, \(state.meFirst == nil ? "shared" : "me first") — \(localAPIStartingWords)"]
+                }
                 let cli = BuildEnvironment.current.cliName
                 return ["Serving: Darkbloom network only — no local API on this Mac "
                     + "(`\(cli) local` uses your models only here; `\(cli) start --local-endpoint` adds an API beside the network)"]
@@ -57,6 +60,8 @@ extension Status {
                                   forAnotherCoordinator: !keySaved && accountKeyForAnotherCoordinator()))
         return lines
     }
+
+    static let localAPIStartingWords = "starting: the local API opens once the models are checked"
 
     static let onlyMeStartingLine = "Serving: only you, on this Mac — starting: its local API opens once its models are loaded"
 

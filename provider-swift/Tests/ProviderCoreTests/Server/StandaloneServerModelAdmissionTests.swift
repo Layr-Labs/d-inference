@@ -76,6 +76,18 @@ private func admissionHooks() -> StandaloneServer.V2TestHooks {
         makeEngine: { _, grant in InertStubEngine(kvBytesCapacity: grant) })
 }
 
+/// A 64 GiB Mac whose free memory the test sets.
+private final class LateMemory: @unchecked Sendable {
+    private let lock = NSLock()
+    private var available: UInt64 = 1 << 30, now: UInt64 = 1 << 30, reads = 0
+    var currentReads: Int { lock.withLock { reads } }
+    func free(gib: UInt64, now current: UInt64) { lock.withLock { (available, now) = (gib << 30, current << 30) } }
+    func current() -> UInt64 { lock.withLock { reads += 1; return now } }
+    func sample() -> GlobalKVCacheBudget.MemorySnapshot {
+        .init(total: 64 << 30, active: 0, cache: 0, systemAvailable: lock.withLock { available })
+    }
+}
+
 private final class WeightHashCallRecorder: @unchecked Sendable {
     private let lock = NSLock()
     private var calls: [(path: URL, modelId: String)] = []
@@ -451,6 +463,28 @@ struct StandaloneServerModelAdmissionTests {
         #expect(slot.engine.shutdownCalls == 1)
     }
 
+    @Test func aLoadEndsAnIdleWarmupInsteadOfCallingItsModelBusy() async throws {
+        let budget = ScriptedProviderMemory.budget()
+        let server = StandaloneServer(config: StandaloneServerConfig(maxCachedModels: 1), kvBudgetForTesting: budget)
+        await server.setV2TestHooksForTesting(admissionHooks())
+        let slot = await installSlot(server, modelId: "model-a")
+        let started = AsyncStream<Void>.makeStream()
+        // A warm-up cell holds its model until the engine's next step after the cancel.
+        let warmup = budget.serviceBudget.idleCalibration.startIfIdle(isIdle: { true }) {
+            await server.reserveSlot("model-a")
+            started.continuation.yield()
+            try? await Task.sleep(for: .seconds(60))
+            await Task.detached { try? await Task.sleep(for: .milliseconds(50)) }.value
+            await server.releaseSlot("model-a")
+        }
+        #expect(warmup != nil)
+        for await _ in started.stream { break }
+
+        try await server.evictIfNeededForLoad()
+        #expect(await server.loadedModelIds().isEmpty)
+        #expect(slot.engine.shutdownCalls == 1)
+    }
+
     @Test func cacheWithFreeSpaceSkipsEviction() async throws {
         let server = StandaloneServer(config: StandaloneServerConfig(maxCachedModels: 2))
         await server.setV2TestHooksForTesting(admissionHooks())
@@ -516,6 +550,62 @@ struct StandaloneServerModelAdmissionTests {
         } catch StandaloneServerError.capacityUnavailable {}
         #expect(await server.loadedModelIds().isEmpty)
         #expect(slot.engine.shutdownCalls == 1)
+    }
+
+    @Test("macOS shows freed memory late: a load looks again before it refuses, never starts on an old figure, and still refuses a real shortage",
+          arguments: [true, false])
+    func headroomGateWaitsForMemoryItJustFreed(arrives: Bool) async throws {
+        let machine = LateMemory()
+        let server = StandaloneServer(kvBudgetForTesting: GlobalKVCacheBudget(
+            activationReserveBytes: 0, memorySnapshot: { machine.sample() },
+            currentSystemAvailable: { machine.current() }))
+        await server.setV2TestHooksForTesting(admissionHooks())
+        let slot = await installSlot(server, modelId: "model-a")
+        let load = Task { try await server.ensureMemoryHeadroomForLoad(requiredGb: 20) }
+        while slot.engine.shutdownCalls == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        try await Task.sleep(for: .milliseconds(200))
+        if arrives {
+            // The old figure rises first; macOS's current one says otherwise.
+            machine.free(gib: 60, now: 1)
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(machine.currentReads > 1)
+            let started = ContinuousClock.now
+            machine.free(gib: 60, now: 60)
+            try await load.value
+            #expect(started.duration(to: .now) < .seconds(1))
+        } else {
+            await #expect(throws: StandaloneServerError.self) { try await load.value }
+        }
+    }
+
+    @Test("a load takes the memory of waiting checkpoints before it unloads another model")
+    func waitingCheckpointsGoBeforeAModel() async throws {
+        final class Owner: SSDHeldFileOwner, @unchecked Sendable {
+            func settleHeldFile(_ held: SSDHeldFiles.Held, closing: Bool, until end: ContinuousClock.Instant?) {}
+            func forgetHeldFile(tag16: Data) {}
+        }
+        let gib: UInt64 = 1 << 30, held = SSDHeldFiles(), pool = MemoryOnlyCheckpointPool(), owner = Owner()
+        held.setBudget(64 << 20)
+        pool.heldFiles = held
+        // Each waiting MiB stands for one GiB that macOS doesn't have.
+        let budget = GlobalKVCacheBudget(capFraction: 0.9, activationReserveBytes: 0, memorySnapshot: {
+            .init(total: 256 * gib, active: 50 * gib, cache: 0,
+                  systemAvailable: 80 * gib - UInt64(held.bytesInUse) * 1_024)
+        }, memoryOnlyPool: pool)
+        let server = StandaloneServer(kvBudgetForTesting: budget)
+        await server.setV2TestHooksForTesting(admissionHooks())
+        let slot = await installSlot(server, modelId: "model-a")
+        for index in 0..<48 {
+            let room = try #require(held.makeRoom(bytes: 1 << 20, now: 0, ledger: budget))
+            held.insert([Data(count: 1 << 20)], url: URL(fileURLWithPath: "/tmp/held-load-\(index)"),
+                        tag16: Data([UInt8(index)]), now: 0, ttlSeconds: 60, priority: .unproven, continues: false,
+                        owner: owner, room: room, ledger: budget)
+        }
+        #expect(await server.availableMemoryGb() < 10)
+        try await server.ensureMemoryHeadroomForLoad(requiredGb: 40)
+        #expect(held.bytesInUse == 0 && held.snapshot.counts.released["load"] == 48)
+        #expect(await server.loadedModelIds() == ["model-a"])
+        #expect(slot.engine.shutdownCalls == 0)
     }
 
     @Test func headroomGateReleasesRetainedKVSegmentsBeforeRefusing() async throws {

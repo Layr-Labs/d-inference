@@ -284,6 +284,8 @@ enum EngineV2SlotFactory {
         let flintContextTokens = (servingModel as? FlintModel)?.configuration.maxPositionEmbeddings
         let maxContextLength = flintContextTokens ?? sizing.maxContextLength
         let assistantHandle = prepared.assistant
+        (assistantHandle?.drafter as? Gemma4CBv2MTPDrafter)?.groupRounds =
+            MTPAutomaticVerificationPolicy.gemmaGroupRounds(modelID: modelId)
         let mtpStatus = prepared.mtpStatus
         let automaticRectangularTokens = MTPAutomaticVerificationPolicy.maxRectangularTokens(
             environment: environment, modelID: modelId)
@@ -328,13 +330,14 @@ enum EngineV2SlotFactory {
         if assistantHandle != nil, let limit = mtpConfig.maxDraftPromptTokens {
             logInfo("engine_v2: \(modelId) MTP drafts only for prompts of at most \(limit) tokens")
         }
-        let layerSubmission = GemmaLayerSubmission.decide(modelID: modelId, environment: environment)
+        let layerSubmission = InklingLayerSubmission.decide(modelID: modelId, environment: environment)
         GemmaLayerSubmission.logger.info("\(GemmaLayerSubmission.startupLine(modelID: modelId, layerSubmission))")
         if assistantHandle?.drafter is Inkling2DSparkDrafter {
             // The drafter's own engine profile: up to 7 drafts, up to 8
             // speculating rows, adaptive depth down to plain decode. The
             // operator's acceptance setting still applies,
-            // DARKBLOOM_INKLING_MTP_MAX_DRAFT may lower the cap and
+            // DARKBLOOM_INKLING_MTP_MAX_DRAFT may lower the cap,
+            // DARKBLOOM_INKLING_MTP_FIXED_DRAFT fixes the depth and
             // DARKBLOOM_INKLING_MTP_COUPLED sets coupled drafting.
             let maxDraft = Inkling2MTPProfilePolicy.maxDraftTokens(environment: environment)
             if let unrecognized = maxDraft.unrecognized {
@@ -344,12 +347,21 @@ enum EngineV2SlotFactory {
             } else if maxDraft.tokens != Inkling2MTPProfilePolicy.defaultMaxDraftTokens {
                 logInfo("engine_v2: \(modelId) MTP max draft tokens \(maxDraft.tokens)")
             }
+            let fixedDraft = Inkling2MTPProfilePolicy.fixedDraftTokens(cap: maxDraft, environment: environment)
+            if let unrecognized = fixedDraft.unrecognized {
+                logWarning(
+                    "engine_v2: unrecognized \(Inkling2MTPProfilePolicy.fixedDraftKey) value "
+                        + "\"\(unrecognized)\" for \(modelId) — drafting stays adaptive")
+            } else if let tokens = fixedDraft.tokens {
+                logInfo("engine_v2: \(modelId) MTP fixed draft tokens \(tokens)")
+            }
             let coupled = Inkling2MTPProfilePolicy.coupledProposals(
                 modelID: modelId, environment: environment)
             if coupled {
                 logInfo("engine_v2: \(modelId) MTP coupled drafting on")
             }
-            mtpConfig = Inkling2MTPProfilePolicy.engineConfig(maxDraft: maxDraft, coupled: coupled)
+            mtpConfig = Inkling2MTPProfilePolicy.engineConfig(
+                maxDraft: maxDraft, fixedDraft: fixedDraft.tokens, coupled: coupled)
             mtpConfig.acceptance = mtpAcceptance.acceptance
         }
         // DARKBLOOM_GEMMA4_MTP_COUPLED sets Gemma 4's coupled drafting (off by default).
@@ -497,6 +509,18 @@ enum EngineV2SlotFactory {
                     : ServingPerformanceProfiles.concurrency(
                         configured: UInt64(max(1, maxConcurrentRequests))),
                 model: servingModel, environment: environment)
+        // Before anything reads the drafter's price: with
+        // `DARKBLOOM_INKLING2_DSPARK_BOUNDED_ROWS` it follows from what this
+        // slot's engine runs in one step.
+        if let drafter = assistantHandle?.drafter as? Inkling2DSparkDrafter,
+            let scheduler = preparedBackend?.schedulerConfig
+        {
+            drafter.stateLimits = .init(
+                promptRows: max(
+                    scheduler.prefillChunkSize, scheduler.soloPrefillStripeTokens ?? 0,
+                    scheduler.maxBatchedTokensPerStep),
+                requests: effectiveMaxConcurrentRequests)
+        }
 
         // SSD staging reserves transient RAM through GlobalKVCacheBudget;
         // refused staging falls back to recomputation. Complete recurrent
@@ -577,6 +601,8 @@ enum EngineV2SlotFactory {
                     checkpointPartition: assemblyOverrides.checkpointPartition,
                     templateBoundaryRule: templateBoundaryRule,
                     layerSubmissionStride: layerSubmission.stride,
+                    neighborRules: EngineNeighborRules.rules(modelID: modelId, environment: environment),
+                    mixedCarryRounds: MTPAutomaticVerificationPolicy.mixedCarryRounds(modelID: modelId),
                     environment: environment)
             }
         }
@@ -713,6 +739,7 @@ enum EngineV2SlotFactory {
                 ? (servingModel as? any CBv2TargetAuxiliaryAllocationProviding)?.cbv2TargetAuxiliaryAllocationSpecs ?? []
                 : [],
             drafterAllocationSpecs: assistantHandle?.drafter?.requestStateAllocationSpecs,
+            pricesLoneDrafter: TruthfulAuxBudget.coversLoneDrafter(modelType: modelType, environment: environment),
             // Shared KV ledger: v2 submissions RESERVE their worst-case
             // KV here before engine admission (process-wide gate) and the
             // reservation is what the model-LOAD gate subtracts.
@@ -888,7 +915,8 @@ extension EngineV2SlotFactory {
         hasAssistant: Bool, usesRequestStatefulDrafter: Bool, modelID: String,
         hasBenchmarkVerificationOverride: Bool, liveKVPrecision: EngineV2KVQuantizationSelection,
         verification: (mode: CBv2MTPVerificationMode, automaticRectangularTokens: Int),
-        acceptance: CBv2MTPAcceptance, environment: [String: String] = [:], chipName: String? = nil
+        acceptance: CBv2MTPAcceptance, environment: [String: String] = [:], chipName: String? = nil,
+        groupDrafts: Bool = MTPAutomaticVerificationPolicy.gemmaGroupDraftsEnabled
     ) -> CBv2MTPConfig {
         let probe = hasAssistant && acceptance == .exact
             ? MTPAutomaticVerificationPolicy.requestProbeDepth(
@@ -896,6 +924,8 @@ extension EngineV2SlotFactory {
                 hasBenchmarkVerificationOverride: hasBenchmarkVerificationOverride,
                 quantizedLiveKV: liveKVPrecision != .native,
                 setting: environment[MTPAutomaticVerificationPolicy.gemmaRequestProbeEnvironmentKey]) : nil
+        let probedTable = probe == nil ? nil : MTPAutomaticVerificationPolicy.probedDraftTokensByDecodeRows(
+            modelID: modelID, chipName: chipName, groupDrafts: groupDrafts)
         let depth = MTPAutomaticVerificationPolicy.draftDepthPolicy(
             usesRequestStatefulDrafter: usesRequestStatefulDrafter, modelID: modelID,
             hasBenchmarkVerificationOverride: hasBenchmarkVerificationOverride, chipName: chipName,
@@ -903,7 +933,7 @@ extension EngineV2SlotFactory {
         return CBv2MTPConfig(
             enabled: hasAssistant,
             maxDraftTokens: probe == nil ? depth.maximum : MTPAutomaticVerificationPolicy.gemmaQATMaximumDepth,
-            maxSpeculativeBatch: probe == nil ? 8 : 1,
+            maxSpeculativeBatch: probe == nil ? 8 : probedTable?.filter { $0 > 0 }.count ?? 1,
             fixedDraftTokens: probe == nil ? depth.fixed : nil,
             fixedDraftTokensByDecodeRows: probe == nil ? MTPAutomaticVerificationPolicy.fixedDraftTokensByDecodeRows(
                 modelID: modelID, chipName: chipName,
@@ -914,6 +944,7 @@ extension EngineV2SlotFactory {
             maxDraftPromptTokens: MTPAutomaticVerificationPolicy.maxDraftPromptTokens(
                 modelID: modelID, chipName: chipName,
                 hasBenchmarkVerificationOverride: hasBenchmarkVerificationOverride),
-            requestProbeDepth: probe)
+            requestProbeDepth: probe,
+            probedDraftTokensByDecodeRows: probedTable)
     }
 }

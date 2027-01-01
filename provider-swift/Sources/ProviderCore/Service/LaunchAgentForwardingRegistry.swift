@@ -66,6 +66,10 @@ public enum LaunchAgentForwardingRegistry {
 
     /// An SDK switch that changes no result, so it is not part of a checkpoint identity.
     static let gemmaVisionFastPathKey = "DARKBLOOM_GEMMA_VISION_FAST_PATH"
+    /// Another one (`QwenImagePipeline.environmentKey`): the order of the work, not its results.
+    static let qwen4ImagePipelineKey = "DARKBLOOM_QWEN4_IMAGE_PIPELINE"
+    /// And one for Qwen4's vision tower (`QwenVisionRotatedQKV` in the SDK).
+    static let qwenVisionLayoutKey = "DARKBLOOM_QWEN4_VISION_ROTATED_QKV"
 
     // Preserve even an explicit empty value: SDK parsing and serving profile
     // selection must see the same environment as a foreground launch.
@@ -148,13 +152,36 @@ public enum LaunchAgentForwardingRegistry {
             // On unless an off word: `1` keeps the SDK's aligned prompt tails
             // and each off word rolls them back.
             "DARKBLOOM_QWEN4_PREFILL_TAIL_ALIGN": .exactValues(["0", "1", "false", "no", "off"]),
+            // On unless an off word: `1` asks the memory ledger whether a short
+            // prompt fits before it goes ahead of a long one, and each off word
+            // asks for the largest growth step per token again.
+            "DARKBLOOM_CBV2_ARRIVAL_ORDER_LEDGER_ROOM": .exactValues(["0", "1", "false", "no", "off"]),
+            // On unless an off word: turns an answer that has just begun gets
+            // after each piece of a long prompt; 2...32 sets how many.
+            "DARKBLOOM_CBV2_ARRIVAL_ORDER_FIRST_TURNS": .exactValues(Set((0 ... 32).map(String.init)).union(["false", "no", "off"])),
             // Milliseconds an idle engine holds a lone first step for prompts
             // still being prepared; `0` turns the hold off.
             "DARKBLOOM_CBV2_PREP_HOLD_MAX_MS": .boundedInteger(0...10_000),
+            // Milliseconds Qwen4-35B-A3B holds its next prompt piece back for
+            // each waiting Gemma 4 26B prompt (`EngineNeighborRules`); `0` is off.
+            "DARKBLOOM_QWEN4_PROMPT_ROOM_MS": .boundedInteger(0...1_000),
+            // `1` draws Qwen4's JSON answers after the step while Gemma 4 26B
+            // has requests on the same Mac; `0` is off.
+            "DARKBLOOM_QWEN4_STEP_MASKS_MAKE_WAY": binary,
             // On unless an off word: `1` leaves a short-tail burst to prompt
             // tail alignment, and each off word holds whenever peers prepare.
             "DARKBLOOM_CBV2_PREP_HOLD_DEFER_TO_TAIL_ALIGN": .exactValues(["0", "1", "false", "no", "off"]),
             "DARKBLOOM_QWEN4_PLANE_HEAD_PAIR8": binary,
+            // `1` sends a lone request's second draft before the engine's work
+            // between two rounds; off unless set.
+            "DARKBLOOM_QWEN4_MTP_SECOND_DRAFT_FIRST": binary,
+            // `1` lets a short text answer write its first tokens while image
+            // jobs beside it wait; 16...2048 sets how many. Off unless set.
+            "DARKBLOOM_CBV2_SHORT_ANSWERS_FIRST": .exactValues(Set((16 ... 2_048).map(String.init)).union(["0", "1"])),
+            // Milliseconds after which waiting jobs join one step; `0`: never.
+            "DARKBLOOM_CBV2_SHORT_ANSWERS_FIRST_BREATH_MS": .exactValues(Set((50 ... 1_000).map(String.init)).union(["0"])),
+            // Percent of its writing time a job waits at most.
+            "DARKBLOOM_CBV2_SHORT_ANSWERS_FIRST_JOB_SHARE": .boundedInteger(1...25),
             // `0` times Qwen4 kernels at load on a Mac whose GPU has a built-in
             // table of kernel choices (M5 Ultra); unset or `1` uses the table.
             "DARKBLOOM_QWEN4_KERNEL_CHOICE_TABLE": binary,
@@ -179,6 +206,8 @@ public enum LaunchAgentForwardingRegistry {
             // Read by the provider at process start: `0` applies no shipping
             // profile (`SDKFeatureDefaults.shippingProfileKey`).
             SDKFeatureDefaults.shippingProfileKey: binary,
+            // And `0` turns off every speed setting that 0.11.3 added.
+            SDKFeatureDefaults.faster0113Key: binary,
             // Prompt tokens between Qwen4-35B-A3B's decode-only steps beside
             // other models.
             SDKFeatureDefaults.sharedHoldSpanKey: .exactValues(SDKFeatureDefaults.sharedHoldSpanValues),
@@ -203,12 +232,36 @@ public enum LaunchAgentForwardingRegistry {
             // On unless exactly `0`, which compiles each GPU kernel when a
             // model load first uses it.
             KernelWarmup.environmentKey: binary,
+            // On unless exactly `0`: Inkling 2's kernel list instead of its
+            // practice texts.
+            KernelWarmup.inkling2Key: binary,
             // On unless exactly `0`, which reads a load's files as before:
             // fewer at once and around the file cache.
             VerifiedReadMode.environmentKey: binary,
+            // Off unless exactly `1`, which checks a weight file this build
+            // knows by its parts.
+            KnownWeightFiles.environmentKey: binary,
             // On unless exactly `0`, which starts each step of an engine build
             // when the build reaches it.
             EarlyEnginePreparation.environmentKey: binary,
+            // Off unless exactly `1`: what a start reads sooner, and in how
+            // many threads, while nobody is served, and whether the first
+            // model's load takes its weights from the read that verified them.
+            StartupWeightReading.earlyReadKey: binary,
+            StartupWeightReading.manyReadersKey: binary,
+            StartupWeightReading.weightsInPlaceKey: binary,
+            // Off unless exactly `1`: a load of the start takes the full read
+            // made for the registration instead of making a second one.
+            StartupReadOnce.environmentKey: binary,
+            // Off unless exactly `1`, and only with the one above: the service
+            // makes that read, its first model's kernel list beside it.
+            RegistrationRead.environmentKey: binary,
+            // Off unless exactly `1`, and only with both above: each model
+            // loads as soon as it is read.
+            StartupModelReads.environmentKey: binary,
+            // Off unless exactly `1`: a captured `tokenizer.json` is read with
+            // yyjson straight into the tokenizer's configuration.
+            FastTokenizerJSON.environmentKey: binary,
             // On unless exactly `0`, which decodes base64 media character by
             // character.
             FastBase64Media.environmentKey: binary,
@@ -224,6 +277,9 @@ public enum LaunchAgentForwardingRegistry {
             // On unless exactly `0`, which leaves Core Image's GPU code to be
             // compiled on the first request with an image.
             ImageResizeWarmup.environmentKey: binary,
+            // On unless exactly `0`, which leaves a damaged folder for compiled
+            // GPU programs as it is.
+            CoreImageProgramFolder.repairKey: binary,
             // `1` prepares a Gemma 4 image with tables made once per image, `0`
             // in every block; unset, the GPU decides (on for an M5 Ultra only).
             gemmaVisionFastPathKey: binary,
@@ -328,6 +384,8 @@ public enum LaunchAgentForwardingRegistry {
     /// install/restart like the kill switches.
     /// `DARKBLOOM_CONSTRAINT_SPANS`: opt-in drafting through free Qwen
     /// reasoning/text spans; the SDK snapshots it when constructing an engine.
+    /// `DARKBLOOM_CONSTRAINT_SPAN_BUDGET`: `0` lets accepted drafts run past
+    /// the token where the output budget ends such a span.
     /// `DARKBLOOM_CBV2_MTP_GRAMMAR`: grammar-aware MTP verification of
     /// constrained rows (SDK-read, per engine); `0` keeps them target-only.
     /// `DARKBLOOM_KV_BACKEND_GUARD`: the crash-loop guard's record-path
@@ -401,6 +459,11 @@ public enum LaunchAgentForwardingRegistry {
     /// (`0`, `false`, `no` or `off` turns it off); on, a fleet-novel prompt that
     /// declares tools or continues a conversation still writes its complete
     /// checkpoints (`FollowUpCheckpointAdmission`).
+    /// `DARKBLOOM_PREFIX_CACHE_SSD_WRITE_ORDER`: the write budget goes to likely
+    /// reuse first by default; the rollback (`0`) must reach the job.
+    /// `DARKBLOOM_PREFIX_CACHE_SSD_HOLD_NEW`: new checkpoints wait in memory
+    /// (opt-in); the switch, the size (`_HOLD_MAX_MB`) and the smaller minimum
+    /// (`_HOLD_SMALL`) must reach the job.
     /// `DARKBLOOM_PREFIX_CACHE_SSD_COVERED_WRITES`: on by default for Gemma 4
     /// 26B; the rollback (`0`) must reach the job.
     /// `DARKBLOOM_TTFT_GDN_BLOCKED`: the SDK keeps a four-row Qwen GDN prompt
@@ -537,6 +600,17 @@ public enum LaunchAgentForwardingRegistry {
     /// `DARKBLOOM_CBV2_STEP_HOTPATH` (SDK-read, once per process, all default
     /// off): T3-CB's Gemma 4 CBv2 decode scaling opt-ins and the shared CBv2
     /// step metadata cache; an on value enables each, unset keeps the parent.
+    /// `DARKBLOOM_GEMMA4_MTP_DRAFTS_AHEAD` (SDK-read, once per process): exact
+    /// `1` sends Gemma 4's next drafts off behind the running round.
+    /// `DARKBLOOM_GEMMA4_MTP_WIDE_WINDOWS` (SDK-read, once per process): exact
+    /// `1` keeps its verify windows of 8 to 11 rows on the programs of small steps.
+    /// `DARKBLOOM_GEMMA4_MTP_ROUND_COSTS` (SDK-read, once per process): numbers such as
+    /// `1.60,1.83` stand for the measured round costs of a request that decodes alone.
+    /// `DARKBLOOM_GEMMA4_MTP_ROUND_COST_FACTORS` (SDK-read, once per process): numbers
+    /// such as `1.05,1.04` multiply those measured costs instead; `1.05/1.06,1.04` tells
+    /// requests at temperature 0 from those that draw their tokens.
+    /// `DARKBLOOM_GEMMA4_MTP_EXACT_JSON` (SDK-read, once per process): exact `1`
+    /// verifies the drafts of a JSON answer that writes alone with the bits of plain steps.
     /// `DARKBLOOM_CERTIFIED_TOKENS` (default on; an off word restores the
     /// parent decoding for every model): the seam-wide certified-token rollback.
     /// `DARKBLOOM_GEMMA4_NAX_GROUP32`: the Gemma 4 row-mapped NAX group32
@@ -555,6 +629,15 @@ public enum LaunchAgentForwardingRegistry {
     /// `DARKBLOOM_GEMMA4_FUSED_ROUTING`, `DARKBLOOM_EXACT_GEGLU` and
     /// `DARKBLOOM_GEMMA4_FUSED_EXPERT_SUM` (SDK-read): exact `0` keeps that one
     /// component unfused while the opt-in is on.
+    /// `DARKBLOOM_GEMMA4_JOINED_READS`, `DARKBLOOM_GEMMA4_EXPERT_FRONT`,
+    /// `DARKBLOOM_GEMMA4_EXPERT_DOWN` and `DARKBLOOM_CBV2_TOPP_DRAW` (SDK-read,
+    /// once per process): exact `1` runs Gemma 4's decode layers in fewer launches
+    /// and draws under top-p without sorting the vocabulary; off otherwise.
+    /// `DARKBLOOM_CBV2_TOPP_VERIFY` does the last for the steps that check drafts.
+    /// `DARKBLOOM_GEMMA4_FEWER_LAUNCHES_FROM_ROWS` (SDK-read, once per process), 1 to 8: the
+    /// fewest requests in a step that takes the first three; `2` leaves a request alone
+    /// without them, `0` and `1` every step with them.
+    /// Outputs keep their bits.
     /// `DARKBLOOM_QWEN_MTP_MAX_BATCH` (SDK-read, at model load): Qwen 3.5-family
     /// decode rows that may speculate together, 1 to 8 (unset = 1, today's
     /// path). `DARKBLOOM_QWEN_MTP_ROW_WIDTHS`, `DARKBLOOM_QWEN_MTP_COHORT_DRAFTS`
@@ -747,6 +830,9 @@ public enum LaunchAgentForwardingRegistry {
         // engine's admission charges; `0` prices the bridge's own rate
         // (`TruthfulAuxBudget`).
         TruthfulAuxBudget.environmentKey,
+        // The same for Inkling 2's drafter state; off unless `1`, `true`,
+        // `yes` or `on`.
+        TruthfulAuxBudget.inklingEnvironmentKey,
         // A could-never-fit capacity refusal reaches the coordinator as
         // `request_exceeds_node`; `0` keeps `request_exceeds_node_budget`
         // (`ExceedsNodeReason`).
@@ -812,9 +898,14 @@ public enum LaunchAgentForwardingRegistry {
         PrefixCachePolicy.mimoCompletePrefixEnvironmentFlag,
         SSDPrefixCachePolicy.incrementalCheckpointsFlag,
         SSDPrefixCachePolicy.parallelStageFlag,
+        SSDPrefixCachePolicy.fastPlanesFlag,
         SSDPrefixCachePolicy.terminalBeforePublicationFlag,
         FollowUpCheckpointAdmission.environmentKey,
         SSDPrefixCachePolicy.coveredWritesFlag,
+        SSDPrefixCachePolicy.writeOrderFlag,
+        SSDHeldFilesPolicy.flag,
+        SSDHeldFilesPolicy.capFlag,
+        SSDHeldFilesPolicy.smallFlag,
         SSDPrefixCachePolicy.ttlModeEnvironmentFlag,
         RequestCachePolicy.localServingEnvironmentKey,
         LocalCacheScope.environmentKey,
@@ -895,6 +986,11 @@ public enum LaunchAgentForwardingRegistry {
         "DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD_SORTED",
         "DARKBLOOM_GEMMA4_CBV2_BATCH_DECODE_SCOPE",
         "DARKBLOOM_GEMMA4_MTP_ROW_WIDTHS",
+        "DARKBLOOM_GEMMA4_MTP_DRAFTS_AHEAD",
+        "DARKBLOOM_GEMMA4_MTP_WIDE_WINDOWS",
+        "DARKBLOOM_GEMMA4_MTP_ROUND_COSTS",
+        "DARKBLOOM_GEMMA4_MTP_ROUND_COST_FACTORS",
+        "DARKBLOOM_GEMMA4_MTP_EXACT_JSON",
         "DARKBLOOM_GEMMA4_PARALLEL_ARGMAX",
         "DARKBLOOM_GEMMA4_IDLE_WAKE",
         "DARKBLOOM_GEMMA4_IDLE_WAKE_LONG_BACKOFF",
@@ -914,6 +1010,12 @@ public enum LaunchAgentForwardingRegistry {
         "DARKBLOOM_GEMMA4_FUSED_ROUTING",
         "DARKBLOOM_EXACT_GEGLU",
         "DARKBLOOM_GEMMA4_FUSED_EXPERT_SUM",
+        "DARKBLOOM_GEMMA4_JOINED_READS",
+        "DARKBLOOM_GEMMA4_EXPERT_FRONT",
+        "DARKBLOOM_GEMMA4_EXPERT_DOWN",
+        "DARKBLOOM_GEMMA4_FEWER_LAUNCHES_FROM_ROWS",
+        "DARKBLOOM_CBV2_TOPP_DRAW",
+        "DARKBLOOM_CBV2_TOPP_VERIFY",
         // SDK-read (`Qwen35InlineMTPAssistant`, at model load): Qwen 3.5-family decode
         // rows that may speculate together (unset = one row, today's path) and the
         // cohort rollbacks.
@@ -924,6 +1026,8 @@ public enum LaunchAgentForwardingRegistry {
         MTPAutomaticVerificationPolicy.gemmaLoneRowEnvironmentKey,
         MTPAutomaticVerificationPolicy.gemmaTwoDraftsEnvironmentKey,
         MTPAutomaticVerificationPolicy.gemmaM5UltraLoneRowEnvironmentKey,
+        MTPAutomaticVerificationPolicy.gemmaGroupDraftsEnvironmentKey,
+        SDKFeatureDefaults.gemmaJSONDraftsKey,
         MTPAutomaticVerificationPolicy.gemmaMaxDraftPromptTokensEnvironmentKey,
         GemmaLayerSubmission.environmentKey,
         EngineV2KVQuantizationPolicy.gemmaNativeRowsBeforeAssistantEnvironmentKey,
@@ -941,6 +1045,7 @@ public enum LaunchAgentForwardingRegistry {
         // or `off` keeps them target-only.
         MTPStopStringRows.environmentKey,
         Inkling2MTPProfilePolicy.maxDraftKey,
+        Inkling2MTPProfilePolicy.fixedDraftKey,
         Inkling2MTPProfilePolicy.coupledKey,
         Gemma4MTPCoupledPolicy.coupledKey,
         // Qwen 3.6 per-build MTP opt-ins (`SDKFeatureDefaults`, default off).
@@ -977,6 +1082,11 @@ public enum LaunchAgentForwardingRegistry {
         "DARKBLOOM_INKLING2_DECODE_CB_OPS",
         "DARKBLOOM_INKLING2_GATE_FEW",
         "DARKBLOOM_INKLING2_CERTIFIED_VERIFY",
+        "DARKBLOOM_INKLING2_CERTIFIED_BAN",
+        "DARKBLOOM_INKLING2_CERTIFIED_HEAD",
+        "DARKBLOOM_INKLING2_PREP_ANY_LENGTH",
+        "DARKBLOOM_INKLING2_MIXDOWN_OUTS",
+        "DARKBLOOM_INKLING2_DSPARK_SDPA_DIRECT",
         "DARKBLOOM_INKLING2_ROW_SKIP",
         "DARKBLOOM_INKLING2_SIBLING_VERIFY",
         "DARKBLOOM_INKLING2_POST_VERIFY_OVERLAP",
@@ -1033,6 +1143,35 @@ public enum LaunchAgentForwardingRegistry {
         // process): `1` runs each row's DSpark block over its own context in a
         // multi-row round; off unless set.
         "DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS",
+        // SDK-read (`Inkling2DSparkDrafter.boundedRowsFromEnvironment`, once
+        // per process): `1` bounds the drafter's queued feature rows and
+        // charges its state what it then holds at most; off unless set.
+        "DARKBLOOM_INKLING2_DSPARK_BOUNDED_ROWS",
+        // SDK-read, once per process: the parts of Inkling 2's small drafter, on by
+        // default on every chip (`inklingDrafterSettings`). A `0`
+        // turns each off; `DARKBLOOM_FASTER_0113=0` turns all of them off.
+        "DARKBLOOM_INKLING2_ADAPTIVE_DEPTH",
+        "DARKBLOOM_INKLING2_DSPARK_APPROX_BASE",
+        "DARKBLOOM_INKLING2_DSPARK_ATTN_BITS",
+        "DARKBLOOM_INKLING2_DSPARK_BASE_BITS",
+        "DARKBLOOM_INKLING2_DSPARK_BITS",
+        "DARKBLOOM_INKLING2_DSPARK_CTX_Q8",
+        "DARKBLOOM_INKLING2_DSPARK_EARLY_CTX",
+        "DARKBLOOM_INKLING2_DSPARK_FOLD_BITS",
+        "DARKBLOOM_INKLING2_DSPARK_FUSED_KERNELS",
+        "DARKBLOOM_INKLING2_DSPARK_LAST_TRIM",
+        "DARKBLOOM_INKLING2_DSPARK_SHORTLIST",
+        InklingLayerSubmission.environmentKey,
+        // SDK-read, once per process: Inkling 2's packed attention weights. The first
+        // packs, the second keeps only the tiles, the rest are the codecs that would
+        // come on with the first. `DARKBLOOM_INKLING2_LOSSLESS_CODEC=0` turns all off.
+        "DARKBLOOM_INKLING2_LOSSLESS_CODEC",
+        "DARKBLOOM_INKLING2_PACKED_TILES_ONLY",
+        "DARKBLOOM_INKLING2_PREFILL_UNEMBED",
+        "DARKBLOOM_INKLING2_EXPERT_WTILE_UP",
+        "DARKBLOOM_INKLING2_EXPERT_WTILE_DOWN",
+        "DARKBLOOM_INKLING2_DEC_BITREV",
+        "DARKBLOOM_INKLING2_MX_PLANE",
         // SDK-read (`EngineLoopV2.nativeSegmentReleaseEnvironmentKey`): idle seconds
         // before an issued GLM pool returns its free segments; `0` is the rollback.
         "DARKBLOOM_NATIVE_SEGMENT_RELEASE",
@@ -1154,6 +1293,9 @@ public enum LaunchAgentForwardingRegistry {
         // it opens (`GemmaAutoToolGrammar`); on by default, `0` turns it off.
         GemmaAutoToolGrammar.environmentKey,
         GemmaToolFastPath.environmentKey,
+        // Declared integer ranges compile without doubling per digit; an off
+        // word restores the previous construction (`ToolIntegerRanges`).
+        ToolIntegerRanges.environmentKey,
         // Every tool call is checked against the declaration as received before
         // it leaves (`ToolCallSchemaGuard`); `0` restores calls as generated.
         ToolCallSchemaGuard.environmentKey,
@@ -1198,6 +1340,9 @@ public enum LaunchAgentForwardingRegistry {
         // pair's (`capacity` / `request_exceeds_context`); `0` restores
         // `invalid_request` / `client_error` (`ContextRefusalAsPair`, PE-1).
         ContextRefusalAsPair.environmentKey,
+        // Media every provider refuses the same way is a 400; `0` restores the
+        // retryable refusal (`FinalMediaRefusals`).
+        FinalMediaRefusals.environmentKey,
         // Qwen4's reasoning_tokens counts the thought's generated token ids;
         // `0` re-tokenizes the reasoning text (`ReasoningTokensFromIDs`, UD-1).
         ReasoningTokensFromIDs.environmentKey,
@@ -1414,6 +1559,28 @@ public enum LaunchAgentForwardingRegistry {
         return rules
     }()
 
+    /// What `0` stands for where a profile setting's way back is another value,
+    /// as `32` for a width: `0` turns every profile setting off that has an
+    /// off. One that only pins what the SDK does anyway has none, so its `0` is
+    /// left out and the start says so (`ServingProcessEnvironment.ignoredLine`).
+    static let zeroStandsFor: [String: String] = shippingProfileRules.keys.reduce(into: [:]) { out, key in
+        guard let setting = SDKFeatureDefaults.shippingSettings[key], setting.rollback != "0",
+              setting.rollback != setting.value else { return }
+        out[key] = setting.rollback
+    }
+
+    /// The values of `key` the service takes, for a line its owner reads.
+    static func allowedValues(_ key: String) -> String {
+        var values = Set(Qwen4KillSwitches.byKey[key]?.restoringValues ?? [])
+        if zeroStandsFor[key] != nil { values.insert("0") }
+        switch entry(for: key)?.rule {
+        case .exactValues(let accepted): values.formUnion(accepted)
+        case .boundedInteger(let range): return "\(range.lowerBound) to \(range.upperBound)"
+        default: break
+        }
+        return values.isEmpty ? "see its documentation" : values.sorted().joined(separator: " or ")
+    }
+
     static let providerInferenceKeys = listedInferenceKeys + shippingProfileRules.keys.sorted()
 
     static let providerServiceKeys = [
@@ -1428,7 +1595,7 @@ public enum LaunchAgentForwardingRegistry {
         "DARKBLOOM_CBV2_KV_QUANTIZATION",
         "DARKBLOOM_CBV2_CHECKPOINT_QUANTIZATION",
         "DARKBLOOM_CBV2_MTP", "DARKBLOOM_MTP_MAX_RECTANGULAR_TOKENS",
-        "DARKBLOOM_CONSTRAINT_SPANS", "DARKBLOOM_CBV2_MTP_GRAMMAR",
+        "DARKBLOOM_CONSTRAINT_SPANS", "DARKBLOOM_CONSTRAINT_SPAN_BUDGET", "DARKBLOOM_CBV2_MTP_GRAMMAR",
         DeveloperSwitch.kvBackendGuard.environmentKey,
         "DARKBLOOM_MLX_CACHE_LIMIT_GB", "DARKBLOOM_MLX_MEMORY_RESERVE_GB",
         DeveloperSwitch.modelCDN.environmentKey,
@@ -1474,7 +1641,7 @@ public enum LaunchAgentForwardingRegistry {
             guard let value = environment[key] else { continue }
             switch sweepRules[key] ?? shippingProfileRules[key] {
             case .exactValues(let values):
-                if values.contains(value) { out[key] = value }
+                if values.contains(value) { out[key] = value } else if value == "0" { out[key] = zeroStandsFor[key] }
             case .boundedInteger(let range):
                 if let number = Int(value.trimmingCharacters(in: .whitespacesAndNewlines)), range.contains(number) {
                     out[key] = String(number)

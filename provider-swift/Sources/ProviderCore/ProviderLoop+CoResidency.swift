@@ -102,13 +102,15 @@ extension ProviderLoop {
                 }
                 try Task.checkCancellation()
                 if isShuttingDown { throw CancellationError() }
-                let available = await availableMemoryGb()
+                let available = await availableMemoryGb(checkingNow: loadMemoryRetirement?.nextDelay() != nil)
                 let requiredGb = ModelLoadAdmission.requiredToLoadGb(
                     weightsGb: weightsGb, headroomGb: loadHeadroomGb)
                 if available >= requiredGb { return }
                 if waitForQwen4Retirement, let retirement = qwen4MemoryRetirement,
                     try await retirement.pauseForRecheck() { continue }
                 if let retirement = nemotronSuperMemoryRetirement,
+                    try await retirement.pauseForRecheck() { continue }
+                if let retirement = loadMemoryRetirement,
                     try await retirement.pauseForRecheck() { continue }
                 let inputs = await coResidencyInputs(
                     weightsGb: weightsGb, allowEviction: allowEviction,

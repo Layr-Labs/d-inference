@@ -23,6 +23,8 @@ public actor GlobalKVCacheBudget {
     /// budget's refused charges. `.shared` outside tests.
     nonisolated let memoryOnlyPool: MemoryOnlyCheckpointPool
     nonisolated let physicalMemoryBytes: UInt64
+    /// What macOS has available at this moment (`SystemMemory.currentFreeAndPageCacheBytes`).
+    nonisolated let currentSystemAvailable: @Sendable () -> UInt64?
     nonisolated let loadReserveBytes: UInt64
     /// The operator's `memory_reserve_gb` this budget honors, in bytes.
     nonisolated let configReserveBytes: UInt64
@@ -154,13 +156,15 @@ public actor GlobalKVCacheBudget {
         }
         let total = ProcessInfo.processInfo.physicalMemory
         self.physicalMemoryBytes = total
+        self.currentSystemAvailable = { SystemMemory.currentFreeAndPageCacheBytes() }
         self.configReserveBytes = configReserveBytes
         self.loadReserveBytes = UnifiedMemoryCap.loadReserveBytes(
             physicalBytes: total, configReserveBytes: configReserveBytes, capFraction: capFraction)
         let ledger = Self.makeLedger(
             total: total, capFraction: capFraction, activationReserveBytes: activationReserveBytes,
             configReserveBytes: configReserveBytes,
-            prepareUsage: { _ = Self.allocatorReady }, snapshot: snapshot, environment: environment)
+            prepareUsage: { _ = Self.allocatorReady }, snapshot: snapshot, memoryOnlyPool: .shared,
+            environment: environment)
         self.processLedger = ledger
         self.memoryOnlyPool = .shared
         self.visionFeatureCacheBudget = VisionFeatureCacheBudget(ledger: ledger)
@@ -182,6 +186,7 @@ public actor GlobalKVCacheBudget {
                 return KVPoolReclaimer.proactiveWindow(
                     idle: serviceBudget.isIdle(for: KVPoolReclaimer.idleSweepDelay),
                     reclaimableBytes: pool, remainingBytes: ledger.snapshot().remainingBytes,
+                    releasableBytes: UInt64(MemoryOnlyCheckpointPool.shared.heldFiles?.bytesInUse ?? 0),
                     thresholdBytes: KVPoolReclaimer.defaultProactiveThresholdBytes)
             },
             idleClearCache: {
@@ -204,6 +209,7 @@ public actor GlobalKVCacheBudget {
         activationReserveBytes: UInt64? = nil,
         configReserveBytes: UInt64 = 0,
         memorySnapshot: @escaping @Sendable () -> MemorySnapshot,
+        currentSystemAvailable: @escaping @Sendable () -> UInt64? = { nil },
         serviceBudget suppliedServiceBudget: WholeMacServiceBudget? = nil,
         clearCache: @escaping @Sendable () -> Void = {},
         selfHealMinInterval: Duration = GlobalKVCacheBudget.defaultSelfHealMinInterval,
@@ -221,12 +227,14 @@ public actor GlobalKVCacheBudget {
         self.serviceBudget = serviceBudget
         let total = memorySnapshot().total
         self.physicalMemoryBytes = total
+        self.currentSystemAvailable = currentSystemAvailable
         self.configReserveBytes = configReserveBytes
         self.loadReserveBytes = UnifiedMemoryCap.loadReserveBytes(
             physicalBytes: total, configReserveBytes: configReserveBytes, capFraction: capFraction)
         let ledger = Self.makeLedger(
             total: total, capFraction: capFraction, activationReserveBytes: activationReserveBytes,
-            configReserveBytes: configReserveBytes, snapshot: memorySnapshot, environment: environment)
+            configReserveBytes: configReserveBytes, snapshot: memorySnapshot, memoryOnlyPool: memoryOnlyPool,
+            environment: environment)
         self.processLedger = ledger
         self.visionFeatureCacheBudget = VisionFeatureCacheBudget(ledger: ledger)
         self.sustainedRejectionAuditThreshold = sustainedRejectionAuditThreshold
@@ -537,7 +545,8 @@ public actor GlobalKVCacheBudget {
     private static func makeLedger(
         total: UInt64, capFraction: Double?, activationReserveBytes: UInt64?,
         configReserveBytes: UInt64, prepareUsage: @escaping @Sendable () -> Void = {},
-        snapshot: @escaping @Sendable () -> MemorySnapshot, environment: [String: String]
+        snapshot: @escaping @Sendable () -> MemorySnapshot, memoryOnlyPool: MemoryOnlyCheckpointPool,
+        environment: [String: String]
     ) -> ProcessMemoryLedger {
         let cap = UnifiedMemoryCap.hardCapBytes(physicalBytes: total, capFraction: capFraction)
         let operatorCap = total > configReserveBytes ? total - configReserveBytes : 0
@@ -548,9 +557,13 @@ public actor GlobalKVCacheBudget {
             prepareUsage: prepareUsage,
             readUsage: {
                 let current = snapshot()
+                // Checkpoints waiting in memory are charged to this ledger and
+                // missing from what the OS has free: count them once.
+                let waiting = UInt64(memoryOnlyPool.heldFiles?.bytesInUse ?? 0)
+                let (available, overflow) = current.systemAvailable.addingReportingOverflow(waiting)
                 return .init(
                     activeBytes: current.active, cacheBytes: current.cache,
-                    systemAvailableBytes: current.systemAvailable)
+                    systemAvailableBytes: overflow ? .max : available)
             }, environment: environment)
     }
 

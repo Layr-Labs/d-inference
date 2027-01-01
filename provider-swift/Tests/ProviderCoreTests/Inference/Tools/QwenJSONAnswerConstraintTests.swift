@@ -154,6 +154,78 @@ struct QwenByteTestTokenizer: MLXLMCommon.Tokenizer {
 struct QwenJSONAnswerConstraintTests {
     private typealias F = QwenAnswerFixture
 
+    /// `allows` tells each token as `allowedTokenIDs` holds it, in every state
+    /// of a thought and its answer and at every kind of remaining budget.
+    @Test func allowsIsMembershipInTheAllowedSet() throws {
+        let extra = ["</", "\", ", ": ", "ab", "\"}", "  ", "<th", "ink>", "1,", "nul", "\n\n"]
+        for (format, capped) in [(F.jsonObject, false), (F.schemaFormat(F.schema), true)] {
+            for phase in [JSONAnswerPhase.reasoning, .answer] {
+                let constraint = try F.constraint(format, phase: phase, extra: extra, maxTokens: 512,
+                                                  capsWhitespace: capped, reservesAnswer: true)
+                let ids = Array(-1 ..< 256 + extra.count)
+                    + [F.endOfText, F.imStart, F.imEnd, F.toolCall, F.think, F.thinkClose, 248_319, 248_320]
+                let text = (phase == .reasoning ? "a < b</think>" : "")
+                    + #"{"tables_used": ["a\n", "é"],  "count": -31, "label": "a", "note": null}"#
+                var state = constraint.initialState
+                for byte in Array(text.utf8) + [nil] as [UInt8?] {
+                    for remaining in [0, 1, 40, 512] {
+                        let allowed = Set(constraint.allowedTokenIDs(state: state, remainingTokens: remaining))
+                        for id in ids {
+                            #expect(constraint.allows(state: state, remainingTokens: remaining, tokenID: id)
+                                == allowed.contains(id), "\(id) in state \(state), \(remaining) left")
+                        }
+                    }
+                    guard let byte else { break }
+                    state = try #require(constraint.nextState(state: state, tokenID: Int(byte)))
+                }
+                #expect(constraint.allows(state: state, remainingTokens: 1, tokenID: F.imEnd) == true)
+                #expect(constraint.allows(state: 99_999, remainingTokens: 1, tokenID: 1) == false)
+            }
+        }
+    }
+
+    /// A walk of previews along drafts sees, position by position, the allowed
+    /// sets that confirming the same tokens gives, and leaves the constraint as
+    /// it was: the same states stored, the same sets afterwards.
+    @Test func previewsFollowDraftsWithoutStoringThem() throws {
+        for (format, capped) in [(F.jsonObject, false), (F.schemaFormat(F.schema), true)] {
+            for phase in [JSONAnswerPhase.reasoning, .answer] {
+                let make = { try F.constraint(format, phase: phase, maxTokens: 512, capsWhitespace: capped,
+                                              reservesAnswer: true) }
+                let (previewed, confirmed) = (try make(), try make())
+                #expect(previewed.allowsSpeculativeGrammarPreview)
+                let text = (phase == .reasoning ? "a < b</think>" : "")
+                    + #"{"tables_used": ["a\n", "é"],  "count": -31, "label": "a", "note": null}"#
+                let tokens = text.utf8.map(Int.init) + [F.imEnd]
+                var states = (previewed.initialState, confirmed.initialState)
+                for start in tokens.indices {
+                    let stored = previewed.cachedStateCount
+                    var (ahead, twin) = (states.0, states.1)
+                    for (offset, token) in tokens[start...].prefix(4).enumerated() {
+                        for remaining in [1, 40, 512] {
+                            #expect(previewed.allowedTokenIDs(state: ahead, remainingTokens: remaining)
+                                == confirmed.allowedTokenIDs(state: twin, remainingTokens: remaining),
+                                "\(start) + \(offset)")
+                            #expect(previewed.allows(state: ahead, remainingTokens: remaining, tokenID: token)
+                                == confirmed.allows(state: twin, remainingTokens: remaining, tokenID: token))
+                        }
+                        #expect(previewed.previewNextState(state: ahead, tokenID: F.imStart) == nil)
+                        let next = previewed.previewNextState(state: ahead, tokenID: token)
+                        let real = confirmed.nextState(state: twin, tokenID: token)
+                        #expect((next == nil) == (real == nil) && (next == -1) == (real == -1))
+                        guard let next, let real, next >= 0 else { break }
+                        (ahead, twin) = (next, real)
+                    }
+                    #expect(previewed.cachedStateCount == stored)
+                    guard let next = previewed.nextState(state: states.0, tokenID: tokens[start]), next >= 0,
+                          let real = confirmed.nextState(state: states.1, tokenID: tokens[start]) else { break }
+                    states = (next, real)
+                }
+                #expect(previewed.allowedTokenIDs(state: 1 << 41, remainingTokens: 9).isEmpty)
+            }
+        }
+    }
+
     @Test func answerPhaseAcceptsOneJSONValueThenAnAnswerEOS() throws {
         let constraint = try F.constraint(F.jsonObject)
         #expect(constraint.channelPrefix == "<think></think>")
@@ -571,6 +643,24 @@ struct QwenJSONAnswerConstraintTests {
         let answerFirst = try F.constraint(F.jsonObject, maxTokens: 1000, reservesAnswer: true)
         #expect(answerFirst.answerReserve == nil)
         #expect(answerFirst.allowedTokenIDs(state: 0, remainingTokens: 1).contains(123))
+    }
+
+    /// The engine stops accepting a thought's drafts where its mask key changes
+    /// (`CBv2FreeSpanTokenConstraint`), so the key must change exactly at the
+    /// token from which only the close marker is allowed.
+    @Test func aThoughtsMaskKeyChangesExactlyWhereItMustEnd() throws {
+        for maxTokens in [40, 100, 300, 1000] {
+            let constraint = try F.constraint(F.jsonObject, phase: .reasoning, maxTokens: maxTokens,
+                                              reservesAnswer: true)
+            let reserve = try #require(constraint.answerReserve)
+            let thought = try #require(F.walk("plan", constraint))
+            for remaining in 1...maxTokens {
+                let ends = constraint.allowedTokenIDs(state: thought, remainingTokens: remaining) == [F.thinkClose]
+                #expect(ends == (remaining <= reserve), "\(maxTokens) \(remaining)")
+                #expect(constraint.maskCacheKey(state: thought, remainingTokens: remaining)
+                    == (ends ? -1 : thought), "\(maxTokens) \(remaining)")
+            }
+        }
     }
 
     @Test func qwenSwitchesDefaultOn() {

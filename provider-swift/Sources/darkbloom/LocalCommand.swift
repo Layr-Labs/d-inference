@@ -42,6 +42,9 @@ struct Local: AsyncParsableCommand {
             guard shown else { throw ExitCode.failure }
         case .startOnlyMe:
             try await startOnlyMe(models: model, pair: pair)
+        case .sayStarting:
+            printError("This Mac serves Darkbloom and you — \(Status.localAPIStartingWords).")
+            throw ExitCode.failure
         case .offerSwitch:
             let shown = show(pair: pair, darkbloomServes: true)
             guard Self.asksToSwitch(Self.switchQuestion) else {
@@ -247,6 +250,8 @@ struct Local: AsyncParsableCommand {
         case onlyMe
         /// The Darkbloom network, with or without a local API beside it.
         case darkbloom
+        /// The same, and its local API opens once its models are checked.
+        case darkbloomStarting
         /// Nothing runs, but what `start` serves again is Darkbloom (network or Both): `stop` keeps the choice.
         case darkbloomStopped
     }
@@ -257,7 +262,10 @@ struct Local: AsyncParsableCommand {
     /// (`stop` unloads it and keeps its plist). Only a Mac with no such choice is one where nothing serves.
     static func servingNow(running: DaemonState?, alive: (Int32) -> Bool, installedJob: LocalSettings.Mode?,
                            jobLoaded: Bool, savedMode: LocalSettings.Mode?, liveLocalAPI: Bool) -> ServingNow {
-        if let running, alive(running.pid) { return running.servesOnlyItsOwner ? .onlyMe : .darkbloom }
+        if let running, alive(running.pid) {
+            if running.servesOnlyItsOwner { return .onlyMe }
+            return running.localAPIStarting == true && !liveLocalAPI ? .darkbloomStarting : .darkbloom
+        }
         if jobLoaded, let installedJob { return installedJob == .local ? .onlyMe : .darkbloom }
         if liveLocalAPI { return .onlyMe }
         guard let stopped = savedMode ?? installedJob, stopped != .local else { return .nothing }
@@ -280,6 +288,8 @@ struct Local: AsyncParsableCommand {
         case startOnlyMe
         /// Darkbloom serves: show what runs, then, only in a terminal, ask before switching to local only.
         case offerSwitch
+        /// Darkbloom serves and its local API is about to open: say so, and offer nothing.
+        case sayStarting
         /// A paired Mac: show what runs, and name `cluster local`; the pair is never touched.
         case pointToClusterLocal
         /// Darkbloom is stopped here: say so, then, only in a terminal, ask before switching to local only; without one,
@@ -298,6 +308,7 @@ struct Local: AsyncParsableCommand {
         case .nothing: return .startOnlyMe
         case .onlyMe: return .show
         case .darkbloom: return .offerSwitch
+        case .darkbloomStarting: return .sayStarting
         case .darkbloomStopped: return .offerSwitchWhileStopped
         }
     }

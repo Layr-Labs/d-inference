@@ -85,13 +85,48 @@ struct DistributedHTTPRetirementTests {
         }
         #expect(control.selectedDeadline == expected && owner.reserveCount == 1)
         #expect(owner.last.send(.token(4)))
+        // The first committed token meets the budget, visible or not
+        // (`firstTokenCommitted`), once the bridge has read it. From then on
+        // the deadline cancels nothing; the client's disconnect still does.
+        #expect(try await httpDeliveryEventually { !control.contentMissingAtTerminal })
         control.expire(at: expected)
+        #expect(!control.deadlineExpired)
+        control.disconnect()
         #expect(try await httpDeliveryEventually { owner.last.cancelCount == 1 })
         #expect(control.terminal == nil && owner.last.releaseCount == 0)
         owner.last.acknowledge()
         for await _ in stream {}
         #expect(control.terminal?.completionTokens == 1 && control.terminal?.cause == .cancelled)
         #expect(owner.last.releaseCount == 1)
+        await bridge.shutdown()
+    }
+
+    /// A budget that ends before any token cancels the pair, once, and keeps
+    /// the lease until the owner's own terminal.
+    @Test func deadlineBeforeTheFirstTokenCancelsThePairThroughTheBridge() async throws {
+        let owner = DistributedTestOwner(), control = DistributedHTTPResponse()
+        defer { control.finish() }
+        let bridge = try DistributedEngineFactory.makeBridge(owner: owner, expectedIdentity: owner.identity,
+            profile: distributedTestProfile(), tokenizer: TokenizerHandle(DistributedTestTokenizer()), eosTokenIDs: [99],
+            firstTokenBudgetPolicy: .init(baseMilliseconds: 10_000, millisecondsPerInputToken: 0))
+        let stream = await DistributedHTTPResponseScope.$current.withValue(control) {
+            await bridge.submitTokenized(promptTokens: [1, 2, 3],
+                request: ChatCompletionRequest(model: owner.identity.modelID, messages: [], temperature: 0, max_tokens: 5),
+                requestId: "http-deadline-before-token", cacheEnabled: false)
+        }
+        let deadline = try #require(control.selectedDeadline)
+        control.expire(at: deadline.advanced(by: .milliseconds(-1)))
+        #expect(!control.deadlineExpired)
+        control.expire(at: deadline)
+        #expect(control.deadlineExpired)
+        #expect(try await httpDeliveryEventually { owner.last.cancelCount == 1 })
+        #expect(control.terminal == nil && owner.last.releaseCount == 0)
+        // A token that was already on its way is not a late success.
+        _ = owner.last.send(.token(4))
+        owner.last.acknowledge()
+        for await _ in stream {}
+        #expect(control.contentMissingAtTerminal && control.terminal?.completionTokens == 0)
+        #expect(owner.last.cancelCount == 1 && owner.last.releaseCount == 1)
         await bridge.shutdown()
     }
 

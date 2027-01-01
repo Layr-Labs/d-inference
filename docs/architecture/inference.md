@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-22
+> Last updated: 2026-12-28
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -3298,6 +3298,13 @@ Beside other models on an M5 Ultra it holds one after each 4,096 tokens of a
 prompt instead (`CBv2SchedulerConfig.decodeHoldSpanTokens`,
 `DARKBLOOM_QWEN4_SHARED_HOLD_SPAN`), so a prompt of up to 4,096 tokens is read
 without a held step.
+Which prompt is read next is a separate question: on an M5 Ultra a Qwen4-35B-A3B
+prompt of up to 16,384 tokens goes ahead of a longer one if the memory ledger has
+room for what it needs (`CBv2StepCapacity.canReserve`,
+`DARKBLOOM_CBV2_ARRIVAL_ORDER_LEDGER_ROOM`). Its answer then gets up to eight
+turns after each piece of the longer prompt until it has 64 tokens
+(`DARKBLOOM_CBV2_ARRIVAL_ORDER_FIRST_TURNS`), which costs the longer one at most
+one more turn per 4,096 of its tokens.
 On a bench Mac, beside three decoding requests, one held step brought about 7K- and 15K-token prompts their first token 4.2 % and 5.3 % sooner; modeled from measured rates, a reply streamed in 500 pieces ran 1.7 % slower beside the about 7K-token prompt and at least as fast beside the about 15K-token one. With one held step, beside a very long prompt: untested (tested prompts were about 7K-15K tokens).
 With two held steps, measured with the SDK keeping a prefilling
 row's prompt mirror across decode steps (`DARKBLOOM_QWEN4_PREFILL_MIRROR_KEEP`,
@@ -4001,7 +4008,8 @@ Gemma 4's step drafter takes the same coupled proposals through the SDK's
 `CBv2MTPCoupledStepDrafter` when `DARKBLOOM_GEMMA4_MTP_COUPLED=1` (off by
 default; `Gemma4MTPCoupledPolicy` in
 `provider-swift/Sources/ProviderCore/Inference/MTP/Gemma4MTPCoupledPolicy.swift`).
-`DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS=1` (off by default on every chip) runs
+`DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS=1` (on by default as part of the small
+drafter, `SDKFeatureDefaults.inklingDrafterSettings`) runs
 each row's draft block over its own context in a DSpark round of several rows,
 instead of padding every row's context to the longest
 (`Inkling2DSparkDrafter.rowBlocksEnabled`); drafts can differ across bf16
@@ -4791,9 +4799,20 @@ enters it both after a comma and without one, so an optional nested object
 costs its own size once however many optional siblings precede it; a
 grammar's state count grows with the schema, as its cost does. The
 100,000-state limit is checked while the automaton is built
-(`GemmaByteNFABuilder.maxStates`), so a schema past it is refused within one
-value of the limit, before the minimum-distance pass, instead of after
-building the whole grammar
+(`GemmaByteNFABuilder.maxStates`), so building stops within one value of the
+limit, before the minimum-distance pass, instead of after the whole grammar.
+One path through a tool's parameters holds at most 768 properties
+(`GemmaByteNFABuilder.maxPathProperties`): those of an object one behind the
+other, and those of a nested object behind the property that holds it. Past it
+a forced call is refused and an `auto` request goes on without the grammar. The
+builder recurses once per property along a path, so it runs on a thread of its
+own with 16 MiB of stack (`GemmaGrammarStack`).
+A forced call past the state limit is built again compacted (`GemmaByteNFABuilder.forced`):
+an array without `maxItems` repeats one item instead of holding 16 copies, and
+if that is still too large, free strings also give up line breaks, tabs and
+`<` (`GemmaGrammarText`). A grammar within the limit is never compacted; the
+`auto` grammar is not either, and its request goes on without one. What the
+grammar still cannot hold is refused as `unsupported_forced_tool_choice`
 (`provider-swift/Sources/ProviderCore/Inference/Tools/GemmaToolConstraintGrammar.swift`,
 `provider-swift/Sources/ProviderCore/Inference/Tools/GemmaToolCallTokenConstraint.swift`).
 
@@ -5115,10 +5134,12 @@ between 64 and 256 tokens, plus the close marker
 (`JSONAnswerConstraint.answerReserve`). Once only that much is left and the
 thought is still open, `</think>` is the one allowed token, under its own
 mask key, so a long thought can no longer use the whole budget and leave an
-empty `length` answer. A free span drafted by MTP is not budget-aware and can
-run past that point by its draft length; the next sampled position then ends
-the thought, out of the allowance. Answer-first prompts (thinking off) are
-unchanged. `DARKBLOOM_QWEN_JSON_ANSWER_RESERVE=0` lets the thought run to the
+empty `length` answer. A free span drafted by MTP ends at the same token: the
+engine accepts drafts only up to the last position whose mask key is still that
+of the step's first one, so neither the draft depth nor the requests beside it
+move the end of the thought (`DARKBLOOM_CONSTRAINT_SPAN_BUDGET=0` lets accepted
+drafts run past it again, out of the allowance). Answer-first prompts (thinking
+off) are unchanged. `DARKBLOOM_QWEN_JSON_ANSWER_RESERVE=0` lets the thought run to the
 budget again.
 
 **Client schemas outside the subset (Qwen).** On the Qwen profile a
@@ -13207,7 +13228,8 @@ configuration declares, and answers each request shape as one Mac does.
    (geometry it cannot resize, such as Qwen's side below
    `patch_size × merge_size` or aspect ratio above 200:1; a video without a
    decodable track or whose frames the in-order reader did not produce; a
-   media count it does not take; media placeholders that do not pair with the
+   media count it does not take, Inkling 2's own image limit included; media
+   placeholders that do not pair with the
    media, `VLMError.mediaPlaceholderMismatch`) into the
    `multimodalRejected` 400 in the single-Mac preparation and in both pairs'
    media ingress (`prepareClusterGLMMedia`, `prepareClusterQwenMedia`); Qwen4's
@@ -13219,9 +13241,17 @@ configuration declares, and answers each request shape as one Mac does.
    outside user messages. On Qwen, a placeholder of a kind the request has no
    media of (`rejectPlaceholdersWithoutMedia`) is the same 400, and the Qwen
    pair's ingress requires each kind's placeholder tokens to number exactly
-   what its media expanded to (`DistributedQwenMediaIngress.describe`). Only
-   construction faults (processor configuration, MLX, tower budget, span
-   agreement) remain the retriable 503 refusal, error reason
+   what its media expanded to (`DistributedQwenMediaIngress.describe`). A limit
+   or missing input the artifact itself sets is the request's too, since every
+   provider refuses it: GLM's aggregate patch limit
+   (`MediaLimitOwner.artifact`), and video for a checkpoint without a video
+   placeholder (`videoPlaceholderUnavailable`) or, on Qwen4, without video
+   settings (`validateQwen4Media`). An AVFoundation error from outside a reader
+   pass follows the reader's rule (`MediaFailure.readerFailure(in:)`).
+   `DARKBLOOM_FINAL_MEDIA_REFUSALS=0` answers these as 0.11.2 did. Only
+   construction faults (processor configuration, MLX, this GPU's or this
+   operator's tower budget, span agreement) remain the retriable 503 refusal,
+   error reason
    `media_preparation_refused`: it says nothing about the slot's text/KV
    capacity. Wire and HTTP details:
    [protocol messages](../reference/protocol-messages.md#unserved-content-part-types),

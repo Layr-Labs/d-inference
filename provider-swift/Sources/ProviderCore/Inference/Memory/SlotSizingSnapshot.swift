@@ -38,6 +38,23 @@ protocol ProcessorResidentWeights {
     var residentParameterBytes: Int { get }
 }
 
+/// A model that keeps bytes resident beside its parameters from load on, so
+/// `SlotSizingSnapshot.build` counts them in `weightsBytes`: what the loaded
+/// model really holds, 0 where the feature is off.
+protocol ModelResidentExtras {
+    var residentExtraBytes: Int { get }
+}
+
+/// Inkling 2's packed attention tiles (`DARKBLOOM_INKLING2_PACKED_TILES_ONLY`),
+/// built while the model loads and freed with it.
+extension Inkling2Model: ModelResidentExtras {
+    var residentExtraBytes: Int { codedTileBytes }
+}
+
+extension MLXVLM.Inkling2VLM: ModelResidentExtras {
+    var residentExtraBytes: Int { languageModel.codedTileBytes }
+}
+
 /// Immutable sizing facts for one loaded model slot.
 public struct SlotSizingSnapshot: Sendable, Equatable {
     /// Σ parameter nbytes over the loaded container (same figure the legacy
@@ -137,7 +154,8 @@ public struct SlotSizingSnapshot: Sendable, Equatable {
         let facts = await container.perform { ctx -> ModuleFacts in
             let modelBytes = ctx.model.parameters().flattened().reduce(0) { $0 + $1.1.nbytes }
             let processorBytes = (ctx.processor as? any ProcessorResidentWeights)?.residentParameterBytes ?? 0
-            let bytes = modelBytes + processorBytes
+            let extraBytes = (ctx.model as? any ModelResidentExtras)?.residentExtraBytes ?? 0
+            let bytes = modelBytes + processorBytes + extraBytes
             // Engine truth first: the CBv2-adapted families expose their own
             // layer kinds (GPT-OSS derives them from the LOADED trunk, so
             // they are congruent with the actual layers even when config.json

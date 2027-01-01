@@ -42,24 +42,66 @@ extension SSDBlockStore {
         guard isSafeBlockURL(url) else {
             throw SSDBlockStoreError.ioFailure("unsafe block path")
         }
-        try validateChunkSizes(metadata, maximumChunkBytes: maximumChunkBytes,
-                               maximumPlaintextBytes: Int.max)
-        let metadataJSON = try canonicalEncode(metadata)
-        let fileIV = randomBytes(fileIVLength)
-        let dek = SymmetricKey(size: .bits256)
-        let wrappedDEK = try wrapDEK(dek: dek, kekKey: kekKey, aad: metadataJSON)
-        guard metadata.chunkCodec == nil || metadata.chunkCodec == SSDLosslessChunkCodec.identity else {
-            throw SSDBlockStoreError.malformedHeader("unsupported chunk codec")
-        }
-        let header = try assembleHeader(
-            fileIV: fileIV, wrappedDEK: wrappedDEK, metadataJSON: metadataJSON,
-            flags: metadata.chunkCodec == nil ? 0 : 1)
+        let encoder = try StreamEncoder(metadata: metadata, kekKey: kekKey, maximumChunkBytes: maximumChunkBytes)
         return try SSDNoFollowIO.writeAtomically(
             to: url, strictFsync: strictFsync, beforeOperation: beforeOperation
         ) { handle in
+            try encoder.encode(elementBytes: elementBytes, beforeBytesWrite: beforeBytesWrite, chunk: chunk) {
+                for part in $0 { try handle.write(contentsOf: part) }
+            }
+        }
+    }
+
+    /// The same file as `writeStreaming` writes, as the pieces a reader asks for.
+    static func encodePieces(
+        metadata: SSDBlockMetadata, kekKey: SymmetricKey, maximumChunkBytes: Int,
+        elementBytes: (Int) -> Int = { _ in 1 }, chunk: (Int) throws -> Data
+    ) throws -> (pieces: [Data], memory: SSDHeldMemory) {
+        let encoder = try StreamEncoder(metadata: metadata, kekKey: kekKey, maximumChunkBytes: maximumChunkBytes)
+        // Pages past a compressed file's end are never touched, so they cost nothing.
+        guard let memory = SSDHeldMemory(bytes: try serializedByteCount(metadata: metadata)) else {
+            throw SSDBlockStoreError.sizeOverflow("no memory for a held block")
+        }
+        var pieces: [Data] = []
+        try encoder.encode(elementBytes: elementBytes, beforeBytesWrite: { _ in }, chunk: chunk) { parts in
+            guard let piece = memory.append(parts) else {
+                throw SSDBlockStoreError.sizeOverflow("held block larger than announced")
+            }
+            pieces.append(piece)
+        }
+        return (pieces, memory)
+    }
+
+    /// One DBK3 file, record by record: header and chunk count, then for each
+    /// chunk its length and its sealed bytes.
+    private struct StreamEncoder {
+        let metadata: SSDBlockMetadata
+        let metadataJSON: Data
+        let fileIV: Data
+        let dek: SymmetricKey
+        let header: Data
+
+        init(metadata: SSDBlockMetadata, kekKey: SymmetricKey, maximumChunkBytes: Int) throws {
+            try validateChunkSizes(metadata, maximumChunkBytes: maximumChunkBytes, maximumPlaintextBytes: Int.max)
+            self.metadata = metadata
+            metadataJSON = try canonicalEncode(metadata)
+            fileIV = randomBytes(fileIVLength)
+            dek = SymmetricKey(size: .bits256)
+            let wrappedDEK = try wrapDEK(dek: dek, kekKey: kekKey, aad: metadataJSON)
+            guard metadata.chunkCodec == nil || metadata.chunkCodec == SSDLosslessChunkCodec.identity else {
+                throw SSDBlockStoreError.malformedHeader("unsupported chunk codec")
+            }
+            header = try assembleHeader(
+                fileIV: fileIV, wrappedDEK: wrappedDEK, metadataJSON: metadataJSON,
+                flags: metadata.chunkCodec == nil ? 0 : 1)
+        }
+
+        func encode(
+            elementBytes: (Int) -> Int, beforeBytesWrite: (Int) throws -> Void, chunk: (Int) throws -> Data,
+            emit: ([Data]) throws -> Void
+        ) throws {
             try beforeBytesWrite(header.count + 4)
-            try handle.write(contentsOf: header)
-            try handle.write(contentsOf: uint32LE(UInt32(metadata.chunkPlaintextSizes.count)))
+            try emit([header, uint32LE(UInt32(metadata.chunkPlaintextSizes.count))])
             for index in metadata.chunkPlaintextSizes.indices {
                 let plaintext = try chunk(index)
                 guard plaintext.count == metadata.chunkPlaintextSizes[index] else {
@@ -71,9 +113,8 @@ extension SSDBlockStore {
                 let sealed = try AES.GCM.seal(
                     payload, using: dek, nonce: AES.GCM.Nonce(data: nonce), authenticating: metadataJSON)
                 try beforeBytesWrite(payload.count + gcmTagLength + 4)
-                try handle.write(contentsOf: uint32LE(UInt32(payload.count + gcmTagLength)))
-                try handle.write(contentsOf: sealed.ciphertext)
-                try handle.write(contentsOf: sealed.tag)
+                try emit([uint32LE(UInt32(payload.count + gcmTagLength))])
+                try emit([sealed.ciphertext, sealed.tag])
             }
         }
     }

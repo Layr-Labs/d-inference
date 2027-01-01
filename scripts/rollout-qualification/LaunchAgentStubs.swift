@@ -181,6 +181,7 @@ enum Inkling2DSparkDrafter {
 }
 enum Inkling2MTPProfilePolicy {
   static let coupledKey = "DUMMY"
+  static let fixedDraftKey = "DUMMY"
   static let maxDraftKey = "DUMMY"
 }
 enum Inkling2Model {
@@ -523,6 +524,7 @@ enum ToolStreamPreparation {
 }
 enum TruthfulAuxBudget {
   static let environmentKey = "DUMMY"
+  static let inklingEnvironmentKey = "DUMMY"
 }
 enum TypelessNullToolSchemas {
   static let environmentKey = "DUMMY"

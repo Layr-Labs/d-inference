@@ -104,6 +104,33 @@ public enum SDKFeatureDefaults {
         return !qwen4StopStringMTPKilled(environment: environment, processEnvironment: processEnvironment)
     }
 
+    /// `DARKBLOOM_GEMMA_MTP_JSON_DRAFTS`: `1` lets the JSON answers of
+    /// `gemma-4-26b-qat-4bit` draft (`GemmaJSONAnswerConstraint`) while two or
+    /// more requests write, their masks drawn in the verify step; `2` lets one
+    /// that writes alone draft too, whose plain step rounds differently from a
+    /// verify step (`CBv2MTPConfig.constrainedRowsDraftOnlyInCompany`), so it
+    /// counts only with the exact rounds of `gemmaExactJSONKey`; without them it
+    /// drafts nothing and the load line names it. Only
+    /// constraints with a pure preview take part
+    /// (`constrainedSpeculationNeedsPreview`): a tool grammar's row stays
+    /// target-only. An operator's `DARKBLOOM_CBV2_MTP_GRAMMAR` wins. Off by
+    /// default; read once per process.
+    enum GemmaJSONDrafts { case off, inCompany, always, refused }
+    static let gemmaJSONDraftsKey = "DARKBLOOM_GEMMA_MTP_JSON_DRAFTS"
+    /// Read by the SDK, which takes exactly `1` (`Gemma4CBv2MTPDrafter.exactJSONKey`).
+    static let gemmaExactJSONKey = "DARKBLOOM_GEMMA4_MTP_EXACT_JSON"
+    static let gemmaJSONDraftsRefusal = "\(gemmaJSONDraftsKey)=2 IGNORED, it needs \(gemmaExactJSONKey)=1"
+    static let gemmaJSONDrafts: GemmaJSONDrafts = gemmaJSONDraftsSetting(
+        ProcessInfo.processInfo.environment[gemmaJSONDraftsKey],
+        exact: ProcessInfo.processInfo.environment[gemmaExactJSONKey])
+    static func gemmaJSONDraftsSetting(_ value: String?, exact: String?) -> GemmaJSONDrafts {
+        switch value?.trimmingCharacters(in: .whitespaces) {
+        case "1": .inCompany
+        case "2": exact == "1" ? .always : .refused
+        default: .off
+        }
+    }
+
     /// Exact catalog model id for Qwen 3.6 35B-A3B (`qwen3_5_moe` +
     /// `Qwen35InlineMTPAssistant`).
     static let qwen36CatalogModelID = "qwen3.6-35b-a3b-vl-mtp-mxfp8"
@@ -279,9 +306,8 @@ public enum SDKFeatureDefaults {
     /// process and it touches no other model. Measured on an M5 Ultra (live
     /// 0.10.20, drained): four rows with 32K-token prompts decode 1.16x per
     /// row (19.2 -> 22.2 tok/s; run-to-run noise 0.02); a lone long prompt
-    /// and four short ones are unchanged (1.02x, 1.00x). Not on by default on
-    /// any chip in this release (`m5UltraOnly` does not list it); an operator's
-    /// `1` still turns it on, through the LaunchAgent passthrough.
+    /// and four short ones are unchanged (1.02x, 1.00x). On by default as part
+    /// of the small drafter (`inklingDrafterSettings`).
     static let inklingRowBlocks: [String] = ["DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS"]
 
     /// Gemma 4's checked M5 decode kernels (`DARKBLOOM_GEMMA4_FUSED_NORMS`, read
@@ -317,7 +343,97 @@ public enum SDKFeatureDefaults {
     /// stock route (`Gemma4RowMappedNAXGroup32ProductionParityTests`).
     static let gemmaGroup32Experts = "DARKBLOOM_GEMMA4_NAX_GROUP32"
 
-    static let m5UltraOnly: [String] = gemmaFusedDecode + [gemmaGroup32Experts]
+    /// Inkling 2's prepared prompt projections read the prompt's length at run
+    /// time instead of compiling a kernel for each one (SDK-read, once per
+    /// process). Outputs have the same bits. Off on an M3 Ultra only, whose
+    /// kernel list was recorded without it.
+    static let inklingAnyPromptLengthKey = "DARKBLOOM_INKLING2_PREP_ANY_LENGTH"
+
+    /// A restored prompt's byte planes joined by the element
+    /// (`SSDLosslessChunkCodec.joinPlanes`); the provider reads it for each
+    /// model's store. Measured on an M5 Ultra (Qwen4-35B-A3B, file not in
+    /// memory, off/on/on/off): first token 129 to 99 ms with 4,096 restored
+    /// tokens, 196 to 137 with 12,288, a third sooner from 45,056 on (Gemma 4 a
+    /// tenth with 162,816, else level); answers identical.
+    static let fastRestorePlanes = SSDPrefixCachePolicy.fastPlanesFlag
+
+    /// A start that serves nobody yet reads its models sooner (`StartupWeightReading`,
+    /// read by the provider): the next model's files while the model before it
+    /// checks itself, and 16 arrays at a time instead of 4.
+    static let startupReadsSooner = [StartupWeightReading.earlyReadKey, StartupWeightReading.manyReadersKey]
+
+    /// A start that serves Darkbloom is ready sooner after an update: each chosen
+    /// model is read in full once, beside the kernel list of the first one, which loads
+    /// as soon as it is read and takes its weights from that read; a listed file is
+    /// checked by its parts, and `tokenizer.json` is read with yyjson. Read by the
+    /// provider. No check is left out. The second needs the first, the third both.
+    static let startupReadsOnce = [
+        StartupReadOnce.environmentKey, RegistrationRead.environmentKey, StartupModelReads.environmentKey,
+        StartupWeightReading.weightsInPlaceKey, KnownWeightFiles.environmentKey, FastTokenizerJSON.environmentKey,
+    ]
+
+    static let m5UltraOnly: [String] =
+        gemmaFusedDecode + [gemmaGroup32Experts] + [inklingAnyPromptLengthKey]
+            + [fastRestorePlanes] + startupReadsSooner + startupReadsOnce
+
+    /// Inkling 2's small output head while it checks drafts of a request with
+    /// thinking off, whose thought opener is banned by a logit bias. Read by
+    /// Inkling 2's own files alone; tokens are unchanged.
+    static let inklingBannedTokenHeadKey = "DARKBLOOM_INKLING2_CERTIFIED_BAN"
+
+    /// What an M3 Ultra adds to every chip's switches.
+    static let m3UltraOnly: [String] = [inklingBannedTokenHeadKey]
+
+    /// Inkling 2's speed settings on every chip but the two Ultras, whose kernel
+    /// lists were recorded with the settings `chipScopedOnByDefault` gives them.
+    /// Which Macs may serve Inkling 2 is decided by the catalog's `min_ram_gb`.
+    static let inklingOnOtherChips: [String] =
+        inklingDrafterKeys + [inklingAnyPromptLengthKey, inklingBannedTokenHeadKey]
+
+    /// Inkling 2's draft count by a fixed price table instead of measured time. The
+    /// prices are the two Ultras' and it never goes below two drafts, so a chip whose
+    /// speed nobody measured goes on measuring, down to none where drafts do not pay.
+    /// The small head beside a ban goes with it: the engine offers the head to a round
+    /// with drafts only while their count is fixed.
+    static let inklingFixedCount: Set<String> = [
+        Inkling2MTPProfilePolicy.fixedDraftKey, "DARKBLOOM_INKLING2_ADAPTIVE_DEPTH", inklingBannedTokenHeadKey,
+    ]
+
+    /// `0` gives Inkling 2 its full output layer. A repair, so
+    /// `DARKBLOOM_FASTER_0113=0` leaves it on.
+    static let inklingOutputHeadKey = "DARKBLOOM_INKLING2_CERTIFIED_HEAD"
+
+    /// Inkling 2's joined layer step with 32 outputs in a threadgroup, which adds up
+    /// inside one SIMD group. With 8 or 16 it stores matrix products in threadgroup
+    /// memory and reads them behind a SIMD-group barrier, an order Metal's rules do
+    /// not promise. An M5 has given the same words that way; other chips start with this.
+    /// A repair, so `DARKBLOOM_FASTER_0113=0` leaves it on; `0` takes it back.
+    static let inklingLayerOutputsKey = "DARKBLOOM_INKLING2_MIXDOWN_OUTS"
+    static let inklingLayerOutputs = "32"
+
+    /// Inkling 2's small drafter loads its attention's matrices from the cache itself
+    /// instead of copying them into threadgroup memory first. A repair for the same
+    /// chips; only drafts could differ, and every draft is verified exactly.
+    static let inklingDrafterDirectKey = "DARKBLOOM_INKLING2_DSPARK_SDPA_DIRECT"
+    static let inklingBeforeM5 = [inklingLayerOutputsKey, inklingDrafterDirectKey]
+
+    /// `keys` for a GPU without a 64-bit atomic maximum. The small output head's
+    /// programs need one, and Apple's compiler refuses to build them without it.
+    /// Inkling 2 takes the full output layer instead, and its rounds the draft count
+    /// that measured time picks: the fixed one belongs to the small head.
+    static func withoutAtomicMaximum64(_ keys: [String]) -> [String] {
+        keys.filter { !inklingFixedCount.contains($0) } + [inklingOutputHeadKey]
+    }
+
+    /// Whether the GPU has a 64-bit atomic maximum: from an M2 on (Apple's Metal
+    /// Feature Set Tables, family Apple8). Any other chip's GPU is asked. No answer
+    /// means no: the full output layer runs everywhere.
+    static func hasAtomicMaximum64(chipName: String, gpu: () -> Bool?) -> Bool {
+        switch parseChipIdentity(chipName).0 {
+        case .m2, .m3, .m4, .m5, .m6: return true
+        case .m1, .unknown: return gpu() ?? false
+        }
+    }
 
     /// One shipping-profile setting: the value the profile sets and the value
     /// an operator sets to roll that one key back, which reaches an installed
@@ -348,18 +464,27 @@ public enum SDKFeatureDefaults {
         // Long prompts one at a time in arrival order, short ones first; `0`
         // reads up to three side by side.
         ShippingSetting(key: "DARKBLOOM_CBV2_ARRIVAL_ORDER_PREFILL", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_CBV2_FILTERED_DRAW", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_CBV2_MAX_PARTIAL_PREFILLS", value: "3", rollback: "1"),
         ShippingSetting(key: "DARKBLOOM_CBV2_MTP_ACCOUNTING", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_CBV2_MTP_COLD_REFRESH", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_CBV2_MTP_FIXED_DEPTH_GATE", value: "0", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_CBV2_SHARED_INDEX_RAMP", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_CBV2_STEP_TOKENS", value: "6208", rollback: "2048"),
+        ShippingSetting(key: "DARKBLOOM_CBV2_TOPK_ROWS", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_MTP_DEFER_RECURRENT_COMMIT", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE", value: "2048", rollback: "4096"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_ATTENTION_PLACES", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_CACHE_ATTENTION", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_CACHE_ATTENTION_ALONE", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_COHORT_MIXER_ROWS", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_COHORT_ONE_WINDOW", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_COHORT_WINDOW_ROWS", value: "9", rollback: "4"),
         // Two turns per 2,048 chunk where the A3B is served alone, as in 0.11.0:
         // with one, a short request beside a 40,000-token prompt finished later.
         // Beside other models it takes one (`sharedShippingValues`).
         ShippingSetting(key: "DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS", value: "2", rollback: "1"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_DENSE_WINDOW_1K", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_DRAFT_LIST_FUSED", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_DRAFT_RESCORE_FAST", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_DRAFT_RESCORE_FUSED", value: "1", rollback: "0"),
@@ -368,7 +493,9 @@ public enum SDKFeatureDefaults {
         // The SDK's readers disagree on unset (some take it as on, others as
         // off), so no value reproduces it; `0` turns every reader off.
         ShippingSetting(key: "DARKBLOOM_QWEN4_EXACT_SHARED_GATE", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_FINAL_HC_ROWS", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_FUSED_OUTPUT_SUMS", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_GDN_MULTIROW_DEFERRED", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_GDN_W23_VEC", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_HC_DOWN_16K", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_HC_FOLD_OPT", value: "1", rollback: "0"),
@@ -376,21 +503,39 @@ public enum SDKFeatureDefaults {
         // The SDK takes this path only at exactly `1`; unset and `0` leave it off.
         ShippingSetting(key: "DARKBLOOM_QWEN4_HC_PREFILL_NAX", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_HC_PREFILL_NAX_RACE", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_HOST_INDEX_INTEGERS", value: "1", rollback: "0"),
+        // The first word of a request with seven photos about 80 ms sooner, same features.
+        ShippingSetting(key: "DARKBLOOM_QWEN4_IMAGE_PIPELINE", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_INDEX_QUERY_NARROW_SG1", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_JOINT_INDEX", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_JOINT_KV", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MAGIC_PROMPT_EXPERT", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MIXED_LONG_ROWS", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MOE_DOWN_SB", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MOE_FRONT_WORDS_COMPACT", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MOE_ROUTE_ONCE", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_BY_DRAFTER", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_COHORT_DRAFT_LISTS", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_COHORT_SECOND_DRAFT", value: "0.65,0", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_COHORT_SMALL_PLAN_CAP", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_COPY_PACK", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_COPY_REALIGN_CONTIGUOUS", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_COPY_REALIGN_LONG_MIN", value: "28", rollback: "28"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_COPY_STEP", value: "5", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_COPY_STEP_ALONE", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_COPY_STEP_MATCH", value: "4", rollback: "6"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_DEPTH_POLICY", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_DRAFTS_SUBMITTED_ONCE", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_DRAFT_PICK", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_FIXED_DEPTH", value: "3", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_FUSE_EMBED_NORMS", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_FUSE_FC_LOWGPR", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_FUSE_FINAL_HC_RESIDUAL", value: "1", rollback: "0"),
+        // A request that follows a grammar (tool call, JSON answer) drafts in a
+        // group of three or more too; `0` stops drafts for the whole group.
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_GRAMMAR_GROUPS", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_GRAMMAR_STEP_MASKS", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_HISTORY_IN_TURN", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_NEXT_STATE", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_PAIR_DEDUP_HEAVY_FIRST", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_PAIR_FILL", value: "2", rollback: "0"),
@@ -406,6 +551,7 @@ public enum SDKFeatureDefaults {
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_RESCORE_K", value: "0", rollback: "8"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_MTP_ROUTE_ONCE", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_PACKED_HEAD_COMPACT", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_PACKED_HEAD_GROUPS", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_PACKED_HEAD_R1", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_PAIR_QSA_8X3X2", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_PAIR_QSA_SUMS", value: "1", rollback: "0"),
@@ -417,9 +563,19 @@ public enum SDKFeatureDefaults {
         ShippingSetting(key: "DARKBLOOM_QWEN4_PFMOE_REG_FAST_WIDE", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_PFMOE_SPLIT_EARLY", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_PFMOE_WIDE_EARLY", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_PLANE_HEAD_COHORT", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_PLANE_HEAD_FP16", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_PLANE_HEAD_PAIR8", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_PLANE_V3_F16", value: "1", rollback: "0"),
+        // Prompts over 2,048 tokens, only measured together: the prompt pair
+        // alone is slower from 4,097 to 6,143 tokens.
+        ShippingSetting(key: "DARKBLOOM_QWEN4_PREFILL_SHORT_RANGE_AHEAD", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_PROMPT_PAIR", value: "1", rollback: "0"),
+        // The longest last piece, in tokens, also read together while other
+        // requests write. Their one shared step grows by it, about 0.05 s here.
+        ShippingSetting(key: "DARKBLOOM_QWEN4_PROMPT_PAIR_BESIDE", value: "640", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_PROMPT_PAIR_IMAGES", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_PROMPT_ROOM_MS", value: "200", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_PROMPT_TAIL_1ROW_COALESCED", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_PROMPT_TAIL_1ROW_ROLL2", value: "1", rollback: "0"),
         // Key-major scores for three-row plans (`Qwen4ExpWideSelect.keyMajorRequested`): needs the
@@ -427,7 +583,9 @@ public enum SDKFeatureDefaults {
         // `DARKBLOOM_QWEN4_QSA_BLOCK_BITMAP`; one-row decode is unchanged.
         ShippingSetting(key: "DARKBLOOM_QWEN4_QSA_B3_K_FIRST", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_QSA_PAIR8_SDPA", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_QSA_POOLED_KEY_KERNEL", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_QSA_QK_FAST", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_QSA_ROWS_WIDE_BN", value: "8", rollback: "32"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_QSA_SPARSE_SPLIT_W4", value: "race", rollback: "0"),
         // Eight-key subtiles for the decode wide scorer (more warps at long
         // context, same score bits); `32` is the parent kernel.
@@ -435,16 +593,24 @@ public enum SDKFeatureDefaults {
         ShippingSetting(key: "DARKBLOOM_QWEN4_RECURRENT_SPEC_CACHE", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_RESCORE_CONF", value: "stock", rollback: "stock"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_RESERVED_TOKEN_MASK", value: "1", rollback: "1"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_SELECTED_KV_VIEWS", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_SELECT_TILES", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_SHORT_ATTENTION_CODE", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_SINGLE_DEDUP_FRONT", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_SINGLE_TAIL_TGP", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_SMALL_MIXER_2", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_SMALL_MIXER_3", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_SPACING_IN_TEXT", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_SPARSE_BATCH_OPT", value: "pipe", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_SPARSE_SELECT_WIDE", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_SPARSE_VERIFY_BATCH", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_STEP_MASKS_MAKE_WAY", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_VERIFY_FIRST_MIXER_SUBMIT", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_VERIFY_TILE8_W23_OUT", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_VISION_ROTATED_QKV", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_WAVE6_KERNEL_PINS", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_WAVE6_PREFOLD_HEAD_SKIP", value: "1", rollback: "0"),
+        ShippingSetting(key: "DARKBLOOM_QWEN4_WEIGHT_WARM_FOUR_ONLY", value: "1", rollback: "0"),
         ShippingSetting(key: "DARKBLOOM_QWEN4_WIRED_LIMIT", value: "1", rollback: "0"),
         ShippingSetting(key: "MLXFAST_QWEN4_HC_PAIRS", value: "1", rollback: "1"),
         ShippingSetting(key: "MLXFAST_QWEN4_HC_SHORT_HOST", value: "1", rollback: "1"),
@@ -651,8 +817,9 @@ public enum SDKFeatureDefaults {
         default: return nil
         }
         let isMax = gpu.name == "Apple M5 Max"
-        guard let settings = profiles[gpu.architecture], !settings.isEmpty,
+        guard let profile = profiles[gpu.architecture], !profile.isEmpty,
               !isMax || environment[m5MaxProfileKey] != "0" else { return nil }
+        let settings = puttingBack(profile, in: environment)
         guard let model = served.only, !isMax else {
             // An open start may take in any model on this Mac, a saved Autopilot set's included.
             return unprovenFlashNextLoads || servesOtherQwen4(served.isOpen ? [] : served.named) ? nil
@@ -734,7 +901,8 @@ public enum SDKFeatureDefaults {
     }
 
     static func defaultValue(for key: String) -> String {
-        key == qwen4CohortRowsKey ? "2" : "1"
+        if key == inklingLayerOutputsKey { return inklingLayerOutputs }
+        return inklingDrafterValues[key] ?? (key == qwen4CohortRowsKey ? "2" : key == inklingOutputHeadKey ? "0" : "1")
     }
 
     // The SDK still owns architecture eligibility and per-kind sparse self-checks.
@@ -746,18 +914,29 @@ public enum SDKFeatureDefaults {
         "DARKBLOOM_QWEN4_MIRROR_BOUNDED", "DARKBLOOM_QWEN4_SPARSE_VERIFY_BATCH",
     ]
 
-    static func chipScopedOnByDefault(chipName: String) -> [String] {
+    /// `m3Ultra` is `m3UltraOnly` unless a test passes a list.
+    static func chipScopedOnByDefault(chipName: String, m3Ultra: [String] = m3UltraOnly) -> [String] {
+        let measuring = inklingOnOtherChips.filter { !inklingFixedCount.contains($0) }
         switch parseChipIdentity(chipName) {
-        case (.m5, .ultra): return onByDefault + m5UltraOnly
-        case (.m5, .max): return onByDefault + m5MaxDefaults
-        default: return onByDefault
+        case (.m5, .ultra): return onByDefault + m5UltraOnly + inklingDrafterKeys
+        case (.m3, .ultra): return onByDefault + m3Ultra + inklingDrafterKeys + inklingBeforeM5
+        case (.m5, .max): return onByDefault + m5MaxDefaults + inklingOnOtherChips
+        case (.m5, _): return onByDefault + measuring
+        default: return onByDefault + measuring + inklingBeforeM5
         }
     }
 
     /// The running Mac's list: `onByDefault` plus its chip's switches
-    /// (`machdep.cpu.brand_string`). `apply` turns these on.
+    /// (`machdep.cpu.brand_string`) and what its GPU cannot run. `apply` sets these.
     public static var resolvedOnByDefault: [String] {
-        chipScopedOnByDefault(chipName: MTPAutomaticVerificationPolicy.resolvedChipName(nil))
+        startOnByDefault(
+            chipName: MTPAutomaticVerificationPolicy.resolvedChipName(nil),
+            gpuHasAtomicMaximum64: { MTLCreateSystemDefaultDevice()?.supportsFamily(.apple8) })
+    }
+
+    static func startOnByDefault(chipName: String, gpuHasAtomicMaximum64: () -> Bool?) -> [String] {
+        let keys = chipScopedOnByDefault(chipName: chipName)
+        return hasAtomicMaximum64(chipName: chipName, gpu: gpuHasAtomicMaximum64) ? keys : withoutAtomicMaximum64(keys)
     }
 
     static let constraintSpansKey = "DARKBLOOM_CONSTRAINT_SPANS"
@@ -796,7 +975,8 @@ public enum SDKFeatureDefaults {
         // or a build with the M5 Ultra row-block default passes it marked.
         qwen4CohortRowsKey,
         "DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS",
-    ]).union(m5UltraOnly).union(m5MaxDefaults).union(providerPromotions.keys)
+    ]).union(m5UltraOnly).union(m3UltraOnly).union(m5MaxDefaults).union(providerPromotions.keys)
+        .union(inklingDrafterKeys).union([inklingOutputHeadKey]).union(inklingBeforeM5)
 
     /// The keys a parent `darkbloom` injected: named in `environment`'s marker
     /// and still set, injectable at the release value, or a shipping-profile
@@ -856,6 +1036,7 @@ public enum SDKFeatureDefaults {
         logitBiasBuilds: Set<String> = logitBiasRowBuilds,
         inklingGrammarSpans: Bool = InklingAutoToolGrammar.enabled,
         gemmaGrammarSpans: Bool = GemmaAutoToolGrammar.enabled,
+        gemmaJSONDrafts: GemmaJSONDrafts = gemmaJSONDrafts,
         modelType: String? = nil,
         argumentGrammar: ToolArgumentGrammar.Setting = ToolArgumentGrammar.current
     ) -> [String] {
@@ -893,6 +1074,14 @@ public enum SDKFeatureDefaults {
                || matches(nativeGrammarBuilds, modelId: modelId) {
             config.constrainedSpeculation = true
             on.append(grammarMTPKey)
+        }
+        if gemmaJSONDrafts == .refused, modelId == MTPAcceptancePolicy.gemmaQATModelID {
+            on.append(gemmaJSONDraftsRefusal)
+        } else if gemmaJSONDrafts != .off, modelId == MTPAcceptancePolicy.gemmaQATModelID, unset(grammarMTPKey) {
+            config.constrainedSpeculation = true
+            config.constrainedSpeculationNeedsPreview = true
+            config.constrainedRowsDraftOnlyInCompany = gemmaJSONDrafts == .inCompany
+            on.append(gemmaJSONDraftsKey)
         }
         if qwen4GrammarKilled { config.constrainedSpeculation = false }
         // Unlike its neighbours this default ignores the operator's value: the
@@ -982,7 +1171,8 @@ public enum SDKFeatureDefaults {
         let fromParent = inherited(environment, profileKeys: profileKeys)
         var operatorEnvironment = environment
         for key in fromParent { operatorEnvironment[key] = nil }
-        var changes = Plan(set: projection(onByDefault: onByDefault, environment: operatorEnvironment))
+        var changes = Plan(set: projection(
+            onByDefault: leavingOut(onByDefault, in: operatorEnvironment), environment: operatorEnvironment))
         for (key, value) in shippingProfile {
             if operatorEnvironment[key]?.isEmpty ?? true {
                 changes.set[key] = value
@@ -1070,7 +1260,10 @@ public enum SDKFeatureDefaults {
                         logprobBuilds: Set<String> = [],
                         logitBiasBuilds: Set<String> = []) -> String? {
         var on = injected.sorted().map { key in
-            if key == qwen4CohortRowsKey { return "\(key)=\(defaultValue(for: key))" }
+            if [qwen4CohortRowsKey, inklingBannedTokenHeadKey, inklingOutputHeadKey].contains(key)
+                || inklingBeforeM5.contains(key) || inklingDrafterValues[key] != nil {
+                return "\(key)=\(defaultValue(for: key))"
+            }
             // A built-in shipping-profile setting, with its value.
             if let value = applied[key] { return "\(key)=\(value)" }
             return key == NativeReasoningBudget.environmentKey

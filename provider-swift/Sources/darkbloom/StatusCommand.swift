@@ -340,6 +340,7 @@ struct Status: AsyncParsableCommand {
         }
         print("\(WarmModelsFormat.mostRecentlyUsedLabel): \(WarmModelsFormat.mostRecentlyUsedLine(currentModel: state.currentModel))")
         for line in Self.servedRequestLines(state: state, now: now) { print(line) }
+        if let notice = CompiledProgramsFolder.notice() { print("Note: \(notice)") }
         if let err = state.lastModelLoadError {
             print("Last model-load error: \(err.model): \(err.message)")
             print("  Recorded \(Self.compactDuration(now - err.at)) ago")

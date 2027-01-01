@@ -87,13 +87,14 @@ extension EngineV2Bridge {
         guard shapeWarmupDue else { return }
         modelCalibration.shapeWarmupAttempts += 1
         if grace { try? await Task.sleep(for: ModelCalibrationPolicy.shapeWarmupGrace) }
+        let practice = await inkling2PracticeTexts()
         let runtime = deadlineRuntimeConfiguration
         let context = [advertisedContextTokens, runtime?.configuredContextTokens].compactMap { $0 }.min()
         // The solo cell runs at any width, so every pass covers width 1.
         let width = max(1, effectiveServingConcurrency)
         var cells = modelCalibration.shapeWarmupPlan == .inkling2
-            ? ModelCalibrationPolicy.inkling2Warmup(chunkTokens: runtime?.prefillChunkSize ?? 2_048,
-                width: width, contextTokens: context)
+            ? practice.shapeCells(ModelCalibrationPolicy.inkling2Warmup(chunkTokens: runtime?.prefillChunkSize ?? 2_048,
+                width: width, contextTokens: context))
             : ModelCalibrationPolicy.shapeWarmup(stripeTokens: runtime?.soloPrefillStripeTokens,
                 chunkTokens: runtime?.prefillChunkSize ?? 512, width: width, contextTokens: context)
         let warmedWidth = modelCalibration.shapeWarmupWidth
@@ -163,7 +164,7 @@ extension EngineV2Bridge {
         }
         let elapsedMs = Int((WedgeMonitor.seconds(clock.now - started) * 1_000).rounded())
         if preemption == nil, outcome == "complete" {
-            await runInkling2DepthWarmupIfDue(width: width)
+            if practice == .all { await runInkling2DepthWarmupIfDue(width: width) }
             resetInkling2MTPCostLearning()
         }
         let summary = preemption.map { "preempted (\($0))" } ?? outcome
@@ -173,6 +174,7 @@ extension EngineV2Bridge {
         let detail = "attempt \(modelCalibration.shapeWarmupAttempts), width \(width)"
             + (probe.isEmpty ? "" : ", probe \(probe.joined(separator: "/")) ms")
             + (cellsStoppedEarly == 0 ? "" : ", \(cellsStoppedEarly) stopped early")
+            + (practice == .all ? "" : ", kernel list instead of the other practice texts")
         Self.shapeWarmupLogger.info(
             "Shape warmup \(modelId): \(summary) \(finished)/\(cells.count) cells in \(elapsedMs) ms (\(detail))")
     }
@@ -188,6 +190,16 @@ extension EngineV2Bridge {
             let engine = ownedEngine as? EngineV2, engine.resetMTPCostLearning()
         else { return }
         Self.shapeWarmupLogger.info("MTP cost learning reset after warm-up \(modelId)")
+    }
+
+    /// Asked once per loaded engine, so a later pass for a wider served width
+    /// does not bring back texts the kernel list replaced.
+    private func inkling2PracticeTexts() async -> Inkling2PracticeTexts {
+        guard modelCalibration.shapeWarmupPlan == .inkling2 else { return .all }
+        if let decided = modelCalibration.inkling2PracticeTexts { return decided }
+        let decided = await modelCalibration.decideInkling2PracticeTexts(modelId)
+        modelCalibration.inkling2PracticeTexts = decided
+        return decided
     }
 
     /// Inkling 2's per-depth warm-up (`Inkling2DepthWarmup`) after its shape

@@ -8,7 +8,7 @@ import ProviderAppAttest
 public struct ProviderLoopConfig: Sendable {
     public let coordinatorURL: String
     public let hardware: HardwareInfo
-    public let models: [ModelInfo]
+    public internal(set) var models: [ModelInfo]
     /// Verified cached candidates, separate from ordinary serving permission.
     public let autopilotInventory: [ModelInfo]
     /// Cached catalog builds to verify in the background before they join the
@@ -20,10 +20,10 @@ public struct ProviderLoopConfig: Sendable {
     public let authToken: String?
     public let runtimeHashes: RuntimeHashes?
     public let runtimeCapabilities: Set<ProviderRuntimeCapability>
-    public let modelHashes: [String: String]
+    public internal(set) var modelHashes: [String: String]
     /// Fingerprints track snapshot changes for autopilot and model switching.
     /// Serving loads still verify the weight bytes independently.
-    public let modelHashFingerprints: [String: String]
+    public internal(set) var modelHashFingerprints: [String: String]
     /// When set, the provider also serves a local OpenAI-compatible HTTP
     /// endpoint off the SAME loaded models it serves to the coordinator
     /// (unified mode). nil = coordinator-only (the default).
@@ -62,6 +62,12 @@ public struct ProviderLoopConfig: Sendable {
     /// Catalog model IDs marked `metadata["local_only"] == true`, excluded from
     /// coordinator advertisement, network loading, switch, and Autopilot.
     public let localOnlyModelIDs: Set<String>
+    /// The full reads the start made for `modelHashes` that its loads may take;
+    /// nil without the switch.
+    public let readOnce: StartupReadOnce?
+    /// Set when the start left the read for `modelHashes` to this service,
+    /// which makes it behind its boot-security decision.
+    public internal(set) var registrationRead: RegistrationRead?
 
     public init(
         coordinatorURL: String,
@@ -84,7 +90,9 @@ public struct ProviderLoopConfig: Sendable {
         apnsRelayAvailable: Bool = false,
         enforceSovereignWeightAdmission: Bool = false,
         appAttestServingMode: String = AppAttestServingMode.serve,
-        localOnlyModelIDs: Set<String> = []
+        localOnlyModelIDs: Set<String> = [],
+        readOnce: StartupReadOnce? = nil,
+        registrationRead: RegistrationRead? = nil
     ) {
         self.coordinatorURL = coordinatorURL
         self.hardware = hardware
@@ -107,6 +115,8 @@ public struct ProviderLoopConfig: Sendable {
         self.enforceSovereignWeightAdmission = enforceSovereignWeightAdmission
         self.appAttestServingMode = appAttestServingMode
         self.localOnlyModelIDs = localOnlyModelIDs
+        self.readOnce = readOnce
+        self.registrationRead = registrationRead
     }
 
     /// The owner's idle time where me first applies to this provider (`LocalSettings.meFirstIdle`), else nil. A

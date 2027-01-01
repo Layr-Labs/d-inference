@@ -58,6 +58,14 @@ struct DoctorChecksTests {
         #expect(readable?.detail.contains("mode 644") == true)
     }
 
+    @Test("doctor warns, without failing, where macOS can't store compiled programs; no row otherwise")
+    func compiledProgramsRow() throws {
+        #expect(programFolderCheck(nil) == nil)
+        let row = try #require(programFolderCheck("Starts take longer."))
+        #expect(row.name == "compiled programs" && row.detail == "Starts take longer.")
+        #expect(row.status == .warn && !row.status.isFailure(strict: false))
+    }
+
     @Test("doctor warns about an installed fan helper older than this build")
     func outdatedFanHelper() {
         #expect(check(checks(), "fan helper") == nil)

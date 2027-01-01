@@ -8,6 +8,385 @@ or console deployment, feature activation, model promotion or hardware
 qualification. Sections marked historical retain the original candidate's
 qualification, opt-in and deployment limits rather than claiming activation.
 
+## v0.11.3 — candidate (unpublished)
+
+Prepared on 2026-12-26; tagging and publication are separate steps.
+
+### Upgrade and rollout notes
+
+- Builds on `v0.11.2`.
+- Saved prompts start over once, as after every update.
+- The [release notes](docs/releases/provider-v0.11.3.md) list the switches; `DARKBLOOM_FASTER_0113=0` turns most of the new speed settings off at once.
+
+### Pins
+
+- MLX Swift LM SDK `39d2da72`, MLX Swift `41b34e7b`, MLX `b6122e10`.
+
+### Short Qwen4 requests no longer wait behind a long prompt
+
+- On M5 Ultra, a short request is read before the rest of a long Qwen4-35B-A3B prompt if the memory it needs is free. Until now, the check for that memory asked for far more than a request needs, so beside other models only very small requests went ahead. The long prompt gets its first word later by the time the short ones take to read.
+- `DARKBLOOM_CBV2_ARRIVAL_ORDER_LEDGER_ROOM=0` brings the old check back, also in the installed service.
+
+### Prompts saved on the SSD are back sooner on M5 Ultra
+
+- When a request continues a prompt that is saved on the SSD, unpacking it now
+  takes less time on an M5 Ultra. In tests with an early build of this release,
+  on one Mac with an M5 Ultra that served only its owner, one request at a time,
+  Qwen4-35B-A3B's first word came after 99 instead of 129 ms with 4,096 saved
+  tokens, 137 instead of 196 ms with 12,288, 309 instead of 471 ms with 45,056
+  and 872 instead of 1,363 ms with 155,648.
+- It gains less where part of the prompt is new, and with Gemma 4 26B. With 8,192
+  of 11,926 tokens saved, Qwen4's first word came about 11% sooner (394 instead of
+  441 ms). Gemma gained nothing up to 4,096 saved tokens, at most about 4% up to
+  45,056 and about 10% with 162,816 (925 instead of 1,028 ms). Answers and the
+  files are the same.
+- `DARKBLOOM_PREFIX_CACHE_SSD_FAST_PLANES=0` turns it off, also in the installed
+  service, and so does `DARKBLOOM_FASTER_0113=0`; `1` turns it on for other chips.
+
+### The first answer after a start no longer waits for macOS's hardware report
+
+- The app now reads this Mac's hardware once and remembers it. Until now it asked macOS again while it was giving the first answer after every start, and the finished words waited for that report. In our test on an M5 Ultra in Only me mode, the first short answer after a start came 0.10 to 0.18 s sooner, depending on the models loaded.
+
+### Short Qwen4 answers behind a long prompt are finished sooner
+
+- On M5 Ultra, while a long Qwen4-35B-A3B prompt is being read, an answer that has just begun gets up to eight turns to write after each piece of it instead of one or two, until it has 64 tokens. In our tests, the long prompt got its first word up to 2.3% later.
+- `DARKBLOOM_CBV2_ARRIVAL_ORDER_FIRST_TURNS=0` turns it off, also in the installed service.
+
+### Qwen4 leaves Gemma 4 room on the same Mac
+
+- While Gemma 4 has requests on the same Mac, Qwen4 leaves it room: JSON answers are checked after the step instead of inside it (`DARKBLOOM_QWEN4_STEP_MASKS_MAKE_WAY=0` turns this off), and a Qwen4 prompt starts no new piece while a Gemma prompt waits for its first word, for at most 0.4 seconds (`DARKBLOOM_QWEN4_PROMPT_ROOM_MS=0`).
+
+### Gemma 4 26B's kernel test runs while its weights load
+
+- Before Gemma 4 26B serves on paged memory, a child process tests its GPU
+  kernels. That test now starts while the weights load, as Qwen4-35B-A3B's
+  already did, so the load no longer waits for all of it at the end. It is the
+  same test, a failed one is run again, and its result decides as before.
+- `DARKBLOOM_EARLY_ENGINE_PREPARATION=0` runs it at the end again.
+
+### The first image after an update no longer stops both models
+
+- On M5 Ultra and M3 Ultra, a Gemma 4 load now compiles its GPU programs in parallel while the files are read, from a list inside the app, as Qwen4-35B-A3B already does. The list also holds the image encoder's programs. Until now they were compiled one after another when the first image arrived, and every loaded model stood still, for 1.4 to 3 seconds in our tests. macOS keeps the finished programs, so this only happened where a Mac had not seen them before, as after an update that brings new ones.
+- `DARKBLOOM_KERNEL_WARMUP=0` turns both lists off, also in the installed service.
+
+### Forced Gemma 4 calls with larger tools are served again
+
+- A Gemma 4 request with `tool_choice` `required` or a named function no longer fails with 400 `invalid inference request` when its tools are ordinary but larger, such as lists of objects with many text fields. Since 0.11.0 free text in the call grammar may hold line breaks, tabs and `<`, which made each free text in it about six times as large, so such tools passed the size check and then exceeded the grammar's limit of 100,000 states. Past that limit, a list without `maxItems` now repeats one item in the grammar, and only if that is not enough does free text lose line breaks, tabs and `<`. Tools within the limit keep the grammar they had, and `auto` is unchanged.
+- A forced Gemma 4 call that the grammar cannot hold is refused as `unsupported_forced_tool_choice` instead of without a reason.
+- The size of one Gemma 4 tool is limited: its parameters may hold at most 768 properties along one path. A forced call past it is refused, `auto` goes on without the call grammar. The grammar is built on a thread with a large stack of its own.
+- A Gemma 4 tool call that fills in very many texts keeps less in memory while it is written.
+
+### Many tool calls in one answer
+
+- Tool calls that arrive together in one piece are read one after the other, however many there are.
+
+### Gemma 4 drafts in company (opt-in)
+
+`DARKBLOOM_GEMMA_MTP_GROUP_DRAFTS=1` (off by default, M5 Ultra only): Gemma 4 26B
+also drafts while several requests write, two tokens a round for two of them and
+one for three or four. The switch turns on everything such rounds need. A request
+that writes alone keeps its drafting rule, and one that joins starts together
+with the others; answers are those of a group without drafts.
+
+### Gemma 4 drafts its JSON answers (opt-in)
+
+`DARKBLOOM_GEMMA_MTP_JSON_DRAFTS=1` (off by default): Gemma 4 26B also drafts
+answers under a `response_format` while several requests write, with their masks
+drawn in the verify step; `2` also one that writes alone.
+
+### Gemma 4: next drafts behind the running round (opt-in)
+
+`DARKBLOOM_GEMMA4_MTP_DRAFTS_AHEAD=1` (off by default) sends the drafts of the
+next round off behind the running one, so the GPU no longer waits for the host
+between them. Answers are the same.
+
+### Gemma 4: drafts for a lone JSON answer without changing it (opt-in)
+
+`DARKBLOOM_GEMMA4_MTP_EXACT_JSON=1` (off by default) verifies the drafts of a JSON
+answer that writes alone with the arithmetic of plain steps. It only matters
+together with `DARKBLOOM_GEMMA_MTP_JSON_DRAFTS=2`.
+
+### Gemma 4 can run its decode layers in fewer launches (opt-in)
+
+- `DARKBLOOM_GEMMA4_JOINED_READS=1`, `DARKBLOOM_GEMMA4_EXPERT_FRONT=1` and `DARKBLOOM_GEMMA4_EXPERT_DOWN=1`, all three off by default, on an M5 Ultra. `DARKBLOOM_GEMMA4_FEWER_LAUNCHES_FROM_ROWS=2` lets them act only where two or more answers are written together.
+
+### Gemma 4: draft places on an earlier release's scale (opt-in)
+
+`DARKBLOOM_GEMMA4_MTP_ROUND_COST_FACTORS=1.05,1.04` (unset by default) multiplies the measured time of a
+draft round, one factor per draft count, for a request that decodes alone. A release whose
+rounds gain more than its plain steps then drafts where the earlier one did. `1.05/1.06,1.04`
+tells requests at temperature 0 (first) from those that draw their tokens. The clock still
+decides, and requests that decode together are unchanged.
+
+### Gemma 4: the same drafts for the same request (opt-in)
+
+`DARKBLOOM_GEMMA4_MTP_ROUND_COSTS=1.60,1.83` (unset by default) replaces the measured cost of
+a draft round by constants for a request that decodes alone. Where Gemma drafts then
+no longer depends on the clock, so the same request gets the same text. Requests that
+decode together are unchanged.
+
+### Gemma 4: larger draft rounds round like small steps (opt-in)
+
+`DARKBLOOM_GEMMA4_MTP_WIDE_WINDOWS=1` (off by default) lets a draft round of 8 to
+11 rows give the answers of the same requests without drafts. We have only seen
+this hold on an M5 Ultra; on other chips it may not. No shipped draft table has
+rounds that large yet.
+
+### Fixes a rare crash with images when a Mac runs out of memory
+
+- If a Mac ran out of memory while Qwen was writing an answer about a picture, the app could end. The request is now read again with what it has written, as other requests are. We know of no case in real use.
+
+### Inkling 2's first word no longer waits for a compile at every new prompt length
+
+- A kernel was compiled for each prompt length a Mac met for the first time, on an M5 Ultra about 130 ms before the first word in a test with an early build of this release. One kernel now serves the projection at every length above 8 tokens, on every chip but an M3 Ultra. The attention still compiles its own for a last piece of 2 to 15 tokens, once for each such length. Answers are unchanged.
+- `DARKBLOOM_INKLING2_PREP_ANY_LENGTH=0` turns it off, and so does `DARKBLOOM_FASTER_0113=0`. An operator's value also reaches an installed service.
+
+### Inkling 2 can reserve far less memory per request
+
+- `DARKBLOOM_INKLING2_DSPARK_BOUNDED_ROWS=1`: Inkling 2 Mini's drafter keeps at most 64 rows waiting and a request reserves what the drafter then holds at most. By calculation, a prompt of 5,500 tokens with an answer limit of 65,536 reserves about 4.4 GB instead of 11.2 GB, so a Mac can take a second and third such request. Requests of under about 3,140 tokens, prompt and answer limit together, reserve slightly more. Off by default.
+
+### Inkling 2 Mini's kernel test runs while its weights load
+
+- The child process that tests Inkling 2 Mini's GPU kernels now starts while
+  the weights load, as Qwen4-35B-A3B's and Gemma 4 26B's do. The test and what
+  its result decides are unchanged.
+
+### Inkling 2 can draft a fixed number of tokens per round
+
+- `DARKBLOOM_INKLING_MTP_FIXED_DRAFT=<1 to 7>` sets how many tokens Inkling 2 Mini drafts per round instead of choosing by measured time. The default is `7` on an M5 Ultra, an M5 Max and an M3 Ultra, where a request drafts fewer when its drafts are turned down (`DARKBLOOM_INKLING2_ADAPTIVE_DEPTH`); on other chips it is off. Answers do not change.
+
+### Inkling 2 uses its full output layer on an M1
+
+- Since 0.11.0 Inkling 2 could not load on a Mac with an M1 chip. It now uses its full output layer there and should load again. We had no M1 Mac to try it on. On an M5 Ultra, the GPU programs for an M1 gave the same answers.
+- `DARKBLOOM_INKLING2_CERTIFIED_HEAD=0` does the same on any Mac. An operator's value also reaches an installed service.
+
+### Inkling 2 without thinking checks its drafts with the small output head
+
+- A request with thinking off bans the thought opener by a logit bias, and any bias sent draft checks to the full output head. On an M3 Ultra and an M5 Max they now keep the small one. Answers are unchanged, and so are other models.
+- `DARKBLOOM_INKLING2_CERTIFIED_BAN=0` turns it off, and so does `DARKBLOOM_FASTER_0113=0`. An operator's value also reaches an installed service.
+
+### Inkling 2 Mini: the second draft candidate stays off
+
+- `DARKBLOOM_INKLING2_SIBLING_VERIFY` is off by default on every chip. It only ever ran together with two settings of the small drafter that no earlier release turned on, so no released version was affected. With them it added in another order than a plain step, which could change a word, and it saved no time. `1` brings it back.
+
+### Inkling 2 Mini's smaller drafter runs on every Mac that serves it
+
+- Its drafter runs in fewer bits and drafts each request over its own context. Both are new as defaults in 0.11.3, on every chip: any Mac with enough memory for Inkling 2 Mini uses them. On an M5 Ultra, an M3 Ultra and an M5 Max it also follows how many drafts each request accepts; other chips go on measuring how many pay off. The words stay the same. We measured its speed only on an M5 Ultra and an M5 Max. Other models are unchanged.
+- `DARKBLOOM_FASTER_0113=0` turns all of it off, and each part has a switch of its own. An operator's value also reaches an installed service.
+
+### A Mac can report how much room it really has for Inkling 2
+
+- `DARKBLOOM_INKLING_TRUTHFUL_BUDGET=1`: a Mac's reported token budget for Inkling 2 counts the drafter's memory as the Mac's own admission charges it, 155,648 bytes per token instead of 63,488. Until now the report promised more than twice the tokens the Mac then accepted. Off by default; what the Mac reserves and accepts does not change.
+
+### Inkling 2 starts from a list of GPU programs on an M5 Ultra
+
+- A load of Inkling 2 Mini on an M5 Ultra now compiles its GPU programs from a
+  list inside the app and keeps them ready for the first answers. Of its
+  practice texts only the first one with its short answer still runs. On every
+  other Mac they all run as before.
+- The list was checked in two starts with other texts: 0 programs missing,
+  without saved prompts. An answer that saves a prompt or goes on from a saved
+  one, and a few rare lengths, can still compile a program once.
+- `DARKBLOOM_INKLING2_KERNEL_LIST=0` keeps the practice texts.
+
+### Inkling 2 adds up its layers in a safer way on chips before the M5
+
+- One step in each of Inkling 2 Mini's layers relied on an order of memory accesses that Metal's rules do not promise. Every chip but an M5 now takes a way through that step that does not need it. We have not seen a wrong answer from the earlier way.
+- `DARKBLOOM_INKLING2_MIXDOWN_OUTS=0` brings the earlier layer step back. An operator's value also reaches an installed service.
+
+### Credit the source of the network map
+
+The map on the leaderboard names the source of its places, "IP Geolocation by DB-IP", with a link, as the license of the data asks.
+
+### Switching models is no longer refused for memory that was just freed
+
+- macOS can report freed memory up to a second late. A request for another model
+  could therefore be refused with "This Mac is at capacity" right after the
+  loaded model had been unloaded for it, and the next one a moment later again.
+  The provider now looks again for up to 2 seconds, checks each new figure
+  against macOS's current one, and only then refuses or unloads another model.
+- The local server no longer refuses a switch because the loaded model is running
+  its idle warm-up. It ends the warm-up, as any request does; requests of users
+  are never ended for a switch.
+
+### One switch turns off the new speed settings
+
+- `DARKBLOOM_FASTER_0113=0` turns off the speed settings this version adds, at once, except two that change no answer: the lists of GPU programs (`DARKBLOOM_KERNEL_WARMUP=0` turns them off) and the early test of the GPU kernels (`DARKBLOOM_EARLY_ENGINE_PREPARATION=0`). It works in an installed service too: set it in the shell that runs `darkbloom start`. Repairs stay on, and so does what this version changed without a setting. Each of the speed settings also keeps a switch of its own, and `0` turns it off.
+- `darkbloom start` names every setting it left out because this version does not take the value, and says which values it takes. It used to drop them without a word.
+
+### Darkbloom starts on a Mac whose cache folder can't be used
+
+- With a full disk or a damaged cache folder, the first start of Darkbloom on a Mac could end at once, because macOS stops a program that draws a picture then. Darkbloom now checks first: text is served, picture requests from the network go to another Mac, and one from the Mac itself is refused until the folder works again, unless your `darkbloom route` setting sends it on to other Macs.
+- A damaged cache folder also made every start slow, about a minute for Qwen4, because macOS had to compile its graphics programs again each time, and answers about pictures could come out slightly differently. Darkbloom now replaces such a folder with a new one when it starts and keeps the old one beside it. If that isn't possible, for example on a full disk, the log, `darkbloom doctor` and `darkbloom status` say what to do. `DARKBLOOM_PROGRAM_FOLDER_REPAIR=0` turns the repair off.
+
+### Qwen4 writes faster on an M5 Ultra
+
+- Qwen4-35B-A3B's sparse attention finds its blocks and their values in less work. One, two and three requests at once each write faster, with the same answers. `DARKBLOOM_QWEN4_ATTENTION_PLACES=0`, `DARKBLOOM_QWEN4_CACHE_ATTENTION_ALONE=0` and `DARKBLOOM_QWEN4_SELECT_TILES=0` turn the parts off.
+
+### Qwen4 checks its drafts in one call between 1,024 and 2,048 tokens on M5 Ultra
+
+- A request in that range used to attend one drafted token at a time. The answers stay the same. `DARKBLOOM_QWEN4_DENSE_WINDOW_1K=0` turns it off.
+
+### Qwen4 writes two or three answers at once slightly faster
+
+- The recurrence step of Qwen4-35B-A3B now has the distances between its data in its program text instead of looking each one up in a small buffer. In a test with an early build of this release, two and three requests at once wrote about 1% faster, with the same answers. The app compares the new step with the old one while loading and keeps the old one at the slightest difference. `DARKBLOOM_QWEN4_SPACING_IN_TEXT=0` turns it off.
+
+### Qwen4 keeps drafting beside tool calls and JSON answers
+
+- On an M5 Ultra, three or more Qwen4-35B-A3B requests that are answered together no longer stop drafting words ahead as soon as one of them writes a tool call or a JSON answer. The answers don't change.
+- `DARKBLOOM_QWEN4_MTP_GRAMMAR_GROUPS=0` brings the old rule back, also in the installed service. Other chips are unchanged.
+
+### Qwen4-35B-A3B prepares more of its GPU programs while it loads
+
+- On M5 Ultra, the list of GPU programs that a Qwen4-35B-A3B load compiles in parallel while its files are read now also holds the programs for several requests at once and for the first requests, images included. Until now those were compiled one after another when first needed, during the first start after an update.
+
+### Qwen4 prepares a request's photos side by side on M5 Ultra
+
+- The photos of a request are read and resized side by side while its prompt is built, and the vision model starts on each as soon as it is ready. In tests with an early build of this release, the first word of a request with seven photos came about 60 to 80 ms sooner. With a single photo we saw no clear gain. The answers stay the same. `DARKBLOOM_QWEN4_IMAGE_PIPELINE=0` and `DARKBLOOM_QWEN4_VISION_ROTATED_QKV=0` turn it off.
+
+### Qwen4 image requests start sooner on a Mac that serves only Qwen4
+
+- On an M5 Ultra that serves only Qwen4-35B-A3B, image requests now read the last two pieces of their prompt in one step too, and so do prompts that arrive while other requests write, if the last piece has at most 640 tokens. The writing requests' longest pause during such a prompt grows a little, in our tests to up to about 0.23 s. Answers stay the same.
+- `DARKBLOOM_QWEN4_PROMPT_PAIR_IMAGES=0` and `DARKBLOOM_QWEN4_PROMPT_PAIR_BESIDE=0` turn it off, also in the installed service.
+
+### Qwen4 writes one image answer faster on an M5 Ultra
+
+- Qwen4-35B-A3B no longer reads weights ahead in the short steps a lone request mostly takes, because that cost more than it saved. In tests with an early build of this release, one image job alone wrote about 1.5% faster, two and three at once as fast as before, with the same answers. `DARKBLOOM_QWEN4_WEIGHT_WARM_FOUR_ONLY=0` turns it off.
+
+### Qwen4 writes faster on M5 Ultra when a short request answers beside long ones
+
+- Requests over 2,048 tokens keep their joint attention while a shorter one answers beside them. One short request used to send every request of the step through an attention of its own. Answers stay the same. `DARKBLOOM_QWEN4_MIXED_LONG_ROWS=0` turns it off.
+
+### Qwen4 takes text it repeats as drafts on M5 Ultra
+
+- A Qwen4-35B-A3B request that writes alone and repeats an earlier stretch of its own text, as a JSON answer often repeats the model's thoughts, takes up to five words of that stretch as drafts in one step. In our test with an early build of this release, one request at a time and about a third of the words JSON, the JSON was written about 22% faster and whole answers almost 5% faster; the thinking before it was up to 0.5% slower. The model still checks every word, so answers stay the same. `DARKBLOOM_QWEN4_MTP_COPY_STEP=0` turns this off.
+- Three kernels of the sparse attention layers run with shorter machine code (`DARKBLOOM_QWEN4_SHORT_ATTENTION_CODE=0`).
+
+### Qwen4's output head keeps the right word in every case
+
+- When Qwen4-35B-A3B checks three drafted words in one step, a quick check first leaves out words that can't win. It didn't count one rounding, so with specially constructed inputs it could leave out the right word. Now it counts it. No real answer is known to have been affected: with Darkbloom's settings, this check is never used. The flaw and its fix were found by iwantaname21 in the public mlx.fast project.
+
+### Qwen4 prompts over 2,048 tokens start sooner on a Mac that serves only Qwen4
+
+- On an M5 Ultra that serves only Qwen4-35B-A3B, a request that arrives alone reads the last two pieces of its prompt in one step and the experts once for both, and the pieces no longer wait after every sparse layer. In our tests, the first word came about 5% sooner for prompts of 2,176 to 4,096 tokens and about 4% sooner up to 6,143, so it counts for less with longer prompts. Prompts above 6,143 tokens were not measured. Shorter prompts, Macs that serve other models too, and other chips are unchanged. Answers stay the same.
+- `DARKBLOOM_QWEN4_PROMPT_PAIR=0` and `DARKBLOOM_QWEN4_PREFILL_SHORT_RANGE_AHEAD=0` turn it off, also in the installed service.
+
+### Several Qwen4 requests at once write faster on M5 Ultra
+
+- When two to four Qwen4-35B-A3B requests are answered together, more of each step now uses kernels that until now only a single request got: the scores of the index, the search in the output head, the state updates, the small mixers and the choice of the drafts. In our test of this release against 0.11.2, two starts each, with the kinds of requests our users send and together with the drafting beside JSON answers, long answers about images wrote about 37% faster with two at once and about 57% faster with three, and texts beside them were finished about 15% sooner with two and 19% with three, measured on the Mac; a few very short ones came later. The speed with four at once was not measured. Answers stay the same.
+- Each part has its own way back, also in the installed service: `DARKBLOOM_QWEN4_COHORT_ONE_WINDOW=0`, `DARKBLOOM_QWEN4_COHORT_WINDOW_ROWS=4`, `DARKBLOOM_QWEN4_COHORT_MIXER_ROWS=0`, `DARKBLOOM_QWEN4_MTP_COHORT_DRAFT_LISTS=0`, `DARKBLOOM_QWEN4_GDN_MULTIROW_DEFERRED=0`, `DARKBLOOM_QWEN4_PLANE_HEAD_COHORT=0`, `DARKBLOOM_QWEN4_QSA_POOLED_KEY_KERNEL=0`, `DARKBLOOM_QWEN4_QSA_ROWS_WIDE_BN=32` and `DARKBLOOM_QWEN4_SPARSE_BATCH_OPT=0`. Other chips are unchanged.
+- Qwen4 requests with a temperature and a top-k of at most 64 pick their next word without sorting the whole vocabulary. The candidates and their order stay the same; `DARKBLOOM_CBV2_TOPK_ROWS=0` sorts again.
+- JSON answers draft at any temperature without leaving the step: the masks of the drafted words are built while the step's layers run. The masks, the draws and the random numbers stay the same; `DARKBLOOM_QWEN4_MTP_GRAMMAR_STEP_MASKS=0` samples as before.
+- The keys and values of all requests in a sparse attention layer are written in one launch and read without a second copy. `DARKBLOOM_QWEN4_JOINT_KV=0`, `DARKBLOOM_QWEN4_SELECTED_KV_VIEWS=0` and `DARKBLOOM_QWEN4_HOST_INDEX_INTEGERS=0` turn the parts off.
+- The attention of several requests reads its keys and values straight from the cache pages, its index is written in one launch, and the last mixer runs for all of them together. `DARKBLOOM_QWEN4_CACHE_ATTENTION=0`, `DARKBLOOM_QWEN4_JOINT_INDEX=0` and `DARKBLOOM_QWEN4_FINAL_HC_ROWS=0` turn the parts off. `/metrics` counts how often each way was taken (`cbv2_way_taken_total`).
+- The app recognizes which of Qwen's two draft models a Qwen4-35B-A3B checkpoint carries and uses the draft settings measured with it. With today's nothing changes; `DARKBLOOM_QWEN4_MTP_BY_DRAFTER=0` uses the same settings for both.
+- Two requests at once may each try a second draft in the steps where the first ones look safe. `DARKBLOOM_QWEN4_MTP_COHORT_SECOND_DRAFT=0` keeps one draft each.
+
+### Qwen4's steps wait less when several requests write at the same time, on an M5 Ultra
+
+- When several requests write at the same time, Qwen4-35B-A3B draws a word in fewer launches, scores the drafts of several requests together and copies less while it drafts. The answers are the same. Each part turns off with `0`: `DARKBLOOM_CBV2_FILTERED_DRAW`, `DARKBLOOM_QWEN4_PACKED_HEAD_GROUPS`, `DARKBLOOM_QWEN4_MTP_DRAFTS_SUBMITTED_ONCE` and `DARKBLOOM_QWEN4_MTP_HISTORY_IN_TURN`.
+
+### A new model version that doesn't fit on the disk waits for free space
+
+- When a new version of a model needed more free disk than the Mac had, the old version kept serving, but every few minutes the next try read and checked tens of gigabytes before it noticed the same thing. Now the app looks at the free space only and tries again when there is enough.
+
+### New prompt checkpoints can wait in memory and reach the SSD only when they are used (off by default)
+
+- Most saved prompt checkpoints were never read again but were all written to the
+  SSD. With `DARKBLOOM_PREFIX_CACHE_SSD_HOLD_NEW=1`, on Macs with 96 GB of memory
+  or more that serve the network, they wait in memory, still encrypted, and are written only if they were read, or belong
+  to a conversation, and have to leave: when memory runs short, or before a
+  model is unloaded. Smaller Macs and Only me write as before.
+- They use at most two thirds of the memory left for prompts, and no more than
+  24 GiB (48 GiB on Macs with 256 GB or more). They are built to give their
+  memory back first when something else needs it; we haven't shown that in a test
+  yet. Restores from them need no disk read.
+- With `DARKBLOOM_PREFIX_CACHE_SSD_HOLD_SMALL=1` they also wait where only 10 to
+  16 GiB fit, as beside a third model on a 96 GB Mac (off by default).
+- `DARKBLOOM_PREFIX_CACHE_SSD_HOLD_MAX_MB` changes the memory limit. Files keep
+  their format.
+
+### The SSD prompt cache can write at most a quarter of the disk's size per day (off by default)
+
+- The default daily limit is 4,000 GB for every disk. With
+  `DARKBLOOM_PREFIX_CACHE_SSD_HOLD_NEW=1` (off by default) it is a quarter of the cache
+  disk's capacity on Macs that serve the network, at most 240 GB, so that no 24 hours
+  see more than 300 GB. With Only me, and while a Mac with 96 GB of memory or more has
+  no room for waiting entries, it stays 4,000 GB. A limit set with
+  `darkbloom cache set --daily-write-gb` or
+  `DARKBLOOM_PREFIX_CACHE_SSD_MAX_WRITE_GB_PER_DAY` stays as it is.
+- There, a scarce budget goes first to prompts the Mac has seen before and to
+  conversations, then to beginnings other prompts share, last to unique ends. It
+  is shared by all models of the Mac and lasts the whole day instead of its
+  first hours. `DARKBLOOM_PREFIX_CACHE_SSD_WRITE_ORDER=0` turns the order off.
+- `darkbloom cache status` names the limit that applies to the disk.
+
+### The next model is read while the one before it finishes loading, on M5 Ultra
+
+- A start that loads several models now reads and verifies the next model's
+  files while the model before it checks itself, and puts weights in place with
+  16 readers instead of 4. Both act only before anybody is served, and every
+  byte is still checked where it stays.
+- `DARKBLOOM_STARTUP_EARLY_READ=0` and `DARKBLOOM_STARTUP_MANY_READERS=0` turn
+  them off one by one, `DARKBLOOM_FASTER_0113=0` both. Other chips keep them
+  off; `1` turns them on there.
+
+### The app contains the license texts of its open-source code
+
+- `Darkbloom.app/Contents/Resources/ThirdPartyNotices` has the license text of every package and every adapted piece of code in the app, Splash among them. `scripts/third-party-notices.py` collects them, and CI fails when one is missing.
+
+### A long thought ends at its limit whoever writes beside it
+
+- A Qwen request with thinking and a JSON answer keeps part of `max_tokens` for the answer, so a very long thought is ended there. With drafted words the thought could run past that point, depending on how many requests were running, and the answer after it then came out differently. It now ends at the same word every time, as without drafts.
+- `DARKBLOOM_CONSTRAINT_SPAN_BUDGET=0` brings the old behavior back, also in the installed service.
+
+### The first tool call with an open number range starts at once
+
+- With Qwen4, the first request on a Mac whose tools declare a whole number with
+  only a `minimum` or only a `maximum` (an `offset` from 0, for example) waited 6
+  to 14 seconds before the model began, and other requests with tools waited with
+  it. The rule for that number is now built without this wait and admits the
+  same numbers. Set `DARKBLOOM_TOOL_INTEGER_RANGES` to `0` for the previous
+  construction.
+
+### Media a model can never take is refused at once
+
+- An image or video that every provider refuses the same way is now the request's `400`, no longer a `503` that is tried again on other Macs: a Qwen4 image above a 200:1 aspect ratio (6,400 x 32 still works), a Qwen 3.5 or 3.8 video whose frames do not decode on two reads, media past GLM's limit, more images than Inkling 2 takes, and a video for a model build without video input.
+- A Mac's own trouble, such as a busy decoder, a full disk or too little memory, stays retryable.
+- Gemma 4 serves very thin images (above about 280:1) with their long side held to its image budget. It counts each video frame's tokens from that frame's size, so a clip that changes its frame size is served.
+- Gemma 4 refuses a request when no frame of one of its clips can be read because the decoder fails. If the request had other pictures or clips, it was answered without that clip until now.
+- `DARKBLOOM_FINAL_MEDIA_REFUSALS=0` brings the old answers for refused media back, also in the installed service.
+
+### An M5 Ultra is ready sooner after a start or an update
+
+- A start that serves Darkbloom reads nearly every model you chose in full once
+  instead of twice before it is ready. `DARKBLOOM_START_READ_ONCE=0` turns this
+  off, and the next two with it.
+- It prepares its first model's GPU programs while it still checks the model files
+  (`DARKBLOOM_START_LIST_WITH_READ=0` turns it off, and the next one with it).
+- With several models it loads the first one as soon as that one is checked and
+  checks the others meanwhile. The local API opens once all are checked, about a
+  second later than before with Qwen4 and Gemma 4 (`DARKBLOOM_START_MODEL_BY_MODEL=0`).
+  Neither this nor the point before it applies while Autopilot has consent, and this
+  one not when a chosen model is loaded in its own way, like GLM or Nemotron Super.
+- The first model's weights, if it is a Qwen4 model or Inkling 2 Mini, stay in the
+  memory they were checked in, and the load takes them over from there instead of
+  reading the files a second time. Nothing can reach that memory before the check
+  is accepted. After a changed file, with a header in doubt or with too little
+  memory the load reads and checks the files as before. Only on Macs with more than
+  128 GB of memory. While Autopilot has consent, only for a model whose load reads
+  its files itself (`DARKBLOOM_STARTUP_WEIGHTS_IN_PLACE=0`).
+- Inkling 2 Mini's one big weight file is checked by the sum over its 1 MiB parts,
+  on several cores. A file whose parts do not fit is read in full as before
+  (`DARKBLOOM_KNOWN_WEIGHT_FILES=0`, which also ends keeping this model's weights
+  in memory).
+- A connected provider reads a model's checked `tokenizer.json` with the yyjson
+  library; a file that isn't ordinary goes to the ordinary reader whole. The
+  tokenizer is the same (`DARKBLOOM_FAST_TOKENIZER_JSON=0`).
+- Every byte of the weights is still checked before it is used.
+  `DARKBLOOM_FASTER_0113=0` turns all of it off. On other chips it is off by default,
+  and `1` turns each part on.
+
 ## v0.11.2 — candidate (unpublished)
 
 Prepared on 2026-12-22; tagging and publication are separate steps.

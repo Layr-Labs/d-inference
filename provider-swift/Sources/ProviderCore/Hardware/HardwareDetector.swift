@@ -21,9 +21,31 @@ extension HardwareInfo: CustomStringConvertible {
 
 let osMemoryReserveGB: UInt64 = 4
 
-public enum HardwareDetector: Sendable {
+/// This Mac's hardware as first read in full. It doesn't change while the process runs, and each reading waits
+/// for `system_profiler` (170 to 270 ms on an M5 Ultra).
+final class HardwareMemory: @unchecked Sendable {
+    private let lock = NSLock()
+    private var known: HardwareInfo?
 
+    /// The remembered hardware, or a new reading. One without GPU cores (`system_profiler` failed) isn't remembered.
+    func hardware(_ read: () throws -> HardwareInfo) rethrows -> HardwareInfo {
+        if let known = lock.withLock({ known }) { return known }
+        let hardware = try read()
+        if hardware.gpuCores > 0 { lock.withLock { known = hardware } }
+        return hardware
+    }
+}
+
+public enum HardwareDetector: Sendable {
+    private static let memory = HardwareMemory()
+
+    /// Read once per process. The first request records its prompt rate under this Mac's hardware on the actor that
+    /// also releases its answer, so a reading there held the first answer after every start until it was done.
     public static func detect() throws -> HardwareInfo {
+        try memory.hardware(read)
+    }
+
+    private static func read() throws -> HardwareInfo {
         let machineModel = try sysctlString("hw.model")
         let memoryBytes = try sysctlUInt64("hw.memsize")
         let memoryGb = memoryBytes / (1024 * 1024 * 1024)

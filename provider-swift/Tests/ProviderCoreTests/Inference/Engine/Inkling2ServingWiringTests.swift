@@ -152,6 +152,68 @@ struct Inkling2ServingWiringTests {
         )
     }
 
+    /// The whole environment a start on each chip really has, from a terminal
+    /// and in the installed service.
+    static let shipped = Dictionary(uniqueKeysWithValues: ["Apple M5 Ultra", "Apple M3 Ultra"].map {
+        ($0, InklingDrafterDefaultsTests.started(chip: $0, installed: false))
+    })
+
+    /// A ready kernel list leaves one short text on an M5 Ultra and none on an
+    /// M3 Ultra, only with every setting it was recorded with. Anywhere else, and
+    /// with a single other value, every text runs and the list is not even asked.
+    @Test func practiceTextsGoOnlyWhereTheListWasRecorded() async throws {
+        typealias Texts = Inkling2PracticeTexts
+        let m5 = try #require(Self.shipped["Apple M5 Ultra"]), m3 = try #require(Self.shipped["Apple M3 Ultra"])
+        for chip in Self.shipped.keys {
+            #expect(InklingDrafterDefaultsTests.started(chip: chip, installed: true) == Self.shipped[chip])
+            #expect(Texts.shippedSettings(chipName: chip).count > SDKFeatureDefaults.inklingDrafterKeys.count - 1)
+        }
+        // On by default it would come from a shipping profile, which `started` does not apply.
+        #expect(!SDKFeatureDefaults.inklingBoundedPrefillDefault)
+        #expect(Texts.afterKernelList(chipName: "Apple M5 Ultra", environment: m5) == .oneShort)
+        #expect(Texts.afterKernelList(chipName: "Apple M3 Ultra", environment: m3) == .none)
+        #expect(Texts.afterKernelList(chipName: "Apple M3 Ultra", environment: m5) == .all, "unpacked")
+        #expect(Texts.afterKernelList(chipName: "Apple M5 Ultra", environment: m3) == .all, "packed")
+        // What changes no kernel does not bring the texts back, nor does another model's setting.
+        let more = Dictionary(uniqueKeysWithValues: Texts.settingsWithoutKernels.map { ($0, "1") })
+            .merging(["DARKBLOOM_QWEN4_JOINT_KV": "0", "PATH": "/usr/bin"]) { $1 }
+        #expect(Texts.afterKernelList(chipName: "Apple M3 Ultra", environment: m3.merging(more) { $1 }) == .none)
+        for chip in ["Apple M5 Max", "Apple M5", "Apple M4 Max", "Apple M3 Max", "Apple M2 Ultra", "Unknown"] {
+            #expect(Texts.afterKernelList(chipName: chip, environment: m3) == .all, "\(chip)")
+        }
+        for (chip, values) in Self.shipped {
+            var others = Texts.shippedSettings(chipName: chip).keys.flatMap { [($0, "other"), ($0, "")] }
+            others += [
+                ("DARKBLOOM_INKLING_MTP_FIXED_DRAFT", "3"), (Inkling2MTPProfilePolicy.maxDraftKey, "4"),
+                ("DARKBLOOM_INKLING2_NEW_IN_A_LATER_VERSION", "1"),
+            ]
+            for (key, value) in others {
+                let texts = await Texts.forStart(
+                    modelID: "m", chipName: chip, environment: values.merging([key: value]) { $1 }) { _ in
+                    Issue.record("asked the list with \(key)=\(value)"); return true
+                }
+                #expect(texts == .all, "\(chip) \(key)=\(value)")
+            }
+        }
+        #expect(Texts.afterKernelList(chipName: "Apple M3 Ultra", environment: [:]) == .all)
+    }
+
+    /// Without a ready list nothing changes: today's texts.
+    @Test(arguments: ["Apple M5 Ultra", "Apple M3 Ultra"])
+    func withoutAReadyListEveryTextRuns(chip: String) async throws {
+        let shipped = try #require(Self.shipped[chip])
+        let no = await Inkling2PracticeTexts.forStart(
+            modelID: "m", chipName: chip, environment: shipped) { _ in false }
+        #expect(no == .all)
+        let yes = await Inkling2PracticeTexts.forStart(
+            modelID: "m", chipName: chip, environment: shipped) { $0 == "m" }
+        #expect(yes != .all)
+        let cells = ModelCalibrationPolicy.inkling2Warmup(chunkTokens: 2_048, width: 8, contextTokens: nil)
+        #expect(Inkling2PracticeTexts.all.shapeCells(cells) == cells)
+        #expect(Inkling2PracticeTexts.oneShort.shapeCells(cells).map(\.promptTokens) == [2_048])
+        #expect(Inkling2PracticeTexts.none.shapeCells(cells).isEmpty)
+    }
+
     /// Video, and media for a checkpoint without its tower, are refused
     /// before any decode or tower work, with a client-facing reason.
     @Test func mediaRefusalsAreExplicit() throws {

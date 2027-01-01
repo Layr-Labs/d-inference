@@ -165,8 +165,9 @@ public enum Qwen4KillSwitches {
         // `0` keeps Qwen4 on the two global switches, as in 0.10.24.
         Switch("DARKBLOOM_QWEN4_TOOL_ARGUMENT_CHECKS", .offWord),
         // SDK-read (MTP's cohort rule, ca7ba4f3): under grammar-aware MTP a grammar-verified row drafts
-        // only while it is the one decode row; `0` lets it draft in a cohort too.
-        Switch("DARKBLOOM_QWEN4_MTP_GRAMMAR_ALONE", .offWord),
+        // only while it is the one decode row; `0` lets it draft in a cohort too. The M5 Ultra's
+        // profile sets `0`, so `1` must reach the service too, beside the off words it always took.
+        Switch("DARKBLOOM_QWEN4_MTP_GRAMMAR_ALONE", .oneOf(["1", "0", "false", "no", "off"]), onByDefault: false),
         // Every drafter's cold-outlier cost refresh (depth policy; tokens unchanged).
         Switch("DARKBLOOM_CBV2_MTP_COLD_REFRESH", .offWord),
         // Whether a cohort drafts: priced against chained plain steps.

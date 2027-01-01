@@ -250,8 +250,10 @@ struct PrefixCacheCheckpointIdentityTests {
         EngineV2VisionPrefill.mediaPrepStreamEnvironmentKey,
         FastBase64Media.environmentKey, FastImagePreparation.environmentKey,
         GemmaImageByImage.environmentKey,
-        ImageResizeWarmup.environmentKey,
+        ImageResizeWarmup.environmentKey, CoreImageProgramFolder.repairKey,
         LaunchAgentForwardingRegistry.gemmaVisionFastPathKey,
+        LaunchAgentForwardingRegistry.qwen4ImagePipelineKey,
+        LaunchAgentForwardingRegistry.qwenVisionLayoutKey,
         Qwen4WiredResidency.environmentKey, Qwen4WiredResidency.heartbeatEnvironmentKey,
     ])
     func mediaPrepStreamSwitchesAreNotNumerics(key: String) throws {

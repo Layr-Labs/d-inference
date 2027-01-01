@@ -37,8 +37,8 @@ An M5 Ultra now keeps Qwen4's fast settings while other models, such as Gemma 4,
 
 | Qwen4-35B-A3B beside Gemma 4, tokens per second* | 0.11.0 | 0.11.2 |
 |---|---:|---:|
-| One request, 4K prompt | 245 | **266** |
-| Three requests at once, 4K prompts | 107 | **123** |
+| One request, 4K prompt | 245 | **265** |
+| Three requests at once, 4K prompts | 107 | **122** |
 
 *Speed of the slowest request, with Gemma 4 loaded but idle.*
 
@@ -87,7 +87,7 @@ On an M5 Ultra with 256 GB or more that serves several models, a short Qwen4 req
 
 Flash-Next is still unavailable in this version.
 
-On an M5 Ultra with 256 GB or more that serves Qwen4 and other models, macOS can't move the models' memory to the disk anymore while Qwen4 is loaded. With Gemma 4 beside it, that's about 55 GB, and more during long conversations. If other programs need that memory, turn it off with the setting below.
+On an M5 Ultra with 256 GB or more that serves Qwen4 and other models, macOS can't move the models' memory to the disk anymore while Qwen4 is loaded. With Gemma 4 beside it, that's about 55 GB, and more during long conversations. If other programs need that memory, turn it off with the setting below. If another program needs more than about 180 GB of graphics memory at the same time, macOS can refuse its work. Turn the setting off then.
 
 After every update, your Mac saves its prompts anew. The first long prompts then take as long to read as if they had never been saved.
 

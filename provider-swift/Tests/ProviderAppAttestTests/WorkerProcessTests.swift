@@ -300,6 +300,11 @@ time.sleep(120)
         return info.pbi_status
     }
 
+    private static func chipName() -> String {
+        var name = [CChar](repeating: 0, count: 128), size = 127
+        return sysctlbyname("machdep.cpu.brand_string", &name, &size, nil, 0) == 0 ? String(cString: name) : "an unknown chip"
+    }
+
     private static func userTime(_ pid: pid_t) -> UInt64 {
         var usage = rusage_info_v4()
         let read = withUnsafeMutablePointer(to: &usage) {
@@ -322,6 +327,13 @@ time.sleep(120)
         let bundle = Bundle(for: Self.self).bundleURL
         let executable = bundle.deletingLastPathComponent().appendingPathComponent("darkbloom")
         XCTAssertTrue(FileManager.default.isExecutableFile(atPath: executable.path))
+        // On a build machine the first start of this file can take seconds. The app starts its worker from the file
+        // it is running itself, so the next start has the app's limit: 10 seconds (`AppAttestWorkerClient`).
+        try assertHiddenEntryRejects(executable, start: "first", within: 60)
+        try assertHiddenEntryRejects(executable, start: "next", within: 10)
+    }
+
+    private func assertHiddenEntryRejects(_ executable: URL, start: String, within seconds: Double) throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: home) }
@@ -331,11 +343,16 @@ time.sleep(120)
         process.environment = ["HOME": home.path, "DARKBLOOM_NO_UPDATE_CHECK": "1"]
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = output; process.standardError = output
+        let began = ContinuousClock.now
         try process.run()
-        let deadline = WorkerDeadline(seconds: 5)
+        let launched = ContinuousClock.now
+        let deadline = WorkerDeadline(seconds: seconds)
         while process.isRunning, deadline.remaining > 0 { usleep(1_000) }
-        if process.isRunning { _ = kill(process.processIdentifier, SIGKILL) }
+        let watched = ContinuousClock.now, late = process.isRunning
+        if late { _ = kill(process.processIdentifier, SIGKILL) }
         process.waitUntilExit()
+        print("hidden entry, \(start) start on \(Self.chipName()): launch \(launched - began), "
+            + "\(late ? "killed" : "ended") after \(watched - launched), reaped after \(ContinuousClock.now - watched)")
         XCTAssertEqual(process.terminationReason, .exit)
         XCTAssertEqual(process.terminationStatus, 78)
         XCTAssertTrue(output.fileHandleForReading.readDataToEndOfFile().isEmpty,

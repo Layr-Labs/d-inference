@@ -333,8 +333,13 @@ extension Start {
                     && Qwen4NetworkPolicy.flashNextWithheldReason($0) == nil
             } : []
         let combined = selectedModels + inventory.filter { !selectedIDs.contains($0.id) }
-        let (verified, modelHashes, modelHashFingerprints) = attachWeightHashes(
-            to: combined, verifiedWeightHashesFile: VerifiedWeightHashStore.path())
+        let registrationRead = Self.registrationRead(of: selectedModels, autopilot: autopilot)
+        let readOnce = registrationRead == nil ? Self.readOnce(for: selectedModels) : nil
+        let (verified, modelHashes, modelHashFingerprints) = registrationRead == nil
+            ? attachWeightHashes(
+                to: combined, verifiedWeightHashesFile: VerifiedWeightHashStore.path(),
+                readOnce: readOnce, chosen: selectedIDs)
+            : (combined, hashes: [:], fingerprints: [:])
         let models = verified.filter { selectedIDs.contains($0.id) }
         // Saved consent: the Autopilot set is the persisted selection plus
         // every verified catalog build in the cache this Mac can run. Builds
@@ -442,7 +447,9 @@ extension Start {
             autopilotInventory: autopilotInventory,
             autopilotPendingCandidates: autopilotPending,
             apnsRelayAvailable: Self.servingAPNsAvailable,
-            localOnlyModelIDs: localOnlyModelIDs
+            localOnlyModelIDs: localOnlyModelIDs,
+            readOnce: readOnce,
+            registrationRead: registrationRead
         )
 
         do {
@@ -611,6 +618,7 @@ extension Start {
                 return
             }
             if !schedule.isActiveNow() {
+                selection.noteWaitsForWindow()
                 let wait = schedule.durationUntilNextActive()
                 print("Outside availability schedule; next window opens in \(formatDuration(wait)).")
                 if try await waitOutsideSchedule(seconds: wait, coordinatorURL: loopConfig.coordinatorURL) { return }
@@ -638,6 +646,7 @@ extension Start {
                 print("Availability window closed; disconnected until the next scheduled window.")
             }
             if await loop.hasPersistedModelSwitch { selection.notePersistedSwitch() }
+            if let numbers = await loop.registrationNumbers { selection.noteRegistrationNumbers(numbers) }
             selection.noteAutopilotCachedBuilds(await loop.autopilotCachedBuildHashes)
         }
     }

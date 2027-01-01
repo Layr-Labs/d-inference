@@ -124,12 +124,16 @@ actor KVPoolReclaimer {
     /// back-to-back requests does not start the next one on an empty pool.
     static let idleSweepDelay: Duration = .seconds(5)
 
+    /// `releasableBytes`: checkpoints waiting in memory, which admission takes
+    /// before it would refuse a request.
     static func proactiveWindow(
-        idle: Bool, reclaimableBytes: UInt64, remainingBytes: UInt64, thresholdBytes: UInt64
+        idle: Bool, reclaimableBytes: UInt64, remainingBytes: UInt64, releasableBytes: UInt64 = 0,
+        thresholdBytes: UInt64
     ) -> SweepWindow {
         if idle { return .idle }
+        let (left, unlimited) = remainingBytes.addingReportingOverflow(releasableBytes)
         let (margin, overflow) = reclaimableBytes.addingReportingOverflow(thresholdBytes)
-        return remainingBytes < (overflow ? .max : margin) ? .pressure : .closed
+        return !unlimited && left < (overflow ? .max : margin) ? .pressure : .closed
     }
 
     private let telemetry = TelemetryStore()

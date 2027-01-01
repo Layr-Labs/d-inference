@@ -37,7 +37,7 @@ struct SDKChipScopedDefaultsTests {
         let settings = SDKFeatureDefaults.qwen4A3BUltraSettings
         let installed = Dictionary(uniqueKeysWithValues: settings.map { ($0.key, $0.value) })
         let rollbacks = Dictionary(uniqueKeysWithValues: settings.map { ($0.key, $0.rollback) })
-        #expect(settings.count == 89)
+        #expect(settings.count == 132)
         #expect(Set(settings.map(\.key)).count == settings.count)
         #expect(SDKFeatureDefaults.shippingProfiles["applegpu_g17d"] == installed)
         #expect(SDKFeatureDefaults.shippingProfiles["applegpu_g17s"] == SDKFeatureDefaults.m5MaxSettings)
@@ -53,6 +53,8 @@ struct SDKChipScopedDefaultsTests {
         #expect(installed["DARKBLOOM_QWEN4_QSA_B3_K_FIRST"] == "1")
         #expect(rollbacks["DARKBLOOM_QWEN4_QSA_B3_K_FIRST"] == "0")
         #expect(installed["DARKBLOOM_MTP_DEFER_RECURRENT_COMMIT"] == "1")
+        #expect(installed["DARKBLOOM_QWEN4_MTP_GRAMMAR_GROUPS"] == "1")
+        #expect(rollbacks["DARKBLOOM_QWEN4_MTP_GRAMMAR_GROUPS"] == "0")
         // The copy head and the n-gram table residency keep the SDK defaults.
         #expect(installed["DARKBLOOM_QWEN4_MTP_COPY_HEAD_WAIT"] == nil)
         #expect(installed[Qwen4NgramResidency.residencyEnvironmentKey] == nil)
@@ -153,8 +155,9 @@ struct SDKChipScopedDefaultsTests {
     }
 
     @Test func rowBlocksRollbackClearsOnlyAParentsMarkedDefault() {
+        // In a build without the default: every chip has it on since 0.11.3.
         let key = "DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS"
-        let ultra = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Ultra")
+        let ultra = SDKFeatureDefaults.onByDefault
         #expect(!SDKFeatureDefaults.m5UltraOnly.contains(key))
         #expect(SDKFeatureDefaults.injectableKeys.contains(key))
         let parent = [SDKFeatureDefaults.injectedMarkerKey: key, key: "1"]
@@ -170,7 +173,12 @@ struct SDKChipScopedDefaultsTests {
     }
 
     @Test func ultraKeepsBothGemmaDefaultsAndOlderChipsKeepGlobalDefaults() {
-        let scoped = ["DARKBLOOM_GEMMA4_FUSED_NORMS", "DARKBLOOM_GEMMA_LAYER_SUBMIT", "DARKBLOOM_GEMMA4_NAX_GROUP32"]
+        let scoped = ["DARKBLOOM_GEMMA4_FUSED_NORMS", "DARKBLOOM_GEMMA_LAYER_SUBMIT", "DARKBLOOM_GEMMA4_NAX_GROUP32",
+                      "DARKBLOOM_INKLING2_PREP_ANY_LENGTH", "DARKBLOOM_PREFIX_CACHE_SSD_FAST_PLANES",
+                      "DARKBLOOM_STARTUP_EARLY_READ", "DARKBLOOM_STARTUP_MANY_READERS",
+                      "DARKBLOOM_START_READ_ONCE", "DARKBLOOM_START_LIST_WITH_READ", "DARKBLOOM_START_MODEL_BY_MODEL",
+                      "DARKBLOOM_STARTUP_WEIGHTS_IN_PLACE", "DARKBLOOM_KNOWN_WEIGHT_FILES",
+                      "DARKBLOOM_FAST_TOKENIZER_JSON"]
         #expect(SDKFeatureDefaults.m5UltraOnly == scoped)
         for key in scoped {
             #expect(!SDKFeatureDefaults.onByDefault.contains(key), "\(key)")
@@ -179,10 +187,115 @@ struct SDKChipScopedDefaultsTests {
             #expect(LaunchAgent.passthroughEnvKeys.contains(key), "\(key)")
         }
         #expect(SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Ultra")
-            == SDKFeatureDefaults.onByDefault + scoped)
-        for chip in ["Apple M5", "Apple M5 Pro", "Apple M3 Ultra", "Apple M4 Max", "Unknown"] {
-            #expect(SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip) == SDKFeatureDefaults.onByDefault, "\(chip)")
+            == SDKFeatureDefaults.onByDefault + scoped + SDKFeatureDefaults.inklingDrafterKeys)
+        let measuring = SDKFeatureDefaults.inklingOnOtherChips
+            .filter { !SDKFeatureDefaults.inklingFixedCount.contains($0) }
+        for chip in ["Apple M5", "Apple M5 Pro"] {
+            #expect(SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip)
+                == SDKFeatureDefaults.onByDefault + measuring, "\(chip)")
         }
+        for chip in ["Apple M3 Max", "Apple M4 Max", "Unknown"] {
+            #expect(SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip)
+                == SDKFeatureDefaults.onByDefault + measuring + SDKFeatureDefaults.inklingBeforeM5, "\(chip)")
+        }
+    }
+
+    /// A start reads its models sooner on an M5 Ultra only. Every other chip leaves it out and clears what an M5
+    /// Ultra's parent process passed on; an operator's value wins everywhere, and the emergency off leaves it out.
+    @Test(arguments: SDKFeatureDefaults.startupReadsSooner + SDKFeatureDefaults.startupReadsOnce)
+    func aStartReadsSoonerOnAnM5UltraOnly(_ key: String) {
+        let ultra = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Ultra")
+        let parent = SDKFeatureDefaults.plan(onByDefault: ultra, environment: [:])
+        #expect(parent.set[key] == "1")
+        #expect(SDKFeatureDefaults.fasterIn0113.contains(key))
+        #expect(!SDKFeatureDefaults.leavingOut(ultra, in: [SDKFeatureDefaults.faster0113Key: "0"]).contains(key))
+        for own in ["0", "9"] {
+            #expect(SDKFeatureDefaults.plan(onByDefault: ultra, environment: [key: own]).set[key] == nil)
+        }
+        for chip in [
+            "Apple M5 Max", "Apple M5 Pro", "Apple M5", "Apple M4 Max", "Apple M4 Pro", "Apple M4", "Apple M3 Ultra",
+            "Apple M3 Max", "Apple M2 Ultra", "Apple M2 Max", "Apple M1 Ultra", "Apple M1", "Unknown",
+        ] {
+            let list = SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip)
+            #expect(!list.contains(key), "\(chip)")
+            #expect(SDKFeatureDefaults.plan(onByDefault: list, environment: [:]).set[key] == nil, "\(chip)")
+            #expect(SDKFeatureDefaults.plan(onByDefault: list, environment: parent.set).unset.contains(key), "\(chip)")
+        }
+    }
+
+    /// The readers of a start take what an M5 Ultra's start sets, in the terminal and in the installed service, and
+    /// each `0` and the emergency off reach them there. A switch that needs another one is off with it.
+    @Test func aStartReadsOnceOnAnM5UltraAndEachPartHasItsWayBack() {
+        let once = StartupReadOnce.environmentKey, list = RegistrationRead.environmentKey
+        let each = StartupModelReads.environmentKey, inPlace = StartupWeightReading.weightsInPlaceKey
+        let ultra = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Ultra")
+        for installed in [false, true] {
+            func on(_ own: [String: String]) -> [Bool] {
+                let given = installed ? LaunchAgent.passthroughEnvironment(from: own, injected: []) : own
+                let start = given.merging(SDKFeatureDefaults.plan(onByDefault: ultra, environment: given).set) { $1 }
+                return [
+                    StartupReadOnce.isOn(environment: start), RegistrationRead.isOn(environment: start),
+                    StartupModelReads.isOn(environment: start), start[inPlace] == "1",
+                    start[KnownWeightFiles.environmentKey] == "1", start[FastTokenizerJSON.environmentKey] == "1",
+                ]
+            }
+            #expect(on([:]) == [true, true, true, true, true, true])
+            #expect(on([once: "0"]) == [false, false, false, true, true, true])
+            #expect(on([list: "0"]) == [true, false, false, true, true, true])
+            #expect(on([each: "0"]) == [true, true, false, true, true, true])
+            #expect(on([inPlace: "0"]) == [true, true, true, false, true, true])
+            #expect(on([KnownWeightFiles.environmentKey: "0"]) == [true, true, true, true, false, true])
+            #expect(on([FastTokenizerJSON.environmentKey: "0"]) == [true, true, true, true, true, false])
+            #expect(!on([SDKFeatureDefaults.faster0113Key: "0"]).contains(true))
+            #expect(on([SDKFeatureDefaults.faster0113Key: "0", once: "1"]) == [true, false, false, false, false, false])
+        }
+    }
+
+    @Test func anM3UltrasListReachesNoOtherChip() {
+        let key = "DARKBLOOM_TEST_M3_ULTRA_SWITCH"
+        func on(_ chip: String) -> [String] {
+            SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip, m3Ultra: [key])
+        }
+        #expect(on("Apple M3 Ultra") == SDKFeatureDefaults.onByDefault + [key] + SDKFeatureDefaults.inklingDrafterKeys
+            + SDKFeatureDefaults.inklingBeforeM5)
+        for chip in ["Apple M5 Ultra", "Apple M5 Max", "Apple M4 Max", "Apple M3 Max", "Apple M3", "Unknown"] {
+            #expect(!on(chip).contains(key), "\(chip)")
+        }
+        #expect(SDKFeatureDefaults.m3UltraOnly == ["DARKBLOOM_INKLING2_CERTIFIED_BAN"])
+    }
+
+    /// Inkling 2's small output head beside a banned token acts only with a fixed draft count: it is on by default on an
+    /// M3 Ultra and an M5 Max, not on an M5 Ultra, whose kernel list was recorded without it. An operator's value arrives, from a terminal and in the installed service, the
+    /// emergency off leaves it out, an M5 Ultra clears what another chip's parent process passed on, and the start line
+    /// names it with its value.
+    @Test func inklingsBannedTokenHeadIsOnWithAFixedDraftCountOnly() throws {
+        let key = "DARKBLOOM_INKLING2_CERTIFIED_BAN", ultra = "Apple M3 Ultra"
+        #expect(SDKFeatureDefaults.injectableKeys.contains(key) && SDKFeatureDefaults.fasterIn0113.contains(key))
+        for installed in [false, true] {
+            func read(_ values: [String: String], _ chip: String = ultra) -> String? {
+                InklingDrafterDefaultsTests.started(values, chip: chip, installed: installed)[key]
+            }
+            #expect(read([:]) == "1")
+            #expect(read([key: "0"]) == "0")
+            #expect(read([SDKFeatureDefaults.faster0113Key: "0"]) == nil)
+            #expect(read([SDKFeatureDefaults.faster0113Key: "0", key: "1"]) == "1")
+            #expect(read([:], "Apple M5 Max") == "1")
+            for chip in [
+                "Apple M5 Pro", "Apple M5", "Apple M4 Max", "Apple M3 Max", "Apple M3", "Apple M2 Ultra", "Unknown",
+            ] {
+                #expect(read([:], chip) == nil, "\(chip)")
+                #expect(read([key: "1"], chip) == "1", "\(chip)")
+            }
+            #expect(read([:], "Apple M5 Ultra") == nil)
+            #expect(read([key: "1"], "Apple M5 Ultra") == "1")
+        }
+        let parent = SDKFeatureDefaults.plan(
+            onByDefault: SDKFeatureDefaults.chipScopedOnByDefault(chipName: ultra), environment: [:])
+        let child = SDKFeatureDefaults.plan(
+            onByDefault: SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Ultra"), environment: parent.set)
+        #expect(child.unset.contains(key))
+        let line = try #require(SDKFeatureDefaults.summary(environment: [key: "1"], injected: [key]))
+        #expect(line.contains("\(key)=1"))
     }
 
     @Test(arguments: ["Apple M5 Max", "Apple M5 Ultra"])
@@ -221,12 +334,13 @@ struct SDKChipScopedDefaultsTests {
             "DARKBLOOM_QWEN4_QSA_SELECTOR_V2", "DARKBLOOM_QWEN4_QSA_GATHER_V2",
             "DARKBLOOM_QWEN4_MIRROR_BOUNDED", "DARKBLOOM_QWEN4_SPARSE_VERIFY_BATCH"])
         let defaults = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Max")
-        #expect(Set(defaults) == Set(SDKFeatureDefaults.onByDefault).union(expected))
+        #expect(Set(defaults)
+            == Set(SDKFeatureDefaults.onByDefault).union(expected).union(SDKFeatureDefaults.inklingOnOtherChips))
         let parent = SDKFeatureDefaults.plan(onByDefault: defaults, environment: [:])
         let forwarded = LaunchAgent.passthroughEnvironment(from: parent.set, injected: [])
         let pro = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Pro")
         let child = SDKFeatureDefaults.plan(onByDefault: pro, environment: parent.set)
-        #expect(Set(child.unset) == expected)
+        #expect(Set(child.unset) == expected.union(SDKFeatureDefaults.inklingFixedCount))
         for key in expected {
             #expect(parent.set[key] == "1" && forwarded[key] == nil, "\(key)")
             for word in ["0", "off", "false", "no"] {
@@ -247,7 +361,30 @@ struct SDKChipScopedDefaultsTests {
         let maxDefaults = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Max")
         let child = SDKFeatureDefaults.plan(onByDefault: maxDefaults, environment: parent.set)
         #expect(child.set[SDKFeatureDefaults.qwen4CohortRowsKey] == nil)
-        #expect(Set(child.unset) == [GemmaLayerSubmission.environmentKey, SDKFeatureDefaults.gemmaGroup32Experts])
+        // The Max keeps one of the Ultra's Gemma switches and clears all the others.
+        #expect(Set(child.unset) == Set(SDKFeatureDefaults.m5UltraOnly + SDKFeatureDefaults.inklingDrafterKeys)
+            .subtracting(maxDefaults))
+        #expect(child.unset.contains(GemmaLayerSubmission.environmentKey)
+            && child.unset.contains(SDKFeatureDefaults.gemmaGroup32Experts))
+    }
+
+    @Test func fastRestorePlanesAreOnOnM5UltraAndZeroRollsThemBack() {
+        let key = SDKFeatureDefaults.fastRestorePlanes
+        let ultra = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Ultra")
+        let plan = SDKFeatureDefaults.plan(onByDefault: ultra, environment: [:])
+        #expect(SSDPrefixCachePolicy.fastPlanes(environment: plan.set))
+        #expect(LaunchAgent.passthroughEnvironment(from: plan.set)[key] == nil)
+        for word in ["0", "off", "false", "no"] {
+            let service = LaunchAgent.passthroughEnvironment(from: [key: word], injected: [])
+            #expect(service[key] == word)
+            #expect(SDKFeatureDefaults.plan(onByDefault: ultra, environment: service).set[key] == nil)
+            #expect(!SSDPrefixCachePolicy.fastPlanes(environment: service))
+        }
+        #expect(SDKFeatureDefaults.fasterIn0113.contains(key))
+        #expect(!SDKFeatureDefaults.leavingOut(ultra, in: [SDKFeatureDefaults.faster0113Key: "0"]).contains(key))
+        let other = SDKFeatureDefaults.plan(
+            onByDefault: SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Max"), environment: [:])
+        #expect(!SSDPrefixCachePolicy.fastPlanes(environment: other.set))
     }
 
     @Test func theDefaultGemmaSwitchSetsTheMeasuredStrideAndZeroStillKillsIt() {

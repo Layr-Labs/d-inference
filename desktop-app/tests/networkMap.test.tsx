@@ -63,6 +63,14 @@ it('shows real totals and keeps a chosen region while the pointer explores other
   expect(screen.getByText('55 Macs · Tokyo, Japan and 5 nearby')).toBeVisible();
 });
 
+it('credits DB-IP under the map, with and without places', () => {
+  const { rerender } = render(<NetworkMap network={networkFromStats(stats)} />);
+  expect(screen.getByRole('button', { name: 'IP Geolocation by DB-IP' })).toBeVisible();
+  rerender(<NetworkMap />);
+  expect(screen.getByText('Location data unavailable')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'IP Geolocation by DB-IP' })).toBeVisible();
+});
+
 it('groups many regions sharing one cell in time linear in their number', () => {
   const regions = Array.from({ length: 100_000 }, (_, index) => ({
     place: `Region ${index}`,

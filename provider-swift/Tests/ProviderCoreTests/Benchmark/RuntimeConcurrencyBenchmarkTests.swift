@@ -96,6 +96,10 @@ struct RuntimeConcurrencyBenchmarkTests {
         let topK = RuntimeConcurrencyBenchmark.RowSampling(temperature: 1, topP: 0.95, topK: 20)
         #expect(topK.isValid)
         #expect(topK.bodyFields(row: 5)["top_k"] as? Int == 20)
+        #expect(greedy.bodyFields(row: 0)["chat_template_kwargs"] == nil, "the model's own default unless asked")
+        let plain = RuntimeConcurrencyBenchmark.RowSampling(thinking: false)
+        #expect(plain.isValid)
+        #expect(plain.bodyFields(row: 2)["chat_template_kwargs"] as? [String: Bool] == ["enable_thinking": false])
         for bad in [
             RuntimeConcurrencyBenchmark.RowSampling(temperature: -1),
             .init(temperature: .nan), .init(temperature: 3), .init(topP: 0), .init(topP: 1.5),

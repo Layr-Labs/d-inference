@@ -170,7 +170,30 @@ extension TinyModelLoadTests {
             try await load(change, moment, mode: .fast)
         }
 
-        private func load(_ change: Change, _ moment: Moment, mode: VerifiedReadMode) async throws {
+        /// The same where a start read the files early, beside the model before
+        /// this one (`StartupWeightReading`). A change before the load comes
+        /// after that read, and leads to exactly what it leads to today.
+        @Test(arguments: Change.allCases, Moment.allCases)
+        func aChangeAfterAnEarlyReadIsRefusedOrDoesNotReachTheModel(change: Change, moment: Moment) async throws {
+            try await load(change, moment, mode: nil)
+        }
+
+        /// The same where the load takes the weights from the read that verified
+        /// them (`HeldWeightTensors`): every change leads to exactly what it
+        /// leads to without that.
+        @Test(arguments: Change.allCases, Moment.allCases)
+        func aChangeToHeldWeightsIsRefusedOrDoesNotReachTheModel(change: Change, moment: Moment) async throws {
+            var mode = VerifiedReadMode.fast
+            mode.holds = true
+            let before = HeldWeightTensors.handOvers.loads
+            try await load(change, moment, mode: mode)
+            // Taken from memory unless the file had changed by then.
+            let changed = moment == .beforeTheLoad && [.weightByte, .weightFile, .removedWeights].contains(change)
+            #expect(HeldWeightTensors.handOvers.loads == before + (changed ? 0 : 1))
+        }
+
+        /// `mode` nil: the load takes an early read.
+        private func load(_ change: Change, _ moment: Moment, mode: VerifiedReadMode?) async throws {
             _ = LiveInferenceFixtures.ensureMetallibColocated()
             let checkpoint = try TinyModelCheckpoint(seed: 51)
             defer { checkpoint.remove() }
@@ -182,9 +205,22 @@ extension TinyModelLoadTests {
                 let server = StandaloneServer(
                     config: StandaloneServerConfig(mtpMode: .off), models: [try checkpoint.scannedModelInfo()],
                     kvBudgetForTesting: ScriptedProviderMemory.budget(modelIDs: [modelID]))
+                let reading = StartupWeightReading(environment: [
+                    StartupWeightReading.earlyReadKey: "1", StartupWeightReading.manyReadersKey: "1",
+                ])
+                defer { reading.end() }
+                if mode == nil {
+                    await server.setStartupReading(reading)
+                    let directory = try #require(ModelScanner.resolveLocalPath(modelID: modelID))
+                    reading.willLoad("before", next: .init(id: modelID, directory: directory), nobodyIsServed: true)
+                    reading.weightsAreInPlace { directory, _ in VerifiedWeightFiles.read(snapshotDir: directory) }
+                    await Task.detached { reading.waitUntilRead() }.value
+                    reading.willLoad(modelID, next: nil, nobodyIsServed: true)
+                    if moment == .beforeTheLoad { try Self.apply(change, in: snapshot) }
+                }
                 await server.setVerifiedLoadTestHooks(.init(
-                    readMode: mode,
-                    afterRead: { if moment == .beforeTheLoad { try Self.apply(change, in: $0) } },
+                    readMode: mode, kept: { _, _ in true },
+                    afterRead: { if mode != nil, moment == .beforeTheLoad { try Self.apply(change, in: $0) } },
                     afterWeights: { url in
                         if moment == .afterTheWeights {
                             #expect(throws: Never.self) { try Self.apply(change, in: url) }
@@ -257,4 +293,6 @@ extension StandaloneServer {
     fileprivate func setVerifiedLoadTestHooks(_ hooks: VerifiedLocalLoad.TestHooks) {
         verifiedLoadTestHooks = hooks
     }
+
+    fileprivate func setStartupReading(_ reading: StartupWeightReading) { startupReading = reading }
 }

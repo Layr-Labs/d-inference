@@ -209,13 +209,43 @@ public enum ServingProcessEnvironment {
         lock.lock()
         defer { lock.unlock() }
         guard launchRecord == nil else { return }
+        ignoredRecord = ignoredSettings(in: ProcessInfo.processInfo.environment)
         launchRecord = scrubAtLaunch(.live, injected: SDKFeatureDefaults.injectedKeys,
                                      qwen4ResidencyProjected: Qwen4NgramResidency.projectedHere)
+    }
+
+    /// The settings of `environment` a serving start leaves out because the
+    /// service does not take the value, by name: the release's own value applies.
+    static func ignoredSettings(
+        in environment: [String: String], injected: Set<String> = SDKFeatureDefaults.injectedKeys,
+        qwen4ResidencyProjected: Bool = Qwen4NgramResidency.projectedHere
+    ) -> [String] {
+        let governed = LaunchAgent.passthroughGovernedKeys
+        return disallowedKeys(in: environment, injected: injected, qwen4ResidencyProjected: qwen4ResidencyProjected)
+            .filter { governed.contains($0) && environment[$0]?.isEmpty == false }
+    }
+
+    /// The line naming them with the values the service takes, never the value it was given; nil when there are none.
+    static func ignoredLine(_ keys: [String]) -> String? {
+        guard !keys.isEmpty else { return nil }
+        return "Ignored, because this version does not take the value set: "
+            + keys.map { "\($0) (takes \(LaunchAgentForwardingRegistry.allowedValues($0)))" }.joined(separator: ", ")
+    }
+
+    /// `ignoredLine` for this process, once `scrubAtLaunch()` ran.
+    public static var ignoredAtLaunchLine: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return ignoredLine(ignoredRecord)
     }
 
     /// Whether, after the removal, nothing disallowed is left.
     static func scrubAtLaunch(_ variables: Variables, injected: Set<String>, qwen4ResidencyProjected: Bool) -> Bool {
         removeDisallowed(variables, injected: injected, qwen4ResidencyProjected: qwen4ResidencyProjected)
+        // As the installed service's plist carries it (`LaunchAgentForwardingRegistry.zeroStandsFor`).
+        for (key, value) in variables.read() where value == "0" {
+            if let back = LaunchAgentForwardingRegistry.zeroStandsFor[key] { variables.set(key, back) }
+        }
         return disallowedKeys(in: variables.read(), injected: injected,
                               qwen4ResidencyProjected: qwen4ResidencyProjected).isEmpty
     }
@@ -241,6 +271,7 @@ public enum ServingProcessEnvironment {
 
     private static let lock = NSLock()
     nonisolated(unsafe) private static var launchRecord: Bool?
+    nonisolated(unsafe) private static var ignoredRecord: [String] = []
 
     /// Checks the environment again when the serving process collects its
     /// posture: removes any disallowed variable set since launch (only this

@@ -44,7 +44,7 @@ public struct WeightHasher: Sendable {
     /// A file that `known` has a digest for is not read.
     public static func computeHash(
         snapshotDir: URL, modelID: String? = nil,
-        known: @escaping @Sendable (URL) -> SHA256Digest? = { _ in nil }
+        known: @escaping @Sendable (URL) -> Data? = { _ in nil }
     ) -> String? {
         let (_, paths) = ModelScanner.collectWeightFiles(in: snapshotDir)
         guard !paths.isEmpty else { return nil }
@@ -147,7 +147,7 @@ public struct WeightHasher: Sendable {
 
     static func hashFilesWithRelativeKey(
         _ files: [(file: URL, sortKey: String)], workers: Int,
-        known: @escaping @Sendable (URL) -> SHA256Digest? = { _ in nil }
+        known: @escaping @Sendable (URL) -> Data? = { _ in nil }
     ) -> String? {
         let sorted = files.sorted { $0.sortKey < $1.sortKey }
         let count = min(max(1, min(workers, 4)), sorted.count)
@@ -156,14 +156,14 @@ public struct WeightHasher: Sendable {
             DispatchQueue.concurrentPerform(iterations: count) { worker in
                 for index in stride(from: worker, to: sorted.count, by: count) {
                     let file = sorted[index].file
-                    results.store(known(file) ?? hashSingleFile(at: file), at: index)
+                    results.store(known(file) ?? hashSingleFile(at: file).map { Data($0) }, at: index)
                 }
             }
             let digests = results.snapshot()
             guard digests.allSatisfy({ $0 != nil }) else { return nil }
             var finalHasher = SHA256()
             for digest in digests {
-                digest!.withUnsafeBytes { finalHasher.update(bufferPointer: $0) }
+                finalHasher.update(data: digest!)
             }
             return finalHasher.finalize().map { String(format: "%02x", $0) }.joined()
         }
@@ -171,12 +171,10 @@ public struct WeightHasher: Sendable {
         // Combine per-file hashes in sorted order.
         var finalHasher = SHA256()
         for entry in sorted {
-            guard let fileDigest = known(entry.file) ?? hashSingleFile(at: entry.file) else {
+            guard let fileDigest = known(entry.file) ?? hashSingleFile(at: entry.file).map({ Data($0) }) else {
                 return nil
             }
-            // SHA256Digest doesn't conform to DataProtocol; use withUnsafeBytes
-            // to feed the raw 32-byte digest into the final hasher.
-            fileDigest.withUnsafeBytes { finalHasher.update(bufferPointer: $0) }
+            finalHasher.update(data: fileDigest)
         }
 
         let finalDigest = finalHasher.finalize()
@@ -340,13 +338,13 @@ public struct WeightHasher: Sendable {
 /// all synchronous workers have joined. Failed reads never form a partial hash.
 private final class OrderedFileDigests: @unchecked Sendable {
     private let lock = NSLock()
-    private var values: [SHA256Digest?]
+    private var values: [Data?]
     init(count: Int) { values = Array(repeating: nil, count: count) }
-    func store(_ value: SHA256Digest?, at index: Int) {
+    func store(_ value: Data?, at index: Int) {
         lock.lock(); defer { lock.unlock() }
         values[index] = value
     }
-    func snapshot() -> [SHA256Digest?] {
+    func snapshot() -> [Data?] {
         lock.lock(); defer { lock.unlock() }
         return values
     }

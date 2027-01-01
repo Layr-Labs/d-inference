@@ -254,7 +254,9 @@ where Inner.Context == BasicRequestContext {
             + ToolCallSchemaCounters.shared.prometheusMetrics
             + Qwen4StreamedCallCounters.shared.prometheusMetrics
             + MemoryOnlyCheckpointPool.shared.prometheusMetrics
+            + SSDHeldFiles.shared.prometheusMetrics
             + SSDWriteAdmissionMetrics.shared.prometheusMetrics
+            + SharedWayMetrics.prometheusMetrics
             + PressurePrometheusRenderer.render(await pressureSample())
             + ProviderAdmissionPrometheusRenderer.render(await admissionMetricsSample())
         if let hardwareMetrics { extra += await hardwareMetrics() }

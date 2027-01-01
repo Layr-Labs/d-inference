@@ -36,7 +36,7 @@ import DarkbloomClusterProcess
                 while not os.path.exists(root + '/release'): time.sleep(.01)
             """.utf8).write(to: script)
         }
-        func start(_ mode: String, milliseconds: UInt64 = 2500,
+        func start(_ mode: String, milliseconds: UInt64 = 30_000,
                    preflight: @escaping () throws -> Void = {}) throws -> GLM5NextCalibrationQuoteProcess {
             let child = try GLM5NextCalibrationQuoteProcess(launch: .init(executable: URL(fileURLWithPath: "/usr/bin/python3"),
                 arguments: [script.path, mode, root.path], environment: ["QUOTE_FIXTURE": "exact"],
@@ -45,7 +45,8 @@ import DarkbloomClusterProcess
             try child.start(); children.append(child); return child
         }
         func reported() throws {
-            let end = DispatchTime.now().uptimeNanoseconds + 2_000_000_000
+            // Starting python3 on a build machine can take seconds.
+            let end = DispatchTime.now().uptimeNanoseconds + 20_000_000_000
             while !FileManager.default.fileExists(atPath: root.appendingPathComponent("reported").path), DispatchTime.now().uptimeNanoseconds < end { usleep(5000) }
             try #require(FileManager.default.fileExists(atPath: root.appendingPathComponent("reported").path))
         }

@@ -86,7 +86,9 @@ enum ToolConstraintFactory {
     /// immutable `CompiledSeed` keyed by tokenizer identity, stop tokens,
     /// parallelism, mask policy, grammar text mode, and canonical compiled tool
     /// schemas. Each request owns its own lock and CoW memo tables and checks
-    /// exact `maxTokens`.
+    /// exact `maxTokens`. `compactsOversized` (a forced call) serves a grammar
+    /// past the state limit compacted (`GemmaByteNFABuilder.forced`); without it
+    /// that grammar throws, and an `auto` request goes on without one.
     static func cachedGemmaToolCallConstraint(
         mode: ToolConstraintMode,
         tools: [CompiledToolSchema],
@@ -96,7 +98,7 @@ enum ToolConstraintFactory {
         stopTokenIDs: Set<Int>,
         vocabulary: GemmaTokenVocabulary,
         masksEnabled: Bool = ToolConstraintMasks.isEnabled, cacheScope: String? = nil,
-        autoPlanning: Bool = false
+        autoPlanning: Bool = false, compactsOversized: Bool = false
     ) throws -> GemmaToolCallTokenConstraint {
         let key = partition(cacheScope).map { scope in GemmaToolSeedCacheKey(
             scope: scope,
@@ -105,6 +107,7 @@ enum ToolConstraintFactory {
             allowsParallel: allowsParallel,
             masksEnabled: masksEnabled,
             autoPlanning: autoPlanning,
+            compactsOversized: compactsOversized,
             gemmaGrammarText: GemmaGrammarText.enabled,
             tools: tools.map(CompiledToolSchemaKey.init)) }
         let seed: GemmaToolCallTokenConstraint.CompiledSeed
@@ -116,7 +119,7 @@ enum ToolConstraintFactory {
                 allowsParallel: allowsParallel,
                 vocabulary: vocabulary,
                 masksEnabled: masksEnabled,
-                minimumBudget: maxTokens, autoPlanning: autoPlanning)
+                minimumBudget: maxTokens, autoPlanning: autoPlanning, compactsOversized: compactsOversized)
             if let key, built.fitsCacheBudget { gemmaToolSeedCache.set(key, value: built, tokenizer: tokenizer) }
             seed = built
         }
@@ -342,7 +345,7 @@ enum ToolConstraintFactory {
                     maxTokens: maxTokens,
                     tokenizer: tokenizer,
                     stopTokenIDs: stopTokenIDs,
-                    vocabulary: vocabulary, cacheScope: cacheScope)
+                    vocabulary: vocabulary, cacheScope: cacheScope, compactsOversized: true)
                 let stops = try validatedStops(
                     request.stop, owner: "inference-enforced tool_choice"
                 ).map { Array($0.utf8) }
@@ -351,7 +354,7 @@ enum ToolConstraintFactory {
                     base: grammar, vocabulary: vocabulary, patterns: stops)
             } catch let error as ToolConstraintSchemaError {
                 throw MultiModelBatchSchedulerEngineError.invalidToolPayload(
-                    error.localizedDescription)
+                    error.localizedDescription, refusal: .unsupportedForcedToolChoice)
             }
         }
     }
@@ -376,6 +379,7 @@ enum ToolConstraintFactory {
         let allowsParallel: Bool
         let masksEnabled: Bool
         let autoPlanning: Bool
+        let compactsOversized: Bool
         let gemmaGrammarText: Bool
         let tools: [CompiledToolSchemaKey]
     }

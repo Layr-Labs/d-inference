@@ -161,13 +161,16 @@ extension ModelDownloader {
 
     internal static func ensureAvailableCapacity(at directory: URL, requiredBytes: Int64) throws {
         guard requiredBytes > 0 else { return }
-        let values = try directory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
-        let available = values.volumeAvailableCapacityForImportantUsage ?? Int64(values.volumeAvailableCapacity ?? 0)
+        let available = try availableCapacity(at: directory)
         guard available <= 0 || available >= requiredBytes else {
-            throw ModelCatalogError.downloadFailed(
-                "insufficient disk space: need \(requiredBytes) bytes, available \(available) bytes"
-            )
+            throw ModelCatalogError.insufficientDiskSpace(required: requiredBytes, available: available)
         }
+    }
+
+    /// Free bytes for a download at `directory`; 0 or less where the volume does not say.
+    internal static func availableCapacity(at directory: URL) throws -> Int64 {
+        let values = try directory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
+        return values.volumeAvailableCapacityForImportantUsage ?? Int64(values.volumeAvailableCapacity ?? 0)
     }
 }
 

@@ -69,10 +69,11 @@ final class SSDHybridCheckpointTestFixture: @unchecked Sendable {
                    losslessCompression: Bool = false,
                    maxWriteBytesPerDay: Int = 1 << 30,
                    writeBudget: SSDWriteBudget? = nil,
+                   sharedWriteBudgetAccount: SSDWriteRootBudget? = nil,
                    diskBudgetBytes: @escaping @Sendable () -> Int = { 1 << 30 },
                    donationRecorder: any PrefixCacheDonationRecording = PrefixCacheDonationTelemetry.shared,
                    utilityRetentionEnabled: Bool = false, keyFingerprint: String = "fixture-key", incrementalCheckpoints: Bool = false,
-                   parallelStage: Bool = true, ttlMode: SSDPrefixCachePolicy.TTLMode = .sliding,
+                   parallelStage: Bool = true, fastPlanes: Bool = false, ttlMode: SSDPrefixCachePolicy.TTLMode = .sliding,
                    memoryOnlyTier: MemoryOnlyCheckpointTier? = nil,
                    duplicateIdentityCache: Bool = false,
                    terminalGeneratedCheckpoint: Bool = false,
@@ -81,6 +82,7 @@ final class SSDHybridCheckpointTestFixture: @unchecked Sendable {
                    fullReadyAnchors: Bool = false,
                    fastCheckpointCodec: Bool = false,
                    coveredWritesOnly: Bool = false,
+                          heldFiles: SSDHeldFiles? = nil,
                    writeNowSeconds: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 },
                    maintainWholeRoot: @escaping @Sendable () -> Void = {}) throws -> SSDHybridCheckpointStore {
         let storeIdentity = overrideIdentity ?? identity
@@ -96,15 +98,16 @@ final class SSDHybridCheckpointTestFixture: @unchecked Sendable {
             root: modelRoot, dedicatedRoot: root, epochStore: epochStore, maxReadBytes: readCap,
             maxStageMillis: 1000, minEffectiveTokens: 256, ttlSeconds: 3600, ttlMode: ttlMode, strictFsync: false,
             nowSeconds: { Int64(Date().timeIntervalSince1970) }, diskBudgetBytes: diskBudgetBytes, maintainWholeRoot: maintainWholeRoot,
-            incrementalCheckpoints: incrementalCheckpoints, parallelStage: parallelStage,
+            incrementalCheckpoints: incrementalCheckpoints, parallelStage: parallelStage, fastPlanes: fastPlanes,
             fastCheckpointCodec: fastCheckpointCodec,
             memoryOnlyTier: memoryOnlyTier, duplicateIdentityCache: duplicateIdentityCache,
             terminalGeneratedCheckpoint: terminalGeneratedCheckpoint,
             exactBudgetAdmission: exactBudgetAdmission, fullReadyAnchors: fullReadyAnchors,
-            utilityRetentionEnabled: utilityRetentionEnabled, coveredWritesOnly: coveredWritesOnly),
+            utilityRetentionEnabled: utilityRetentionEnabled, coveredWritesOnly: coveredWritesOnly,
+            heldFiles: heldFiles),
             kekKey: key, kvBudget: useGlobalBudget ? budget : nil, diskBudget: diskBudget,
             maxWriteBytesPerDay: maxWriteBytesPerDay, writeBudget: writeBudget,
-            donationRecorder: donationRecorder, writeNowSeconds: writeNowSeconds)
+            sharedWriteBudgetAccount: sharedWriteBudgetAccount, donationRecorder: donationRecorder, writeNowSeconds: writeNowSeconds)
         store.scanOnDisk()
         return store
     }

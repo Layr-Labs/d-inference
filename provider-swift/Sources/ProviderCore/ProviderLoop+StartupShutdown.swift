@@ -29,6 +29,9 @@ extension ProviderLoop {
         stopLocalEndpoint()
         startupPreloadTask?.cancel()
         startupPreloadGateWaiter?.cancel()
+        startupModelReads?.stop()
+        startupReadOnce?.end()
+        earlyKernelList.end()
         cancelLoadWaiters()
         guard await stopAppAttestWorkerAndWait() else {
             writeDaemonState()

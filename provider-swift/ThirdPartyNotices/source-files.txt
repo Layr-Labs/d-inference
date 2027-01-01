@@ -1,0 +1,2331 @@
+Notices in single source files of the app.
+
+Apache License 2.0: splash.txt has the text. MIT License: mlx-swift-lm.txt has the text,
+with the copyright holders named here.
+
+------------------------------------------------------------------------
+libs/TOMLKit/Sources/CTOML/Sources/Array.cpp
+libs/TOMLKit/Sources/CTOML/Sources/Conversion.cpp
+libs/TOMLKit/Sources/CTOML/Sources/Conversion.hpp
+libs/TOMLKit/Sources/CTOML/Sources/Node.cpp
+libs/TOMLKit/Sources/CTOML/Sources/Table.cpp
+libs/TOMLKit/Sources/CTOML/include/CTOML/CTOML.h
+
+Copyright (c) 2021 Jeff Lebrun
+
+ Licensed under the MIT License.
+
+ The full text of the license can be found in the file named LICENSE.
+
+------------------------------------------------------------------------
+libs/TOMLKit/Sources/CTOML/Sources/toml.hpp
+
+----------------------------------------------------------------------------------------------------------------------
+
+toml++ v3.4.0
+https://github.com/marzer/tomlplusplus
+SPDX-License-Identifier: MIT
+
+----------------------------------------------------------------------------------------------------------------------
+
+-         THIS FILE WAS ASSEMBLED FROM MULTIPLE HEADER FILES BY A SCRIPT - PLEASE DON'T EDIT IT DIRECTLY            -
+
+If you wish to submit a contribution to toml++, hooray and thanks! Before you crack on, please be aware that this
+file was assembled from a number of smaller files by a python script, and code contributions should not be made
+against it directly. You should instead make your changes in the relevant source file(s). The file names of the files
+that contributed to this header can be found at the beginnings and ends of the corresponding sections of this file.
+
+----------------------------------------------------------------------------------------------------------------------
+
+TOML Language Specifications:
+latest:      https://github.com/toml-lang/toml/blob/master/README.md
+v1.0.0:      https://toml.io/en/v1.0.0
+v0.5.0:      https://toml.io/en/v0.5.0
+changelog:   https://github.com/toml-lang/toml/blob/master/CHANGELOG.md
+
+----------------------------------------------------------------------------------------------------------------------
+
+MIT License
+
+Copyright (c) Mark Gillard <mark.gillard@outlook.com.au>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+----------------------------------------------------------------------------------------------------------------------
+
+------------------------------------------------------------------------
+libs/TOMLKit/Sources/CTOML/Sources/toml.hpp
+
+utf8_decoder based on this: https://bjoern.hoehrmann.de/utf-8/decoder/dfa/
+Copyright (c) 2008-2009 Bjoern Hoehrmann <bjoern@hoehrmann.de>
+
+------------------------------------------------------------------------
+libs/TOMLKit/Sources/TOMLKit/Decoder/InternalTOMLDecoder.swift
+libs/TOMLKit/Sources/TOMLKit/Decoder/KeyedDecodingContainerProtocol.swift
+libs/TOMLKit/Sources/TOMLKit/Decoder/SingleValueDecodingContainer.swift
+libs/TOMLKit/Sources/TOMLKit/Decoder/TOMLDecoder.swift
+libs/TOMLKit/Sources/TOMLKit/Decoder/UnkeyedDecodingContainer.swift
+libs/TOMLKit/Sources/TOMLKit/Encoder/InternalTOMLEncoder.swift
+libs/TOMLKit/Sources/TOMLKit/Encoder/KeyedEncodingContainer.swift
+libs/TOMLKit/Sources/TOMLKit/Encoder/SingleValueEncodingContainer.swift
+libs/TOMLKit/Sources/TOMLKit/Encoder/TOMLEncoder.swift
+libs/TOMLKit/Sources/TOMLKit/Encoder/UnkeyedEncodingContainer.swift
+libs/TOMLKit/Sources/TOMLKit/FormatOptions.swift
+libs/TOMLKit/Sources/TOMLKit/Operators&Extensions.swift
+libs/TOMLKit/Sources/TOMLKit/TOML Data Types/TOMLArray/TOMLArray+CollectionConformance.swift
+libs/TOMLKit/Sources/TOMLKit/TOML Data Types/TOMLArray/TOMLArray.swift
+libs/TOMLKit/Sources/TOMLKit/TOML Data Types/TOMLArray/TOMLArrayIterator.swift
+libs/TOMLKit/Sources/TOMLKit/TOML Data Types/TOMLDate&Time&DateTime.swift
+libs/TOMLKit/Sources/TOMLKit/TOML Data Types/TOMLInt.swift
+libs/TOMLKit/Sources/TOMLKit/TOML Data Types/TOMLTable/TOMLTable+CollectionFunctions.swift
+libs/TOMLKit/Sources/TOMLKit/TOML Data Types/TOMLTable/TOMLTable.swift
+libs/TOMLKit/Sources/TOMLKit/TOML Data Types/TOMLTable/TOMLTableIterator.swift
+libs/TOMLKit/Sources/TOMLKit/TOML Data Types/TOMLValueConvertible+Int.swift
+libs/TOMLKit/Sources/TOMLKit/TOML Data Types/TOMLValueConvertible.swift
+libs/TOMLKit/Sources/TOMLKit/TOMLCodingKey.swift
+libs/TOMLKit/Sources/TOMLKit/TOMLParseError.swift
+libs/TOMLKit/Sources/TOMLKit/TOMLType.swift
+libs/TOMLKit/Sources/TOMLKit/TOMLValue/TOMLValue+Initializers.swift
+libs/TOMLKit/Sources/TOMLKit/TOMLValue/TOMLValue.swift
+libs/TOMLKit/Sources/TOMLKit/ValueOptions.swift
+
+Copyright (c) 2024 Jeff Lebrun
+
+ Licensed under the MIT License.
+
+ The full text of the license can be found in the file named LICENSE.
+
+------------------------------------------------------------------------
+libs/darkbloom-cluster/Sources/DarkbloomClusterRemote/ClusterIncidentGuidance.swift
+
+Turns cluster failures into something a person can act on (PROD-PLAN S24).
+
+Ported from the design of the owner's oMLX `omlx/cluster/guidance.py`
+(Apache-2.0, multi-contributor upstream code; the stable machine codes are
+the maintainer's): an accurate but unreadable error maps to a title, a plain
+explanation and concrete next steps, and to a stable `code` that incidents
+record next to the redacted message so failures that reach the same advice
+group together. The oMLX codes are kept where the failure is the same
+(`host_key_unknown`, `login_rejected`, `peer_unreachable`, `peer_timeout`,
+`model_stage_incomplete`, `plan_changed`, `version_mismatch`, ...). Darkbloom
+adds the failures its own launches produce (wired memory a dead rank left,
+the device journal, the collective progress guard, the link control
+follower, the native bootstrap) and a classified `reason` for every failure.
+
+Pure string handling: no I/O, testable, cheap.
+
+------------------------------------------------------------------------
+libs/darkbloom-cluster/Sources/DarkbloomClusterRemote/ClusterIncidentLog.swift
+
+Durable cluster incident log (PROD-PLAN S24).
+
+Ported from the design of the owner's oMLX `omlx/cluster/incidents.py`
+(Apache-2.0, multi-contributor upstream code; see ACKNOWLEDGEMENTS): every
+abnormal end state of a cluster session becomes one durable, already
+redacted record in the install's `cluster/incidents.json`. Readers poll with
+a `since` cursor and merge; nothing a reader does can erase a record.
+Dismissal is the only removal path, and supersession ("launch #4 replaces
+#3") flags the earlier record but keeps it.
+
+Differences from oMLX, for Darkbloom: several processes write the same file
+(the serving provider, the follower member, the `cluster incidents`
+command), so every change re-reads the file under an advisory lock instead
+of trusting a per-process copy; every launch failure carries a classified
+`reason_code` (46 of the owner's 58 oMLX incidents were launch failures and
+all 58 were left `unknown_failure`); a record names the rank and model it is
+about. The file keeps oMLX's field names, so the owner's tools read it.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/3rdparty/dlpack/include/dlpack/dlpack.h
+
+!
+ Copyright (c) 2017 by Contributors
+\file dlpack.h
+\brief The common header of DLPack.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/3rdparty/picojson/picojson.h
+
+Copyright 2009-2010 Cybozu Labs, Inc.
+Copyright 2011-2014 Kazuho Oku
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice,
+   this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/compiled_grammar.cc
+
+!
+ Copyright (c) 2025 by Contributors
+\file xgrammar/compiled_grammar.cc
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/compiled_grammar_impl.h
+
+!
+ Copyright (c) 2024 by Contributors
+\file xgrammar/compiled_grammar_impl.h
+\brief The header for the data structures of the compiled grammar.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/config.cc
+
+!
+ Copyright (c) 2025 by Contributors
+\file xgrammar/config.cc
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/earley_parser.cc
+
+!
+ Copyright (c) 2025 by Contributors
+\file xgrammar/earley_parser.cc
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/earley_parser.h
+
+!
+ Copyright (c) 2025 by Contributors
+\file xgrammar/earley_parser.h
+\brief The header for the definition of the Earley parser.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/ebnf_script_creator.h
+
+!
+ Copyright (c) 2024 by Contributors
+\file xgrammar/ebnf_script_creator.h
+\brief The header for the creating EBNF script.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/fsm.cc
+
+!
+ Copyright (c) 2025 by Contributors
+\file xgrammar/fsm.cc
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/fsm.h
+
+!
+ Copyright (c) 2025 by Contributors
+\file xgrammar/fsm.h
+\note For functions accepting a pointer to a container as result, the container will be cleared
+before the result is stored.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/fsm_builder.cc
+
+!
+ Copyright (c) 2025 by Contributors
+\file xgrammar/fsm_builder.cc
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/fsm_builder.h
+
+!
+ Copyright (c) 2025 by Contributors
+\file xgrammar/fsm_builder.h
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/grammar.cc
+
+!
+ Copyright (c) 2024 by Contributors
+\file xgrammar/grammar.cc
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/grammar_builder.h
+
+!
+ Copyright (c) 2024 by Contributors
+\file xgrammar/grammar_builder.h
+\brief The header for the building the BNF AST.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/grammar_compiler.cc
+
+!
+ Copyright (c) 2024 by Contributors
+\file xgrammar/compiler.cc
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/grammar_functor.cc
+
+!
+ Copyright (c) 2024 by Contributors
+\file xgrammar/grammar_functor.cc
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/grammar_functor.h
+
+!
+ Copyright (c) 2024 by Contributors
+\file xgrammar/grammar_functor.h
+\brief The header for the simplification of the BNF AST.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/grammar_impl.h
+
+!
+ Copyright (c) 2024 by Contributors
+\file xgrammar/grammar.h
+\brief The header for the support of grammar-guided generation.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/grammar_matcher.cc
+
+!
+ Copyright (c) 2024 by Contributors
+\file xgrammar/grammar_matcher.cc
+\brief This source file implement the matcher class, especially the logic related to LLM tokens,
+like accepting tokens, leveraging the token mask cache to generate the mask, etc. matcher_base.cc
+implements the basic matching algorithm from strings to grammar.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/grammar_parser.cc
+
+!
+ Copyright (c) 2024 by Contributors
+\file xgrammar/grammar_parser.cc
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/grammar_parser.h
+
+!
+ Copyright (c) 2024 by Contributors
+\file xgrammar/grammar_parser.h
+\brief The header for the parser of BNF/EBNF grammar into BNF AST.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/grammar_printer.cc
+
+!
+ Copyright (c) 2024 by Contributors
+\file xgrammar/grammar_printer.cc
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/grammar_printer.h
+
+!
+ Copyright (c) 2024 by Contributors
+\file xgrammar/grammar_printer.h
+\brief The header for printing the AST of a BNF grammar.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/json_schema_converter.cc
+
+!
+ Copyright (c) 2024 by Contributors
+\file xgrammar/json_schema_converter.cc
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/json_schema_converter.h
+
+!
+ Copyright (c) 2024 by Contributors
+\file xgrammar/json_schema_converter.h
+\brief Convert a JSON schema string to EBNF grammar string.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/regex_converter.cc
+
+!
+ Copyright (c) 2024 by Contributors
+\file xgrammar/regex_converter.cc
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/regex_converter.h
+
+!
+ Copyright (c) 2024 by Contributors
+\file xgrammar/regex_converter.h
+\brief Convert a regex string to EBNF grammar string.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/structural_tag.cc
+
+!
+ Copyright (c) 2024 by Contributors
+\file xgrammar/structural_tag.cc
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/structural_tag.h
+
+!
+ Copyright (c) 2024 by Contributors
+\file xgrammar/structural_tag_impl.h
+\brief The implementation header for the structural tag.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/support/compact_2d_array.h
+
+!
+Copyright (c) 2024 by Contributors
+\file xgrammar/support/compact_2d_array.h
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/support/container.h
+
+!
+ Copyright (c) 2025 by Contributors
+\file xgrammar/support/container.h
+\brief The header for container.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/support/cpptrace.h
+
+!
+Copyright (c) 2024 by Contributors
+\file xgrammar/support/cpptrace.h
+\details This file is an encapsulation of the cpptrace library. It helps debugging. This file
+takes effect only when XGRAMMAR_ENABLE_CPPTRACE is set to 1, and only support Linux and
+RelWithDebugInfo or Debug build.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/support/dynamic_bitset.h
+
+!
+Copyright (c) 2024 by Contributors
+\file xgrammar/support/dynamic_bitset.h
+\brief The header for utilities used in grammar-guided generation.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/support/encoding.h
+
+!
+ Copyright (c) 2024 by Contributors
+\file xgrammar/support/encoding.h
+\brief Encoding and decoding from/to UTF-8 and escape sequence to/from codepoints.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/support/int_set.h
+
+!
+Copyright (c) 2024 by Contributors
+\file xgrammar/support/int_set.h
+\brief The header for utilities used in grammar-guided generation.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/support/json_serializer.h
+
+!
+ Copyright (c) 2025 by Contributors
+\file xgrammar/support/json_serializer.h
+\brief A JSON-based serializer. Automatically generates serialization and deserialization logic
+from reflection.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/support/logging.cc
+
+!
+ Copyright (c) 2024 by Contributors
+\file xgrammar/support/logging.cc
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/support/logging.h
+
+!
+ Copyright (c) 2024 by Contributors
+\file xgrammar/support/logging.h
+\brief A logging library that supports logging at different levels.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/support/memory_size.h
+
+!
+ Copyright (c) 2025 by Contributors
+\file xgrammar/support/memory_size.h
+\brief Compute the memory consumption of a container in heap memory.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/support/recursion_guard.cc
+
+!
+ Copyright (c) 2025 by Contributors
+\file xgrammar/support/recursion_guard.cc
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/support/recursion_guard.h
+
+!
+ Copyright (c) 2025 by Contributors
+\file xgrammar/support/recursion_guard.h
+\brief The header for recursion depth guard.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/support/reflection.h
+
+!
+ Copyright (c) 2025 by Contributors
+\file xgrammar/support/reflection.h
+\brief The header for compile-time reflection.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/support/thread_pool.h
+
+!
+Copyright (c) 2023 by Contributors
+\file xgrammar/support/thread_pool.h
+\brief Thread pool.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/support/thread_safe_cache.h
+
+!
+Copyright (c) 2024 by Contributors
+\file xgrammar/support/thread_safe_cache.h
+\brief The header for thread-safe caching functionality.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/support/union_find_set.h
+
+!
+ Copyright (c) 2025 by Contributors
+\file xgrammar/support/union_find_set.h
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/support/utils.h
+
+!
+Copyright (c) 2024 by Contributors
+\file xgrammar/support/utils.h
+\brief Utility functions.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/testing.cc
+
+!
+ Copyright (c) 2024 by Contributors
+\file xgrammar/testing.cc
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/testing.h
+
+!
+ Copyright (c) 2024 by Contributors
+\file xgrammar/testing.h
+\brief The header testing utilities.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/cpp/tokenizer_info.cc
+
+!
+ Copyright (c) 2023 by Contributors
+\file xgrammar/tokenizer_info.cc
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/include/xgrammar/compiler.h
+
+!
+ Copyright (c) 2024 by Contributors
+\file xgrammar/compiler.h
+\brief The header for the compiler.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/include/xgrammar/config.h
+
+!
+ Copyright (c) 2025 by Contributors
+\file xgrammar/config.h
+\brief Global configuration for XGrammar.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/include/xgrammar/grammar.h
+
+!
+ Copyright (c) 2024 by Contributors
+\file xgrammar/grammar.h
+\brief The header for the definition and construction of BNF grammar.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/include/xgrammar/matcher.h
+
+!
+ Copyright (c) 2024 by Contributors
+\file xgrammar/matcher.h
+\brief The header for the matcher.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/include/xgrammar/object.h
+
+!
+ Copyright (c) 2024 by Contributors
+\file xgrammar/object.h
+\brief Utilities for creating objects.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/include/xgrammar/tokenizer_info.h
+
+!
+ Copyright (c) 2024 by Contributors
+\file xgrammar/tokenizer_info.h
+\brief The header for the tokenizer info.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXCXGrammar/xgrammar/include/xgrammar/xgrammar.h
+
+!
+ Copyright (c) 2024 by Contributors
+\file xgrammar/xgrammar.h
+\brief The header for the support of grammar-guided generation.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/DiffusionGemmaBlocks.swift
+
+Adapted from MLX-VLM e79b0e041677ec4ca5333ba750376bb4e8c434cb,
+mlx_vlm/models/diffusion_gemma/language.py.
+Copyright © 2025 Prince Canuma. MIT license: docs/diffusiongemma/LICENSE-MLX-VLM.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/DiffusionGemmaTextModel.swift
+libs/mlx-swift-lm/Libraries/MLXVLM/DiffusionGemmaMediaGeometry.swift
+
+Adapted from MLX-VLM e79b0e041677ec4ca5333ba750376bb4e8c434cb.
+Copyright © 2025 Prince Canuma. MIT: docs/diffusiongemma/LICENSE-MLX-VLM.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/Flint/Flint.swift
+
+Adapted from Prince Canuma's mlx-vlm Flint implementation (MIT) and
+Recursive's rec reference (Apache-2.0). See ThirdPartyNotices/Flint.md.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/Flint/FlintCheckpoint.swift
+
+Official mixed-bit loading adapted from Recursive rec (Apache-2.0).
+BF16 expert stacking adapted from Prince Canuma / mlx-vlm (MIT).
+See ThirdPartyNotices/Flint.md for immutable sources and full notices.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/GLM5NextAttentionLayers.swift
+
+Copyright 2026 the HuggingFace Team. All rights reserved.
+Copyright 2026 Eigen Labs. SPDX-License-Identifier: Apache-2.0
+Native assembly of the pinned Transformers GLM5Next equations, f0705f991a71f05dad9569336b181119f5546f93.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/GLM5NextHyperConnection.swift
+
+Copyright 2026 the HuggingFace Team. All rights reserved.
+Modified by Eigen Labs in 2026: native Swift/MLX projected-tensor primitives.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/GLM5NextHyperConnectionFusion.swift
+
+Copyright 2026 the HuggingFace Team. All rights reserved.
+Copyright 2026 Eigen Labs.
+Modified in 2026: opt-in fused four-stream mHC collapse/expand Metal path.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+    http://www.apache.org/licenses/LICENSE-2.0
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/GLM5NextHyperConnectionKernel.swift
+
+Copyright 2026 the HuggingFace Team. All rights reserved.
+Copyright 2026 Eigen Labs.
+Modified in 2026: opt-in FP32 coefficient/Sinkhorn Metal path. Trained
+projection, RMS normalization, weighted collapse and expansion stay outside.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+    http://www.apache.org/licenses/LICENSE-2.0
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/GLM5NextHyperConnectionNormFusion.swift
+
+Copyright 2026 the HuggingFace Team. All rights reserved.
+Copyright 2026 Eigen Labs.
+Modified in 2026: opt-in fused mHC collapse with its RMSNorm, and an
+expand folded into the following collapse; decode-sized sites in one launch,
+waiting themselves for a cross-rank sum (MLX fenced input), with a
+shorter critical path.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+    http://www.apache.org/licenses/LICENSE-2.0
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/GLM5NextHyperConnectionPrefill.swift
+
+Copyright 2026 Eigen Labs.
+Modified in 2026: one-launch prefill form of the normalized mHC collapse,
+adapted from oMLX "HC prefill kernels (batch-invariant)" (hc_prefill.py,
+Apache-2.0): row tiles per 1024-thread threadgroup, the 24-wide mix on FP32
+8x8 SIMD-group matrices over a fixed K split with a sequential partial sum,
+and the coefficient stage and collapse in the same kernel.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+    http://www.apache.org/licenses/LICENSE-2.0
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/GLM5NextLinearAttention.swift
+
+Copyright 2026 the HuggingFace Team. All rights reserved.
+Copyright 2026 Eigen Labs.
+Modified in 2026: native Swift/MLX recurrence with explicit functional state.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+    http://www.apache.org/licenses/LICENSE-2.0
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/GLM5NextLinearDecodeKernel.swift
+
+Copyright 2026 the HuggingFace Team. All rights reserved.
+Copyright 2026 Eigen Labs.
+Modified in 2026: opt-in single-launch KDA decode/verify step.
+Structure of the in-kernel f_b/g_b rows follows oMLX's `_KDA_SOURCE`
+(github.com/jundot/omlx, Apache-2.0, tag 33e0b0c).
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+    http://www.apache.org/licenses/LICENSE-2.0
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/GLM5NextLinearKernel.swift
+
+Copyright 2026 the HuggingFace Team. All rights reserved.
+Copyright 2026 Eigen Labs.
+Modified in 2026: FP32 Metal KDA recurrence with functional state and
+bounded prefix capture. The reference linear-attention path is unchanged.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+    http://www.apache.org/licenses/LICENSE-2.0
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+Secondary execution reference: MLX-VLM's vector/capture kernel (MIT).
+Copyright © 2025 Prince Canuma
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/GLM5NextMTP.swift
+
+Copyright 2023-2024 SGLang Team
+Copyright contributors to the vLLM project
+Modified by Eigen Labs in 2026: native trained NextN module and request-local state.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
+Unless required by applicable law or agreed to in writing, software distributed
+under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+CONDITIONS OF ANY KIND, either express or implied. See the License for the
+specific language governing permissions and limitations under the License.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/GLM5NextMoE.swift
+
+Copyright 2026 the HuggingFace Team. All rights reserved.
+Modified by Eigen Labs in 2026: native Swift/MLX mixed-precision expert modules.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/GLM5NextMoEDecodeKernel.swift
+
+SPDX-License-Identifier: Apache-2.0 AND MIT
+Copyright 2026 Eigen Labs.
+Adapted from oMLX v0.7.1.dev2 (33e0b0c20811b41928cfd85b7e0fe346c7b7c1ed),
+omlx/patches/mlx_vlm_glm5_next_compat/decode_kernels.py: `_QMV_HEADER`
+(glm_qmv_rows, glm_router_topk, glm_clamped_swiglu), `_GATE_UP_SOURCE`,
+`_DOWN_SOURCE` and `_ROUTER_LOGITS_SOURCE`, Copyright oMLX contributors,
+Apache-2.0 (notice: docs/mimo-v26/LICENSE-OMLX).
+Modified: affine 4/8-bit banks only; gate and up share one activation load;
+every token of a step of up to eight selects in the gate/up launch; the down
+launch combines in ascending expert-ID order with the reference's
+per-contribution rounding; the router logits read the stored weight in place
+with eight-wide lanes and the existing native router's sigmoid and sums;
+the router splits each expert row across simdgroups, the top-K replay uses
+simdgroup reductions and NVFP4 lanes use vector loads, all bitwise
+identical to the earlier kernels (`Kernels.reference`).
+glm5d_load_vector and glm5d_qdot copy MLX quantized.h load_vector and qdot
+(MIT, Copyright © 2023-2024 Apple Inc.).
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/GLM5NextMoEKernel.swift
+
+Copyright 2026 the HuggingFace Team. All rights reserved.
+Copyright 2026 Eigen Labs.
+Modified in 2026: opt-in fused routed-expert combine Metal path.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+    http://www.apache.org/licenses/LICENSE-2.0
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/GLM5NextMoEPrefillKernel.swift
+
+SPDX-License-Identifier: Apache-2.0 AND MIT
+Copyright 2026 Eigen Labs.
+Adapted from oMLX (Apache-2.0, Copyright oMLX contributors; notice:
+docs/mimo-v26/LICENSE-OMLX): #3995 47876fbc310fbb311cd382c4eba8572ec4368308
+(segmented single-expert NAX tiles), #3993 a68cab68ae40eeab7062ba7c1eff4ddffa06e373
+(joint gate/up), #4022 d6dbc9970c6df99b6a8589746e6ff8ddc38c33ff (SwiGLU
+epilogue), #4029 498685bae7b536cbd0d7d5e145b0327544e2fb06 (row-map reads),
+97e473efe6836d6b44a01a5e0e63358ba0611db8 (tile plan: 64/96/128-row tiles,
+128-deep K steps, tile-on-x layout, threadgroup pad; merged in #3995
+8bb1fb9ca00c1b07f91283a7361a1a00ed8f46a2), through the pinned MiMo port in
+`MiMoV26NAXMetalSources` (Apple MLX MIT primitives, notice retained there).
+Modified: affine 4-bit group dequant with activation-dtype scales and
+offsets; NVFP4; the clamped-GLU epilogue; token rows read through the sort
+order (`order / K`); a one-launch stable counting sort that also writes
+the inverse and both projections' tile lists; the shared experts as one
+more expert of the routed launches; FP32 router logits on the same tiles.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/GLM5NextPrefillIndexScoreKernel.swift
+
+Copyright © 2026 Eigen Labs.
+SPDX-License-Identifier: Apache-2.0
+Tensor-unit DSA indexer scores adapted from oMLX (Apache-2.0, © oMLX
+contributors), tag 33e0b0c: omlx/patches/glm_moe_dsa/indexer_nax.py.
+Rewritten for batched `[B,Q,H,D]` index queries, unscaled head weights,
+FP32 output and the per-row pool anchors of `GLM5NextSparseAttention`.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/GLM5NextRouterKernel.swift
+
+Copyright 2026 the HuggingFace Team. All rights reserved.
+Copyright 2026 Eigen Labs.
+Modified in 2026: opt-in two-launch sigmoid/noaux_tc router for short steps
+and, on Neural-Accelerator GPUs, for prefill.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+    http://www.apache.org/licenses/LICENSE-2.0
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/GLM5NextSparseAttention.swift
+
+Copyright © 2026 Eigen Labs.
+Copyright 2026 the HuggingFace Team. All rights reserved.
+SPDX-License-Identifier: Apache-2.0
+Modified in 2026: native Swift/MLX stateless pool selection and latent attention.
+Equations ported from the Apache-2.0 Transformers GLM5Next implementation:
+huggingface/transformers@f0705f991a71f05dad9569336b181119f5546f93
+  src/transformers/models/glm5_next/modeling_glm5_next.py
+  Glm5NextTextIndexer and Glm5NextTextAttention.
+Absorbed MLA / selected-latent execution reference:
+Blaizzy/mlx-vlm@4623cf9d2633c5ee2b1ac125eeae51423447c41f
+  mlx_vlm/models/glm5_next/language.py
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/GLM5NextSparseDecodeKernel.swift
+
+Copyright © 2026 Eigen Labs.
+SPDX-License-Identifier: Apache-2.0
+Small-query pool scores and split-K selected-latent attention adapted from
+oMLX (Apache-2.0, © oMLX contributors), tag 33e0b0c:
+  omlx/patches/mlx_vlm_glm5_next_compat/vendor/mlx_vlm/models/glm5_next/
+  small_indexer.py (small_scores) and sparse_mla_decode.py (split-K + merge).
+Rewritten for the pinned GLM5Next pooling/selection semantics of
+`GLM5NextSparseAttention.selectTokens` and portable simdgroup matrices.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/GLM5NextSparsePrefillKernel.swift
+
+Copyright © 2026 Eigen Labs.
+SPDX-License-Identifier: Apache-2.0
+Tensor-unit sparse MLA prefill attention adapted from oMLX (Apache-2.0,
+© oMLX contributors), tag 33e0b0c:
+  omlx/patches/glm_moe_dsa/sparse_mla_nax.py (#3986, #3996).
+Rewritten for batched `[B,H,T,C]` absorbed queries, `[B,N,C]` latent
+histories and the -1-padded token indices of `GLM5NextSparseAttention`.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/GLM5NextTextModel.swift
+
+Copyright 2026 the HuggingFace Team. All rights reserved.
+Copyright 2026 Eigen Labs. SPDX-License-Identifier: Apache-2.0
+Source: Transformers f0705f991a71f05dad9569336b181119f5546f93, Glm5NextTextModel/DecoderLayer.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/Gemma4PlainStepProjection.swift
+
+Copyright © 2026 Eigen Labs.
+Per-row arithmetic of MLX's `qmv_fast_impl` and `qmv_impl` with `load_vector`
+and `qdot` (mlx/backend/metal/kernels/quantized.h), Copyright © 2023-2024
+Apple Inc., MIT license.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/MiMo/MiMoV26DecodeKernels.swift
+
+SPDX-License-Identifier: Apache-2.0
+Adapted from jundot/omlx PR #3990, decode_fast.py at
+e58cab4d5db6c3ca27742a45a50ab6287b1b1bcb (2026).
+RMS reduction derived from MLX rms_norm.metal, Copyright © 2024 Apple Inc.
+Swift adaptation Copyright © 2026 Eigen Labs.
+Attribution: docs/mimo-v26/DECODE-KERNEL-ATTRIBUTION.md.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/MiMo/MiMoV26DecodeRouter.swift
+
+SPDX-License-Identifier: Apache-2.0
+Adapted from jundot/omlx #3990 decode_fast.py, exact head
+e58cab4d5db6c3ca27742a45a50ab6287b1b1bcb.
+GEMV reduction derived from MLX gemv.h, Copyright © 2023-2024 Apple Inc.
+Swift adaptation Copyright © 2026 Eigen Labs.
+Attribution: docs/mimo-v26/DECODE-ROUTER-ATTRIBUTION.md.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/MiMo/MiMoV26RowExactProjection.swift
+
+Copyright © 2026 Eigen Labs.
+Per-row arithmetic transcribed from MLX `qmv_fast_impl`, `load_vector` and
+`qdot` (mlx/backend/metal/kernels/quantized.h), Copyright © 2023-2024 Apple
+Inc., MIT license. Pinned comparison: core 3fa8f25e6451174d7b06be372c3a24272b77d88e.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpDecodeProfile.swift
+
+Copyright © 2026 Apple Inc. and the MLX Swift LM contributors.
+
+Qwen4-Exp decode profiler — port of Fusion `_Qwen4DecodeProfileSample`
+and `_Qwen4CoarseProfileSample` (language.py). Diagnostic only; every
+hook is a no-op unless the matching environment flag is set.
+
+  DARKBLOOM_QWEN4_DECODE_PROFILE=1
+      Synchronized per-stage sample. An eval + synchronize boundary is
+      placed after every major model stage so the attribution is
+      trustworthy; the sampled token is therefore NOT a throughput
+      measurement. Stage names match Fusion's log line exactly.
+  DARKBLOOM_QWEN4_DECODE_COARSE_PROFILE=1
+      Ordinary lazy path: time graph construction separately from the
+      final logits eval. Ignored when the fine profile is on. Also reports
+      the building thread's CPU time (`graph_build_cpu`) and the rest of
+      the build's wall time (`graph_build_blocked`: waits inside the
+      build, such as host reads of GPU values or MLX's ten-task limit).
+  DARKBLOOM_QWEN4_DECODE_PROFILE=build
+      Construction-only stages (no forced eval), each with its wall and
+      thread CPU time, plus `submit` (the per-layer asyncEval).
+  DARKBLOOM_QWEN4_DECODE_PROFILE_WARMUP    (default 8)
+  DARKBLOOM_QWEN4_DECODE_PROFILE_INTERVAL  (default 16)
+
+Only ordinary B1/T1 text decode is sampled (same predicate as Fusion:
+token ids of shape [1, 1], no input embeddings, context > 0).
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpDraftListPick.swift
+
+Copyright © 2026 Eigen Labs / Darkbloom.
+The online log-sum-exp recurrence follows MLX's logsumexp_looped
+(mlx/backend/metal/kernels/logsumexp.h, Copyright © 2025 Apple Inc.).
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpDraftListQMV.swift
+
+Copyright © 2026 Eigen Labs / Darkbloom.
+The 4-bit dot product follows MLX's affine qmv_fast_impl in quantized.h
+(Copyright © 2023-2024 Apple Inc., MIT).
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpHCFused.swift
+
+MLX is Copyright © 2023 Apple Inc. and licensed under the MIT License.
+The QMV helpers are `Qwen4ExpAffineQMV`'s, reading x from registers.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpHCHybrid.swift
+
+Copyright © 2026 Eigen Labs / Darkbloom Assignment 1.
+
+Fusion `hc_projection.py` (`omlx_qwen4_hc_hybrid_qmv`, Apache-2.0): the
+lossless one-dispatch Qwen4 hyper-connection input projection for the
+single-token decode shape. MLX's stock `quantized_matmul` runs the
+`block_inject_weight` bank (N=4, K=10240) as one latency-bound simdgroup
+(~95 µs in situ on M3 Ultra — the single most expensive kernel in every
+hyper-connection read, twice per layer). Fusion's kernel keeps MLX's
+literal traversals — the low-rank `input_mix_weight_down` rows (320 on
+Flash-Next, 256 on A3B; oMLX #5921 `ROWS`) use `qmv_fast`, the 4 inject
+rows use the standalone-N=4 general `qmv` — in one dispatch, so both raw
+projections are bit-identical to the two canonical dispatches while the
+inject simdgroups overlap the down rows.
+
+Darkbloom extension: `DOWN_BITS` / `INJECT_BITS` are separate template
+arguments because 5 of the 96 oQ4e hyper-connection modules carry
+(down 4-bit, inject 5-bit); the two branches were already independent.
+Verified bit-identical against `quantized_matmul` for (4,4) (4,5) (5,5)
+(6,6) (8,8) × 30 random banks each (Python prototype), and pinned by
+`Qwen4ExpHCHybridTests`.
+
+Metal arithmetic transcribed from MLX core at pinned commit `ceab91938`
+(`mlx/backend/metal/kernels/quantized.h`). MLX is Copyright © 2023 Apple
+Inc. and licensed under the MIT License (notice preserved in the header
+string below). Kill: `DARKBLOOM_QWEN4_HC_HYBRID=0` restores the two
+canonical dispatches (Fusion `OMLX_QWEN4_HC_HYBRID`).
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpHCHybrid.swift
+
+MLX is Copyright © 2023 Apple Inc. and licensed under the MIT License:
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to permit
+persons to whom the Software is furnished to do so, subject to the
+following conditions: The above copyright notice and this permission
+notice shall be included in all copies or substantial portions of the
+Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpHCPrefillDown.swift
+
+Copyright © 2026 Eigen Labs / Darkbloom Assignment 1.
+SPDX-License-Identifier: Apache-2.0 AND MIT
+
+The hyper-connection mixer's low-rank down rows and raw inject rows of a
+prompt window (481 to 512 rows) in one launch, then the partition sum and
+silu(x / 4) in a second.
+
+MLX runs the down bank (8,192 -> 256, 8-bit g64) as its NAX split-K
+matmul: four K partitions of 64 x 64 output tiles (`qmm_t_nax_staged_impl`,
+16 rows per SIMD group, 16x32x16 tensor ops over 16-deep K slices in
+ascending order, fp32), then a launch that sums the partitions in order
+and rounds once. The first launch here runs those tiles with the same
+loads, dequantization and multiply order, and after them, in the same
+grid, the inject row groups of `CBv2Qwen4HCInjectDirect` (the same 8 x 8
+matrix chains per partition, with each partition's operands loaded before
+its chain). The second launch sums the partitions in order from zero in
+fp32, rounds once, and applies `scaledSilu`'s ops on bfloat16. The tile
+loop is transcribed from Apple MLX (`quantized_nax.h`; MIT, Copyright ©
+2023-2025 Apple Inc.).
+
+Both outputs are compared bit for bit with MLX and `scaledSilu` at load
+on the checkpoint's banks; a difference keeps the original launches.
+The other widths from 449 to 2,048 rows take the streamed injection loop
+with MLX's partitions at that width. Kill:
+DARKBLOOM_QWEN4_HC_PREFILL_DOWN_WIDE=0 (those widths),
+DARKBLOOM_QWEN4_HC_DOWN_INJECT=0 (all widths).
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpHCPrefillNax.swift
+
+Copyright © 2026 Eigen Labs / Darkbloom Assignment 1.
+SPDX-License-Identifier: Apache-2.0 AND MIT
+
+Hyper-connection prefill on the tensor units (Neural Accelerators): the up
+projection and the stream mix in one launch, after oMLX `hc_prefill_nax.py`
+(jundot/omlx, Apache-2.0). Where the mixer's canonical graph runs MLX's NAX
+quantized matmul for the up projection (`qmm_t_nax`, T >= 64 rows, below
+the Fusion tile's floor), this kernel repeats that matmul's arithmetic per
+output element (the weight dequantized as MLX does it, `T(float(scale) * q
++ float(bias))`; 16x32x16 tensor ops over 16-deep K slices in ascending
+order, accumulated in fp32 and rounded once to T) on column tiles that hold
+16 hidden columns of all four streams. Its epilogue is `qwen4_hc_tail`'s:
+sigmoid of the rounded up value times the normed stream in T, MLX's
+col_reduce_small order, times 1/hc, so the [T, hc*H] gate never reaches
+memory and the outputs keep the canonical bits.
+
+The tile loop and the fragment helpers are transcribed from Apple MLX
+(`steel/gemm/nax.h`, `quantized_nax.h`; MIT, Copyright © 2023-2025 Apple
+Inc.) by way of oMLX. Opt-in: DARKBLOOM_QWEN4_HC_PREFILL_NAX=1.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpLayerSubmission.swift
+
+Default native layer scheduling, adapted from the oMLX
+Qwen4 decoder loop's early layer submission. No model arithmetic changes.
+The proof scope is singleton text decode/verify on native paged KV; unknown
+caches, media payloads, positions that require a host readback and wider
+prefill retain old scheduling.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpPLEShardGather.swift
+
+Copyright © 2026 Eigen Labs Inc.
+
+GPU row gather for a memory-resident Qwen4 n-gram table, ported from oMLX
+`ShardedEmbedding._windowed_lookup` / `_shard_gather_kernel` (jundot/omlx,
+qwen4_exp/language.py). The table is split into 128 row shards. The rows of
+one n-gram head fall in a few consecutive shards, so one kernel launch per
+head column picks each row's shard on the device and copies its packed
+row, scales and biases. One `dequantized` of the copied rows then gives the
+values each shard's own lookup gives, bit for bit, with no host sync.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpPackedHead.swift
+
+Qwen4ExpAffineQMV and TileR4 specialized to two 6-bit packs.
+MLX is Copyright © 2023 Apple Inc. and licensed under the MIT License.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpPlaneHead.swift
+
+`plane_lane_sum` and `plane_dot` are the packed head's `load_head_input`
+sum and `head_dot` (MLX, Copyright © 2023 Apple Inc., MIT).
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpQSARowListAttend.swift
+
+Copyright © 2026 Eigen Labs / Darkbloom Assignment 1.
+SPDX-License-Identifier: Apache-2.0
+
+Fused QSA prefill list-union sparse attention for `DARKBLOOM_QWEN4_QSA_ROW_LISTS`.
+One 256-thread threadgroup owns one 4-row block list for one KV head: M=32
+fused rows (4 query rows x GQA 8), walked in 32-entry list steps (128
+tokens). Each of the 8 simdgroups scores its 4 entries (16 tokens) through
+an M=32 x N=16 x K=32 tensor-unit product with keys read straight from the
+strided bf16 KV view (no key stage); values pass through a 16 KiB
+threadgroup stage (32 tokens x 256 bf16) for the M=32 x N=32 x K=32 PV
+product. Weights are FP16 online-softmax weights per M row, summed and
+rescaled across the 8 simdgroups.
+
+Portions of the structure, lane-quad layout, M=32 fused-row tile, online
+softmax/reduction and output-row store are adapted from Splash 1.9.0
+`runtime/metal/kernels/common/sparse_chunk_tile.h`,
+`runtime/metal/kernels/common/chunk_attention_tile.h`,
+`runtime/metal/kernels/common/matmul_lanes.h` and
+`runtime/metal/kernels/shared/sparse_attention.metal` (commit
+5ec5eb710e54bbb0e46b0c96bffb87dfad9258bd; Apache-2.0, Splash contributors;
+https://github.com/incoai/splash), adapted for DarkBloom's strided bf16 KV
+views. See ThirdPartyNotices/Splash.md and splash-Apache-2.0.txt; no pages,
+quantization scales, gates, splits or reductions are ported in v1.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpQSARowListAttend.swift
+
+Adapted from Splash 1.9.0 (Apache-2.0, Splash contributors; commit
+5ec5eb710e54bbb0e46b0c96bffb87dfad9258bd); see ThirdPartyNotices/Splash.md
+and splash-Apache-2.0.txt.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpQSARowLists.swift
+
+Adapted from Splash 1.9.0 `sparse_attention.metal` (`attention_block_lists`;
+Apache-2.0; see ThirdPartyNotices/Splash.md and splash-Apache-2.0.txt).
+One 256-thread threadgroup per 4-row block list. Rows' bitmap words
+are OR'd over the 4 rows and their history bits, prefix-summed across
+all 256 threads, and emitted in ascending block order as
+`(block << 8) | rowBits`; counts[list] is capped at stride 2053.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpTileR4Header.swift
+
+Copyright © 2026 Eigen Labs / Darkbloom.
+
+Verbatim copy of `qwen4AffineQMVHeader` (MLXLMCommon/Qwen4ExpAffineQMV.swift, internal there, so not visible from this
+module): the qmv helper functions the R=4 tile (`Qwen4ExpTileR4`) is built on. Only the Swift name differs. The
+R=4 tile checks itself at load against the one-row route, so a drifted copy keeps the stock route.
+MLX is Copyright © 2023 Apple Inc. and licensed under the MIT License.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpTileR4Sources.swift
+
+Copyright © 2026 Eigen Labs / Darkbloom.
+
+Verbatim copies of `qwen4AffineQMVMultiTokenHeader` and
+`qwen4AffineQMVTileSource` (MLXLMCommon, not visible from this module).
+The alu harness checks they equal the originals after literal dedent.
+MLX is Copyright © 2023 Apple Inc. and licensed under the MIT License.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpVerifyTile8.swift
+
+Copyright © 2026 Eigen Labs / Darkbloom.
+
+Exact 8-bit group-64 verify projections. The half conversion follows 77e17e24.
+Inspired by akki-rock05's dcdb138e, pair scale and bias in registers here
+so the original banks and their views remain the only source of weights.
+MLX is Copyright © 2023 Apple Inc. and licensed under the MIT License.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2Qwen4CausalSoftmax.swift
+
+Copyright © 2026 Eigen Labs / Darkbloom.
+
+Qwen4 QSA prompt blocks (head_dim 256, 9 to 1023 queries, `.causal`) take
+MLX's composed SDPA fallback: scale, GEMM, two `arange`s, `greater_equal`,
+`where`, precise softmax, GEMM. This runs the same ops with the four mask
+launches and the softmax in one launch: each row's scores are read with the
+fallback's mask value (the lowest finite score) in place, then MLX's
+`softmax_single_row` (float accumulation, the same threadgroup size) runs
+unchanged. The GEMMs are MLX's own calls on the same arrays.
+A load-time check compares it with `MLXFast.scaledDotProductAttention`;
+any mismatch or launch error keeps MLX's call.
+Kill: DARKBLOOM_QWEN4_QSA_MASKED_SOFTMAX=0.
+
+MLX is Copyright © 2023 Apple Inc. and licensed under the MIT License; the
+softmax body is mlx/backend/metal/kernels/softmax.h.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/Paged/PagedRowsVectorSDPA.swift
+
+MLX is Copyright © 2023-2024 Apple Inc. and licensed under the MIT
+License. The body follows mlx/backend/metal/kernels/sdpa_vector.h
+(`sdpa_vector`, no mask/causal/window/sinks) expression for expression;
+only the row's key range comes from `starts`/`counts`. MLX's metallib
+is compiled without fast math while this source is compiled with it:
+the kernel's explicit `fast::exp` stays fast, its plain divide is
+written `precise::divide`, and it has no other transcendental.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/Paged/pagedattention.metal
+libs/mlx-swift-lm/Libraries/MLXLMCommon/EmbeddedMetalSources.swift
+
+pagedattention.metal
+
+CBv2 paged-attention decode kernels (ContinuousBatchingV2, WS-C).
+
+Two-pass flash-decoding over paged K/V slabs. Pass A ("part") computes
+unnormalized attention partials over fixed-size token PARTITIONS of each
+sequence; pass B ("merge") reduces the partials per query head with a
+global online-softmax merge. Design goals, in order:
+
+  1. Batch-composition invariance: each pass-A threadgroup touches exactly
+     one (sequence, kv-head, partition) triple, and each pass-B threadgroup
+     one (sequence, query-head) pair. A row's partition count depends only
+     on ITS OWN attended length (fixed PTOK), so its arithmetic — including
+     summation order — is bit-identical regardless of batchmates. Excess
+     threadgroups launched for longer batchmates return early and their
+     output slots are never read.
+  2. Enough parallelism to saturate memory bandwidth at B=1: splitting the
+     context into PTOK-token partitions launches B*KVH*ceil(len/PTOK)
+     threadgroups (vLLM V1/V2 partitioning, MLX sdpa_vector_2pass shape),
+     instead of B*KVH.
+  3. KV bytes are read once per HEAD GROUP: a kv head's GQA query heads
+     are processed HPT at a time (GQA/HPT threadgroups — HPT == GQA and
+     exactly one read for the fleet's d64/d128 shapes; large head dims
+     split so smem/registers stay bounded), each K/V row load serving
+     every query head in the group (unlike the vLLM/mistral.rs ports
+     which launch one threadgroup per QUERY head).
+  4. Sliding windows are start-offset arithmetic (storage eviction is
+     handled by the host-side ring page tables) — never mask arrays.
+  5. Attention sinks (GPT-OSS) contribute to the softmax DENOMINATOR only,
+     folded in at merge time exactly like vLLM's `s_aux` / SGLang's
+     `deno += exp(sink - max)`.
+
+Attribution
+-----------
+The overall structure (block tables, online softmax over paged K/V,
+split-K partials + merge, denominator-only sinks with exp2 arithmetic,
+-FLT_MAX sentinel instead of -INF) is adapted from:
+  - vLLM's paged_attention_v2 CUDA kernels (Apache-2.0)
+    https://github.com/vllm-project/vllm
+  - mistral.rs Metal port, mistralrs-paged-attn/src/metal/kernels/
+    pagedattention.metal (MIT, Copyright (c) 2024 Eric Buehler)
+    https://github.com/EricLBuehler/mistral.rs
+  - vllm-metal kernels_v2/pagedattention.metal (Apache-2.0,
+    "Copyright contributors to the vLLM project")
+    https://github.com/vllm-project/vllm-metal
+  - Apple MLX sdpa_vector_2pass kernels (MIT-like MLX license, © Apple)
+    https://github.com/ml-explore/mlx
+The code below is a re-derivation for the MLXFast.metalKernel calling
+convention (auto-generated signature, body + header split); no lines are
+copied verbatim, but keep this header when editing.
+
+Calling convention (see PagedAttentionKernel.swift)
+---------------------------------------------------
+Template parameters (pass A / pass B):
+  T          element type of q / kcache / vcache / out (half or float)
+  D          head dimension, one of {64, 128, 256, 512} (D % 32 == 0)
+  S          page size in tokens (16)
+  GQA        query heads per kv head (queryHeads / kvHeads)
+  HPT        query heads per pass-A threadgroup (divides GQA; a kv
+             head's heads split across GQA/HPT threadgroups so smem and
+             the register accumulator never scale with full GQA at
+             large D — PagedAttentionKernel.headsPerThreadgroup)
+  NSG        simdgroups per pass-A threadgroup (32 KB smem budget)
+  PTOK       tokens per partition (PagedAttentionKernel.partitionTokens,
+             256; PTOK % S == 0)
+  HAS_WRITE  (pass A) fuse the decode KV write: each row's new K/V tile
+             is written IN PLACE into the slabs before attending (see
+             "In-place slab writes" below)
+  HAS_SOFTCAP (pass A) apply logit softcapping: qk = cap * tanh(qk / cap)
+  HAS_SINKS   (pass B) fold per-head sink logits into the denominator
+
+Pass A inputs (all row-contiguous):
+  q        [B, KVH*GQA, D]   queries for this step (NOT pre-scaled;
+                             scale arrives via params[1])
+  knew     [B, KVH, D]       this step's key tile, slab dtype
+                             (HAS_WRITE only)
+  vnew     [B, KVH, D]       this step's value tile (HAS_WRITE only)
+  kcache   [P, KVH, S, D]    key slab for this layer group
+  vcache   [P, KVH, S, D]    value slab for this layer group
+  tables   [B, MAXP] int32   physical page id per logical page slot;
+                             windowed rows are ring-indexed (see below)
+  seqinfo  [B, 8]    int32   {attendStart, attendLen, tableLen,
+                              writePage, writeSlot, 0, 0, 0}
+                             (writePage/writeSlot read under HAS_WRITE)
+  params   [8]       float   {softcap, scale, 0...}
+
+In-place slab writes (HAS_WRITE + paged_kv_write)
+-------------------------------------------------
+The slabs are STABLE buffers written in place through const-cast device
+pointers — never versioned through MLX slice updates. Rationale: MLX's
+gpu::eval retains every op's INPUT data handles until the command buffer
+completes, so a slice-update on a slab that an attention kernel read in
+the same (or any in-flight) command buffer fails donation and degrades
+into a FULL-SLAB copy — measured at ~370 GiB of copies per decoded token
+on GPT-OSS-20B (docs/engine-v2/kernel-research.md §3).
+
+Safety argument (MLX encoders are concurrent with hazard tracking at
+declared-buffer granularity, so in-place writes are invisible to the
+tracker and ordering must come from graph edges):
+  - Decode (HAS_WRITE): SINGLE writer per byte — only the hgroup-0
+    threadgroup of a row's last partition stores the tile, and NO
+    threadgroup reads that slot from the slab in the same dispatch:
+    the newest position is always loaded from the knew/vnew inputs
+    (bit-identical bytes). Every other slab byte a dispatch reads was
+    written by an earlier, fence/graph-ordered dispatch. Windowed rings
+    cannot alias: the overwritten slot held a position >= ring*S older
+    than the query, outside every attendable window.
+  - Bulk writes (paged_kv_write, prefill chunks / prefix adoption): the
+    kernel emits a fence array chained through the group
+    (fence = prev + 1); every gather of the group's slabs consumes the
+    latest fence, giving both scheduling order and the memory barrier.
+  - Across engine steps, step N+1's graph always consumes step N's
+    outputs (chained decode feeds lazy tokens) or the loop host-syncs
+    at finalize — either forces step N's writes to complete first.
+Pass A outputs:
+  partials [B, KVH*GQA, MAXPART, D] float  unnormalized value partials
+  meta     [B, KVH*GQA, MAXPART, 2] float  {m, l} per partition (log2
+                                           domain; m == -FLT_MAX when the
+                                           partition holds no tokens)
+Pass B inputs: partials, meta, seqinfo, sinks [>=KVH*GQA] float
+Pass B output: out [B, KVH*GQA, D] dtype T
+
+Page resolution: token at absolute position p lives in table slot
+(p / S) % tableLen, slot p % S. Full-attention rows set tableLen to the
+table capacity so the modulo is the identity; windowed rows set tableLen
+to their ring length. attendStart/attendLen select exactly the window
+the current query may attend to (window clamping happens on the host
+from absolute positions — plain Swift Int math, no device sync).
+
+Pass A grid: threads = (KVH * (GQA/HPT) * 32 * NSG, B, MAXPART),
+             tg = (32 * NSG, 1, 1).
+Pass B grid: threads = (KVH * GQA * 32, B, 1), tg = (32, 1, 1).
+
+Threadgroup memory — SINGLE SOURCE OF TRUTH for eligibility
+-----------------------------------------------------------
+Pass A allocates exactly two threadgroup buffers (in the generated body,
+PagedAttentionMSL.partBody):
+  threadgroup float q_smem[HPT * D];
+  threadgroup float red_smem[NSG * HPT * (D + 2)];   // RSTRIDE = D + 2
+Pass B allocates NONE. Both buffers are float regardless of T, and the
+HAS_SOFTCAP / HAS_SINKS variants add none. The Swift-side eligibility
+math (PagedAttentionKernel.partThreadgroupBytes / ineligibilityReason /
+mergeRecordMetaFloats / threadgroupMemoryLimit) models these allocations
+byte-for-byte against Metal's 32 KB per-threadgroup cap; a dispatch over
+the cap is an UNCATCHABLE process fatal, so PagedKVBackend refuses such
+shapes at construction. If you change any threadgroup allocation here or
+in partBody, update those Swift constants (CBv2PagedEligibilityTests
+guards the pairing).
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLMCommon/GatedDelta.swift
+
+CUDA body of the unmasked gated-delta step (scalar gate, not vectorized),
+with the `gdn_warp_sum` header. Ported, through the Layr-Labs mlx-shim
+project, from ddalcu/mlx-serve src/transformer.zig `gdnCudaSource` (commit
+6e15b046ac6b90aedd6ba834e639b4921bd3a933), a port of mlx-lm's Metal
+gated-delta kernel.
+
+MIT License
+
+Copyright © 2023 Apple Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+MIT License
+
+Copyright (c) 2026 David Dalcu
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLMCommon/Models/MiMo/MiMoV26DecodeExpertMetal.swift
+
+SPDX-License-Identifier: Apache-2.0
+Adapted from jundot/omlx #3990 moe_decode.py at
+e58cab4d5db6c3ca27742a45a50ab6287b1b1bcb.
+MXFP4 arithmetic derived from MLX, Copyright © 2024 Apple Inc.
+Swift adaptation Copyright © 2026 Eigen Labs.
+See docs/mimo-v26/DECODE-EXPERT-ATTRIBUTION.md.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLMCommon/Models/MiMo/MiMoV26DecodeExperts.swift
+
+SPDX-License-Identifier: Apache-2.0
+Adapted from jundot/omlx #3990 moe_decode.py at
+e58cab4d5db6c3ca27742a45a50ab6287b1b1bcb.
+Swift adaptation Copyright © 2026 Eigen Labs.
+See docs/mimo-v26/DECODE-EXPERT-ATTRIBUTION.md.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLMCommon/Models/MiMo/MiMoV26NAXAttentionKeyRanges.swift
+
+Copyright © 2026 Eigen Labs.
+SPDX-License-Identifier: Apache-2.0
+Ordered ranges adapted from oMLX #4032 @12e5084f8cf888bb6e846147929419f044802343.
+Modified: three native-rounded score phases, no online softmax or head split.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLMCommon/Models/MiMo/MiMoV26NAXAttentionMetalSources.swift
+
+SPDX-License-Identifier: Apache-2.0 AND MIT
+Copyright 2025 oMLX contributors; Copyright © 2024-2025 Apple Inc.
+Adapted from PR #3994 head 1c487861d1c1d4c82a2b2920dd69c064eec85e18.
+Modified: native-rounded, three-pass baseline arithmetic; runtime inner-head strides.
+Ordered phase/range FP32 save/restore adapted from #4032
+12e5084f8cf888bb6e846147929419f044802343; no online-softmax/head split.
+Apple/MIT primitive header and license: MiMoV26NAXMetalSources.swift.
+oMLX license: docs/mimo-v26/LICENSE-OMLX.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLMCommon/Models/MiMo/MiMoV26NAXGateUpMetalSources.swift
+
+SPDX-License-Identifier: Apache-2.0 AND MIT
+Adapted from oMLX #3995, 47876fbc310fbb311cd382c4eba8572ec4368308,
+to implement #3993's joint-projection intent without concatenating weights.
+Modified: independent gate/up inputs and accumulators; one activation load.
+SwiGLU epilogue intent from oMLX #4022, d6dbc9970c6df99b6a8589746e6ff8ddc38c33ff.
+Preserve the independent GEMM K order and native rounded elementwise stages.
+Apple/MIT primitive notices: MiMoV26NAXMetalSources.swift.
+oMLX notice/license: docs/mimo-v26/LICENSE-OMLX.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLMCommon/Quantization/ModelOptNAXDenseLinear.swift
+
+SPDX-License-Identifier: Apache-2.0 AND MIT
+Copyright 2026 Eigen Labs.
+Metal adapted from ModelOptNVFP4NAXExperts (the GLM5NextMoEPrefillKernel
+port: NVFP4 word decode, row loader, double-buffered and prefetching K
+loops), itself from oMLX (Apache-2.0, Copyright oMLX contributors; notice:
+docs/mimo-v26/LICENSE-OMLX) through the pinned MiMo port in
+`MiMoV26NAXMetalSources` (Apple MLX MIT primitives, notice retained there).
+Modified: one dense matrix instead of expert tiles, the ModelOpt FP8
+per-tensor weight decode, and the dense NVFP4 scale and relu2 epilogue.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLMCommon/Quantization/ModelOptNVFP4NAXExperts.swift
+
+SPDX-License-Identifier: Apache-2.0 AND MIT
+Copyright 2026 Eigen Labs.
+Metal adapted from GLM5NextMoEPrefillKernel (mlx-swift-lm
+work/glm53-flash-release 97b2ca6d), itself adapted from oMLX (Apache-2.0,
+Copyright oMLX contributors; notice: docs/mimo-v26/LICENSE-OMLX): #3995
+47876fbc310fbb311cd382c4eba8572ec4368308 (segmented single-expert NAX
+tiles), 97e473efe6836d6b44a01a5e0e63358ba0611db8 (tile plan: 64/96/128-row
+tiles, 128-deep K steps, tile-on-x layout, threadgroup pad), through the
+pinned MiMo port in `MiMoV26NAXMetalSources` (Apple MLX MIT primitives,
+notice retained there). Modified: ModelOpt NVFP4 expert rows already sorted
+by `graphForward`; the ModelOpt weight-scale and relu2 epilogue.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLMCommon/Quantization/ModelOptWeightOnlyNVFP4RowExactKernels.swift
+
+Copyright © 2026 Eigen Labs.
+The simdgroup-matrix fragment layout and the paired E2M1 decode follow MLX
+`fp_qmv_mma` (kernels/fp_quantized.h, steel/gemm/mma.h at mlx 72dffa2d, MIT,
+Copyright Apple Inc.), with another order of the inputs.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLMCommon/Qwen4ExpAffineQMV.swift
+
+MLX is Copyright © 2023 Apple Inc. and licensed under the MIT License.
+Transcribed from mlx/backend/metal/kernels/quantized.h (qmv / qdot)
+and Fusion qwen3_5_target_verify_qmv. Arithmetic is the stock affine
+nibble reconstruction — bit-identical to QuantizedLinear / gather QMM.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXLMCommon/TurboQuantKernels.swift
+
+TurboFlashAttention Pass 1 NR0=2: Multi-row amortized KV dequant.
+
+Ported from llama.cpp V2.1 fused decode kernel concept. Each SIMD group processes
+NR0=2 queries against one KV block simultaneously. The key win: packed index unpacking
++ codebook lookup for K and V is done ONCE and reused across both queries.
+
+Register budget per thread (NR0=2, DIMS_PER_LANE=4 for dim=128):
+  - 2 × DIMS_PER_LANE q_vals = 8 floats (query data)
+  - 2 × 1 m/l = 4 floats (online softmax state)
+  - 2 × DIMS_PER_LANE o = 8 floats (value accumulators)
+  - codebook regs shared = KEY_LEVELS + VAL_LEVELS floats
+  Total: ~24 extra floats vs NR0=1. Well within Apple GPU register file.
+
+Zero threadgroup memory: all score computation + softmax + V accumulation happen
+in SIMD registers. No shared memory needed in pass 1 (same as NR0=1 baseline).
+Note: pass 2 still needs threadgroup memory for dim>32 (cross-SIMD gather for rotation).
+See turboFlashPass2FusedRotSource comments for details.
+
+Grid: (32, totalQueries/NR0, numBlocks)
+Threadgroup: (32, 1, 1)
+
+Template params: KeyBits, ValueBits, Dim, KeyPackedWidth, ValuePackedWidth,
+                 BlockSize, token_count, repeat_count, num_blocks, NR0
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXVLM/DiffusionGemmaBicubicRGB.swift
+
+Native DiffusionGemma RGB8 resize; other model processors are unchanged.
+Adapted from Pillow 12.1.0 Resample.c, commit 46f45f674d47b5d8bc54230dda8fe9e214598b87.
+Copyright © 1997-2011 Secret Labs AB; © 1995-2011 Fredrik Lundh and contributors;
+© 2010 Jeffrey A. Clark and contributors. MIT-CMU: docs/diffusiongemma/LICENSE-PILLOW.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXVLM/Models/GLM5NextProcessor.swift
+
+Copyright 2026 the HuggingFace Team. All rights reserved.
+Copyright 2026 Eigen Labs.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+    https://www.apache.org/licenses/LICENSE-2.0
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+Modified from Transformers f0705f991a71f05dad9569336b181119f5546f93:
+image_processing_{pil_,}glm5_next.py, video_processing_glm5_next.py,
+processing_glm5_next.py. Native RGB8/Torch-compatible resize, bounded video
+decoding, explicit patch/token ownership, and checked Swift geometry are local changes.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXVLM/Models/GLM5NextProcessor.swift
+
+The following RGB8 interpolation adapts HelperInterpBase's antialias weight
+construction/int16 quantization and separable uint8 convolution in PyTorch
+5c4886908584029761b579af026dcfb627c84070, aten/src/ATen/native/cpu/UpSampleKernel.cpp.
+This is not Pillow's 22-bit resampler: Torch chooses precision per axis from
+the greatest normalized positive coefficient. Both passes round and clamp.
+Swift translation, checked allocations and cancellation are local changes.
+
+PyTorch copyright and BSD notice for this interpolation adaptation:
+From PyTorch:
+Copyright (c) 2016-     Facebook, Inc            (Adam Paszke)
+Copyright (c) 2014-     Facebook, Inc            (Soumith Chintala)
+Copyright (c) 2011-2014 Idiap Research Institute (Ronan Collobert)
+Copyright (c) 2012-2014 Deepmind Technologies    (Koray Kavukcuoglu)
+Copyright (c) 2011-2012 NEC Laboratories America (Koray Kavukcuoglu)
+Copyright (c) 2011-2013 NYU                      (Clement Farabet)
+Copyright (c) 2006-2010 NEC Laboratories America (Ronan Collobert, Leon Bottou, Iain Melvin, Jason Weston)
+Copyright (c) 2006      Idiap Research Institute (Samy Bengio)
+Copyright (c) 2001-2004 Idiap Research Institute (Ronan Collobert, Samy Bengio, Johnny Mariethoz)
+From Caffe2:
+Copyright (c) 2016-present, Facebook Inc. All rights reserved.
+All contributions by Facebook: Copyright (c) 2016 Facebook Inc.
+All contributions by Google: Copyright (c) 2015 Google Inc. All rights reserved.
+All contributions by Yangqing Jia: Copyright (c) 2015 Yangqing Jia. All rights reserved.
+All contributions by Kakao Brain: Copyright 2019-2020 Kakao Brain
+All contributions by Cruise LLC: Copyright (c) 2022 Cruise LLC. All rights reserved.
+All contributions by Tri Dao: Copyright (c) 2024 Tri Dao. All rights reserved.
+All contributions by Arm: Copyright (c) 2021, 2023-2025 Arm Limited and/or its affiliates
+All contributions from Caffe: Copyright(c) 2013, 2014, 2015, the respective contributors. All rights reserved.
+All other contributions: Copyright(c) 2015, 2016 the respective contributors. All rights reserved.
+Caffe2 uses a copyright model similar to Caffe: each contributor holds
+copyright over their contributions to Caffe2. The project versioning records
+all such contribution and copyright details. If a contributor wants to further
+mark their specific copyright on a particular contribution, they should
+indicate their copyright solely in the commit message of the change when it is
+committed.
+All rights reserved.
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. Neither the names of Facebook, Deepmind Technologies, NYU, NEC Laboratories America
+   and IDIAP Research Institute nor the names of its contributors may be
+   used to endorse or promote products derived from this software without
+   specific prior written permission.
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXVLM/Models/GLM5NextVision.swift
+
+Copyright 2026 the HuggingFace Team. All rights reserved.
+Copyright 2026 Eigen Labs.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+    https://www.apache.org/licenses/LICENSE-2.0
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+Modified from Transformers f0705f991a71f05dad9569336b181119f5546f93,
+src/transformers/models/glm5_next/modeling_glm5_next.py: Swift/MLX translation,
+strict source-layout loading and bounded frame/query execution with checked evaluation.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXVLM/Models/Gemma4.swift
+
+Copyright © 2024-2026 Jinho Jang (eric@jangq.ai)
+
+Gemma 4 VLM — vision-language model with:
+  - Linear patch embedding with 2D position embeddings
+  - 2D multidimensional RoPE for vision encoder
+  - VisionPooler for downsampling patches
+  - MultimodalEmbedder projecting vision features into text space
+  - Full Gemma4 text decoder (MoE 26B or Dense 31B)
+
+Python reference: mlx_vlm/models/gemma4/
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXVLM/Models/MiMo/MiMoV26AudioTokenizerEncoder.swift
+
+Copyright © 2026 Eigen Labs.
+Original source copyright 2026 Xiaomi Corporation and HuggingFace Inc.
+SPDX-License-Identifier: Apache-2.0
+Adapted from Xiaomi/HuggingFace HF5711 modeling_mimo_v2.py (Apache-2.0).
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXVLM/Models/MiMo/MiMoV26ResidualVectorQuantizer.swift
+
+Copyright © 2026 Eigen Labs. HF5711 residual quantizer (Apache-2.0).
+Original source copyright 2026 Xiaomi Corporation and HuggingFace Inc.
+SPDX-License-Identifier: Apache-2.0
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXVLM/Models/NemotronRadio.swift
+
+Derived from modeling_radio.py, Copyright (c) 2026 NVIDIA CORPORATION.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+http://www.apache.org/licenses/LICENSE-2.0
+Distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND.
+See the License for the specific language governing permissions and limitations.
+Reference: nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-NVFP4,
+revision 7d4bc747b6bdc2cff64c58d65da0d08dd9caa25c.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXVLM/Models/NemotronSuperImageComposition.swift
+
+Image composition semantics derived from NVIDIA modeling_nemotron_h_omni.py.
+Copyright (c) 2026 NVIDIA CORPORATION. Licensed under Apache License 2.0.
+http://www.apache.org/licenses/LICENSE-2.0
+Distributed AS IS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND.
+Reference revision: 7d4bc747b6bdc2cff64c58d65da0d08dd9caa25c.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXVLM/Models/NemotronSuperVisionProjector.swift
+
+Derived from NVIDIA modeling_nemotron_h_omni.py, Copyright (c) 2026 NVIDIA CORPORATION.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+http://www.apache.org/licenses/LICENSE-2.0
+Distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND.
+See the License for the specific language governing permissions and limitations.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXVLM/Models/Qwen4ExpMediaGeometry.swift
+
+Copyright 2024 The Qwen team, Alibaba Group and The HuggingFace Inc. team. All rights reserved.
+Copyright 2025 The Qwen Team and The HuggingFace Inc. team. All rights reserved.
+Adapted from Transformers v5.8.0 (Apache-2.0); see docs/qwen4/preprocessing.md.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXVLM/NemotronSuperImagePreprocessing.swift
+
+Image grid planning translated from NVIDIA's image_processing_nemotron_h_omni.py,
+revision 7d4bc747b6bdc2cff64c58d65da0d08dd9caa25c.
+Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+------------------------------------------------------------------------
+libs/mlx-swift-lm/Libraries/MLXVLM/NemotronSuperVideoPreprocessing.swift
+
+Video frame sampling, timestamps, tubelet labels and the frame grid rule translated
+from NVIDIA's processing_nemotron_h_omni.py and image_processing_nemotron_h_omni.py
+and from vLLM's uniform (opencv) video loader. EVS token selection follows vLLM's
+multimodal/video_prune/evs.py.
+Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+Copyright contributors to the vLLM project.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+------------------------------------------------------------------------
+libs/mlx-swift/Source/Cmlx/fmt/include/fmt/args.h
+
+Formatting library for C++ - dynamic argument lists
+
+Copyright (c) 2012 - present, Victor Zverovich
+All rights reserved.
+
+For the license information refer to format.h.
+
+------------------------------------------------------------------------
+libs/mlx-swift/Source/Cmlx/fmt/include/fmt/base.h
+
+Formatting library for C++ - the base API for char/UTF-8
+
+Copyright (c) 2012 - present, Victor Zverovich
+All rights reserved.
+
+For the license information refer to format.h.
+
+------------------------------------------------------------------------
+libs/mlx-swift/Source/Cmlx/fmt/include/fmt/chrono.h
+
+Formatting library for C++ - chrono support
+
+Copyright (c) 2012 - present, Victor Zverovich
+All rights reserved.
+
+For the license information refer to format.h.
+
+------------------------------------------------------------------------
+libs/mlx-swift/Source/Cmlx/fmt/include/fmt/chrono.h
+
+For conversion between std::chrono::durations without undefined
+behaviour or erroneous results.
+This is a stripped down version of duration_cast, for inclusion in fmt.
+See https://github.com/pauldreik/safe_duration_cast
+
+Copyright Paul Dreik 2019
+
+------------------------------------------------------------------------
+libs/mlx-swift/Source/Cmlx/fmt/include/fmt/color.h
+
+Formatting library for C++ - color support
+
+Copyright (c) 2018 - present, Victor Zverovich and fmt contributors
+All rights reserved.
+
+For the license information refer to format.h.
+
+------------------------------------------------------------------------
+libs/mlx-swift/Source/Cmlx/fmt/include/fmt/compile.h
+
+Formatting library for C++ - experimental format string compilation
+
+Copyright (c) 2012 - present, Victor Zverovich and fmt contributors
+All rights reserved.
+
+For the license information refer to format.h.
+
+------------------------------------------------------------------------
+libs/mlx-swift/Source/Cmlx/fmt/include/fmt/format-inl.h
+
+Formatting library for C++ - implementation
+
+Copyright (c) 2012 - 2016, Victor Zverovich
+All rights reserved.
+
+For the license information refer to format.h.
+
+------------------------------------------------------------------------
+libs/mlx-swift/Source/Cmlx/fmt/include/fmt/format.h
+
+Formatting library for C++
+
+Copyright (c) 2012 - present, Victor Zverovich
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+--- Optional exception to the license ---
+
+As an exception, if, as a result of your compiling your source code, portions
+of this Software are embedded into a machine-executable object form of such
+source code, you may redistribute such embedded portions in such object form
+without including the above copyright and permission notices.
+
+------------------------------------------------------------------------
+libs/mlx-swift/Source/Cmlx/fmt/include/fmt/os.h
+
+Formatting library for C++ - optional OS-specific functionality
+
+Copyright (c) 2012 - present, Victor Zverovich
+All rights reserved.
+
+For the license information refer to format.h.
+
+------------------------------------------------------------------------
+libs/mlx-swift/Source/Cmlx/fmt/include/fmt/ostream.h
+
+Formatting library for C++ - std::ostream support
+
+Copyright (c) 2012 - present, Victor Zverovich
+All rights reserved.
+
+For the license information refer to format.h.
+
+------------------------------------------------------------------------
+libs/mlx-swift/Source/Cmlx/fmt/include/fmt/printf.h
+
+Formatting library for C++ - legacy printf implementation
+
+Copyright (c) 2012 - 2016, Victor Zverovich
+All rights reserved.
+
+For the license information refer to format.h.
+
+------------------------------------------------------------------------
+libs/mlx-swift/Source/Cmlx/fmt/include/fmt/ranges.h
+
+Formatting library for C++ - range and tuple support
+
+Copyright (c) 2012 - present, Victor Zverovich and {fmt} contributors
+All rights reserved.
+
+For the license information refer to format.h.
+
+------------------------------------------------------------------------
+libs/mlx-swift/Source/Cmlx/fmt/include/fmt/std.h
+
+Formatting library for C++ - formatters for standard library types
+
+Copyright (c) 2012 - present, Victor Zverovich
+All rights reserved.
+
+For the license information refer to format.h.
+
+------------------------------------------------------------------------
+libs/mlx-swift/Source/Cmlx/fmt/include/fmt/xchar.h
+
+Formatting library for C++ - optional wchar_t and exotic character support
+
+Copyright (c) 2012 - present, Victor Zverovich
+All rights reserved.
+
+For the license information refer to format.h.
+
+------------------------------------------------------------------------
+libs/mlx-swift/Source/Cmlx/fmt/src/format.cc
+
+Formatting library for C++
+
+Copyright (c) 2012 - 2016, Victor Zverovich
+All rights reserved.
+
+For the license information refer to format.h.
+
+------------------------------------------------------------------------
+libs/mlx-swift/Source/Cmlx/fmt/src/os.cc
+
+Formatting library for C++ - optional OS-specific functionality
+
+Copyright (c) 2012 - 2016, Victor Zverovich
+All rights reserved.
+
+For the license information refer to format.h.
+
+------------------------------------------------------------------------
+libs/mlx-swift/Source/Cmlx/framework/Cmlx.m
+
+Copyright © 2025 Apple Inc. All rights reserved.
+
+------------------------------------------------------------------------
+libs/mlx-swift/Source/Cmlx/include-framework/mlx-small_vector.h
+libs/mlx-swift/Source/Cmlx/mlx/mlx/small_vector.h
+
+Copyright © 2025 Apple Inc.
+Copyright © 2018 the V8 project authors.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+    * Redistributions of source code must retain the above copyright
+      notice, this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above
+      copyright notice, this list of conditions and the following
+      disclaimer in the documentation and/or other materials provided
+      with the distribution.
+    * Neither the name of Google Inc. nor the names of its
+      contributors may be used to endorse or promote products derived
+      from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+------------------------------------------------------------------------
+libs/mlx-swift/Source/Cmlx/include-framework/mlx-threadpool.h
+libs/mlx-swift/Source/Cmlx/mlx/mlx/distributed/jaccl/lib/jaccl/threadpool.h
+libs/mlx-swift/Source/Cmlx/mlx/mlx/threadpool.h
+
+This code was modified from https://github.com/progschj/ThreadPool
+The original License is copied below:
+
+Copyright (c) 2012 Jakob Progsch, Václav Zeman
+This software is provided 'as-is', without any express or implied
+warranty. In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+   1. The origin of this software must not be misrepresented; you must not
+   claim that you wrote the original software. If you use this software
+   in a product, an acknowledgment in the product documentation would be
+   appreciated but is not required.
+
+   2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+
+   3. This notice may not be removed or altered from any source
+   distribution.
+
+------------------------------------------------------------------------
+libs/mlx-swift/Source/Cmlx/json/include/nlohmann/detail/conversions/to_chars.hpp
+
+__ _____ _____ _____
+ __|  |   __|     |   | |  JSON for Modern C++
+|  |  |__   |  |  | | | |  version 3.11.3
+|_____|_____|_____|_|___|  https://github.com/nlohmann/json
+
+SPDX-FileCopyrightText: 2009 Florian Loitsch <https://florian.loitsch.com/>
+SPDX-FileCopyrightText: 2013-2023 Niels Lohmann <https://nlohmann.me>
+SPDX-License-Identifier: MIT
+
+------------------------------------------------------------------------
+libs/mlx-swift/Source/Cmlx/json/include/nlohmann/detail/conversions/to_chars.hpp
+libs/mlx-swift/Source/Cmlx/json/single_include/nlohmann/json.hpp
+
+!
+@brief implements the Grisu2 algorithm for binary to decimal floating-point
+conversion.
+
+This implementation is a slightly modified version of the reference
+implementation which may be obtained from
+http://florian.loitsch.com/publications (bench.tar.gz).
+
+The code is distributed under the MIT license, Copyright (c) 2009 Florian Loitsch.
+
+For a detailed description of the algorithm see:
+
+[1] Loitsch, "Printing Floating-Point Numbers Quickly and Accurately with
+Integers", Proceedings of the ACM SIGPLAN 2010 Conference on Programming
+Language Design and Implementation, PLDI 2010
+[2] Burger, Dybvig, "Printing Floating-Point Numbers Quickly and Accurately",
+Proceedings of the ACM SIGPLAN 1996 Conference on Programming Language
+Design and Implementation, PLDI 1996
+
+------------------------------------------------------------------------
+libs/mlx-swift/Source/Cmlx/json/include/nlohmann/detail/meta/cpp_future.hpp
+
+__ _____ _____ _____
+ __|  |   __|     |   | |  JSON for Modern C++
+|  |  |__   |  |  | | | |  version 3.11.3
+|_____|_____|_____|_|___|  https://github.com/nlohmann/json
+
+SPDX-FileCopyrightText: 2013-2023 Niels Lohmann <https://nlohmann.me>
+SPDX-FileCopyrightText: 2018 The Abseil Authors
+SPDX-License-Identifier: MIT
+
+------------------------------------------------------------------------
+libs/mlx-swift/Source/Cmlx/json/include/nlohmann/detail/output/serializer.hpp
+
+__ _____ _____ _____
+ __|  |   __|     |   | |  JSON for Modern C++
+|  |  |__   |  |  | | | |  version 3.11.3
+|_____|_____|_____|_|___|  https://github.com/nlohmann/json
+
+SPDX-FileCopyrightText: 2008-2009 Björn Hoehrmann <bjoern@hoehrmann.de>
+SPDX-FileCopyrightText: 2013-2023 Niels Lohmann <https://nlohmann.me>
+SPDX-License-Identifier: MIT
+
+------------------------------------------------------------------------
+libs/mlx-swift/Source/Cmlx/json/include/nlohmann/detail/output/serializer.hpp
+libs/mlx-swift/Source/Cmlx/json/single_include/nlohmann/json.hpp
+
+!
+@brief check whether a string is UTF-8 encoded
+
+The function checks each byte of a string whether it is UTF-8 encoded. The
+result of the check is stored in the @a state parameter. The function must
+be called initially with state 0 (accept). State 1 means the string must
+be rejected, because the current byte is not allowed. If the string is
+completely processed, but the state is non-zero, the string ended
+prematurely; that is, the last byte indicated more bytes should have
+followed.
+
+@param[in,out] state  the state of the decoding
+@param[in,out] codep  codepoint (valid only if resulting state is UTF8_ACCEPT)
+@param[in] byte       next byte to decode
+@return               new state
+
+@note The function has been edited: a std::array is used.
+
+@copyright Copyright (c) 2008-2009 Bjoern Hoehrmann <bjoern@hoehrmann.de>
+@sa http://bjoern.hoehrmann.de/utf-8/decoder/dfa/
+
+------------------------------------------------------------------------
+libs/mlx-swift/Source/Cmlx/json/include/nlohmann/thirdparty/hedley/hedley.hpp
+libs/mlx-swift/Source/Cmlx/json/single_include/nlohmann/json.hpp
+
+__ _____ _____ _____
+ __|  |   __|     |   | |  JSON for Modern C++
+|  |  |__   |  |  | | | |  version 3.11.3
+|_____|_____|_____|_|___|  https://github.com/nlohmann/json
+
+SPDX-FileCopyrightText: 2013-2023 Niels Lohmann <https://nlohmann.me>
+SPDX-FileCopyrightText: 2016-2021 Evan Nemerson <evan@nemerson.com>
+SPDX-License-Identifier: MIT
+
+------------------------------------------------------------------------
+libs/mlx-swift/Source/Cmlx/json/single_include/nlohmann/json.hpp
+
+#include <nlohmann/detail/meta/cpp_future.hpp>
+    __ _____ _____ _____
+ __|  |   __|     |   | |  JSON for Modern C++
+|  |  |__   |  |  | | | |  version 3.11.3
+|_____|_____|_____|_|___|  https://github.com/nlohmann/json
+
+SPDX-FileCopyrightText: 2013-2023 Niels Lohmann <https://nlohmann.me>
+SPDX-FileCopyrightText: 2018 The Abseil Authors
+SPDX-License-Identifier: MIT
+
+------------------------------------------------------------------------
+libs/mlx-swift/Source/Cmlx/json/single_include/nlohmann/json.hpp
+
+#include <nlohmann/detail/output/serializer.hpp>
+    __ _____ _____ _____
+ __|  |   __|     |   | |  JSON for Modern C++
+|  |  |__   |  |  | | | |  version 3.11.3
+|_____|_____|_____|_|___|  https://github.com/nlohmann/json
+
+SPDX-FileCopyrightText: 2008-2009 Björn Hoehrmann <bjoern@hoehrmann.de>
+SPDX-FileCopyrightText: 2013-2023 Niels Lohmann <https://nlohmann.me>
+SPDX-License-Identifier: MIT
+
+------------------------------------------------------------------------
+libs/mlx-swift/Source/Cmlx/json/single_include/nlohmann/json.hpp
+
+#include <nlohmann/detail/conversions/to_chars.hpp>
+    __ _____ _____ _____
+ __|  |   __|     |   | |  JSON for Modern C++
+|  |  |__   |  |  | | | |  version 3.11.3
+|_____|_____|_____|_|___|  https://github.com/nlohmann/json
+
+SPDX-FileCopyrightText: 2009 Florian Loitsch <https://florian.loitsch.com/>
+SPDX-FileCopyrightText: 2013-2023 Niels Lohmann <https://nlohmann.me>
+SPDX-License-Identifier: MIT
+
+------------------------------------------------------------------------
+libs/mlx-swift/Source/Cmlx/mlx/mlx/3rdparty/pocketfft.h
+
+This file is part of pocketfft.
+
+Copyright (C) 2010-2022 Max-Planck-Society
+Copyright (C) 2019-2020 Peter Bell
+
+For the odd-sized DCT-IV transforms:
+Copyright (C) 2003, 2007-14 Matteo Frigo
+Copyright (C) 2003, 2007-14 Massachusetts Institute of Technology
+
+Authors: Martin Reinecke, Peter Bell
+
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+Redistributions of source code must retain the above copyright notice, this
+list of conditions and the following disclaimer.
+Redistributions in binary form must reproduce the above copyright notice, this
+list of conditions and the following disclaimer in the documentation and/or
+other materials provided with the distribution.
+Neither the name of the copyright holder nor the names of its contributors may
+be used to endorse or promote products derived from this software without
+specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+------------------------------------------------------------------------
+libs/mlx-swift/Source/Cmlx/mlx/mlx/backend/metal/kernels/cexpf.h
+libs/mlx-swift/Source/Cmlx/mlx-generated/metal/cexpf.h
+libs/mlx-swift/Source/Cmlx/mlx-generated/unary_ops.cpp
+
+Copyright © 2025 Apple Inc.
+Copyright © 2008-2013 NVIDIA Corporation
+Copyright © 2013 Filipe RNC Maia
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+Forked from
+https://github.com/NVIDIA/cccl/blob/main/thrust/thrust/detail/complex/cexpf.h
+
+------------------------------------------------------------------------
+libs/mlx-swift/Source/Cmlx/mlx/mlx/backend/metal/kernels/expm1f.h
+libs/mlx-swift/Source/Cmlx/mlx-generated/metal/expm1f.h
+libs/mlx-swift/Source/Cmlx/mlx-generated/unary_ops.cpp
+
+Original license copied below:
+ Copyright (c) 2015-2023 Norbert Juffa
+ All rights reserved.
+
+ Redistribution and use in source and binary forms, with or without
+ modification, are permitted provided that the following conditions
+ are met:
+
+ 1. Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+
+ 2. Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in the
+    documentation and/or other materials provided with the distribution.
+
+ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+ "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+ LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+ A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+ HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+ SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+ LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+------------------------------------------------------------------------
+provider-swift/Sources/ProviderCore/Inference/Engine/Factory/MiMo/MiMoV26WiredResidency.swift
+
+Copyright © 2026 Eigen Labs.
+Copyright 2025 oMLX contributors (persistent-residency policy intent).
+SPDX-License-Identifier: Apache-2.0
+Persistent-residency intent from jundot/omlx #3970, fba858555b7a8c367d9a472f5df8d268097eef15.
+This is a shared-manager adaptation, not the upstream direct-setter policy.
+
+------------------------------------------------------------------------
+provider-swift/Sources/ProviderCore/Inference/Tools/CfworkerFormat.swift
+
+Copyright © 2026 Eigen Labs.
+
+JSON Schema `format` checks as OpenRouter's tool-call validator,
+`@cfworker/json-schema` (`src/format.ts`, https://github.com/cfworker/cfworker,
+MIT; its portions derived from Ajv, https://github.com/ajv-validator/ajv,
+MIT), runs them. Each check cites the
+line of format.ts it ports. Its expressions are JavaScript regexes: without
+the `u` flag they read UTF-16 code units, `\d` is ASCII, `$` is the end of
+the input, `.` excludes only \n \r U+2028 U+2029, `\s` is JavaScript's
+whitespace, and `i` never matches a non-ASCII character to an ASCII letter.
+The checks are hand-written and linear (format.ts's `url` expression
+backtracks badly as a regex), so no input can stall the check.

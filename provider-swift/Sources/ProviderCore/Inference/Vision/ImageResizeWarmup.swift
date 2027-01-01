@@ -39,6 +39,8 @@ enum ImageResizeWarmup {
         guard isEnabled(),
             ModelContainerLoading.factorySelection(at: directory, modelID: modelID) == .vision
         else { return }
+        // Drawing would end the process (`CoreImageProgramFolder`). A later load asks again.
+        guard CoreImageProgramFolder.shared.isUsable() else { return }
         _ = run
     }
 

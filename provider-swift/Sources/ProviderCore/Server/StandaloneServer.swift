@@ -332,6 +332,7 @@ public actor StandaloneServer {
     /// when constructing the Hummingbird application.
     let config: StandaloneServerConfig
     var slots: [String: CachedSlot] = [:]
+    var startupReading = StartupWeightReading()
     /// `darkbloom status`'s answers in progress (`StandaloneServer+RunningRequests`).
     var runningRequestTracker = RunningRequestProgressTracker()
     var runningRequestsSample: (requests: [DaemonState.RunningRequest], at: TimeInterval)?
@@ -342,6 +343,8 @@ public actor StandaloneServer {
     var nativeMiMoTestHooks: StandaloneNativeMiMoTestHooks?
     var nativeMiMoStopWaiters: [CheckedContinuation<Void, Never>] = []
     private var qwen4MemoryRetirement: NativeMemoryRetirementWindow?
+    /// As `ProviderLoop.loadMemoryRetirement`.
+    private var loadMemoryRetirement: NativeMemoryRetirementWindow?
     var modelsLoading: Set<String> = []
     var verifiedLoadTestHooks: VerifiedLocalLoad.TestHooks?
     private var pendingLoadLeases: [String: PendingModelLoadLease] = [:]
@@ -1587,6 +1590,15 @@ public actor StandaloneServer {
     /// last used before then (the idle unload, `StandaloneServer+IdleUnload`).
     func evictLRUIdleSlot(usedBefore cutoff: ContinuousClock.Instant? = nil) async -> Bool {
         guard nativeMiMoReclaimAllowed else { return false }
+        // An idle warm-up or calibration is a request of the model it runs on,
+        // so for a moment that model looks busy. A load ends it, as a request does.
+        var foreground: IdleCalibrationForegroundLease?
+        defer { foreground?.finish() }
+        if cutoff == nil, kvBudget.serviceBudget.idleCalibration.hasSession,
+            case .admitted(let lease) = await kvBudget.serviceBudget.idleCalibration.admitForeground()
+        {
+            foreground = lease
+        }
         // The base implementation retained complete CachedSlot copies in
         // both this snapshot and the selected local. Those copies could keep
         // the container alive across allocator purge and survivor regrowth.
@@ -1702,6 +1714,7 @@ public actor StandaloneServer {
             if nativeMiMoReclaimAllowed { MLX.Memory.clearCache() }
         }
         if isQwen4 { qwen4MemoryRetirement = NativeMemoryRetirementWindow() }
+        loadMemoryRetirement = NativeMemoryRetirementWindow()
         // The evicted slot may have been the last carrier of a higher floor
         // (a model `setModels` already removed from the list): the live
         // reserve relaxes with it, and the KV budget actor must follow
@@ -1737,9 +1750,11 @@ public actor StandaloneServer {
         // cached model for room.
         var poolDropped = !GlobalKVCacheBudget.busyEnginesKeepReclaimableMemory()
         var tierReleased = false
-        while await availableMemoryGb() < requiredGb {
+        while await availableMemoryGb(checkingNow: loadMemoryRetirement?.nextDelay() != nil) < requiredGb {
             try Task.checkCancellation()
             if waitForQwen4Retirement, let retirement = qwen4MemoryRetirement,
+                try await retirement.pauseForRecheck() { continue }
+            if let retirement = loadMemoryRetirement,
                 try await retirement.pauseForRecheck() { continue }
             if !poolDropped {
                 poolDropped = true
@@ -1766,7 +1781,10 @@ public actor StandaloneServer {
     /// waits briefly), then MLX's buffer cache, which device-filled segments
     /// return to.
     func releaseReclaimableMemoryForLoad() async {
+        let releases = kvBudget.memoryOnlyPool.bytesInUse > 0
+        await kvBudget.memoryOnlyPool.settleHeldFilesForLoad()
         kvBudget.memoryOnlyPool.releaseAll(reason: .load)
+        if releases { loadMemoryRetirement = NativeMemoryRetirementWindow() }
         await GlobalKVCacheBudget.releaseRetainedKVSegments()
         if nativeMiMoReclaimAllowed { MLX.Memory.clearCache() }
     }
@@ -1775,8 +1793,8 @@ public actor StandaloneServer {
     /// clamped to real OS-available memory (`SystemMemory`) and minus any KV
     /// already promised to in-flight requests (`kvBudget`). See
     /// `ModelLoadAdmission` for the rationale.
-    func availableMemoryGb() async -> Double {
-        kvBudget.availableForLoadGb()
+    func availableMemoryGb(checkingNow: Bool = false) async -> Double {
+        kvBudget.availableForLoadGb(checkingNow: checkingNow)
     }
 
     /// Touch the cached slot's last-used timestamp on access.
@@ -2172,6 +2190,7 @@ public actor StandaloneServer {
             if glmPlan != nil { glmWeightBytes = pendingLoadBytes }
 
             try await v2TestHooks?.beforeWeightLoad?(modelId)
+            CoreImageProgramFolder.shared.prepare()
             let kernelWarmup = KernelWarmup.start(modelID: modelId, modelType: modelInfo.modelType)
             ImageResizeWarmup.start(modelID: modelId, directory: modelPath)
             defer {
@@ -2193,7 +2212,10 @@ public actor StandaloneServer {
                     && VerifiedLocalLoad.isEnabled()
                 ? await VerifiedLocalLoad.read(
                     directory: modelPath, mode: verifiedLoadTestHooks?.readMode,
-                    priority: VerifiedReadMode.priority(anotherModelIsLoaded: !slots.isEmpty)) : nil
+                    priority: VerifiedReadMode.priority(anotherModelIsLoaded: !slots.isEmpty),
+                    early: await startupReading.take(modelId, directory: modelPath),
+                    kept: startupReading.holdsWeights(of: modelId)
+                        ? HeldWeightNames.taken(byLoadOf: modelId, in: modelPath) : verifiedLoadTestHooks?.kept) : nil
             var preLoadArtifactHash: String?
             if let verifiedLoad {
                 preLoadArtifactHash = SSDPrefixCacheFactory.verifiedWeightHash(verifiedLoad.digest)
@@ -2210,8 +2232,14 @@ public actor StandaloneServer {
             _ = try GPUEnforcement.requireMetal()
             let slotIsVLM = ProviderLoop.modelIsVLM(at: modelPath, modelID: modelId)
             if let acceptedLoad = pendingLoad, !(await kvBudget.recheckPendingLoad(acceptedLoad)) {
-                throw StandaloneServerError.capacityUnavailable(
-                    "Insufficient memory for '\(modelId)' at allocation: load headroom changed")
+                // Weights kept from the read count as used memory here, beside
+                // the room asked for the same weights: go on without them.
+                let dropped = verifiedLoad?.dropHeldWeights() == true
+                let fits = dropped ? await kvBudget.recheckPendingLoad(acceptedLoad) : false
+                guard fits else {
+                    throw StandaloneServerError.capacityUnavailable(
+                        "Insufficient memory for '\(modelId)' at allocation: load headroom changed")
+                }
             }
             guard Qwen4ExpLoadFootprint.isCurrent(modelInfo, directory: modelPath) else {
                 throw StandaloneServerError.capacityUnavailable(
@@ -2234,15 +2262,22 @@ public actor StandaloneServer {
                     EarlyEnginePreparation.startKernelTest(
                         for: $0, modelID: modelId, modelType: modelInfo.modelType)
                 },
-                didReadWeights: { [verifiedLoadTestHooks] files in
+                didReadWeights: { [verifiedLoadTestHooks, startupReading] files in
                     verifiedLoad?.didLoad(files)
                     verifiedLoadTestHooks?.afterWeights(modelPath)
+                    startupReading.weightsAreInPlace { directory, _ in
+                        VerifiedWeightFiles.read(snapshotDir: directory)
+                    }
                 },
-                willTimeKernels: {
+                willTimeKernels: { [startupReading] in
+                    startupReading.waitUntilRead()
                     kernelWarmup.waitUntilCompiled()
                     ImageResizeWarmup.waitUntilResized()
                     PagedKernelPreflight.waitForEarly()
                 })
+            // The model has its digest and nothing refused the load: from here
+            // on, and not before, its weights may come from the read.
+            if let accepted = preLoadArtifactHash { verifiedLoad?.openHeldWeights(accepted: accepted) }
             let newcomer = EngineV2NewcomerBox(
                 try await WeightLoadObserver.$current.withValue(observer) {
                     try await ModelContainerLoading.loadServingContainer(

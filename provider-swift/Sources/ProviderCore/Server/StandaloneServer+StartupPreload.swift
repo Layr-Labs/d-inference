@@ -46,9 +46,11 @@ extension StandaloneServer {
             },
             currentRequiredGb: { id in await owner.startupPreloadRequiredGb(for: id) },
             canLoadMore: { await owner.startupPreloadHasFreeSlot() },
+            willLoad: { id, next in await owner.startupPreloadWillLoad(id, next: next) },
             reclaimBeforeSkip: { await owner.releaseReclaimableMemoryForLoad() }
         ))
         let summary = await preloader.run(candidates: plan)
+        startupReading.end()
         logQwen4ListingDecisions()
         return summary
     }
@@ -90,6 +92,23 @@ extension StandaloneServer {
                 await self?.retryShapeWarmups()
             }) { return }
         }
+    }
+
+    /// The listener opens after the preload, so nobody is served during it.
+    private func startupPreloadWillLoad(_ modelID: String, next: String?) {
+        startupReading.willLoad(
+            modelID, next: next.flatMap(startupReadModel), nobodyIsServed: lifecycleState != .running)
+    }
+
+    /// The model `modelID` if its load reads its files once and checks the
+    /// weights against that read (`VerifiedLocalLoad`).
+    private func startupReadModel(_ modelID: String) -> StartupWeightReading.Model? {
+        guard VerifiedLocalLoad.isEnabled(), let info = models.first(where: { $0.id == modelID }),
+            info.modelType != "mimo_v2", !GLM5NextPromptPolicy.applies(modelType: info.modelType),
+            let directory = ModelScanner.resolveLocalPath(modelID: modelID),
+            PrefixCachePolicy.requiresLoadHashBracket(modelId: modelID, modelDirectory: directory)
+        else { return nil }
+        return .init(id: modelID, directory: directory)
     }
 
     private func startupPreloadHasFreeSlot() -> Bool {

@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { NetworkData } from '../../../shared/contracts';
+import { External } from '../../components/UI';
 import { compact, count } from '../../format';
 import { cellsFrom, macs, regionsFrom } from './geography';
 import { GRID_COLS, GRID_ROWS, worldGrid } from './world-grid';
@@ -80,6 +81,10 @@ export function NetworkMap({ network }: { network?: NetworkData }) {
           ) : (
             <span>Location data unavailable</span>
           )}
+        </div>
+        {/* The licence of the location data asks for this credit wherever its places are shown. */}
+        <div className={styles.credit}>
+          <External target="dbip">IP Geolocation by DB-IP</External>
         </div>
       </div>
       <div className={styles.networkNumbers}>

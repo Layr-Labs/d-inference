@@ -66,6 +66,10 @@ final class SSDWriteBudget: Sendable {
     /// Speculative first-sight bytes, a sub-allowance that still also counts
     /// in the default ledger (`SSDWriteRateLimiter.consumeSpeculative`).
     static let speculativeFileName = ".write-budget-speculative"
+    /// The ledger of the default for the disk. The default was 4,000 GB through
+    /// 0.11.2: under the owner-value ledger a Mac that had spent it would write
+    /// nothing for up to a day after an update, so the default starts its own.
+    static let diskDefaultFileName = ".write-budget-default"
     private static let bucketCount = 25
     private static let recordBytes = (2 + bucketCount) * 8 + 32
     /// Short staleness window for serving advisory (`consume: false`) checks
@@ -164,7 +168,8 @@ final class SSDWriteBudget: Sendable {
 
     init(root: URL, fileName: String = SSDWriteBudget.defaultFileName) throws {
         self.root = root
-        guard fileName == Self.defaultFileName || fileName == Self.speculativeFileName else { throw Failure.unavailable }
+        guard [Self.defaultFileName, Self.speculativeFileName, Self.diskDefaultFileName].contains(fileName)
+        else { throw Failure.unavailable }
         self.fileName = fileName
         let directory = try Self.openRoot(root)
         defer { close(directory) }

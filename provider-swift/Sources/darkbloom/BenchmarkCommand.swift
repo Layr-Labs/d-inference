@@ -147,6 +147,9 @@ struct Benchmark: AsyncParsableCommand {
     @Option(name: .long, help: "Runtime concurrency: the first N rows of each batch carry a zero logit_bias on token 0. It changes no token but, without the logit-bias row opt-in, keeps the row from drafting.")
     var runtimeBiasRows = 0
 
+    @Flag(name: .long, help: "Runtime concurrency: every row asks for an answer without thinking (chat_template_kwargs enable_thinking false).")
+    var runtimeNoThinking = false
+
     @Option(name: .long, help: "Runtime generation: fixed UTC template date YYYY-MM-DD for paired runs.")
     var runtimePromptDate = PromptRenderDate.capture().value
 
@@ -402,7 +405,7 @@ struct Benchmark: AsyncParsableCommand {
                     checkpointQuantizationConfig: checkpointPrecision.rawValue,
                     sampling: .init(
                         temperature: runtimeTemperature, topP: runtimeTopP, topK: runtimeTopK,
-                        biasRows: runtimeBiasRows),
+                        biasRows: runtimeBiasRows, thinking: runtimeNoThinking ? false : nil),
                     promptList: promptList)
                 print(result.json)
                 if !result.succeeded { throw ExitCode(2) }
@@ -509,6 +512,9 @@ struct Benchmark: AsyncParsableCommand {
         }
         if runtimeStagger && runtimeConcurrency == nil {
             return "--runtime-stagger requires --runtime-concurrency"
+        }
+        if runtimeNoThinking && runtimeConcurrency == nil {
+            return "--runtime-no-thinking requires --runtime-concurrency"
         }
         if runtimePromptList != nil && runtimeConcurrency == nil {
             return "--runtime-prompt-list requires --runtime-concurrency"

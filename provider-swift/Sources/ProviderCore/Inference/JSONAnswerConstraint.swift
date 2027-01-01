@@ -163,6 +163,12 @@ class JSONAnswerConstraint: CBv2TokenConstraint, @unchecked Sendable {
     private var allowedCache: [(key: Int, tokens: [Int])] = []
     private var broadMasks: [(rejected: Set<Int>, tokens: [Int])] = []
     private var resourceExhausted = false
+    /// Positions along the drafts of the step being built (`previewNextState`)
+    /// that no confirmed token has reached, under ids no stored state has.
+    private var previews: [(id: Int, boundary: JSONAnswerBoundary)] = []
+    private var nextPreviewID = JSONAnswerConstraint.firstPreviewID
+    private static let firstPreviewID = 1 << 40
+    private static let maximumPreviews = 32
     static let maximumStates = 8192
     private static let maximumMaskEntries = 4
     /// The mask key of a thought that must end now; state ids are never negative.
@@ -211,17 +217,17 @@ class JSONAnswerConstraint: CBv2TokenConstraint, @unchecked Sendable {
 
     func allowedTokenIDs(state: Int, remainingTokens: Int) -> [Int] {
         lock.lock(); defer { lock.unlock() }
-        guard !resourceExhausted, remainingTokens > 0, states.indices.contains(state) else { return [] }
-        if let close = thinkCloseTokenID, thoughtMustEnd(states[state], remainingTokens: remainingTokens) {
+        guard !resourceExhausted, remainingTokens > 0, let position = position(state) else { return [] }
+        if let close = thinkCloseTokenID, thoughtMustEnd(position.boundary, remainingTokens: remainingTokens) {
             return [close]
         }
-        let key = maskKeys[state]
-        if let index = allowedCache.firstIndex(where: { $0.key == key }) {
+        let key = position.key
+        if let key, let index = allowedCache.firstIndex(where: { $0.key == key }) {
             let entry = allowedCache.remove(at: index)
             allowedCache.append(entry)
             return entry.tokens
         }
-        let boundary = states[state].maskEquivalent(leadingRuns: leadingRuns)
+        let boundary = position.boundary.maskEquivalent(leadingRuns: leadingRuns)
         var allowed: [Int]
         if let sensitive = broadCandidates(boundary) {
             // Opaque spans: only sensitive pieces can be refused, so the rest
@@ -243,9 +249,58 @@ class JSONAnswerConstraint: CBv2TokenConstraint, @unchecked Sendable {
             }
         }
         if boundary.isComplete(format.grammar) { allowed = (allowed + vocabulary.answerEOS).sorted() }
+        guard let key else { return allowed }
         if allowedCache.count == Self.maximumMaskEntries { allowedCache.removeFirst() }
         allowedCache.append((key, allowed))
         return allowed
+    }
+
+    /// A stored state or a previewed one, with its mask key; a previewed
+    /// position whose allowed set no stored state shares yet has none.
+    private func position(_ state: Int) -> (boundary: JSONAnswerBoundary, key: Int?)? {
+        if states.indices.contains(state) { return (states[state], maskKeys[state]) }
+        guard let preview = previews.last(where: { $0.id == state }) else { return nil }
+        return (preview.boundary, maskKeyIndex[preview.boundary.maskEquivalent(leadingRuns: leadingRuns)])
+    }
+
+    /// Qwen's answers can be masked along their drafts inside a verify step.
+    var allowsSpeculativeGrammarPreview: Bool { profile.family == "Qwen" }
+
+    /// `nextState` without storing the state: a position no confirmed token has
+    /// reached gets an id of its own, valid while the step is built. nil as
+    /// `nextState` returns it, exhaustion included.
+    func previewNextState(state: Int, tokenID: Int) -> Int? {
+        lock.lock(); defer { lock.unlock() }
+        guard !resourceExhausted, let boundary = position(state)?.boundary,
+              vocabulary.pieces.indices.contains(tokenID) else { return nil }
+        if vocabulary.stopTokenIDs.contains(tokenID) { return stopState(boundary, tokenID: tokenID) }
+        guard let next = transition(boundary, token: tokenID) else { return nil }
+        if let known = stateIndex[next] { return known }
+        guard states.count < Self.maximumStates else { return nil }
+        if previews.count == Self.maximumPreviews { previews.removeFirst() }
+        let id = nextPreviewID
+        nextPreviewID += 1
+        previews.append((id, next))
+        return id
+    }
+
+    /// The accepting state behind an answer EOS, which only a complete value has.
+    private func stopState(_ boundary: JSONAnswerBoundary, tokenID: Int) -> Int? {
+        vocabulary.answerEOS.contains(tokenID) && boundary.isComplete(format.grammar) ? -1 : nil
+    }
+
+    /// `allowedTokenIDs` for one token: its own transition, no set. A drafted
+    /// answer is verified by it (`CBv2MTPNaturalGrammarSource`).
+    func allows(state: Int, remainingTokens: Int, tokenID: Int) -> Bool? {
+        lock.lock(); defer { lock.unlock() }
+        guard !resourceExhausted, remainingTokens > 0, let position = position(state) else { return false }
+        if let close = thinkCloseTokenID, thoughtMustEnd(position.boundary, remainingTokens: remainingTokens) {
+            return tokenID == close
+        }
+        guard vocabulary.pieces.indices.contains(tokenID) else { return false }
+        let boundary = position.boundary.maskEquivalent(leadingRuns: leadingRuns)
+        if vocabulary.stopTokenIDs.contains(tokenID) { return stopState(boundary, tokenID: tokenID) != nil }
+        return transition(boundary, token: tokenID) != nil
     }
 
     /// The allowed set depends on the budget only through `remainingTokens > 0`
@@ -255,18 +310,18 @@ class JSONAnswerConstraint: CBv2TokenConstraint, @unchecked Sendable {
     /// share the first one's).
     func maskCacheKey(state: Int, remainingTokens: Int) -> Int? {
         lock.lock(); defer { lock.unlock() }
-        guard !resourceExhausted, remainingTokens > 0, states.indices.contains(state) else { return nil }
-        if thinkCloseTokenID != nil, thoughtMustEnd(states[state], remainingTokens: remainingTokens) {
+        guard !resourceExhausted, remainingTokens > 0, let position = position(state) else { return nil }
+        if thinkCloseTokenID != nil, thoughtMustEnd(position.boundary, remainingTokens: remainingTokens) {
             return Self.thoughtMustEndKey
         }
-        return maskKeys[state]
+        return position.key
     }
 
     /// A reserved thought must end once the output left is within the reserve.
-    /// A free span drafted by MTP (`isFreeSpanContinuation`) is not budget-aware
-    /// and may run past that point by its draft length; the next sampled
-    /// position then ends the thought, and the overrun comes out of the
-    /// answer allowance (at least 64 tokens).
+    /// A free span drafted by MTP (`isFreeSpanContinuation`) ends there too:
+    /// `maskCacheKey` changes at that point, and the engine accepts no draft
+    /// past a change of the key, so the thought ends at the same token for
+    /// every draft depth and beside every other request.
     private func thoughtMustEnd(_ boundary: JSONAnswerBoundary, remainingTokens: Int) -> Bool {
         guard let reserve = answerReserve else { return false }
         return boundary.phase == .reasoning && remainingTokens <= reserve
@@ -308,9 +363,7 @@ class JSONAnswerConstraint: CBv2TokenConstraint, @unchecked Sendable {
             return nil
         }
         let boundary = states[state]
-        if vocabulary.stopTokenIDs.contains(tokenID) {
-            return vocabulary.answerEOS.contains(tokenID) && boundary.isComplete(format.grammar) ? -1 : nil
-        }
+        if vocabulary.stopTokenIDs.contains(tokenID) { return stopState(boundary, tokenID: tokenID) }
         guard let next = transition(boundary, token: tokenID) else { return nil }
         if let known = stateIndex[next] { return known }
         guard states.count < Self.maximumStates else {

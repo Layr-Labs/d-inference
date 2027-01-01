@@ -1,6 +1,6 @@
 # Provider CLI reference
 
-> Last updated: 2026-12-22
+> Last updated: 2026-12-28
 
 Reference for the `darkbloom` command-line tool: every subcommand and flag, the
 files and identifiers it creates, the `provider.toml` keys it reads with their
@@ -3916,6 +3916,7 @@ darkbloom benchmark [--model <id>] [--prompt <text>] [--iterations <n>] [--max-t
 | `--runtime-top-p <p>` | With `--runtime-concurrency`: `top_p` for every row, above 0 and at most 1 (default 1, off) |
 | `--runtime-top-k <n>` | With `--runtime-concurrency`: `top_k` for every row, 1 to 1,048,576, sent as the request's `top_k` so the sampler gets it as a served request's does (default none, off; the served Qwen 3.5-family and Qwen4 default is 20, which this bench doesn't apply on its own) |
 | `--runtime-bias-rows <n>` | With `--runtime-concurrency`: the first `n` rows of each batch carry a zero `logit_bias` on token 0, which changes no token. Without the logit-bias row opt-in (`DARKBLOOM_MTP_LOGIT_BIAS_ROWS`) such a row stays target-only. From 0 to 64 (default 0) |
+| `--runtime-no-thinking` | With `--runtime-concurrency`: every row asks for an answer without thinking (`chat_template_kwargs` `enable_thinking` `false`) and is prepared as the server prepares such a request (Inkling 2: the prompt ends in the open answer and the thought opener is banned). Without it the model's own default applies. |
 | `--kv-quantization <precision>` | Live `balanced`, `k8v4`, `k8v8` or `native`; overrides config/environment, otherwise the provider default is native |
 | `--kv-checkpoint-quantization <precision>` | Independent complete-checkpoint request with the same values; overrides config/environment, otherwise defaults to balanced (native for Nemotron 3.5 Lightning); does not enable a cache or change the live backend |
 | `--kv-quality-gate-reference <json>` | With `--kv-quality-gate-candidate`: reference native teacher-forced report JSON to evaluate. Requires no model, config, weights or GPU work; mutually exclusive with other benchmark modes and rejects `--output`/`--assistant-model` (`KVQuantizationQualityGate`, `BenchmarkCommand.swift`) |
@@ -4983,6 +4984,8 @@ must support the checkpoint contract described in
 | `DARKBLOOM_MTP_MAX_RECTANGULAR_TOKENS` | MTP verification policy (tighten-only cap) |
 | `DARKBLOOM_GEMMA_MTP_TWO_DRAFTS` | MTP verification policy: `0` returns `gemma-4-26b-qat-4bit` on M5 Ultra, M3 Ultra and M5 Max from two drafts per round to the one-draft lone-row policy (other chips already use it) |
 | `DARKBLOOM_GEMMA_MTP_M5_ULTRA_LONE_ROW` | MTP verification policy (while the two-draft policy is on): `0` lets `gemma-4-26b-qat-4bit` on M5 Ultra draft two tokens at one or two decode rows again (table `[2, 2, 0]`; default: a lone row only) |
+| `DARKBLOOM_GEMMA_MTP_GROUP_DRAFTS` | MTP verification policy (while the two-draft policy is on): `1` lets `gemma-4-26b-qat-4bit` on M5 Ultra draft in company, two tokens a round for two decode rows, one for three or four, with all that such rounds need; a lone row drafts as without it (default: off) |
+| `DARKBLOOM_GEMMA_MTP_JSON_DRAFTS` | MTP defaults: `1` lets `gemma-4-26b-qat-4bit` draft its JSON answers (`response_format`) while two or more requests write, their masks drawn in the verify step; `2` also one that writes alone (only with `DARKBLOOM_GEMMA4_MTP_EXACT_JSON=1`, otherwise ignored); tool calls stay without drafts (default: off) |
 | `DARKBLOOM_GEMMA_MTP_MAX_PROMPT_TOKENS` | MTP verification policy (while the two-draft policy is on): on M5 Ultra a `gemma-4-26b-qat-4bit` decode step whose rows all have prompts over the limit (default 16384 tokens) runs without drafts, so a long-prompt row decoding alone decodes plain; `0` lets every prompt draft again, a positive integer moves the limit |
 | `DARKBLOOM_GEMMA_MTP_LONE_ROW` | MTP verification policy (where the two-draft policy is off or the chip has none): `0` lets `gemma-4-26b-qat-4bit` speculate at two to four decode rows again on M3–M5 (two on M1/M2; default: a lone row only) |
 | `DARKBLOOM_GEMMA_NATIVE_ROWS_BEFORE_ASSISTANT` | Checkpoint layout (`provider-swift/Sources/ProviderCore/Inference/Engine/EngineV2KVQuantizationPolicy.swift`, `gemmaNativeRowsBeforeAssistantEnabled`): `0` keeps `gemma-4-26b-qat-4bit`'s two assistant-access layers native only while the assistant is attached (the earlier rule), with MTP left on (default: native also while it is configured but not attached yet) |

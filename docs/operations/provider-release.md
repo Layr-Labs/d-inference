@@ -1,6 +1,6 @@
 # Release A Provider Version
 
-> Last updated: 2026-12-22
+> Last updated: 2026-12-28
 
 Build, sign, notarize and publish an explicitly authorized provider artifact.
 The pipeline registers its exact official identity through the external platform
@@ -27,6 +27,11 @@ runs the SDK qualification with no secrets first; then the reusable
 `.github/workflows/release-provider.yml` runs the resolve, build, signing, R2
 staging and publication chain for one environment. To find the newest dev release, read
 `https://api.dev.darkbloom.dev/v1/releases/latest`.
+
+For `0.11.3` over `v0.11.2`, review the [release notes](../releases/provider-v0.11.3.md)
+and the [changelog](../../CHANGELOG.md). Before publishing, update a test Mac from the
+signed `v0.11.2` to the exact signed artifact and back with `darkbloom update --rollback`,
+and serve Qwen4-35B-A3B and Gemma 4 from the same home folder on each version.
 
 For `0.11.2` over `v0.11.1`, review the [release notes](../releases/provider-v0.11.2.md)
 and the [changelog](../../CHANGELOG.md). Before publishing, update a test Mac from the

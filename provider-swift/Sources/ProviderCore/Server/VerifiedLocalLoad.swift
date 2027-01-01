@@ -40,12 +40,21 @@ final class VerifiedLocalLoad: Sendable {
         self.registration = registration
     }
 
-    /// Nil when a file cannot be read.
+    /// Nil when a file cannot be read. `early` is this read, already done
+    /// (`StartupWeightReading`). `kept`: the weights the load may take from
+    /// this read (`openHeldWeights`).
     static func read(
-        directory: URL, mode: VerifiedReadMode? = nil, priority: TaskPriority = .utility
+        directory: URL, mode: VerifiedReadMode? = nil, priority: TaskPriority = .utility,
+        early: VerifiedWeightFiles? = nil, kept: HeldWeightNames.Filter? = nil
     ) async -> VerifiedLocalLoad? {
-        await Task.detached(priority: priority) {
-            VerifiedWeightFiles.read(snapshotDir: directory, mode: mode).map {
+        if let early {
+            return VerifiedLocalLoad(
+                directory: directory, registration: VerifiedWeightRegistry.shared.register(early))
+        }
+        return await Task.detached(priority: priority) {
+            VerifiedReadMode.$kept.withValue(kept) {
+                VerifiedWeightFiles.read(snapshotDir: directory, mode: mode)
+            }.map {
                 VerifiedLocalLoad(
                     directory: directory, registration: VerifiedWeightRegistry.shared.register($0))
             }
@@ -54,6 +63,14 @@ final class VerifiedLocalLoad: Sendable {
 
     /// The model's digest as `read` found it.
     var digest: String { registration.files.digest }
+
+    /// Lets the load take the weights kept from the read, now that the caller
+    /// accepts the model by `digest`.
+    func openHeldWeights(accepted digest: String) { registration.files.openHeldWeights(accepted: digest) }
+
+    /// Frees weights kept from the read that no load took. False when there
+    /// were none.
+    func dropHeldWeights() -> Bool { registration.files.dropHeldWeights() }
 
     /// The files a load read through their verified sources.
     func didLoad(_ files: [URL]) {
@@ -79,6 +96,8 @@ final class VerifiedLocalLoad: Sendable {
     /// its steps.
     struct TestHooks: Sendable {
         var readMode: VerifiedReadMode?
+        /// The weights the read keeps, in a mode that holds them.
+        var kept: HeldWeightNames.Filter?
         var afterRead: @Sendable (URL) throws -> Void = { _ in }
         var afterWeights: @Sendable (URL) -> Void = { _ in }
     }

@@ -109,7 +109,7 @@ final class GemmaQATCheckpointRestartFixture {
             ttlSeconds: SSDPrefixCachePolicy.ttlSeconds(environment: [:]), strictFsync: false,
             nowSeconds: { Int64(Date().timeIntervalSince1970) }, diskBudgetBytes: { 4 << 30 },
             maintainWholeRoot: {}), kekKey: key, kvBudget: nil,
-            maxWriteBytesPerDay: SSDPrefixCachePolicy.defaultMaxWriteBytesPerDay,
+            maxWriteBytesPerDay: SSDPrefixCachePolicy.writeThroughBytesPerDay,
             usesEphemeralKey: true)
         stores.append(store)
         store.scanOnDisk()

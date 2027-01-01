@@ -110,9 +110,9 @@ public enum EngineV2MediaKind: String, Sendable {
 /// Construction failures of the v2 media-prefill submission. Every case is
 /// caught by the scheduler engine and REFUSED loudly (ERROR telemetry + a
 /// retriable 503; the coordinator reroutes) except deterministic request
-/// shapes (`noProcessedMedia`, `mediaRoleNotRendered`, `unsupportedMedia` and
-/// `placeholderMismatch`), which map to 400
-/// (`EngineV2VisionPrefill.clientFault(for:)`).
+/// shapes (`noProcessedMedia`, `mediaRoleNotRendered`, `unsupportedMedia`,
+/// `placeholderMismatch`, `videoPlaceholderUnavailable` and an artifact-owned
+/// tower limit), which map to 400 (`EngineV2VisionPrefill.clientFault(for:)`).
 /// Messages are operator-facing and must never embed prompt or media content.
 enum EngineV2VisionPrefillError: Error, CustomStringConvertible {
     /// The slot's loaded module is not a supported Gemma 4 or Qwen wrapper.
@@ -549,7 +549,9 @@ public enum EngineV2VisionPrefill {
             tools: nativeToolMessages ? request.tools?.map { $0.toolSpec() } : nil,
             preserveTemplateFields: nativeToolMessages,
             keepNonUserMedia: everyRole,
-            modelType: nativeToolModelType, imageIdentity: imageIdentity)
+            modelType: nativeToolModelType, imageIdentity: imageIdentity,
+            imagesSideBySide: QwenImagePipeline.enabled
+                && nativeToolModelType?.hasPrefix("qwen4") == true)
         // The pair's Qwen media path keeps its contract's single-block clips.
         if let video = MediaIngest.videoProcessing(for: request) {
             userInput.processing.video = video
@@ -737,14 +739,28 @@ public enum EngineV2VisionPrefill {
             throw EngineV2VisionPrefillError.unsupportedMedia(
                 qwen3VLUnsupportedVideoDetail)
         }
+        if let processor = ctx.processor as? Qwen4ExpProcessor {
+            try validateQwen4Media(takesVideo: processor.takesVideo, videoCount: userInput.videos.count)
+        }
         if let wrapper = ctx.model as? MLXVLM.Inkling2VLM {
             try validateInkling2Media(
                 servesVision: wrapper.servesVision, videoCount: userInput.videos.count)
         }
         try Task.checkCancellation()
         let lmInput: LMInput
+        // Qwen4's still images on their way while the prompt is built
+        // (`QwenImagePipeline`, off by default); nil keeps every step in turn.
+        var pendingImages: [QwenPendingImage]?
         do {
-            lmInput = try await ctx.processor.prepare(input: userInput)
+            if QwenImagePipeline.enabled, ctx.model is MLXVLM.Qwen4Exp,
+                let processor = ctx.processor as? Qwen4ExpProcessor,
+                let pieces = try processor.prepareInPieces(input: userInput)
+            {
+                lmInput = pieces.input
+                pendingImages = pieces.images
+            } else {
+                lmInput = try await ctx.processor.prepare(input: userInput)
+            }
         } catch let error where placementCheck && isTemplatePlacementRefusal(error) {
             throw EngineV2VisionPrefillError.mediaRoleNotRendered
         }
@@ -785,8 +801,8 @@ public enum EngineV2VisionPrefill {
         }
         if let wrapper = ctx.model as? any QwenVisionSeamModel {
             return try buildQwenSubmission(
-                wrapper: wrapper, lmInput: lmInput, promptTokens: promptTokens,
-                towerLimits: towerLimits, mlxErrors: mlxErrors)
+                wrapper: wrapper, lmInput: lmInput, pendingImages: pendingImages,
+                promptTokens: promptTokens, towerLimits: towerLimits, mlxErrors: mlxErrors)
         }
         guard let wrapper = ctx.model as? MLXVLM.Gemma4 else {
             throw EngineV2VisionPrefillError.unsupportedVLM(
@@ -880,6 +896,16 @@ public enum EngineV2VisionPrefill {
             mediaKind: .image)
     }
 
+    static let qwen4UnsupportedVideoDetail = "this Qwen4 build takes images only"
+
+    /// A Qwen4 checkpoint without video settings refuses every video, on every
+    /// provider.
+    static func validateQwen4Media(takesVideo: Bool, videoCount: Int) throws {
+        guard takesVideo || videoCount == 0 else {
+            throw EngineV2VisionPrefillError.unsupportedMedia(qwen4UnsupportedVideoDetail)
+        }
+    }
+
     static let qwen3VLUnsupportedVideoDetail =
         "Qwen3-VL video media is not production-proven"
 
@@ -949,6 +975,7 @@ public enum EngineV2VisionPrefill {
     private static func buildQwenSubmission(
         wrapper: any QwenVisionSeamModel,
         lmInput: LMInput,
+        pendingImages: [QwenPendingImage]? = nil,
         promptTokens: [Int],
         towerLimits: VisionTowerBudget.Limits,
         mlxErrors: MLX.ErrorBox
@@ -965,9 +992,15 @@ public enum EngineV2VisionPrefill {
                 throw EngineV2VisionPrefillError.emptyVisionFeatures(kind: .image)
             }
             imageGrids = grids
-            imageFeatures = try qwenPerImageVisionFeatures(
-                wrapper: wrapper, pixels: image.pixels, grids: grids,
-                towerLimits: towerLimits, mlxErrors: mlxErrors)
+            if let pendingImages {
+                imageFeatures = try qwenPipelinedVisionFeatures(
+                    wrapper: wrapper, images: pendingImages, towerLimits: towerLimits,
+                    mlxErrors: mlxErrors)
+            } else {
+                imageFeatures = try qwenPerImageVisionFeatures(
+                    wrapper: wrapper, pixels: image.pixels, grids: grids,
+                    towerLimits: towerLimits, mlxErrors: mlxErrors)
+            }
         }
 
         var videoFeatures: [MLXArray] = []

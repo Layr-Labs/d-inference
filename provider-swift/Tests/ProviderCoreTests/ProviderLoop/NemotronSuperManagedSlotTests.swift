@@ -87,12 +87,13 @@ struct NemotronSuperManagedSlotTests {
                         checkpointQuantizationByModel: [String: String] = [:],
                         tokenizer makeTokenizer: ((SuperOutputScript) -> any MLXLMCommon.Tokenizer)? = nil,
                         engineShutdownTimeout: TimeInterval? = nil,
-                        signer: (any AttestationSigner)? = nil)
+                        signer: (any AttestationSigner)? = nil,
+                        memoryOnlyPool: MemoryOnlyCheckpointPool = .shared)
         async throws -> Fixture {
-        let budget = GlobalKVCacheBudget(capFraction: 0.9, activationReserveBytes: 0) {
+        let budget = GlobalKVCacheBudget(capFraction: 0.9, activationReserveBytes: 0, memorySnapshot: {
             .init(total: totalGiB << 30, active: 0, cache: 0,
                   systemAvailable: memory?.available(total: totalGiB << 30) ?? totalGiB << 30)
-        }
+        }, memoryOnlyPool: memoryOnlyPool)
         let hardware = HardwareInfo(machineModel: "Mac15,14", chipName: "Apple M3 Ultra",
             chipFamily: .m3, chipTier: .ultra, memoryGb: totalGiB, memoryAvailableGb: totalGiB,
             cpuCores: .init(total: 28, performance: 20, efficiency: 8), gpuCores: 60, memoryBandwidthGbs: 819)

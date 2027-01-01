@@ -446,6 +446,100 @@ struct GemmaJSONAnswerConstraintTests {
         }
     }
 
+    /// A walk of previews along drafts sees, position by position, the allowed
+    /// sets that confirming the same tokens gives, and leaves the constraint as
+    /// it was: the same states stored, the same sets afterwards.
+    @Test func previewsFollowDraftsWithoutStoringThem() throws {
+        let value = F.ids(#"{"name": "a\n<b"#) + F.pieces("é", "▁world", "\",") + F.ids(#" "owner":"#)
+            + F.pieces("\n▁▁", "▁▁") + F.ids(#"{"id": -31"#) + F.pieces("}}") + [F.turnEnd]
+        let thought = [F.thoughtOpen] + F.pieces("thought", "\n") + F.ids("a < {b") + [F.thoughtClose]
+        for format in [F.jsonObject, F.schemaFormat(F.schema)] {
+            for (phase, tokens) in [(GemmaJSONAnswerBoundary.Phase.answer, value), (.opening, thought + value)] {
+                let (previewed, confirmed) = (try F.constraint(format, phase: phase), try F.constraint(format, phase: phase))
+                #expect(previewed.allowsSpeculativeGrammarPreview)
+                var states = (previewed.initialState, confirmed.initialState)
+                for start in tokens.indices {
+                    let stored = previewed.cachedStateCount
+                    var (ahead, twin) = states
+                    for (offset, token) in tokens[start...].prefix(4).enumerated() {
+                        let allowed = confirmed.allowedTokenIDs(state: twin, remainingTokens: 40)
+                        #expect(previewed.allowedTokenIDs(state: ahead, remainingTokens: 40) == allowed, "\(start) + \(offset)")
+                        #expect(allowed.contains(token), "\(start) + \(offset)")
+                        #expect(previewed.allowedTokenIDs(state: ahead, remainingTokens: 0).isEmpty)
+                        for refused in [F.toolResponse, 0, 2, 262_143, 262_144, -1] {
+                            #expect(previewed.previewNextState(state: ahead, tokenID: refused) == nil, "\(refused)")
+                        }
+                        let next = previewed.previewNextState(state: ahead, tokenID: token)
+                        let real = confirmed.nextState(state: twin, tokenID: token)
+                        #expect((next == nil) == (real == nil) && (next == -1) == (real == -1))
+                        guard let next, let real, next >= 0 else { break }
+                        (ahead, twin) = (next, real)
+                    }
+                    #expect(previewed.cachedStateCount == stored)
+                    guard let next = previewed.nextState(state: states.0, tokenID: tokens[start]), next >= 0,
+                          let real = confirmed.nextState(state: states.1, tokenID: tokens[start]) else { break }
+                    states = (next, real)
+                }
+                #expect(previewed.nextState(state: states.0, tokenID: F.turnEnd) == -1, "the walk reached the end")
+                #expect(previewed.allowedTokenIDs(state: 1 << 41, remainingTokens: 9).isEmpty)
+            }
+        }
+    }
+
+    /// Two positions with one mask key have one allowed set, previewed or not.
+    @Test func previewedPositionsShareOnlyEqualMasks() throws {
+        let constraint = try F.constraint(F.schemaFormat(F.schema))
+        var sets: [Int: [Int]] = [:]
+        var state = constraint.initialState
+        for token in F.ids(#"{"name": "ab c", "tags": ["x", "y"], "owner": {"id": 12}}"#) {
+            var ahead = state
+            for _ in 0..<3 {
+                let allowed = constraint.allowedTokenIDs(state: ahead, remainingTokens: 40)
+                if let key = constraint.maskCacheKey(state: ahead, remainingTokens: 40) {
+                    #expect(sets[key, default: allowed] == allowed)
+                    sets[key] = allowed
+                }
+                guard let guess = allowed.first(where: { $0 > 1 }),
+                      let next = constraint.previewNextState(state: ahead, tokenID: guess), next >= 0 else { break }
+                ahead = next
+            }
+            state = try #require(constraint.nextState(state: state, tokenID: token))
+        }
+        #expect(sets.count > 5)
+    }
+
+    /// `allows` answers for one token what the allowed set says.
+    @Test func oneTokenIsJudgedAsTheAllowedSetDoes() throws {
+        let ids = [0, 1, 2, 50, 52, 98, 100, 101, 105, 106, 107, 108, 262_143] + Array(1032...1126) + Array(2000...2021)
+            + [0x22, 0x80, 0xC3].map(GemmaPieceTestTokenizer.byteFallback)
+        for phase in [GemmaJSONAnswerBoundary.Phase.opening, .answer] {
+            let constraint = try F.constraint(F.schemaFormat(F.schema), phase: phase)
+            var state = constraint.initialState
+            let thought = phase == .opening ? [F.thoughtOpen] + F.ids("hm<") + [F.thoughtClose] : []
+            for token in thought + F.ids(#"{"name": "a\n", "kind": "cat", "owner": {"id": 12}}"#) + [F.turnEnd] {
+                let allowed = Set(constraint.allowedTokenIDs(state: state, remainingTokens: 40))
+                for id in ids {
+                    #expect(constraint.allows(state: state, remainingTokens: 40, tokenID: id) == allowed.contains(id),
+                            "\(id) in state \(state)")
+                }
+                #expect(constraint.allows(state: state, remainingTokens: 0, tokenID: token) == false)
+                state = try #require(constraint.nextState(state: state, tokenID: token))
+            }
+            #expect(state == -1 && constraint.allows(state: 99_999, remainingTokens: 1, tokenID: 1) == false)
+        }
+    }
+
+    /// Near the state cap a preview gives up: the ids still free decide there
+    /// whether the answer goes on unconstrained.
+    @Test func previewsStopNearTheStateCap() throws {
+        let constraint = try F.constraint(maximumStates: 4)
+        #expect(constraint.previewNextState(state: 0, tokenID: F.id("{")) == nil)
+        let free = try #require(F.walk(F.ids(#"{"abc": "#), constraint))
+        #expect(constraint.previewNextState(state: free, tokenID: F.id("`")) == free)
+        #expect(constraint.previewNextState(state: free, tokenID: F.toolResponse) == -1)
+        #expect(constraint.allows(state: free, remainingTokens: 5, tokenID: F.id("`")) == true)
+    }
+
     @Test func pastTheStateCapTheAnswerContinuesUnconstrained() throws {
         // A string body is one state, so the fourth state is the colon's.
         let constraint = try F.constraint(maximumStates: 4)

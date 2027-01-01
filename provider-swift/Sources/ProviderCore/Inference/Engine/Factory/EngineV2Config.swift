@@ -177,6 +177,7 @@ public enum EngineV2Factory {
         auxiliaryTokenAllocationPadding: Int = 0,
         targetAuxiliaryAllocationSpecs: [CBv2AuxiliaryAllocationSpec] = [],
         drafterAllocationSpecs: [CBv2AuxiliaryAllocationSpec]? = nil,
+        pricesLoneDrafter: Bool = false,
         kvBudget: GlobalKVCacheBudget? = nil,
         ssdPrefixCache: SSDPrefixCache? = nil,
         ssdHybridCheckpointStore: SSDHybridCheckpointStore? = nil,
@@ -250,7 +251,8 @@ public enum EngineV2Factory {
                     drafterTokenPadding: auxiliaryTokenAllocationPadding,
                     drafterSpecs: drafterAllocationSpecs,
                     boundedDrafter: build.mtpAdmissionResolution != nil,
-                    policy: targetAuxiliaryAllocationSpecs.isEmpty
+                    pricesLoneDrafter: pricesLoneDrafter,
+                    policy: targetAuxiliaryAllocationSpecs.isEmpty && !pricesLoneDrafter
                         ? nil : Memory.allocationFootprintPolicy()) ?? .zero,
                 kvBudget: kvBudget,
                 // SSD offload tier handle (v0.7.5): the bridge drives the

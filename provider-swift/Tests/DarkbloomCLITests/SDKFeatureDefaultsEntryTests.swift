@@ -22,5 +22,8 @@ import Testing
         let scrub = try #require(code.firstIndex { $0.hasPrefix("StartupHardeningGate.scrubServingEnvironmentAtLaunch(") })
         #expect(scrub < apply)
         #expect(code.filter { $0.contains("SDKFeatureDefaults.apply(") }.count == 1)
+        // The defaults ask for the GPU's name, and Metal looks at its folder for compiled programs only once.
+        let folder = try #require(code.firstIndex { $0.hasPrefix("CompiledProgramsFolder.prepareAtLaunch(") })
+        #expect(scrub < folder && folder < apply)
     }
 }

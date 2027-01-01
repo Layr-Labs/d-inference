@@ -4,6 +4,12 @@ import Foundation
 /// One background worker bounds disk/network pressure; failed attempts retry
 /// indefinitely with a capped, jittered backoff while the old revision serves.
 extension ProviderLoop {
+    /// The free disk an attempt at one revision was missing.
+    struct ModelRevisionDiskShortfall: Sendable {
+        let entry: CoordinatorMessage.DesiredModelEntry
+        let requiredBytes: Int64
+    }
+
     func updateDesiredModelRevisions(_ entries: [CoordinatorMessage.DesiredModelEntry]) {
         var wanted: [String: CoordinatorMessage.DesiredModelEntry] = [:]
         for entry in entries where entry.revision?.isEmpty == false && entry.aggregateSHA256?.isEmpty == false {
@@ -38,6 +44,10 @@ extension ProviderLoop {
                     if lastIdentity[id] != entry { nextAttempt[id] = nil; failures[id] = 0 }
                     lastIdentity[id] = entry
                     if let next = nextAttempt[id], .now < next { continue }
+                    if await self.modelRevisionStillLacksDisk(entry) {
+                        nextAttempt[id] = .now.advanced(by: .seconds(60))
+                        continue
+                    }
                     await self.runModelRevisionAttempt(entry)
                     failures[id, default: 0] += 1
                     let cap = min(300, 15 * (1 << min(failures[id, default: 0] - 1, 5)))
@@ -53,6 +63,29 @@ extension ProviderLoop {
         return desiredModelRevisions.values.filter {
             !modelRevisionIsSelected($0) || failedModelRevisionRestores[$0.desiredBuild] != nil
         }.sorted { $0.desiredBuild < $1.desiredBuild }
+    }
+
+    /// An attempt hashes the staged and the active files before it learns how much room the
+    /// rest needs, so on a full disk it must not simply run again: this keeps what it needed.
+    func noteModelRevisionFailure(_ entry: CoordinatorMessage.DesiredModelEntry, _ error: any Error) {
+        guard case .insufficientDiskSpace(let required, _) = error as? ModelCatalogError else { return }
+        modelRevisionDiskShortfalls[entry.desiredBuild] = .init(entry: entry, requiredBytes: required)
+    }
+
+    /// Whether the last attempt at this revision ran out of disk and there still is not enough.
+    /// Reads the free space only, of the volume the snapshots are on: an owner may have linked
+    /// the model's folder to another disk.
+    func modelRevisionStillLacksDisk(
+        _ entry: CoordinatorMessage.DesiredModelEntry,
+        available: (URL) -> Int64? = { try? ModelDownloader.availableCapacity(at: $0) }
+    ) -> Bool {
+        guard let shortfall = modelRevisionDiskShortfalls[entry.desiredBuild] else { return false }
+        let snapshots = ModelDownloader.cacheModelDirectory(for: entry.desiredBuild)
+            .appendingPathComponent("snapshots", isDirectory: true).resolvingSymlinksInPath()
+        if shortfall.entry == entry, let free = available(snapshots),
+            free > 0, free < shortfall.requiredBytes { return true }
+        modelRevisionDiskShortfalls[entry.desiredBuild] = nil
+        return false
     }
 
     func modelRevisionIsSelected(_ entry: CoordinatorMessage.DesiredModelEntry) -> Bool {
@@ -129,6 +162,7 @@ extension ProviderLoop {
                 timeout: Self.specDecCatalogPrewarmTimeout, forceRefresh: true)
             return try await protectPreparedModelRevision(entry, directory: directory, manifest: manifest)
         } catch {
+            noteModelRevisionFailure(entry, error)
             send?.send(.prefetchModelStatus(modelId: model.id, status: .failed, bytesDone: 0,
                 bytesTotal: manifest.totalSizeBytes, error: error.localizedDescription))
             throw error

@@ -21,6 +21,7 @@ struct KillSwitchForwardingTests {
         "DARKBLOOM_LOGPROB_RAW_BYTES", "DARKBLOOM_LOGPROB_BYTE_FALLBACK", "DARKBLOOM_TOOL_SCHEMA_TRISTATE", "DARKBLOOM_FLINT_SURROGATE_PAIRS",
         "DARKBLOOM_CONTENDED_PREFILL_ADMISSION", "DARKBLOOM_PROVIDER_SCALAR_MARKERS",
         "DARKBLOOM_SEED_ANY_INTEGER", "DARKBLOOM_MAX_COMPLETION_TOKENS", "DARKBLOOM_CONTEXT_REFUSAL_AS_PAIR",
+        "DARKBLOOM_FINAL_MEDIA_REFUSALS",
         "DARKBLOOM_REASONING_TOKENS_FROM_IDS", "DARKBLOOM_SUPER_STOP_SCOPE",
         "DARKBLOOM_NATIVE_BLOCK_STOP_SCOPE", "DARKBLOOM_LOCAL_NONCOMPLIANCE_CODE",
         // On for Qwen4-35B-A3B only; `0` holds no model's calls.
@@ -573,6 +574,24 @@ struct KillSwitchForwardingTests {
             #expect(Self.forwarded(key, value) == value, "\(value)")
         }
         for value in ["", "1", "on", "invalid"] {
+            #expect(Self.forwarded(key, value) == nil, "\(value)")
+        }
+    }
+
+    /// The M5 Ultra's profile lets a request that follows a grammar draft in
+    /// larger groups (`DARKBLOOM_QWEN4_MTP_GRAMMAR_GROUPS`, whose `0` brings the
+    /// rule back). This older key wins over it: `1` brings the rule back in an
+    /// installed service too, and every word that lifted it still lifts it.
+    @Test func grammarAloneIsForwardedBothWays() {
+        let key = "DARKBLOOM_QWEN4_MTP_GRAMMAR_ALONE"
+        let entry = Qwen4KillSwitches.byKey[key]
+        #expect(entry?.restoringValue == "1")
+        #expect(entry?.changesCapacity == false)
+        #expect(entry?.onByDefault == false)
+        for value in ["1", "0", "false", "no", "off"] {
+            #expect(Self.forwarded(key, value) == value, "\(value)")
+        }
+        for value in ["", "2", "invalid"] {
             #expect(Self.forwarded(key, value) == nil, "\(value)")
         }
     }

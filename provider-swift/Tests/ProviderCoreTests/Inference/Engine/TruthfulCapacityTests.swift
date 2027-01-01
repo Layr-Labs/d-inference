@@ -205,6 +205,86 @@ struct TruthfulCapacityTests {
         }
     }
 
+    // MARK: - Inkling 2: a drafter without target buffers
+
+    /// Inkling 2 Mini's DSpark state per token: three layers' K/V (8 heads x
+    /// 128, bf16) and one queued feature row (9,216, bf16), 8 tokens of
+    /// padding, no declared geometry.
+    static let sparkBytesPerToken = 3 * 4_096 + 18_432
+    static let sparkPadding = 8
+    static let inklingKVBytesPerToken = 32_768
+
+    static func inklingCharge(_ policy: AllocationFootprintPolicy, prices: Bool = true,
+                              specs: [CBv2AuxiliaryAllocationSpec]? = nil, padding: Int = sparkPadding,
+                              rate: Int = sparkBytesPerToken) -> TargetAuxiliaryCharge? {
+        TargetAuxiliaryCharge(
+            targetSpecs: [], drafterBytesPerToken: rate, drafterTokenGranularity: mtpGranularity,
+            drafterTokenPadding: padding, drafterSpecs: specs, boundedDrafter: false,
+            pricesLoneDrafter: prices, policy: policy)
+    }
+
+    /// The reported price is the engine's: 32,768 of K/V and the drafter's
+    /// 30,720 four times over. Off, the charge is zero, as before.
+    @Test func inklingsReportCarriesTheEnginesDrafterRate() throws {
+        let policy = try #require(Memory.allocationFootprintPolicy())
+        #expect(Self.inklingCharge(policy, prices: false) == .zero)
+        let charge = try #require(Self.inklingCharge(policy))
+        let unit = try #require(TargetAuxiliaryCharge.maximumBytesPerUnit(1, policy: policy))
+        #expect(charge.bytesPerToken == (unit - 1) * Self.sparkBytesPerToken)
+        if unit == 4 {
+            #expect(Self.inklingKVBytesPerToken + Self.sparkBytesPerToken + charge.bytesPerToken == 155_648)
+        }
+        // The engine's ledger with the same envelope, and without.
+        let envelope = CBv2AuxiliaryAllocationSpec(
+            bytesPerToken: 1, allocationCount: Self.sparkBytesPerToken, tokenGranularity: Self.mtpGranularity,
+            tokenPadding: Self.sparkPadding, partitioned: true)
+        func ledger(_ auxiliary: Bool) throws -> AdmissionV2 {
+            var config = AdmissionV2.Config(
+                watermarkFraction: 0, elementBytes: 2, layerElementBytes: nil, fixedBytesPerRequest: 0,
+                auxiliaryBytesPerToken: auxiliary ? Self.sparkBytesPerToken : 0)
+            if auxiliary {
+                config.auxiliaryAllocationProjection = try #require(
+                    CBv2AuxiliaryAllocationProjection(policy: policy, buffers: [envelope]))
+            }
+            return AdmissionV2(layerKinds: Self.qwen4Kinds, bytesCapacity: 1 << 50, config: config)
+        }
+        let charged = try ledger(true)
+        let bare = try ledger(false)
+        let overhead = Self.sparkBytesPerToken * (Self.mtpGranularity - 1 + Self.sparkPadding)
+        for tokens in [1, 248, 249, 4_096, 5_930, 71_036, 131_072] {
+            let bytes = charged.allocatedBytes(forTokens: tokens) - bare.allocatedBytes(forTokens: tokens)
+            let reported = (charge.bytesPerToken + Self.sparkBytesPerToken) * tokens + charge.slackBytes + overhead
+            #expect(bytes <= reported && bytes > reported - (charge.bytesPerToken + Self.sparkBytesPerToken) * 512,
+                    "\(tokens) tokens: engine \(bytes), reported \(reported)")
+        }
+        // No drafter: nothing to add.
+        #expect(Self.inklingCharge(policy, rate: 0) == .zero)
+    }
+
+    /// A drafter that declares its geometry is priced by it: the bridge's own
+    /// rate and overhead already hold it, so only the allocation's rounding is
+    /// left, not its padding a second time.
+    @Test func aDeclaredLoneDrafterIsNotHeldBackTwice() throws {
+        let policy = try #require(Memory.allocationFootprintPolicy())
+        let extra = try #require(policy.maximumExtraBytes)
+        let spec = CBv2AuxiliaryAllocationSpec(
+            bytesPerToken: 16_640, tokenGranularity: Self.mtpGranularity, tokenPadding: 18_161)
+        let charge = try #require(Self.inklingCharge(policy, specs: [spec], padding: 18_161, rate: 16_640))
+        #expect(charge == TargetAuxiliaryCharge(bytesPerToken: 0, slackBytes: extra))
+    }
+
+    @Test func inklingsSwitchIsOffUnlessSetAndInklingOnly() {
+        let key = TruthfulAuxBudget.inklingEnvironmentKey
+        #expect(key == "DARKBLOOM_INKLING_TRUTHFUL_BUDGET")
+        func covers(_ type: String?, _ value: String?) -> Bool {
+            TruthfulAuxBudget.coversLoneDrafter(modelType: type, environment: value.map { [key: $0] } ?? [:])
+        }
+        for on in ["1", "true", " ON ", "yes"] { #expect(covers("inkling2_loop", on), "\(on)") }
+        for off in [nil, "", "0", "false", "2"] { #expect(!covers("inkling2_loop", off), "\(off ?? "unset")") }
+        for type in [nil, "qwen4_moe", "qwen4_moe_text", "gemma4", "gpt_oss"] { #expect(!covers(type, "1")) }
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
+    }
+
     @Test func theBudgetSwitchIsOnUnlessSetOffAndIsForwarded() {
         let key = TruthfulAuxBudget.environmentKey
         #expect(key == "DARKBLOOM_TRUTHFUL_AUX_BUDGET")

@@ -115,26 +115,23 @@ enum SSDHybridCheckpointStoreFactory {
             _ = SSDWholeRootMaintainer.shared.maintain(root: wholeRoot, ttlSeconds: ttl,
                 nowSeconds: Int64(Date().timeIntervalSince1970), budgetBytes: budget())
         }
-        let maxWriteBytesPerDay = SSDPrefixCachePolicy.maxWriteBytesPerDay(environment: environment)
-        let writeBudget: SSDWriteBudget?
         let isolated = SSDPrefixCacheFactory.isolatedTestRoot(environment: environment) != nil
+        let heldFiles = SSDHeldFilesPolicy.applies(material: material, environment: environment)
+            ? kvBudget?.memoryOnlyPool.heldFiles ?? .shared : nil
+        let limits: CacheStorage.WriteLimits
         do {
-            writeBudget = try CacheStorage.makeWriteBudget(
-                maxWriteBytesPerDay: maxWriteBytesPerDay, payloadRoot: wholeRoot, isolated: isolated)
+            limits = try CacheStorage.writeLimits(
+                payloadRoot: wholeRoot, isolated: isolated,
+                repeatReserveFraction: SSDCheckpointDemand.repeatReserveFraction, heldFiles: heldFiles,
+                environment: environment)
         } catch { return refuse(.writeBudgetUnavailable, error) }
+        let maxWriteBytesPerDay = limits.bytesPerDay
         let minEffectiveTokens = SSDPrefixCachePolicy.minEffectiveTokens(environment: environment)
         let memoryOnlyTier = attachesMemoryOnlyTier
             && backendLayout != CBv2CompleteCheckpointManifest.diffusionBlockLayout
             ? MemoryOnlyCheckpointTier(
                 config: .init(identity: identity, backendLayout: backendLayout, minEffectiveTokens: minEffectiveTokens),
                 kvBudget: kvBudget, pool: kvBudget?.memoryOnlyPool ?? .shared)
-            : nil
-        let sharedAccount = SSDPrefixCachePolicy.sharedWriteBudget(environment: environment)
-            ? SSDWriteSharedBudgetRegistry.shared.account(
-                root: wholeRoot,
-                capBytesPerDay: maxWriteBytesPerDay,
-                repeatReserveFraction: SSDCheckpointDemand.repeatReserveFraction,
-                writeBudget: writeBudget)
             : nil
         // Without its own persistent ledger a speculative allowance could
         // refill at every store build, so the store then admits none.
@@ -157,6 +154,7 @@ enum SSDHybridCheckpointStoreFactory {
             maintainWholeRoot: maintain,
             incrementalCheckpoints: SSDPrefixCachePolicy.incrementalCheckpoints(environment: environment),
             parallelStage: SSDPrefixCachePolicy.parallelStage(environment: environment),
+            fastPlanes: SSDPrefixCachePolicy.fastPlanes(environment: environment),
             fastCheckpointCodec: SSDPrefixCachePolicy.fastCheckpointCodec(environment: environment),
             memoryOnlyTier: memoryOnlyTier,
             duplicateIdentityCache: SSDPrefixCachePolicy.duplicateIdentityCache(environment: environment),
@@ -168,17 +166,22 @@ enum SSDHybridCheckpointStoreFactory {
             utilityRetentionEnabled: SSDPrefixCachePolicy.utilityRetentionEnabled(
                 environment: environment, modelId: modelId),
             coveredWritesOnly: SSDPrefixCachePolicy.coveredWritesOnly(
-                environment: environment, modelId: modelId)),
+                environment: environment, modelId: modelId),
+            heldFiles: backendLayout == CBv2CompleteCheckpointManifest.diffusionBlockLayout ? nil : heldFiles),
             kekKey: material.key, kvBudget: kvBudget,
             maxWriteBytesPerDay: maxWriteBytesPerDay,
             usesEphemeralKey: material.ephemeral,
-            writeBudget: writeBudget, speculativeWriteBudget: speculativeWriteBudget,
-            requiresSpeculativeLedger: true, sharedWriteBudgetAccount: sharedAccount)
+            writeBudget: limits.budget, speculativeWriteBudget: speculativeWriteBudget,
+            requiresSpeculativeLedger: true, sharedWriteBudgetAccount: limits.waiting,
+            sharedWriteBudgetApplies: limits.waitingApplies)
         await Task.detached(priority: .utility) {
             cache.scanOnDisk()
             maintain()
         }.value
         SSDPrefixCacheFactory.startWholeRootMaintenance(environment: environment)
+        if cache.config.fastPlanes {
+            FileHandle.standardError.write(Data("[ssd-fast-planes] on for \(modelId)\n".utf8))
+        }
         return .success(cache)
     }
 

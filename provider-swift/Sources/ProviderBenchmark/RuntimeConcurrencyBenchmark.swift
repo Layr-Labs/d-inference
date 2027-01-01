@@ -69,12 +69,17 @@ public enum RuntimeConcurrencyBenchmark {
         public var topP: Double
         public var topK: Int?
         public var biasRows: Int
+        /// The request's `enable_thinking`; nil leaves it out, the model's own default.
+        public var thinking: Bool?
 
-        public init(temperature: Double = 0, topP: Double = 1, topK: Int? = nil, biasRows: Int = 0) {
+        public init(
+            temperature: Double = 0, topP: Double = 1, topK: Int? = nil, biasRows: Int = 0, thinking: Bool? = nil
+        ) {
             self.temperature = temperature
             self.topP = topP
             self.topK = topK
             self.biasRows = biasRows
+            self.thinking = thinking
         }
 
         static let topKRange = 1 ... (1 << 20)
@@ -91,6 +96,7 @@ public enum RuntimeConcurrencyBenchmark {
             if topP < 1 { fields["top_p"] = topP }
             if let topK { fields["top_k"] = topK }
             if row < biasRows { fields["logit_bias"] = ["0": 0] }
+            if let thinking { fields["chat_template_kwargs"] = ["enable_thinking": thinking] }
             return fields
         }
     }

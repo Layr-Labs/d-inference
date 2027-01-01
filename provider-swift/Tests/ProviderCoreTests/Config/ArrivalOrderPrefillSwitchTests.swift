@@ -26,6 +26,30 @@ struct ArrivalOrderPrefillSwitchTests {
         #expect(Self.forwarded(Self.key + "_TOKENS", "1") == nil)
     }
 
+    /// The memory question for a short prompt is on by default in the SDK;
+    /// each off word brings the old one back in an installed service too.
+    @Test func theLedgerQuestionsRollbackReachesTheService() {
+        let key = "DARKBLOOM_CBV2_ARRIVAL_ORDER_LEDGER_ROOM"
+        #expect(CBv2SchedulerConfig().arrivalOrderAsksLedger)
+        #expect(SDKFeatureDefaults.shippingSettings[key] == nil)
+        for value in ["0", "1", "false", "no", "off"] {
+            #expect(Self.forwarded(key, value) == value, "\(value)")
+        }
+        for value in ["", "OFF", "2", "on"] { #expect(Self.forwarded(key, value) == nil, "\(value)") }
+    }
+
+    /// The turns an answer that has just begun gets behind a long prompt are on
+    /// by default in the SDK; the off words and other numbers reach a service too.
+    @Test func theFirstTurnsSwitchReachesTheService() {
+        let key = "DARKBLOOM_CBV2_ARRIVAL_ORDER_FIRST_TURNS"
+        #expect(CBv2SchedulerConfig().arrivalOrderFirstTurns == 8)
+        #expect(SDKFeatureDefaults.shippingSettings[key] == nil)
+        for value in ["0", "false", "no", "off", "1", "2", "12", "32"] {
+            #expect(Self.forwarded(key, value) == value, "\(value)")
+        }
+        for value in ["", "OFF", "33", "-1", "on"] { #expect(Self.forwarded(key, value) == nil, "\(value)") }
+    }
+
     @Test func onlyQwen4A3BReadsTheSwitch() {
         let on = [Self.key: "1"]
         for type in ["qwen4_moe", "qwen4_moe_text", " Qwen4_MoE "] {

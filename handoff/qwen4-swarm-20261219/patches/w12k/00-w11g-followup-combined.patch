@@ -1,0 +1,1275 @@
+--- a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpQSAIndexer.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpQSAIndexer.swift
+@@ -189,18 +189,32 @@
+     /// columns where `k` is 512 (A3B's and Flash-Next's 2,048-token budget at
+     /// ratio 4), nil otherwise, so a smaller budget takes the generic top-k
+     /// instead of 512 columns.
+-    static func topKIndices(_ scores: MLXArray, k: Int, v2: Bool = false) -> MLXArray? {
+-        k == topK ? topKIndices(scores, v2: v2) : nil
++    static func topKIndices(
++        _ scores: MLXArray, k: Int, v2: Bool = false, histogram: MLXArray? = nil
++    ) -> MLXArray? {
++        k == topK ? topKIndices(scores, v2: v2, histogram: histogram) : nil
+     }
+ 
+     /// Fusion `qwen4_qsa_topk_indices`: fp32 `[1,M,N>=512]` → uint32 `[1,M,512]`.
+-    static func topKIndices(_ scores: MLXArray, v2: Bool = false) -> MLXArray? {
++    static func topKIndices(
++        _ scores: MLXArray, v2: Bool = false, histogram: MLXArray? = nil
++    ) -> MLXArray? {
+         guard topKEnabled(), !isTopKDisabled else { return nil }
+         guard scores.ndim == 3, scores.dim(0) == 1, scores.dtype == .float32
+         else { return nil }
+         let rows = scores.dim(1)
+         let cols = scores.dim(2)
+         guard rows >= 1, cols >= topK else { return nil }
++        if v2, let twoPass = Qwen4ExpPrefillTopKTwoPass.topKIndices(
++            scores, histogram: histogram)
++        {
++            if !isTopKProven {
++                CBv2DeferredHostFill.resolveBeforeEvaluation()
++                eval(twoPass)
++                markTopKProven()
++            }
++            return twoPass
++        }
+         if v2, let wide = Qwen4ExpPrefillTopKWide.topKIndices(scores) {
+             if !isTopKProven {
+                 CBv2DeferredHostFill.resolveBeforeEvaluation()
+--- /dev/null
++++ b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpQSAPrefillTopKTwoPass.swift
+@@ -0,0 +1,453 @@
++// Copyright © 2026 Eigen Labs / Darkbloom Assignment 1.
++// SPDX-License-Identifier: Apache-2.0 AND MIT
++//
++// Default-OFF lab arm: prefill Top-512 with two score-matrix reads instead of
++// three (`DARKBLOOM_QWEN4_QSA_TOPK_TWO_PASS=512|1024`). Pass 1 finds the top
++// 11-bit threshold bucket; pass 2 selects the keys above that bucket and
++// caches every key in the bucket in threadgroup memory (CAP=2048), then finds
++// the next 11 bits and the final 10 bits over the cached candidates without
++// reading the score matrix again. The same 11/11/10-bit threshold, highest-
++// index tie rule, selected set and ascending output order as the parent
++// 3-pass compact kernel; a bucket that overflows CAP falls back to the full
++// 3-pass scans. With a precomputed top-11-bit histogram from the score kernel
++// (`QSA_SCORE_HIST`) pass 1 is skipped and the kernel reads the score matrix
++// once. Enabled only for prefill rows >= 32 and blocks >= 512; unset or any
++// other value keeps the parent path.
++
++import Foundation
++import MLX
++import MLXLMCommon
++
++enum Qwen4ExpPrefillTopKTwoPass {
++    static let environmentKey = "DARKBLOOM_QWEN4_QSA_TOPK_TWO_PASS"
++    static let minimumRows = 32
++    static let bins = 2048
++    static let capacity = 2048
++
++    static func requestedThreads(
++        environment: [String: String] = Qwen4ExpEnvironment.snapshot
++    ) -> Int? {
++        guard let value = environment[environmentKey] else { return nil }
++        let raw = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
++        switch raw {
++        case "512": return 512
++        case "1024", "1", "true", "yes", "on": return 1024
++        default: return nil
++        }
++    }
++
++    static func topKIndices(
++        _ scores: MLXArray, histogram: MLXArray? = nil,
++        environment: [String: String] = Qwen4ExpEnvironment.snapshot
++    ) -> MLXArray? {
++        guard scores.ndim == 3, scores.dim(0) == 1, scores.dtype == .float32
++        else { return nil }
++        let rows = scores.dim(1)
++        let blocks = scores.dim(2)
++        guard rows >= minimumRows, blocks >= 512 else { return nil }
++        guard let threads = requestedThreads(environment: environment),
++            Qwen4ExpNativeIndexer.compactTopKEnabled(environment: environment)
++        else { return nil }
++        if let histogram {
++            guard histogram.ndim == 3, histogram.dim(0) == 1, histogram.dim(1) == rows,
++                histogram.dim(2) == bins, histogram.dtype == .uint32
++            else { return nil }
++            let kernel = threads == 512 ? histKernel512 : histKernel1024
++            return kernel(
++                [scores, histogram],
++                grid: (threads * rows, 1, 1),
++                threadGroup: (threads, 1, 1),
++                outputShapes: [[1, rows, 512]],
++                outputDTypes: [.uint32])[0]
++        }
++        let kernel = threads == 512 ? kernel512 : kernel1024
++        return kernel(
++            [scores],
++            grid: (threads * rows, 1, 1),
++            threadGroup: (threads, 1, 1),
++            outputShapes: [[1, rows, 512]],
++            outputDTypes: [.uint32])[0]
++    }
++
++    private static let kernel512 = MLXFast.metalKernel(
++        name: "darkbloom_qwen4_qsa_topk_indices_twopass512",
++        inputNames: ["scores"],
++        outputNames: ["indices"],
++        source: source(threads: 512, histogram: false),
++        header: qwen4IndexerScoreHeader + header(threads: 512),
++        ensureRowContiguous: true)
++
++    private static let kernel1024 = MLXFast.metalKernel(
++        name: "darkbloom_qwen4_qsa_topk_indices_twopass1024",
++        inputNames: ["scores"],
++        outputNames: ["indices"],
++        source: source(threads: 1024, histogram: false),
++        header: qwen4IndexerScoreHeader + header(threads: 1024),
++        ensureRowContiguous: true)
++
++    private static let histKernel512 = MLXFast.metalKernel(
++        name: "darkbloom_qwen4_qsa_topk_indices_twopass_hist512",
++        inputNames: ["scores", "hist_in"],
++        outputNames: ["indices"],
++        source: source(threads: 512, histogram: true),
++        header: qwen4IndexerScoreHeader + header(threads: 512),
++        ensureRowContiguous: true)
++
++    private static let histKernel1024 = MLXFast.metalKernel(
++        name: "darkbloom_qwen4_qsa_topk_indices_twopass_hist1024",
++        inputNames: ["scores", "hist_in"],
++        outputNames: ["indices"],
++        source: source(threads: 1024, histogram: true),
++        header: qwen4IndexerScoreHeader + header(threads: 1024),
++        ensureRowContiguous: true)
++
++    private static func source(threads: Int, histogram: Bool) -> String {
++        let histLoad = histogram ? """
++            const device uint* row_hist = hist_in + size_t(row) * size_t(hist_in_strides[1]);
++            for (int b = int(tid); b < BINS; b += THREADS) {
++                atomic_store_explicit(&hist[b], row_hist[b], memory_order_relaxed);
++            }
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++            """ : """
++            for (int b = int(tid); b < BINS; b += THREADS) {
++                atomic_store_explicit(&hist[b], 0, memory_order_relaxed);
++            }
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++            for (uint index = tid; index < K; index += uint(THREADS)) {
++                const uint key = qwen4_ordered_key_32(row_scores[index]);
++                atomic_fetch_add_explicit(&hist[key >> 21], 1, memory_order_relaxed);
++            }
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++            """
++        return """
++            constexpr int TOPK = 512;
++            constexpr int THREADS = \(threads);
++            constexpr uint kSimdgroups = THREADS / 32;
++            constexpr int BINS = 2048;
++            constexpr int LOW_BINS = 1024;
++            constexpr int CAP = 2048;
++
++            const uint tid = thread_position_in_threadgroup.x;
++            const uint row = threadgroup_position_in_grid.x;
++            const uint rows = uint(scores_shape[1]);
++            const uint K = uint(scores_shape[2]);
++            if (row >= rows || tid >= uint(THREADS) || K < uint(TOPK)) {
++                return;
++            }
++
++            threadgroup atomic_uint hist[BINS];
++            threadgroup uint sel_idx[TOPK];
++            threadgroup uint cand_key[CAP];
++            threadgroup uint cand_idx[CAP];
++            threadgroup uint state[4];
++            threadgroup uint partial_a[kSimdgroups];
++            threadgroup uint partial_b[kSimdgroups];
++            threadgroup atomic_uint out_count;
++            threadgroup atomic_uint cand_count;
++
++            const uint lane = tid & 31u;
++            const uint simd = tid >> 5;
++            const device float* row_scores =
++                scores + size_t(row) * size_t(scores_strides[1]);
++
++            if (tid == 0u) {
++                atomic_store_explicit(&out_count, 0, memory_order_relaxed);
++                atomic_store_explicit(&cand_count, 0, memory_order_relaxed);
++            }
++            \(histLoad)
++            qsa_twopass_find_bin(hist, BINS, 0u, tid, lane, simd, partial_a, partial_b, state);
++            const uint d1 = state[0];
++            const uint above1 = state[1];
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++
++            for (uint index = tid; index < K; index += uint(THREADS)) {
++                const uint key = qwen4_ordered_key_32(row_scores[index]);
++                const uint top = key >> 21;
++                if (top > d1) {
++                    const uint slot = atomic_fetch_add_explicit(&out_count, 1, memory_order_relaxed);
++                    if (slot < uint(TOPK)) {
++                        sel_idx[slot] = index;
++                    }
++                } else if (top == d1) {
++                    const uint cslot = atomic_fetch_add_explicit(&cand_count, 1, memory_order_relaxed);
++                    if (cslot < uint(CAP)) {
++                        cand_key[cslot] = key;
++                        cand_idx[cslot] = index;
++                    }
++                }
++            }
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++            const uint candidates = atomic_load_explicit(&cand_count, memory_order_relaxed);
++
++            if (candidates <= uint(CAP)) {
++                for (int b = int(tid); b < BINS; b += THREADS) {
++                    atomic_store_explicit(&hist[b], 0, memory_order_relaxed);
++                }
++                threadgroup_barrier(mem_flags::mem_threadgroup);
++                for (uint c = tid; c < candidates; c += uint(THREADS)) {
++                    const uint mid = (cand_key[c] >> 10) & 0x7FFu;
++                    atomic_fetch_add_explicit(&hist[mid], 1, memory_order_relaxed);
++                }
++                threadgroup_barrier(mem_flags::mem_threadgroup);
++                qsa_twopass_find_bin(
++                    hist, BINS, above1, tid, lane, simd, partial_a, partial_b, state);
++                const uint prefix22 = (d1 << 11) | state[0];
++                const uint above2 = state[1];
++                threadgroup_barrier(mem_flags::mem_threadgroup);
++
++                for (int b = int(tid); b < LOW_BINS; b += THREADS) {
++                    atomic_store_explicit(&hist[b], 0, memory_order_relaxed);
++                }
++                threadgroup_barrier(mem_flags::mem_threadgroup);
++                for (uint c = tid; c < candidates; c += uint(THREADS)) {
++                    const uint key = cand_key[c];
++                    if ((key >> 10) == prefix22) {
++                        atomic_fetch_add_explicit(
++                            &hist[key & 0x3FFu], 1, memory_order_relaxed);
++                    }
++                }
++                threadgroup_barrier(mem_flags::mem_threadgroup);
++                qsa_twopass_find_bin(
++                    hist, LOW_BINS, above2, tid, lane, simd, partial_a, partial_b, state);
++                const uint low = state[0];
++                const uint greater_total = state[1];
++                const uint eq_total = state[2];
++                const uint threshold = (prefix22 << 10) | low;
++                const uint tie_budget = uint(TOPK) - greater_total;
++                threadgroup_barrier(mem_flags::mem_threadgroup);
++
++                if (eq_total <= tie_budget) {
++                    for (uint c = tid; c < candidates; c += uint(THREADS)) {
++                        if (cand_key[c] >= threshold) {
++                            const uint slot =
++                                atomic_fetch_add_explicit(&out_count, 1, memory_order_relaxed);
++                            if (slot < uint(TOPK)) {
++                                sel_idx[slot] = cand_idx[c];
++                            }
++                        }
++                    }
++                    threadgroup_barrier(mem_flags::mem_threadgroup);
++                } else {
++                    for (uint c = tid; c < candidates; c += uint(THREADS)) {
++                        const uint key = cand_key[c];
++                        if (key > threshold) {
++                            const uint slot =
++                                atomic_fetch_add_explicit(&out_count, 1, memory_order_relaxed);
++                            if (slot < uint(TOPK)) {
++                                sel_idx[slot] = cand_idx[c];
++                            }
++                        } else if (key == threshold) {
++                            uint rank = 0u;
++                            const uint index = cand_idx[c];
++                            for (uint d = 0; d < candidates; ++d) {
++                                if (cand_key[d] == threshold && cand_idx[d] > index) {
++                                    rank += 1u;
++                                }
++                            }
++                            if (rank < tie_budget) {
++                                const uint slot =
++                                    atomic_fetch_add_explicit(&out_count, 1, memory_order_relaxed);
++                                if (slot < uint(TOPK)) {
++                                    sel_idx[slot] = index;
++                                }
++                            }
++                        }
++                    }
++                    threadgroup_barrier(mem_flags::mem_threadgroup);
++                }
++            } else {
++                for (int b = int(tid); b < BINS; b += THREADS) {
++                    atomic_store_explicit(&hist[b], 0, memory_order_relaxed);
++                }
++                threadgroup_barrier(mem_flags::mem_threadgroup);
++                for (uint index = tid; index < K; index += uint(THREADS)) {
++                    const uint key = qwen4_ordered_key_32(row_scores[index]);
++                    if ((key >> 21) == d1) {
++                        atomic_fetch_add_explicit(
++                            &hist[(key >> 10) & 0x7FFu], 1, memory_order_relaxed);
++                    }
++                }
++                threadgroup_barrier(mem_flags::mem_threadgroup);
++                qsa_twopass_find_bin(
++                    hist, BINS, above1, tid, lane, simd, partial_a, partial_b, state);
++                const uint prefix22 = (d1 << 11) | state[0];
++                const uint above2 = state[1];
++                threadgroup_barrier(mem_flags::mem_threadgroup);
++
++                for (int b = int(tid); b < LOW_BINS; b += THREADS) {
++                    atomic_store_explicit(&hist[b], 0, memory_order_relaxed);
++                }
++                threadgroup_barrier(mem_flags::mem_threadgroup);
++                for (uint index = tid; index < K; index += uint(THREADS)) {
++                    const uint key = qwen4_ordered_key_32(row_scores[index]);
++                    if ((key >> 10) == prefix22) {
++                        atomic_fetch_add_explicit(
++                            &hist[key & 0x3FFu], 1, memory_order_relaxed);
++                    }
++                }
++                threadgroup_barrier(mem_flags::mem_threadgroup);
++                qsa_twopass_find_bin(
++                    hist, LOW_BINS, above2, tid, lane, simd, partial_a, partial_b, state);
++                const uint low = state[0];
++                const uint greater_total = state[1];
++                const uint eq_total = state[2];
++                const uint threshold = (prefix22 << 10) | low;
++                const uint tie_budget = uint(TOPK) - greater_total;
++                if (tid == 0u) {
++                    atomic_store_explicit(&out_count, 0, memory_order_relaxed);
++                }
++                threadgroup_barrier(mem_flags::mem_threadgroup);
++                if (eq_total <= tie_budget) {
++                    for (uint index = tid; index < K; index += uint(THREADS)) {
++                        if (qwen4_ordered_key_32(row_scores[index]) >= threshold) {
++                            const uint slot =
++                                atomic_fetch_add_explicit(&out_count, 1, memory_order_relaxed);
++                            if (slot < uint(TOPK)) {
++                                sel_idx[slot] = index;
++                            }
++                        }
++                    }
++                } else {
++                    uint tie_remaining = tie_budget;
++                    const int num_chunks = int((K + uint(THREADS) - 1u) / uint(THREADS));
++                    for (int c = num_chunks - 1; c >= 0; --c) {
++                        const uint index = uint(c) * uint(THREADS) + tid;
++                        const bool valid = index < K;
++                        const uint key = valid ? qwen4_ordered_key_32(row_scores[index]) : 0u;
++                        if (valid && key > threshold) {
++                            const uint slot =
++                                atomic_fetch_add_explicit(&out_count, 1, memory_order_relaxed);
++                            if (slot < uint(TOPK)) {
++                                sel_idx[slot] = index;
++                            }
++                        }
++                        if (tie_remaining > 0u) {
++                            const bool is_eq = valid && (key == threshold);
++                            const uint pre_inc = qsa_twopass_inclusive_scan(
++                                is_eq ? 1u : 0u, lane, simd, partial_a, partial_b, state[3]);
++                            const uint chunk_eq = state[3];
++                            if (is_eq && (chunk_eq - pre_inc) < tie_remaining) {
++                                const uint slot = atomic_fetch_add_explicit(
++                                    &out_count, 1, memory_order_relaxed);
++                                if (slot < uint(TOPK)) {
++                                    sel_idx[slot] = index;
++                                }
++                            }
++                            tie_remaining = chunk_eq >= tie_remaining ? 0u : (tie_remaining - chunk_eq);
++                            if (tie_remaining == 0u && greater_total == 0u) {
++                                break;
++                            }
++                        }
++                    }
++                }
++                threadgroup_barrier(mem_flags::mem_threadgroup);
++            }
++
++            for (uint k = 2u; k <= uint(TOPK); k <<= 1) {
++                for (uint j = k >> 1; j > 0u; j >>= 1) {
++                    if (tid < 256u) {
++                        const uint i = ((tid & ~(j - 1u)) << 1) | (tid & (j - 1u));
++                        const uint ixj = i | j;
++                        const bool asc = (i & k) == 0u;
++                        const uint a = sel_idx[i];
++                        const uint b = sel_idx[ixj];
++                        if ((a > b) == asc) {
++                            sel_idx[i] = b;
++                            sel_idx[ixj] = a;
++                        }
++                    }
++                    threadgroup_barrier(mem_flags::mem_threadgroup);
++                }
++            }
++
++            if (tid < uint(TOPK)) {
++                device uint* row_out = indices + size_t(row) * size_t(TOPK);
++                row_out[tid] = sel_idx[tid];
++            }
++        """
++    }
++
++    private static func header(threads: Int) -> String {
++        let simdgroups = threads / 32
++        return """
++
++        inline uint qsa_twopass_exclusive_scan(
++            uint value, uint lane, uint simd,
++            threadgroup uint* partial_a, threadgroup uint* partial_b) {
++            constexpr uint kSimdgroups = \(simdgroups);
++            uint pre = metal::simd_prefix_exclusive_sum(value);
++            if (lane == 31u) {
++                partial_a[simd] = pre + value;
++            }
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++            if (simd == 0u) {
++                const uint group = lane < kSimdgroups ? partial_a[lane] : 0u;
++                const uint group_pre = metal::simd_prefix_exclusive_sum(group);
++                if (lane < kSimdgroups) {
++                    partial_b[lane] = group_pre;
++                }
++            }
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++            const uint result = pre + partial_b[simd];
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++            return result;
++        }
++
++        inline uint qsa_twopass_inclusive_scan(
++            uint value, uint lane, uint simd,
++            threadgroup uint* partial_a, threadgroup uint* partial_b,
++            threadgroup uint& total_out) {
++            constexpr uint kSimdgroups = \(simdgroups);
++            uint pre = metal::simd_prefix_exclusive_sum(value);
++            if (lane == 31u) {
++                partial_a[simd] = pre + value;
++            }
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++            if (simd == 0u) {
++                const uint group = lane < kSimdgroups ? partial_a[lane] : 0u;
++                const uint group_pre = metal::simd_prefix_exclusive_sum(group);
++                if (lane < kSimdgroups) {
++                    partial_b[lane] = group_pre;
++                }
++                if (lane == kSimdgroups - 1u) {
++                    total_out = group_pre + group;
++                }
++            }
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++            const uint result = pre + value + partial_b[simd];
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++            return result;
++        }
++
++        inline void qsa_twopass_find_bin(
++            threadgroup atomic_uint* hist, int bins, uint above,
++            uint tid, uint lane, uint simd,
++            threadgroup uint* partial_a, threadgroup uint* partial_b, threadgroup uint* state) {
++            constexpr uint kTopK = 512;
++            constexpr int kThreads = \(threads);
++            const int per = bins / kThreads;
++            const int hi = bins - 1 - int(tid) * per;
++            uint mine = 0u;
++            for (int i = 0; i < per; ++i) {
++                mine += atomic_load_explicit(&hist[hi - i], memory_order_relaxed);
++            }
++            const uint before = qsa_twopass_exclusive_scan(mine, lane, simd, partial_a, partial_b) + above;
++            if (before < kTopK && before + mine >= kTopK) {
++                uint greater = before;
++                for (int i = 0; i < per; ++i) {
++                    const int b = hi - i;
++                    const uint bucket = atomic_load_explicit(&hist[b], memory_order_relaxed);
++                    if (greater + bucket >= kTopK) {
++                        state[0] = uint(b);
++                        state[1] = greater;
++                        state[2] = bucket;
++                        break;
++                    }
++                    greater += bucket;
++                }
++            }
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++        }
++        """
++    }
++}
+--- /dev/null
++++ b/libs/mlx-swift-lm/Tests/MLXLMTests/Qwen4ExpPrefillTopKTwoPassTests.swift
+@@ -0,0 +1,201 @@
++import Foundation
++import MLX
++import XCTest
++
++@testable import MLXLLM
++@testable import MLXLMCommon
++
++/// `QSA_TOPK_TWO_PASS`: two score-matrix reads instead of three, exact same
++/// selected set and ascending order as the parent 3-pass compact kernel and
++/// the 512/1,024-thread wide kernel. Like the lane's suite, the GPU parity
++/// tests need DARKBLOOM_EXCLUSIVE_NATIVE_GPU_TEST=1.
++final class Qwen4ExpPrefillTopKTwoPassTests: XCTestCase {
++
++    func testFlagDefaultsOffAndSelectsThreads() {
++        XCTAssertNil(Qwen4ExpPrefillTopKTwoPass.requestedThreads(environment: [:]))
++        for off in ["", " ", "0", "false", "no", "off", "96", "2048"] {
++            XCTAssertNil(
++                Qwen4ExpPrefillTopKTwoPass.requestedThreads(
++                    environment: [Qwen4ExpPrefillTopKTwoPass.environmentKey: off]), off)
++        }
++        XCTAssertEqual(
++            Qwen4ExpPrefillTopKTwoPass.requestedThreads(
++                environment: [Qwen4ExpPrefillTopKTwoPass.environmentKey: "512"]), 512)
++        for on in ["1", "true", "yes", "on", "1024", " 1024 "] {
++            XCTAssertEqual(
++                Qwen4ExpPrefillTopKTwoPass.requestedThreads(
++                    environment: [Qwen4ExpPrefillTopKTwoPass.environmentKey: on]), 1024, on)
++        }
++        XCTAssertNil(
++            Qwen4ExpPrefillTopKTwoPass.topKIndices(
++                MLXArray.zeros([1, 4, 2048], dtype: .float32),
++                environment: [Qwen4ExpPrefillTopKTwoPass.environmentKey: "1024"]))
++        XCTAssertNil(
++            Qwen4ExpPrefillTopKTwoPass.topKIndices(
++                MLXArray.zeros([1, 32, 511], dtype: .float32),
++                environment: [Qwen4ExpPrefillTopKTwoPass.environmentKey: "1024"]))
++        XCTAssertNil(
++            Qwen4ExpPrefillTopKTwoPass.topKIndices(
++                MLXArray.zeros([1, 32, 2048], dtype: .float32), environment: [:]))
++    }
++
++    private func assertStrictlyAscending(_ values: [UInt32], rows: Int, label: String) {
++        for r in 0 ..< rows {
++            let base = r * Qwen4ExpNativeIndexer.topK
++            for i in 1 ..< Qwen4ExpNativeIndexer.topK {
++                XCTAssertLessThan(
++                    values[base + i - 1], values[base + i],
++                    "\(label) row \(r) not strictly ascending at \(i)")
++            }
++        }
++    }
++
++    func testTwoPassTopKMatchesParentAndWide() throws {
++        try XCTSkipUnless(
++            ProcessInfo.processInfo.environment["DARKBLOOM_EXCLUSIVE_NATIVE_GPU_TEST"] == "1")
++        let flat = Qwen4ExpPrefillTopKTwoPass.environmentKey
++        let wideKey = Qwen4ExpPrefillTopKWide.environmentKey
++        let sentinel = -Float.greatestFiniteMagnitude
++        var cases: [(String, MLXArray)] = []
++        for columns in [512, 513, 2048, 8192, 50_000] {
++            let rows = columns >= 50_000 ? 32 : 37
++            cases.append(
++                (
++                    "random rows=\(rows) cols=\(columns)",
++                    MLXRandom.normal(
++                        [1, rows, columns], key: MLXRandom.key(UInt64(121_000 + columns)))
++                ))
++        }
++        // Masked sentinel columns, including rows with fewer than 512 visible
++        // blocks (so sentinels are selected and tie at the threshold).
++        do {
++            let rows = 40
++            let columns = 4096
++            let base = MLXRandom.normal([1, rows, columns], key: MLXRandom.key(122_001))
++            let visible = MLXRandom.randInt(
++                Int32(0) ..< Int32(columns), [1, rows, 1], key: MLXRandom.key(122_002))
++            let ids = Qwen4ExpGatheredQSA.int32Range(columns).reshaped([1, 1, columns])
++            cases.append(
++                (
++                    "masked",
++                    MLX.where(ids .< visible, base, MLXArray(sentinel)).asType(.float32)
++                ))
++        }
++        // Exact ties at and above the threshold (bucket overflow > CAP and
++        // tie splits), signed zeros, and constant rows.
++        for (label, values) in [
++            ("ties", floor(MLXRandom.normal([1, 32, 8192], key: MLXRandom.key(123_001)) * 4) / 4),
++            ("constant", MLXArray.ones([1, 32, 8192], dtype: .float32)),
++            ("uniform 2", MLXArray.ones([1, 32, 8192], dtype: .float32) * 2),
++            ("zeros", MLXArray.zeros([1, 32, 2048], dtype: .float32)),
++        ] {
++            cases.append((label, values.asType(.float32)))
++        }
++        do {
++            var row = [Float](repeating: 0, count: 2048)
++            for i in stride(from: 0, to: row.count, by: 2) { row[i] = -0.0 }
++            var grid = [Float]()
++            grid.reserveCapacity(32 * 2048)
++            for _ in 0 ..< 32 { grid.append(contentsOf: row) }
++            cases.append(("signed zeros", MLXArray(grid, [1, 32, 2048])))
++        }
++        do {
++            // 100 winners, 3,000 keys sharing the threshold top 11 bits (CAP
++            // overflow), and the rest below. Distinct low bits exercise the
++            // 512th/513th tie split and the overflow fallback.
++            let columns = 8192
++            let rows = 32
++            var grid = [Float](repeating: -1, count: rows * columns)
++            for r in 0 ..< rows {
++                let base = r * columns
++                for i in 0 ..< 100 {
++                    grid[base + (i * 37) % columns] = 10 + Float(i)
++                }
++                var placed = 0
++                var index = (r * 13) % 7
++                while placed < 3_000 {
++                    if grid[base + index] == -1 {
++                        grid[base + index] = Float(bitPattern: Float(5).bitPattern &+ UInt32(placed % 200))
++                        placed += 1
++                    }
++                    index = (index + 7) % columns
++                }
++            }
++            cases.append(("bucket overflow ties", MLXArray(grid, [1, rows, columns])))
++        }
++        do {
++            // 512th/513th exact tie, replicated over 32 rows.
++            let columns = 2048
++            let rows = 32
++            var row = (0 ..< columns).map { Float($0) * 0.001 }
++            row[columns - 513] = row[columns - 512]
++            var grid = [Float]()
++            grid.reserveCapacity(rows * columns)
++            for _ in 0 ..< rows { grid.append(contentsOf: row) }
++            cases.append(("512th/513th tie", MLXArray(grid, [1, rows, columns])))
++        }
++
++        for (label, rawScores) in cases {
++            let scores = rawScores.asType(.float32)
++            eval(scores)
++            let matrix = scores.asArray(Float.self)
++            let rows = scores.dim(1)
++            let columns = scores.dim(2)
++            guard rows >= 32, columns >= 512 else { continue }
++
++            let parent = try Qwen4ExpKernelSupport.withEnvironment([
++                flat: nil, wideKey: nil,
++            ]) {
++                try XCTUnwrap(Qwen4ExpNativeIndexer.topKIndices(scores, v2: true))
++            }
++            let wide = try Qwen4ExpKernelSupport.withEnvironment([
++                flat: nil, wideKey: "1024",
++            ]) {
++                try XCTUnwrap(Qwen4ExpNativeIndexer.topKIndices(scores, v2: true))
++            }
++            eval(parent, wide)
++            let parentValues = parent.asArray(UInt32.self)
++            let wideValues = wide.asArray(UInt32.self)
++            XCTAssertEqual(parentValues, wideValues, "\(label) wide parent")
++            assertStrictlyAscending(parentValues, rows: rows, label: "\(label) parent")
++
++            for threads in ["512", "1024"] {
++                let twoPass = try Qwen4ExpKernelSupport.withEnvironment([
++                    flat: threads, wideKey: nil,
++                ]) {
++                    try XCTUnwrap(Qwen4ExpNativeIndexer.topKIndices(scores, v2: true))
++                }
++                eval(twoPass)
++                let values = twoPass.asArray(UInt32.self)
++                XCTAssertEqual(values, parentValues, "\(label) two-pass \(threads)")
++                XCTAssertEqual(values, wideValues, "\(label) two-pass \(threads) wide")
++                assertStrictlyAscending(values, rows: rows, label: "\(label) two-pass \(threads)")
++
++                // Check the selected values are exactly the top 512 (highest
++                // index tie rule) against a CPU reference on the small rows.
++                if rows <= 37, columns <= 8192 {
++                    for r in 0 ..< min(rows, 2) {
++                        let base = r * columns
++                        let rowValues = Array(matrix[base ..< base + columns])
++                        var reference = Array(0 ..< columns)
++                        reference.sort { a, b in
++                            let ka = Qwen4ExpPrefillTopKTwoPassTests.orderedKey(rowValues[a])
++                            let kb = Qwen4ExpPrefillTopKTwoPassTests.orderedKey(rowValues[b])
++                            return ka != kb ? ka > kb : a > b
++                        }
++                        let expected = Array(reference.prefix(512)).sorted()
++                        let actual = Array(values[(r * 512) ..< ((r + 1) * 512)]).map(Int.init)
++                        XCTAssertEqual(actual, expected, "\(label) row \(r) two-pass \(threads)")
++                    }
++                }
++            }
++            Memory.clearCache()
++        }
++    }
++
++    private static func orderedKey(_ value: Float) -> UInt32 {
++        var bits = value.bitPattern
++        if (bits & 0x7fff_ffff) == 0 { bits = 0 }
++        return (bits & 0x8000_0000) != 0 ? ~bits : (bits | 0x8000_0000)
++    }
++}
+--- a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpQSA.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpQSA.swift
+@@ -420,14 +420,27 @@
+             if maxBlocks > 0, let pooled {
+                 let chunkIndexQueries = indexQueries[0..., start ..< stop, 0..., 0...]
+                 let qOffset = queryStart + start
++                var blockScoreHistogram: MLXArray? = nil
+                 let blockScores = Qwen4ExpDecodeProfile.substage("qsa.score") {
+                     if Qwen4ExpNativeIndexer.matchesScoreGeometry(
+-                        queryHeads: chunkIndexQueries.dim(2), headDim: indexerHeadDim),
+-                        let nativeScores = Qwen4ExpNativeIndexer.scores(
++                        queryHeads: chunkIndexQueries.dim(2), headDim: indexerHeadDim)
++                    {
++                        if Qwen4ExpQSAIndexerNax.scoreHistEnabled(),
++                            Qwen4ExpPrefillTopKTwoPass.requestedThreads() != nil,
++                            let fused = Qwen4ExpNativeIndexer.scoresWithHistogram(
++                                queries: chunkIndexQueries, pooledKeys: pooled,
++                                maskQOffset: qOffset, compressRatio: ratio,
++                                inexactPrefill: inexactPrefill)
++                        {
++                            blockScoreHistogram = fused.histogram
++                            return fused.scores
++                        }
++                        if let nativeScores = Qwen4ExpNativeIndexer.scores(
+                             queries: chunkIndexQueries, pooledKeys: pooled, maskQOffset: qOffset,
+                             compressRatio: ratio, inexactPrefill: inexactPrefill)
+-                    {
+-                        return nativeScores
++                        {
++                            return nativeScores
++                        }
+                     }
+                     let blockScores = portableIndexerScores(
+                         queries: chunkIndexQueries, pooledKeys: pooled, headDim: indexerHeadDim)
+@@ -472,10 +485,12 @@
+                         nativeTopK = Qwen4ExpDecodeSelector.ascendingTopK(
+                             blockScores, v2: true, maxPartitions: maxPartitions)
+                             ?? Qwen4ExpNativeIndexer.topKIndices(
+-                                blockScores, k: blockBudget, v2: true)
++                                blockScores, k: blockBudget, v2: true,
++                                histogram: blockScoreHistogram)
+                     } else {
+                         nativeTopK = Qwen4ExpNativeIndexer.topKIndices(
+-                            blockScores, k: blockBudget, v2: true)
++                            blockScores, k: blockBudget, v2: true,
++                            histogram: blockScoreHistogram)
+                     }
+                     if let nativeTopK {
+                         // Native Top-K guarantees strictly ascending uint32 block IDs
+--- a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpQSAIndexer.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpQSAIndexer.swift
+@@ -183,6 +183,60 @@
+         }
+         Qwen4ExpIndexerScoreInvocation.recordJIT()
+         return output
++    }
++
++    /// Same scores as `scores`, plus the per-row top-11-bit score-key
++    /// histogram when `DARKBLOOM_QWEN4_QSA_SCORE_HIST` is set and the NAX
++    /// prefill score kernel serves the call. The histogram is only filled
++    /// for `blocks > 512`; all other cases return the parent scores with a
++    /// nil histogram. Default OFF: without the flag this behaves as
++    /// `scores` and adds no GPU work.
++    static func scoresWithHistogram(
++        queries: MLXArray, pooledKeys: MLXArray, maskQOffset: Int,
++        compressRatio: Int = 4, inexactPrefill: Bool = false,
++        environment: [String: String] = Qwen4ExpEnvironment.snapshot
++    ) -> (scores: MLXArray, histogram: MLXArray?)? {
++        guard scoresEnabled(environment: environment), !isScoreDisabled,
++            maskQOffset >= 0, queries.ndim == 4, queries.dim(0) == 1,
++            queries.dim(2) == indexerHeads, queries.dim(3) == headDim,
++            pooledKeys.ndim == 3, pooledKeys.dim(0) == 1,
++            pooledKeys.dim(2) == headDim
++        else { return nil }
++        let queryTokens = queries.dim(1)
++        let blocks = pooledKeys.dim(1)
++        guard queryTokens > 0, blocks > 0 else { return nil }
++        let dtype = Qwen4ExpNativeSparseGQA.activationType(queries.dtype)
++        guard Qwen4ExpNativeSparseGQA.matchesDtype(dtype),
++            Qwen4ExpNativeSparseGQA.matchesDtype(
++                Qwen4ExpNativeSparseGQA.activationType(pooledKeys.dtype))
++        else { return nil }
++        guard inexactPrefill, Qwen4ExpQSAIndexerNax.scoreHistEnabled(environment: environment),
++            blocks > topK
++        else {
++            guard
++                let parent = scores(
++                    queries: queries, pooledKeys: pooledKeys, maskQOffset: maskQOffset,
++                    compressRatio: compressRatio, inexactPrefill: inexactPrefill,
++                    environment: environment)
++            else { return nil }
++            return (scores: parent, histogram: nil)
++        }
++        let q = queries.transposed(0, 2, 1, 3).asType(dtype)
++        let k = pooledKeys.reshaped([1, 1, blocks, headDim]).asType(dtype)
++        let offset = MLXArray([Int32(clamping: maskQOffset)])
++        if let fused = Qwen4ExpQSAIndexerNax.scoresWithHistogram(
++            queries: q, pooled: k, maskQOffset: offset, compressRatio: compressRatio,
++            environment: environment)
++        {
++            return fused
++        }
++        guard
++            let parent = scores(
++                queries: queries, pooledKeys: pooledKeys, maskQOffset: maskQOffset,
++                compressRatio: compressRatio, inexactPrefill: inexactPrefill,
++                environment: environment)
++        else { return nil }
++        return (scores: parent, histogram: nil)
+     }
+ 
+     /// `topKIndices` for a caller selecting `k` blocks: the kernel's 512
+--- a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpQSAIndexerNax.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpQSAIndexerNax.swift
+@@ -29,6 +29,25 @@
+     static let envFlag = "DARKBLOOM_QWEN4_QSA_INDEXER_NAX"
+     static let minimumQueries = 32
+ 
++    /// Default-OFF lab arm: fuse the top-11-bit score-key histogram into the
++    /// prefill score kernel (`DARKBLOOM_QWEN4_QSA_SCORE_HIST=1`) so
++    /// `QSA_TOPK_TWO_PASS` reads the score matrix once instead of twice. The
++    /// score kernel writes the same fp32 scores and atomically increments the
++    /// pre-zeroed `hist` input `[1, M, 2048]` with `ordered_key(score) >> 21`
++    /// for every score including the masked sentinel. Unset or any other
++    /// value keeps the parent score path, with no histogram allocation or
++    /// atomics.
++    static let scoreHistEnvFlag = "DARKBLOOM_QWEN4_QSA_SCORE_HIST"
++    static let scoreHistBins = 2048
++
++    static func scoreHistEnabled(
++        environment: [String: String] = Qwen4ExpEnvironment.snapshot
++    ) -> Bool {
++        guard let value = environment[scoreHistEnvFlag] else { return false }
++        let raw = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
++        return ["1", "true", "yes", "on"].contains(raw)
++    }
++
+     /// Default-OFF lab arm: prefill score tiles 96 blocks wide with six
+     /// simdgroups (192 threads), `DARKBLOOM_QWEN4_QSA_INDEXER_NAX_BN=96`.
+     /// Each score keeps the same per-head tensor-unit MMA chain and order;
+@@ -88,6 +107,50 @@
+         return output
+     }
+ 
++    /// `[1, M, N]` fp32 scores plus the `[1, M, 2048]` uint32 top-11-bit
++    /// score-key histogram when `DARKBLOOM_QWEN4_QSA_SCORE_HIST` is enabled
++    /// on the 64-block NAX kernel and `N > 512`; otherwise the parent scores
++    /// with a nil histogram. `hist` is a mutable input: the score kernel
++    /// atomically increments its pre-zeroed buffer, and the caller orders the
++    /// consumer after the scores output. `scores` entries and the histogram
++    /// include every score, masked sentinels included.
++    static func scoresWithHistogram(
++        queries: MLXArray, pooled: MLXArray, maskQOffset: MLXArray, compressRatio: Int,
++        environment: [String: String]
++    ) -> (scores: MLXArray, histogram: MLXArray?)? {
++        guard supportsCompression(compressRatio), isEnabled(environment: environment),
++            Qwen4ExpHCPrefillNax.available,
++            queries.ndim == 4, queries.dim(0) == 1, queries.dim(1) == 4, queries.dim(3) == 128,
++            pooled.ndim == 4, pooled.dim(0) == 1, pooled.dim(1) == 1, pooled.dim(3) == 128,
++            queries.dtype == pooled.dtype,
++            queries.dtype == .bfloat16 || queries.dtype == .float16,
++            queries.dim(2) >= minimumQueries, pooled.dim(2) > 0
++        else { return nil }
++        guard scoreHistEnabled(environment: environment),
++            !wideTileEnabled(environment: environment),
++            pooled.dim(2) > Qwen4ExpNativeIndexer.topK
++        else {
++            guard
++                let parent = scores(
++                    queries: queries, pooled: pooled, maskQOffset: maskQOffset,
++                    compressRatio: compressRatio, environment: environment)
++            else { return nil }
++            return (scores: parent, histogram: nil)
++        }
++        let m = queries.dim(2)
++        let n = pooled.dim(2)
++        let hist = MLXArray.zeros([1, m, scoreHistBins], dtype: .uint32)
++        let output = histKernel(
++            [queries, pooled, maskQOffset, hist],
++            template: [("T", queries.dtype)],
++            grid: (((m + 63) / 64) * 128, (n + 63) / 64, 1),
++            threadGroup: (128, 1, 1),
++            outputShapes: [[1, m, n]],
++            outputDTypes: [.float32])[0]
++        Qwen4ExpQSAIndexerNaxInvocation.record()
++        return (output, hist)
++    }
++
+     private static let kernel = MLXFast.metalKernel(
+         name: "darkbloom_qwen4_qsa_indexer_score_nax",
+         inputNames: ["queries", "pooled", "mask_q_offset"],
+@@ -105,6 +168,15 @@
+         header: Qwen4ExpHCPrefillNax.header,
+         ensureRowContiguous: true)
+ 
++    private static let histKernel = MLXFast.metalKernel(
++        name: "darkbloom_qwen4_qsa_indexer_score_nax_hist",
++        inputNames: ["queries", "pooled", "mask_q_offset", "hist"],
++        outputNames: ["scores"],
++        source: histSource,
++        header: Qwen4ExpHCPrefillNax.header + histHeader,
++        ensureRowContiguous: true,
++        mutableInputs: ["hist"])
++
+     private static let wideSource = #"""
+                 constexpr int D = 128;
+                 constexpr int KLD = D + 8;
+@@ -244,10 +316,100 @@
+                                 if (col >= N) continue;
+                                 const bool masked = col >= (mask_off + row + 1) / 4;
+                                 scores[(size_t)row * (size_t)N + (size_t)col] =
++                                    masked ? kSentinel : acc[mm][nn][r * 4 + c] * kInvSqrtD;
++                            }
++                        }
++                    }
++                }
++        """#
++    private static let histSource = #"""
++                constexpr int D = 128;
++                constexpr int KLD = D + 8;
++                const float kInvSqrtD = 0.08838834764831845f;
++                const float kSentinel = as_type<float>(uint(0xFF7FFFFF));
++                threadgroup T Ks[64 * KLD];
++                const int M = int(queries_shape[2]);
++                const int N = int(pooled_shape[2]);
++                const uint t = thread_index_in_threadgroup;
++                const uint sg = simdgroup_index_in_threadgroup;
++                const ushort lane = ushort(thread_index_in_simdgroup);
++                const int c_row = int(threadgroup_position_in_grid.x) * 64;
++                const int c_col = int(threadgroup_position_in_grid.y) * 64;
++                for (int i = int(t); i < 64 * (D / 8); i += 128) {
++                    const int r = i / (D / 8);
++                    const int c8 = (i % (D / 8)) * 8;
++                    vec<T, 8> v = vec<T, 8>(0);
++                    if (c_col + r < N) {
++                        v = *(const device vec<T, 8>*)(pooled + (size_t)(c_col + r) * D + c8);
++                    }
++                    *(threadgroup vec<T, 8>*)(Ks + r * KLD + c8) = v;
++                }
++                threadgroup_barrier(mem_flags::mem_threadgroup);
++                const short tm = 32 * short(sg / 2);
++                const short tn = 32 * short(sg % 2);
++                const short2 fc = hcn_frag_coord(lane);
++                const int rows = M - (c_row + tm);
++                hcn_acc acc[2][2] = {{hcn_acc(0), hcn_acc(0)}, {hcn_acc(0), hcn_acc(0)}};
++                for (int h = 0; h < 4; ++h) {
++                    const device T* qa = queries + ((size_t)h * M + (size_t)(c_row + tm)) * D;
++                    hcn_acc C[2][2] = {{hcn_acc(0), hcn_acc(0)}, {hcn_acc(0), hcn_acc(0)}};
++                    for (int k = 0; k < D; k += 16) {
++                        vec<T, 8> A[2];
++                        vec<T, 8> B[2];
++                        if (c_row + tm + 32 <= M) {
++                            A[0] = hcn_load_a<T, true>(qa + k, D, fc, rows);
++                            A[1] = hcn_load_a<T, true>(qa + 16 * D + k, D, fc, rows - 16);
++                        } else {
++                            A[0] = hcn_load_a<T, false>(qa + k, D, fc, rows);
++                            A[1] = hcn_load_a<T, false>(qa + 16 * D + k, D, fc, rows - 16);
++                        }
++                        B[0] = hcn_load_b<T, KLD>(Ks + tn * KLD + k, fc);
++                        B[1] = hcn_load_b<T, KLD>(Ks + (tn + 16) * KLD + k, fc);
++                        hcn_mma<T>(C[0][0], C[0][1], A[0], B[0], B[1]);
++                        hcn_mma<T>(C[1][0], C[1][1], A[1], B[0], B[1]);
++                    }
++                    for (short mm = 0; mm < 2; ++mm) {
++                        for (short nn = 0; nn < 2; ++nn) {
++                            for (short e = 0; e < 8; ++e) {
++                                acc[mm][nn][e] += metal::max(C[mm][nn][e], 0.0f);
++                            }
++                        }
++                    }
++                }
++                const int mask_off = int(mask_q_offset[0]);
++                for (short mm = 0; mm < 2; ++mm) {
++                    for (short r = 0; r < 2; ++r) {
++                        const int row = c_row + tm + mm * 16 + fc.y + r * 8;
++                        if (row >= M) continue;
++                        for (short nn = 0; nn < 2; ++nn) {
++                            for (short c = 0; c < 4; ++c) {
++                                const int col = c_col + tn + nn * 16 + fc.x + c;
++                                if (col >= N) continue;
++                                const bool masked = col >= (mask_off + row + 1) / 4;
++                                const float score =
+                                     masked ? kSentinel : acc[mm][nn][r * 4 + c] * kInvSqrtD;
++                                scores[(size_t)row * (size_t)N + (size_t)col] = score;
++                                const uint key = qsa_score_hist_key(score);
++                                atomic_fetch_add_explicit(
++                                    reinterpret_cast<device atomic_uint*>(hist)
++                                        + (size_t)row * 2048u + size_t(key >> 21),
++                                    1u, memory_order_relaxed);
+                             }
+                         }
+                     }
+                 }
+         """#
++
++    private static let histHeader = #"""
++
++    inline uint qsa_score_hist_key(float x) {
++        uint bits = as_type<uint>(x);
++        if ((bits & 0x7fffffffu) == 0u) {
++            bits = 0u;
++        }
++        return (bits & 0x80000000u) ? ~bits : (bits | 0x80000000u);
++    }
++
++    """#
++
+ }
+--- /dev/null
++++ b/libs/mlx-swift-lm/Tests/MLXLMTests/Qwen4ExpQSAScoreHistTests.swift
+@@ -0,0 +1,266 @@
++import Foundation
++import MLX
++import XCTest
++
++@testable import MLXLLM
++@testable import MLXLMCommon
++
++/// `QSA_SCORE_HIST`: the prefill NAX score kernel also fills a per-row
++/// top-11-bit score-key histogram, and the two-pass top-k reads that
++/// histogram instead of the score matrix for its first pass. The score bits
++/// and the top-512 indices must equal the parent path exactly.
++final class Qwen4ExpQSAScoreHistTests: XCTestCase {
++
++    func testScoreHistFlagDefaultsOff() {
++        XCTAssertFalse(Qwen4ExpQSAIndexerNax.scoreHistEnabled(environment: [:]))
++        for off in ["", " ", "0", "false", "no", "off", "1024"] {
++            XCTAssertFalse(
++                Qwen4ExpQSAIndexerNax.scoreHistEnabled(
++                    environment: [Qwen4ExpQSAIndexerNax.scoreHistEnvFlag: off]), off)
++        }
++        for on in ["1", "true", "yes", "on", " ON "] {
++            XCTAssertTrue(
++                Qwen4ExpQSAIndexerNax.scoreHistEnabled(
++                    environment: [Qwen4ExpQSAIndexerNax.scoreHistEnvFlag: on]), on)
++        }
++        XCTAssertNil(
++            Qwen4ExpNativeIndexer.scoresWithHistogram(
++                queries: MLXArray.zeros([1, 32, 3, 128], dtype: .bfloat16),
++                pooledKeys: MLXArray.zeros([1, 600, 128], dtype: .bfloat16),
++                maskQOffset: 0, compressRatio: 4, inexactPrefill: true,
++                environment: [Qwen4ExpQSAIndexerNax.scoreHistEnvFlag: "1"]))
++    }
++
++    private func orderedKey(_ value: Float) -> UInt32 {
++        var bits = value.bitPattern
++        if (bits & 0x7fff_ffff) == 0 { bits = 0 }
++        return (bits & 0x8000_0000) != 0 ? ~bits : (bits | 0x8000_0000)
++    }
++
++    func testScoreHistFusedScoresAndHistogramMatchParent() throws {
++        try XCTSkipUnless(
++            ProcessInfo.processInfo.environment["DARKBLOOM_EXCLUSIVE_NATIVE_GPU_TEST"] == "1")
++        try XCTSkipUnless(Qwen4ExpHCPrefillNax.available, "needs Neural Accelerators")
++        let histFlag = Qwen4ExpQSAIndexerNax.scoreHistEnvFlag
++        let naxFlag = Qwen4ExpQSAIndexerNax.envFlag
++        let flat = Qwen4ExpPrefillTopKTwoPass.environmentKey
++        let wideKey = Qwen4ExpPrefillTopKWide.environmentKey
++        let bins = Qwen4ExpQSAIndexerNax.scoreHistBins
++
++        for (dtype, rows, blocks, offset, seed) in [
++            (DType.bfloat16, 64, 4096, 15_600, UInt64(131_001)),
++            (DType.float16, 37, 2048, 7_700, UInt64(131_002)),
++        ] {
++            let queries = (MLXRandom.normal([1, rows, 4, 128], key: MLXRandom.key(seed)) * 0.3)
++                .asType(dtype)
++            let pooled = (MLXRandom.normal([1, blocks, 128], key: MLXRandom.key(seed + 1)) * 0.3)
++                .asType(dtype)
++            eval(queries, pooled)
++
++            let baseline = try Qwen4ExpKernelSupport.withEnvironment([
++                naxFlag: "1", histFlag: "0",
++            ]) {
++                try XCTUnwrap(
++                    Qwen4ExpNativeIndexer.scores(
++                        queries: queries, pooledKeys: pooled, maskQOffset: offset,
++                        compressRatio: 4, inexactPrefill: true))
++            }
++            let off = try Qwen4ExpKernelSupport.withEnvironment([
++                naxFlag: "1", histFlag: "0",
++            ]) {
++                try XCTUnwrap(
++                    Qwen4ExpNativeIndexer.scoresWithHistogram(
++                        queries: queries, pooledKeys: pooled, maskQOffset: offset,
++                        compressRatio: 4, inexactPrefill: true))
++            }
++            XCTAssertNil(off.histogram, "\(dtype) histogram must stay off")
++
++            var lazyTop: MLXArray?
++            let lazy = try Qwen4ExpKernelSupport.withEnvironment([
++                naxFlag: "1", histFlag: "1",
++            ]) {
++                let pair = try XCTUnwrap(
++                    Qwen4ExpNativeIndexer.scoresWithHistogram(
++                        queries: queries, pooledKeys: pooled, maskQOffset: offset,
++                        compressRatio: 4, inexactPrefill: true))
++                let histogram = try XCTUnwrap(pair.histogram, "\(dtype) histogram missing")
++                XCTAssertEqual(histogram.shape, [1, rows, bins])
++                XCTAssertEqual(histogram.dtype, .uint32)
++                lazyTop = try Qwen4ExpKernelSupport.withEnvironment([
++                    flat: "1024", wideKey: nil,
++                ]) {
++                    try XCTUnwrap(
++                        Qwen4ExpNativeIndexer.topKIndices(
++                            pair.scores, v2: true, histogram: histogram))
++                }
++                return (pair.scores, histogram)
++            }
++            // Graph-ordered path: top-k consumes the still-lazy mutated hist
++            // and the scores output of the fused kernel in one evaluation.
++            let histTop1024 = try XCTUnwrap(lazyTop)
++            let parentTop = try Qwen4ExpKernelSupport.withEnvironment([
++                flat: nil, wideKey: nil,
++            ]) {
++                try XCTUnwrap(Qwen4ExpNativeIndexer.topKIndices(lazy.0, v2: true))
++            }
++            let histTop512 = try Qwen4ExpKernelSupport.withEnvironment([
++                flat: "512", wideKey: nil,
++            ]) {
++                try XCTUnwrap(
++                    Qwen4ExpNativeIndexer.topKIndices(
++                        lazy.0, v2: true, histogram: lazy.1))
++            }
++            eval(baseline, off.scores, lazy.0, lazy.1, histTop1024, histTop512, parentTop)
++            XCTAssertEqual(
++                Qwen4ExpKernelSupport.bitPatterns(lazy.0),
++                Qwen4ExpKernelSupport.bitPatterns(baseline), "\(dtype) fused scores bits")
++            XCTAssertEqual(
++                Qwen4ExpKernelSupport.bitPatterns(off.scores),
++                Qwen4ExpKernelSupport.bitPatterns(baseline), "\(dtype) off scores bits")
++
++            let histValues = lazy.1.asArray(UInt32.self)
++            let scoreValues = lazy.0.asArray(Float.self)
++            for r in 0 ..< rows {
++                var expected = [UInt32](repeating: 0, count: bins)
++                let base = r * blocks
++                for c in 0 ..< blocks {
++                    expected[Int(orderedKey(scoreValues[base + c]) >> 21)] += 1
++                }
++                let actual = Array(histValues[(r * bins) ..< ((r + 1) * bins)])
++                XCTAssertEqual(actual, expected, "\(dtype) row \(r) histogram")
++                XCTAssertEqual(actual.reduce(0, +), UInt32(blocks), "\(dtype) row \(r) total")
++            }
++
++            let parentValues = parentTop.asArray(UInt32.self)
++            XCTAssertEqual(
++                histTop1024.asArray(UInt32.self), parentValues,
++                "\(dtype) top-k with histogram threads=1024")
++            XCTAssertEqual(
++                histTop512.asArray(UInt32.self), parentValues,
++                "\(dtype) top-k with histogram threads=512")
++            Memory.clearCache()
++        }
++    }
++
++    func testTwoPassHistogramKernelMatchesParentOnTiesAndOverflow() throws {
++        try XCTSkipUnless(
++            ProcessInfo.processInfo.environment["DARKBLOOM_EXCLUSIVE_NATIVE_GPU_TEST"] == "1")
++        let flat = Qwen4ExpPrefillTopKTwoPass.environmentKey
++        let wideKey = Qwen4ExpPrefillTopKWide.environmentKey
++        let sentinel = -Float.greatestFiniteMagnitude
++        var cases: [(String, MLXArray)] = []
++        let columns = 8192
++        let rows = 32
++        cases.append(
++            (
++                "random",
++                MLXRandom.normal([1, rows, columns], key: MLXRandom.key(133_001))
++            ))
++        cases.append(("constant", MLXArray.ones([1, rows, columns], dtype: .float32)))
++        cases.append(
++            (
++                "ties",
++                floor(MLXRandom.normal([1, rows, columns], key: MLXRandom.key(133_002)) * 4) / 4
++            ))
++        do {
++            var grid = [Float](repeating: -1, count: rows * 4096)
++            for r in 0 ..< rows {
++                let base = r * 4096
++                for i in 0 ..< 100 { grid[base + (i * 37) % 4096] = 10 + Float(i) }
++                var placed = 0
++                var index = (r * 11) % 5
++                while placed < 3_000 {
++                    if grid[base + index] == -1 {
++                        grid[base + index] = Float(bitPattern: Float(5).bitPattern &+ UInt32(placed % 200))
++                        placed += 1
++                    }
++                    index = (index + 7) % 4096
++                }
++            }
++            cases.append(("bucket overflow ties", MLXArray(grid, [1, rows, 4096])))
++        }
++        do {
++            let base = MLXRandom.normal([1, rows, columns], key: MLXRandom.key(133_003))
++            let visible = MLXRandom.randInt(
++                Int32(0) ..< Int32(columns), [1, rows, 1], key: MLXRandom.key(133_004))
++            let ids = Qwen4ExpGatheredQSA.int32Range(columns).reshaped([1, 1, columns])
++            cases.append(
++                (
++                    "masked",
++                    MLX.where(ids .< visible, base, MLXArray(sentinel)).asType(.float32)
++                ))
++        }
++        for (label, rawScores) in cases {
++            let scores = rawScores.asType(.float32)
++            eval(scores)
++            let values = scores.asArray(Float.self)
++            let cols = scores.dim(2)
++            var bins = [UInt32](repeating: 0, count: rows * 2048)
++            for r in 0 ..< rows {
++                let base = r * cols
++                for c in 0 ..< cols {
++                    bins[r * 2048 + Int(orderedKey(values[base + c]) >> 21)] += 1
++                }
++            }
++            let hist = MLXArray(bins, [1, rows, 2048]).asType(.uint32)
++            eval(hist)
++            let parent = try Qwen4ExpKernelSupport.withEnvironment([flat: nil, wideKey: nil]) {
++                try XCTUnwrap(Qwen4ExpNativeIndexer.topKIndices(scores, v2: true))
++            }
++            eval(parent)
++            let parentValues = parent.asArray(UInt32.self)
++            for threads in ["512", "1024"] {
++                let fused = try Qwen4ExpKernelSupport.withEnvironment([
++                    flat: threads, wideKey: nil,
++                ]) {
++                    try XCTUnwrap(
++                        Qwen4ExpNativeIndexer.topKIndices(
++                            scores, v2: true, histogram: hist))
++                }
++                eval(fused)
++                XCTAssertEqual(
++                    fused.asArray(UInt32.self), parentValues,
++                    "\(label) histogram top-k threads=\(threads)")
++            }
++            Memory.clearCache()
++        }
++    }
++
++    func testScoreHistFallsBackWithWideNATile() throws {
++        try XCTSkipUnless(
++            ProcessInfo.processInfo.environment["DARKBLOOM_EXCLUSIVE_NATIVE_GPU_TEST"] == "1")
++        try XCTSkipUnless(Qwen4ExpHCPrefillNax.available, "needs Neural Accelerators")
++        let histFlag = Qwen4ExpQSAIndexerNax.scoreHistEnvFlag
++        let naxFlag = Qwen4ExpQSAIndexerNax.envFlag
++        let wideTile = Qwen4ExpQSAIndexerNax.wideTileEnvFlag
++        let rows = 32
++        let blocks = 2048
++        let offset = 7_700
++        let queries = (MLXRandom.normal([1, rows, 4, 128], key: MLXRandom.key(132_001)) * 0.3)
++            .asType(.bfloat16)
++        let pooled = (MLXRandom.normal([1, blocks, 128], key: MLXRandom.key(132_002)) * 0.3)
++            .asType(.bfloat16)
++        eval(queries, pooled)
++        let wide = try Qwen4ExpKernelSupport.withEnvironment([
++            naxFlag: "1", histFlag: "0", wideTile: "96",
++        ]) {
++            try XCTUnwrap(
++                Qwen4ExpNativeIndexer.scores(
++                    queries: queries, pooledKeys: pooled, maskQOffset: offset,
++                    compressRatio: 4, inexactPrefill: true))
++        }
++        let fused = try Qwen4ExpKernelSupport.withEnvironment([
++            naxFlag: "1", histFlag: "1", wideTile: "96",
++        ]) {
++            try XCTUnwrap(
++                Qwen4ExpNativeIndexer.scoresWithHistogram(
++                    queries: queries, pooledKeys: pooled, maskQOffset: offset,
++                    compressRatio: 4, inexactPrefill: true))
++        }
++        XCTAssertNil(fused.histogram)
++        eval(wide, fused.scores)
++        XCTAssertEqual(
++            Qwen4ExpKernelSupport.bitPatterns(fused.scores),
++            Qwen4ExpKernelSupport.bitPatterns(wide))
++    }
++}

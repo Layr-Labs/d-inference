@@ -1,0 +1,496 @@
+--- a/libs/mlx-swift-lm/Libraries/MLXLMCommon/Qwen4ExpInexactOptIn.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLMCommon/Qwen4ExpInexactOptIn.swift
+@@ -4,6 +4,7 @@
+ // killable with `0`/`false`/`no`/`off`).
+ 
+ import Foundation
++import MLX
+ 
+ #if canImport(Metal)
+ import Metal
+@@ -35,6 +36,44 @@
+         let raw = environment[flag]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+         return !["0", "false", "no", "off"].contains(raw ?? "")
+     }
++
++    /// Default-OFF opt-in for the M5 Max (`applegpu_g17s`) QSA fast path:
++    /// `DARKBLOOM_QWEN4_QSA_G17S_FASTPATH` accepts `1`, `true`, `yes` or
++    /// `on` (trimmed, case-insensitive); unset or any other value leaves every
++    /// chip on the parent path.
++    package static let g17sFastPathFlag = "DARKBLOOM_QWEN4_QSA_G17S_FASTPATH"
++
++    /// The Metal architecture of the process's default GPU, read lazily only
++    /// after the opt-in flag is on and the model/GPU pair is qualified.
++    package static let gpuArchitecture: String = GPU.deviceInfo().architecture
++
++    package static func g17sFastPathEnabled(environment: [String: String]) -> Bool {
++        guard let raw = environment[g17sFastPathFlag]?
++            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
++        else { return false }
++        switch raw {
++        case "1", "true", "yes", "on": return true
++        default: return false
++        }
++    }
++
++    /// Qualified `qwen4_moe`/`qwen4_moe_text` on Apple M5 Max whose Metal
++    /// architecture is `applegpu_g17s`, only while
++    /// `DARKBLOOM_QWEN4_QSA_G17S_FASTPATH` is an on word. The parent
++    /// qualification, the chip name and the opt-in are checked before the
++    /// architecture is read, so with the flag unset no GPU device info is
++    /// queried and every other chip/model keeps the parent path.
++    package static func g17sQualified(
++        modelType: String, gpu: String = gpuName,
++        architecture: String? = nil,
++        environment: [String: String] = Qwen4ExpEnvironment.snapshot
++    ) -> Bool {
++        guard gpu == "Apple M5 Max", qualified(modelType: modelType, gpu: gpu) else {
++            return false
++        }
++        guard g17sFastPathEnabled(environment: environment) else { return false }
++        return (architecture ?? gpuArchitecture) == "applegpu_g17s"
++    }
+ }
+ 
+ 
+--- a/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2Qwen4Gathered.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2Qwen4Gathered.swift
+@@ -9,6 +9,9 @@
+ import MLX
+ 
+ /// Resolve once per attention layer. Unidentified caches keep the parent policy.
++/// Gather V2 and bounded mirror follow their switches on M5 Ultra and, behind
++/// the default-OFF `DARKBLOOM_QWEN4_QSA_G17S_FASTPATH` opt-in, on Apple M5 Max
++/// with Metal architecture `applegpu_g17s`; index capacity V2 stays M5 Ultra-only.
+ package struct Qwen4CachePolicy: Sendable {
+     package static let gatherFlag = "DARKBLOOM_QWEN4_QSA_GATHER_V2"
+     package static let mirrorFlag = "DARKBLOOM_QWEN4_MIRROR_BOUNDED"
+@@ -19,17 +22,23 @@
+ 
+     package init(
+         modelType: String, gpu: String = Qwen4ExpInexactOptIn.gpuName,
++        architecture: String? = nil,
+         environment: [String: String] = Qwen4ExpEnvironment.snapshot
+     ) {
+-        let qualified =
++        let ultra =
+             gpu == "Apple M5 Ultra"
+             && Qwen4ExpInexactOptIn.qualified(modelType: modelType, gpu: gpu)
++        let g17s =
++            !ultra && gpu == "Apple M5 Max"
++            && Qwen4ExpInexactOptIn.g17sQualified(
++                modelType: modelType, gpu: gpu, architecture: architecture,
++                environment: environment)
+         func enabled(_ flag: String) -> Bool {
+-            qualified && Qwen4ExpInexactOptIn.isEnabled(flag, environment: environment)
++            (ultra || g17s) && Qwen4ExpInexactOptIn.isEnabled(flag, environment: environment)
+         }
+         gather = enabled(Self.gatherFlag)
+         mirror = enabled(Self.mirrorFlag)
+-        index = enabled(Self.indexFlag)
++        index = ultra && Qwen4ExpInexactOptIn.isEnabled(Self.indexFlag, environment: environment)
+     }
+ 
+     package func bind(_ cache: any CBv2AttendingLayerCache) {
+--- a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpDecodeSelector.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpDecodeSelector.swift
+@@ -25,17 +25,28 @@
+ ///
+ /// Used only where today's path would take those two kernels (the JIT score
+ /// kernel: native scores on, the opt-in Steel scorer off; the native top-k
+-/// on). `DARKBLOOM_QWEN4_QSA_DECODE_SELECTOR=0` (also `false/no/off`, read
+-/// once) keeps the four-launch selector.
++/// on), on M5 Ultra or on Apple M5 Max with Metal architecture `applegpu_g17s`
++/// behind the default-OFF `DARKBLOOM_QWEN4_QSA_G17S_FASTPATH` opt-in.
++/// `DARKBLOOM_QWEN4_QSA_DECODE_SELECTOR=0` (also `false/no/off`, read once)
++/// keeps the four-launch selector.
+ enum Qwen4ExpDecodeSelector {
+     static let environmentKey = "DARKBLOOM_QWEN4_QSA_DECODE_SELECTOR"
+     static let versionKey = "DARKBLOOM_QWEN4_QSA_SELECTOR_V2"
+ 
+     static func usesV2(
+         modelType: String, gpu: String = Qwen4ExpInexactOptIn.gpuName,
++        architecture: String? = nil,
+         environment: [String: String] = Qwen4ExpEnvironment.snapshot
+     ) -> Bool {
+-        gpu == "Apple M5 Ultra" && Qwen4ExpInexactOptIn.qualified(modelType: modelType, gpu: gpu)
++        let ultra = gpu == "Apple M5 Ultra"
++        let wide =
++            ultra
++            || (gpu == "Apple M5 Max"
++                && Qwen4ExpInexactOptIn.g17sQualified(
++                    modelType: modelType, gpu: gpu, architecture: architecture,
++                    environment: environment))
++        return wide
++            && Qwen4ExpInexactOptIn.qualified(modelType: modelType, gpu: gpu)
+             && enabled(environment: environment)
+             && Qwen4ExpInexactOptIn.isEnabled(versionKey, environment: environment)
+     }
+--- a/libs/mlx-swift-lm/Tests/MLXLMTests/Unit/Qwen4ExpG17SFastPathTests.swift
++++ b/libs/mlx-swift-lm/Tests/MLXLMTests/Unit/Qwen4ExpG17SFastPathTests.swift
+@@ -0,0 +1,213 @@
++import Testing
++import MLX
++@testable import MLXLLM
++@testable import MLXLMCommon
++
++extension UnitTests {
++    /// The default-OFF `DARKBLOOM_QWEN4_QSA_G17S_FASTPATH` opt-in lets a
++    /// qualified `qwen4_moe` / `qwen4_moe_text` model on Metal architecture
++    /// `applegpu_g17s` (Apple M5 Max) take the QSA decode-selector V2 and the
++    /// cache policy's gather V2 and bounded mirror. Index capacity V2 stays
++    /// M5 Ultra-only. With the flag unset every chip runs the parent path.
++    @Suite("Qwen4 applegpu_g17s fast path is default OFF and chip scoped")
++    struct Qwen4ExpG17SFastPathTests {
++        typealias OptIn = Qwen4ExpInexactOptIn
++        typealias Policy = Qwen4CachePolicy
++        typealias Selector = Qwen4ExpDecodeSelector
++        static let key = "DARKBLOOM_QWEN4_QSA_G17S_FASTPATH"
++        static let g17s = "applegpu_g17s"
++        static let m5Max = "Apple M5 Max"
++        static let ultra = "Apple M5 Ultra"
++        static let models = ["qwen4_moe", "qwen4_moe_text"]
++
++        static func settings(
++            _ model: String, _ gpu: String, _ architecture: String, _ env: [String: String]
++        ) -> [Bool] {
++            let p = Policy(modelType: model, gpu: gpu, architecture: architecture, environment: env)
++            return [p.gather, p.mirror, p.index]
++        }
++
++        static func selectsV2(
++            _ model: String, _ gpu: String, _ architecture: String, _ env: [String: String]
++        ) -> Bool {
++            Selector.usesV2(
++                modelType: model, gpu: gpu, architecture: architecture, environment: env)
++        }
++
++        @Test func theFlagIsTheG17SKey() {
++            #expect(OptIn.g17sFastPathFlag == Self.key)
++            #expect(Policy.gatherFlag == "DARKBLOOM_QWEN4_QSA_GATHER_V2")
++            #expect(Policy.mirrorFlag == "DARKBLOOM_QWEN4_MIRROR_BOUNDED")
++            #expect(Policy.indexFlag == "DARKBLOOM_QWEN4_INDEX_CAPACITY_V2")
++            #expect(!OptIn.g17sFastPathEnabled(environment: [:]))
++            #expect(OptIn.g17sFastPathEnabled(environment: [Self.key: "1"]))
++            #expect(!OptIn.g17sFastPathEnabled(environment: [Self.key: "0"]))
++            #expect(
++                OptIn.g17sQualified(
++                    modelType: "qwen4_moe", gpu: Self.m5Max, architecture: Self.g17s,
++                    environment: [Self.key: "1"]))
++            #expect(
++                !OptIn.g17sQualified(
++                    modelType: "qwen4_moe", gpu: Self.m5Max, architecture: Self.g17s,
++                    environment: [:]))
++            #expect(
++                !OptIn.g17sQualified(
++                    modelType: "qwen4_exp", gpu: Self.m5Max, architecture: Self.g17s,
++                    environment: [Self.key: "1"]))
++            #expect(
++                !OptIn.g17sQualified(
++                    modelType: "qwen4_moe", gpu: "Apple M5 Pro", architecture: Self.g17s,
++                    environment: [Self.key: "1"]))
++        }
++
++        @Test func offByDefaultOnG17SEvenWithExistingFlagsForcedOn() {
++            let forced = [
++                Policy.gatherFlag: "1", Policy.mirrorFlag: "1", Policy.indexFlag: "1",
++                Selector.versionKey: "1", Selector.environmentKey: "1",
++            ]
++            let envs: [[String: String]] = [[:], forced]
++            for model in Self.models {
++                for env in envs {
++                    #expect(
++                        Self.settings(model, Self.m5Max, Self.g17s, env) == [false, false, false],
++                        "\(model) \(env)")
++                    #expect(
++                        !Self.selectsV2(model, Self.m5Max, Self.g17s, env), "\(model) \(env)")
++                }
++            }
++        }
++
++        @Test func onWordsEnableGatherMirrorAndSelectorV2ButNotIndexV2() {
++            for model in Self.models {
++                for word in ["1", "true", "yes", "on", " TRUE ", "Yes", "\ton\n"] {
++                    let env = [Self.key: word]
++                    #expect(
++                        Self.settings(model, Self.m5Max, Self.g17s, env) == [true, true, false],
++                        "\(model) \(word)")
++                    #expect(
++                        Self.selectsV2(model, Self.m5Max, Self.g17s, env), "\(model) \(word)")
++                }
++            }
++        }
++
++        @Test func nonOnWordsAndOtherValuesKeepTheParentPath() {
++            for model in Self.models {
++                for value in ["0", "false", "no", "off", "OFF", " 0 ", "", "2", "bogus", "truee"] {
++                    let env = [Self.key: value]
++                    #expect(
++                        Self.settings(model, Self.m5Max, Self.g17s, env) == [false, false, false],
++                        "\(model) \(value)")
++                    #expect(
++                        !Self.selectsV2(model, Self.m5Max, Self.g17s, env), "\(model) \(value)")
++                }
++            }
++        }
++
++        @Test func existingKillSwitchesStillDisableEachG17SPath() {
++            let on = [Self.key: "1"]
++            for model in Self.models {
++                var env = on
++                env[Policy.gatherFlag] = "0"
++                var p = Policy(modelType: model, gpu: Self.m5Max, architecture: Self.g17s, environment: env)
++                #expect(!p.gather && p.mirror && !p.index, "\(model)")
++                env = on
++                env[Policy.mirrorFlag] = "0"
++                p = Policy(modelType: model, gpu: Self.m5Max, architecture: Self.g17s, environment: env)
++                #expect(p.gather && !p.mirror && !p.index, "\(model)")
++                for kill in [Selector.versionKey, Selector.environmentKey] {
++                    var selectorEnv = on
++                    selectorEnv[kill] = "0"
++                    #expect(
++                        !Self.selectsV2(model, Self.m5Max, Self.g17s, selectorEnv),
++                        "\(model) \(kill)")
++                }
++            }
++        }
++
++        @Test func otherArchitecturesOnM5MaxStayOnTheParentPath() {
++            for model in Self.models {
++                for architecture in ["applegpu_g17d", "applegpu_g16s", "applegpu_g15", "Unknown", ""] {
++                    let env = [Self.key: "1"]
++                    #expect(
++                        Self.settings(model, Self.m5Max, architecture, env) == [false, false, false],
++                        "\(model) \(architecture)")
++                    #expect(
++                        !Self.selectsV2(model, Self.m5Max, architecture, env),
++                        "\(model) \(architecture)")
++                }
++            }
++        }
++
++        @Test func nonM5GPUsAndNonQwen4TargetsStayOnTheParentPath() {
++            let env = [Self.key: "1"]
++            for model in Self.models {
++                for gpu in ["Apple M4", "Apple M4 Max", "Apple M5", "Apple M5 Pro", ""] {
++                    #expect(
++                        Self.settings(model, gpu, Self.g17s, env) == [false, false, false],
++                        "\(model) \(gpu)")
++                    #expect(
++                        !Self.selectsV2(model, gpu, Self.g17s, env), "\(model) \(gpu)")
++                }
++            }
++            for model in ["qwen4_exp", "qwen4_exp_text", "qwen4_moe_x", "qwen3_5", ""] {
++                #expect(
++                    Self.settings(model, Self.m5Max, Self.g17s, env) == [false, false, false],
++                    model)
++                #expect(!Self.selectsV2(model, Self.m5Max, Self.g17s, env), model)
++            }
++        }
++
++        @Test func ultraBehaviorIsUnchangedWithOrWithoutTheG17SFlag() {
++            let ultraArch = "applegpu_g17d"
++            let envs: [[String: String]] = [[:], [Self.key: "1"], [Self.key: "0"]]
++            for model in Self.models {
++                for env in envs {
++                    #expect(
++                        Self.settings(model, Self.ultra, ultraArch, env) == [true, true, true],
++                        "\(model) \(env)")
++                    #expect(
++                        Self.selectsV2(model, Self.ultra, ultraArch, env), "\(model) \(env)")
++                }
++                var env = [Policy.indexFlag: "0"]
++                #expect(
++                    Self.settings(model, Self.ultra, ultraArch, env) == [true, true, false])
++                env = [Policy.gatherFlag: "0", Policy.mirrorFlag: "0"]
++                #expect(
++                    Self.settings(model, Self.ultra, ultraArch, env) == [false, false, true])
++                for kill in [Selector.versionKey, Selector.environmentKey] {
++                    #expect(
++                        !Self.selectsV2(model, Self.ultra, ultraArch, [kill: "0"]))
++                }
++            }
++            #expect(!Self.selectsV2("qwen4_exp", Self.ultra, ultraArch, [:]))
++        }
++
++        @Test func bindLeavesIndexCapacityOffOnG17SAndOnForUltra() {
++            func rootsAfterBind(gpu: String, architecture: String, env: [String: String]) -> (Int, Int) {
++                let row = CBv2FullSequenceKV(
++                    promptLength: 16, maxLength: 64, kvHeads: 1, headDim: 4)
++                let cache = CBv2LayerCache(
++                    layerIndex: 0,
++                    kind: CBv2LayerKind(attention: .full, headDim: 4, kvHeads: 1, queryHeads: 1),
++                    rows: [row])
++                let baseCount = cache.innerState().count
++                cache.qwen4IndexKeys = MLXArray.zeros([1, 16, 4], dtype: .bfloat16)
++                cache.qwen4IndexPositionIds = MLXArray.zeros([1, 16], dtype: .int32)
++                cache.qwen4PooledIndexKeys = MLXArray.zeros([1, 4, 4], dtype: .bfloat16)
++                Policy(modelType: "qwen4_moe", gpu: gpu, architecture: architecture, environment: env)
++                    .bind(cache)
++                return (cache.innerState().count, baseCount)
++            }
++
++            let g17sOn = rootsAfterBind(
++                gpu: Self.m5Max, architecture: Self.g17s, env: [Self.key: "1"])
++            #expect(g17sOn.0 == g17sOn.1)
++            let g17sOff = rootsAfterBind(
++                gpu: Self.m5Max, architecture: Self.g17s, env: [:])
++            #expect(g17sOff.0 == g17sOff.1)
++            let ultra = rootsAfterBind(
++                gpu: Self.ultra, architecture: "applegpu_g17d", env: [:])
++            #expect(ultra.0 == ultra.1 + 3)
++        }
++    }
++}
+--- a/libs/mlx-swift-lm/docs/qwen4-kill-switches.md
++++ b/libs/mlx-swift-lm/docs/qwen4-kill-switches.md
+@@ -339,7 +339,8 @@
+ | switch | default | restoring value | what it restores |
+ |---|---|---|---|
+ | `DARKBLOOM_QWEN4_QSA_DECODE_SELECTOR` | on (A3B) | `off` | Off disables selector prechecks, batched selection and V2. Use native index scores, parent radix top-k, sort and cast. |
+-| `DARKBLOOM_QWEN4_QSA_SELECTOR_V2` | on only for A3B on M5 Ultra with decode selector enabled | `off` | Off restores parent compact narrow scoring and 256-thread ascending top-k, gathered native selection, and legacy native top-k plus sort for prefill and fallback. On enables wide singleton scoring, parallel radix selection, ascending native IDs and gathered decode selection. |
++| `DARKBLOOM_QWEN4_QSA_SELECTOR_V2` | on only for A3B on M5 Ultra with decode selector enabled; also on Apple M5 Max (`applegpu_g17s`) when `DARKBLOOM_QWEN4_QSA_G17S_FASTPATH` is on | `off` | Off restores parent compact narrow scoring and 256-thread ascending top-k, gathered native selection, and legacy native top-k plus sort for prefill and fallback. On enables wide singleton scoring, parallel radix selection, ascending native IDs and gathered decode selection. |
++| `DARKBLOOM_QWEN4_QSA_G17S_FASTPATH` | off | `off` (unset or any value other than `1`/`true`/`yes`/`on`) | Default-OFF opt-in for Apple M5 Max (`applegpu_g17s`) only, for `qwen4_moe`/`qwen4_moe_text`: extends decode-selector V2 (`DARKBLOOM_QWEN4_QSA_SELECTOR_V2`), gather V2 (`DARKBLOOM_QWEN4_QSA_GATHER_V2`) and bounded mirror growth (`DARKBLOOM_QWEN4_MIRROR_BOUNDED`) to that chip. Index capacity V2 (`DARKBLOOM_QWEN4_INDEX_CAPACITY_V2`) stays M5 Ultra-only. Every other chip/model, and M5 Max with this key unset or off, runs the parent path; each arm's existing off word still restores its parent path. Forwarded by `LaunchAgent.inferencePassthroughEnvKeys` at any non-empty value; setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_QWEN4_` override does). |
+ | `DARKBLOOM_QWEN4_SPARSE_VERIFY_BATCH` | off | `on` | Opt in to batched sparse verify for widths 2–6 only with V2 and sparse row batching on M5 Ultra. Unset or `0` restores decode-only batching; `SPARSE_ROWS_BATCH=0` restores per-row execution at every width. |
+ | `DARKBLOOM_QWEN4_QSA_FUSED_GATHER` | on (A3B) | `off` | The compact selected-KV rows from `Qwen4ExpCompactQSA.tokenIndices` (MLX ops) and a zero-filled `PagedSelectedGather`. The default is `PagedSelectedBlockGather`, which computes each slot's token in the gather kernel |
+ | `DARKBLOOM_QWEN4_QSA_DECODE_CORE` | on (A3B) | `off` | The uint32 cast of the selected block ids and the original ordered-PV values kernel of the compact sparse-QSA core. The default is `Qwen4ExpDecodePV`'s pipelined values kernel with int32 ids |
+@@ -377,9 +378,9 @@
+ | `DARKBLOOM_QWEN4_QSA_DECLARE_TIGHT` | on (A3B; an `on` word extends it to Flash-Next) | `off` | Admission prices a QSA layer's indexer side-state (raw keys, positions, pooled bank) at eight allocations a buffer with 8,192 tokens of padding: four states (current/successor plus two rolling retained) each at 2 x (length + one 8,192-token growth step), from when the capacity buffers doubled. On, four allocations with 16,384 tokens of padding: the same four states at the real growth bound, since `Qwen4ExpIndexCapacity.growthCapacity` keeps every index buffer within `roundUp(tokens + 16,384, 8,192)` rows (prompt chunks, decode appends, MTP windows and rollbacks, restores, the dense cohort bank, the pooled bank). A3B's QSA side-state goes from 26,560 to 13,280 B a token (plus a fixed ~0.33 GB a request), so more tokens are admitted; nothing at runtime changes |
+ | `DARKBLOOM_QWEN4_QSA_SCORE_TILE` | on (A3B; an `on` word also tiles Flash-Next) | `off` | Parent switch: off removes the 256 MiB score cap entirely. Leave enabled for the parent budget. |
+ | `DARKBLOOM_QWEN4_QSA_SCORE_BALANCE` | on only for A3B on M5 when the budget shrinks the chunk | `off` | Off restores the parent capped grid (1,984 + 64 rather than 1,024 + 1,024 at 131,076 keys). Tail width can affect NAX eligibility. |
+-| `DARKBLOOM_QWEN4_QSA_GATHER_V2` | on only for A3B on M5 Ultra | `off` | Off restores scalar fused gather, full scans/uploads on table changes and decode-only batching. Leave `QSA_FUSED_GATHER` enabled to exercise parent fused copies. |
+-| `DARKBLOOM_QWEN4_MIRROR_BOUNDED` | on only for A3B on M5 Ultra | `off` | Off restores geometric uncharged mirror growth. Leave `PREFILL_MIRROR_GROW` enabled; disabling that switch allocates the maximum instead. |
+-| `DARKBLOOM_QWEN4_INDEX_CAPACITY_V2` | on only for A3B on M5 Ultra | `off` | Off restores pooled doubling, logical slices on rewind, parent assistant trim and explicit B1 assistant sidecar evaluation/accounting. |
++| `DARKBLOOM_QWEN4_QSA_GATHER_V2` | on only for A3B on M5 Ultra; also on Apple M5 Max (`applegpu_g17s`) with `DARKBLOOM_QWEN4_QSA_G17S_FASTPATH` on | `off` | Off restores scalar fused gather, full scans/uploads on table changes and decode-only batching. Leave `QSA_FUSED_GATHER` enabled to exercise parent fused copies. |
++| `DARKBLOOM_QWEN4_MIRROR_BOUNDED` | on only for A3B on M5 Ultra; also on Apple M5 Max (`applegpu_g17s`) with `DARKBLOOM_QWEN4_QSA_G17S_FASTPATH` on | `off` | Off restores geometric uncharged mirror growth. Leave `PREFILL_MIRROR_GROW` enabled; disabling that switch allocates the maximum instead. |
++| `DARKBLOOM_QWEN4_INDEX_CAPACITY_V2` | on only for A3B on M5 Ultra (the `G17S_FASTPATH` opt-in does not extend it) | `off` | Off restores pooled doubling, logical slices on rewind, parent assistant trim and explicit B1 assistant sidecar evaluation/accounting. |
+ | `DARKBLOOM_QWEN4_PREFILL_GATHER_SCRATCH` | on (A3B; an `on` word also bounds Flash-Next's, which otherwise keeps today's) | `off` | A prompt chunk the prefill mirror does not serve (mirror off, refused or past its arming rule) gathers the row's history and concatenates the chunk, and the lazy graph keeps about 2.7 layers of those ranges alive (5,850 B a token at 1M); admission then declares three times the bounded range (6,144 B a token for A3B). On, the chunk is written first and the row's range gathered once, and that QSA layer evaluates its output before the next builds, so one layer's range is alive (2,048 B a token, declared once a request). The same rows are attended, so every token is the same |
+ | `DARKBLOOM_QWEN4_PREFILL_GATHER_VIEWS` | on (A3B; an `on` word extends it to Flash-Next's bounded gather) | `off` | The bounded prompt-chunk gather's K and V as two copies: the paged gather returned them through integer subscripts (`take`s), each half the range, filled while the combined gather destination was still live, so a gathered QSA layer held two ranges' bytes during its attention (3.94 GiB at 1M; PROVIDER's census). On, K and V are views of the one combined gather. The same values, so every token is the same |
+ | `DARKBLOOM_QWEN4_PREFILL_STATE_TIE` | on (A3B; an `on` word extends it to Flash-Next) | `off` | A prompt window's staged GDN and PLE recurrent states left lazy until the chunk's transaction evaluates them at its end: until then each GDN layer's staged conv state (`contiguous(qkv[.., S-3..., ..])`) keeps the layer's input projection (48 MiB a GDN layer for A3B at a 2,048-token chunk), and the PLE layer's keeps `normed` and concatenates the whole window at the chunk's end for its last rows (PROVIDER's census: +0.15 GiB per QSA interval, about 2 GiB by the last layer). On, each layer's output `depends` on its staged states, so they are computed with the layer (the same kernels in another order, no sync), and PLE takes its conv state from `normed`'s own last rows when the window has that many (always for A3B's 9-row state past the 16-row verification widths) and the dtypes match, else the concatenation. Prompt windows only; every bit is the same |
+--- a/libs/mlx-swift-lm/changelog.d/qwen4-qsa-g17s-fastpath.md
++++ b/libs/mlx-swift-lm/changelog.d/qwen4-qsa-g17s-fastpath.md
+@@ -0,0 +1,20 @@
++### Qwen4 M5 Max applegpu_g17s QSA fast-path opt-in (default OFF)
++
++- Adds `DARKBLOOM_QWEN4_QSA_G17S_FASTPATH=1` (also `true`, `yes`,
++  `on`; trimmed, case-insensitive; unset or any other value is off): a
++  default-OFF, chip-scoped opt-in for qualified `qwen4_moe` /
++  `qwen4_moe_text` on Apple M5 Max with Metal architecture `applegpu_g17s`.
++  It extends to that chip the QSA decode-selector V2
++  (`DARKBLOOM_QWEN4_QSA_SELECTOR_V2`), cache gather V2
++  (`DARKBLOOM_QWEN4_QSA_GATHER_V2`) and bounded mirror growth
++  (`DARKBLOOM_QWEN4_MIRROR_BOUNDED`) that M5 Ultra runs by default.
++- Index capacity V2 (`DARKBLOOM_QWEN4_INDEX_CAPACITY_V2`) stays M5
++  Ultra-only; the batched sparse architecture allowlist is unchanged.
++- With the key unset or off, no model or chip changes path, no new
++  precheck or device query runs, and each arm's existing off word still
++  restores its parent path. Shape and geometry guards on the opened paths
++  are unchanged.
++- Forwarded by `LaunchAgent.inferencePassthroughEnvKeys` at any non-empty
++  value; documented in `docs/qwen4-kill-switches.md` and
++  `docs/reference/configuration.md`. Setting it drops that Mac's reviewed
++  serving profile (any `DARKBLOOM_QWEN4_` override does).
+--- a/provider-swift/Sources/ProviderCore/Service/LaunchAgent.swift
++++ b/provider-swift/Sources/ProviderCore/Service/LaunchAgent.swift
+@@ -1111,6 +1111,8 @@
+         Qwen4ImageReservation.environmentKey,
+         MediaIngest.qwen4ImageMaxTokensKey,
+         "DARKBLOOM_QWEN4_DECODE_TEXT_POSITIONS",
++        // Default-OFF M5 Max (`applegpu_g17s`) QSA fast-path opt-in.
++        "DARKBLOOM_QWEN4_QSA_G17S_FASTPATH",
+         OwnerMemoryWait.environmentName,
+         OwnerMemoryWait.firstTokenWaitEnvironmentName,
+         OwnerMemoryWait.sharedGrantWaitEnvironmentName,
+--- a/provider-swift/Tests/ProviderCoreTests/Config/Qwen4G17SFastPathForwardingTests.swift
++++ b/provider-swift/Tests/ProviderCoreTests/Config/Qwen4G17SFastPathForwardingTests.swift
+@@ -0,0 +1,34 @@
++import Testing
++
++@testable import ProviderCore
++
++/// `DARKBLOOM_QWEN4_QSA_G17S_FASTPATH` is default OFF, forwarded at any
++/// non-empty operator value, and near names are not forwarded.
++@Suite("Qwen4 g17s fast-path switch reaches the LaunchAgent")
++struct Qwen4G17SFastPathForwardingTests {
++    static let key = "DARKBLOOM_QWEN4_QSA_G17S_FASTPATH"
++
++    static func forwarded(_ key: String, _ value: String) -> String? {
++        LaunchAgent.passthroughEnvironment(from: [key: value], injected: [])[key]
++    }
++
++    @Test func theSwitchIsForwardedAndNearNamesAreNot() {
++        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(Self.key))
++        for value in ["0", "1", "true", "bogus"] {
++            #expect(Self.forwarded(Self.key, value) == value, "\(value)")
++        }
++        #expect(Self.forwarded(Self.key, "") == nil)
++        #expect(
++            LaunchAgent.passthroughEnvironment(
++                from: [Self.key: "1"], injected: [Self.key])[Self.key] == nil)
++        #expect(!LaunchAgent.inferencePassthroughEnvKeys.contains(Self.key + "_MAX"))
++        #expect(Self.forwarded(Self.key + "2", "1") == nil)
++        #expect(Self.forwarded(Self.key.lowercased(), "1") == nil)
++    }
++
++    @Test func theSwitchIsOffByDefaultAndNotAKillSwitch() {
++        #expect(!SDKFeatureDefaults.onByDefault.contains(Self.key))
++        #expect(SDKFeatureDefaults.plan(environment: [:]).set[Self.key] == nil)
++        #expect(!Qwen4KillSwitches.all.contains { $0.key == Self.key })
++    }
++}
+--- a/docs/reference/configuration.md
++++ b/docs/reference/configuration.md
+@@ -715,6 +715,7 @@
+ | `DARKBLOOM_TOOL_ARGUMENT_FORMATS` | `1`, `on`, `true`, `yes` enable (trimmed, case-insensitive); other values and unset disable | off | `provider-swift/Sources/ProviderCore/Inference/Tools/CfworkerFormat.swift` (`CfworkerFormat`), `ToolConstraintValidation.swift` (`checksFormats`, `formatAssertionSatisfied`) | The tool-call check (`DARKBLOOM_GEMMA_AUTO_CALL_CHECK`, `strict` calls, forced calls' withheld checks, the declaration tally) also asserts a string argument's JSON Schema `format` exactly as OpenRouter's tool-call validator does: `@cfworker/json-schema`'s `format.ts`, ported line for line, in linear time. That covers `date`, `time`, `date-time`, `duration`, `uri`, `uri-reference`, `uri-template`, `url`, `email`, `hostname`, `ipv4`, `ipv6`, `uuid`, `json-pointer`, `json-pointer-uri-fragment` and `relative-json-pointer`. For example, `time` needs a zone, an offset needs its colon, and `url` refuses private IPv4 hosts. The port matched format.ts on 707,000 seeded inputs. `regex`, any other format, and a value over 4 KiB stay unasserted. A call whose argument OpenRouter would count as a schema mismatch for its format is refused while nothing has left, so Darkbloom can retry it on another Mac. No grammar holds values to a format, so this is a post-check only. Off (the default), `format` is never asserted. Read once per process. Forwarded to the launchd job. |
+ | `DARKBLOOM_TOOL_PATTERN_REGEX` | `1`, `on`, `true`, `yes` enable (trimmed, case-insensitive); other values and unset disable | off | `provider-swift/Sources/ProviderCore/Inference/Tools/JSPatternRegex.swift` (`JSPatternRegex`), `ToolConstraintValidation.swift` (`patternAssertionSatisfied`) | The tool-call and answer schema check decides a non-literal `pattern` (and `patternProperties`/`propertyNames` patterns) as OpenRouter's validator does, `new RegExp(pattern, "u").test(value)`, with a backtracking-free JavaScript `u`-mode subset ([strict calls](../architecture/inference.md#strict-calls-after-the-response-started)); lookaround, backreferences, named groups, `\p{...}` and syntax errors stay undecided. Opt-in until QUAL measures it (it turns calls that miss a pattern from served into refused), as `DARKBLOOM_TOOL_ARGUMENT_FORMATS` is. Off: only literal patterns are decided, as before. Read once per process; the LaunchAgent forwards it. |
+ | `DARKBLOOM_QWEN4_TOOL_ARGUMENT_CHECKS` | `0`, `off`, `false` or `no` (trimmed, any case) turn it off | on | `provider-swift/Sources/ProviderCore/Inference/Tools/Qwen4ToolArgumentChecks.swift`: a Qwen4-35B-A3B request's tool-call checks assert a string's `format` and a non-literal `pattern` as OpenRouter's validator does; off keeps Qwen4 on `DARKBLOOM_TOOL_ARGUMENT_FORMATS` / `DARKBLOOM_TOOL_PATTERN_REGEX`. A reviewed Qwen4 kill switch; the plist carries `0` only. |
++| `DARKBLOOM_QWEN4_QSA_G17S_FASTPATH` | trimmed, case-insensitive `1`, `true`, `yes`, `on` enable; unset, `0`/off words or any other value keep the parent path | off | `libs/mlx-swift-lm/Libraries/MLXLMCommon/Qwen4ExpInexactOptIn.swift` (`g17sQualified`, `g17sFastPathEnabled`), `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2Qwen4Gathered.swift` (`Qwen4CachePolicy`), `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpDecodeSelector.swift` (`usesV2`) | Default-OFF opt-in for `qwen4_moe`/`qwen4_moe_text` on Apple M5 Max with Metal architecture `applegpu_g17s` only: extends to that chip the QSA decode-selector V2 (`DARKBLOOM_QWEN4_QSA_SELECTOR_V2`), gather V2 (`DARKBLOOM_QWEN4_QSA_GATHER_V2`) and bounded mirror growth (`DARKBLOOM_QWEN4_MIRROR_BOUNDED`) that M5 Ultra runs by default; index capacity V2 stays M5 Ultra-only. Every other chip/model, and M5 Max with this key unset or off, runs the parent path unchanged; each arm's existing off word still restores its parent path. Forwarded to the LaunchAgent at any non-empty value; setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_QWEN4_` override does). |
+ | `DARKBLOOM_GEMMA_TOOL_ARGUMENT_CHECKS` | `0`, `off`, `false` or `no` (trimmed, any case) turn it off | on | `provider-swift/Sources/ProviderCore/Inference/Tools/GemmaToolArgumentChecks.swift`: a Gemma 4 (`gemma4`, `gemma4_text`) request's tool-call checks assert a string's `format` and a non-literal `pattern` as OpenRouter's validator does, wherever a call is checked (`strict`, forced outside the compiled subset, cut at the limit, or an `auto` call before the response starts, `DARKBLOOM_GEMMA_AUTO_CALL_CHECK`); off keeps Gemma 4 on `DARKBLOOM_TOOL_ARGUMENT_FORMATS` / `DARKBLOOM_TOOL_PATTERN_REGEX`, as in 0.10.25. Gemma's tool grammar holds neither, so such a refusal is not retried on the same Mac (`DARKBLOOM_GEMMA_AUTO_CALL_RETRY`): the coordinator tries another Mac. A forced call (`tool_choice` `required` or named) whose schema the tool grammar could not hold as sent (served uncompiled or widened, `ForcedToolWiden`) is held whole while nothing has left, instead of streaming, and checked against the schema as sent even when it is not `strict`, so a `format`, `pattern` or bound the grammar dropped is refused with the same reason before the response starts and the coordinator tries another Mac; its first byte waits for the whole call. The LaunchAgent forwards it. |
+ | `DARKBLOOM_TOOL_SCHEMA_TYPELESS_NULL` | exactly `1` enables; any other value and unset disable | off | `provider-swift/Sources/ProviderCore/Inference/Tools/TypelessNullToolSchemas.swift` (`TypelessNullToolSchemas.kind`), `ToolConstraintSchema.swift` (`compileSchema`) | A tool parameter that declares no `type` but lists `null` among its `enum` or `const` values compiles, for any `tool_choice` but `auto`, as the type those values share, as the provider's ingress repair (`ToolSchemaNormalization.ensureParameterTypes`) would type it: `{"enum":["a",null]}` as a nullable string, `{"enum":[null]}` and `{"const":null}` as null. Off (the default), such a parameter reads as a string and a forced tool choice that declares it is refused where the repair has not run first (the local API, MiMo's original declarations, a body the repair skips for its size). A declared `type`, structure keywords, no null, values of several types (numbers are `number`, so an enum of numbers stays refused) and `auto` requests are unchanged. Read once per process. Forwarded to the launchd job. |
+ | `DARKBLOOM_TOOL_SCHEMA_TRISTATE` | `0`, `false`, `no`, `off` disable (trimmed, case-insensitive) | on | `provider-swift/Sources/ProviderCore/Inference/Tools/ToolConstraintValidation.swift` (`ToolConstraintValidation.schemaTriState`, `jsonSchemaVerdict`) | The tool-call and answer schema check ([strict calls](../architecture/inference.md#strict-calls-after-the-response-started), widened forced calls, GLM-5.3-Flash and broad `json_schema` answers) inlines local `$ref`s, then reads each assertion as pass, fail or undecided; only a decisive fail refuses. Undecided assertions are a non-literal `pattern`, an unasserted `format`, an uninlined `$ref`, and unevaluated keywords. Undecided stays undecided under `not`, `oneOf`, `anyOf`, `if`, `contains` and `patternProperties`. Off restores the earlier verdicts, where an undecided assertion read as satisfied and so `not`/`oneOf`/`if` refused valid values. Read once per process. Forwarded to the launchd job. |
+--- a/docs/reference/qwen4-35b-a3b-support.md
++++ b/docs/reference/qwen4-35b-a3b-support.md
+@@ -1,6 +1,6 @@
+ # Qwen4-35B-A3B native support reference
+ 
+-> Last updated: 2026-12-08
++> Last updated: 2026-12-18
+ 
+ Reference for serving Qwen4-35B-A3B (`qwen4_moe`) on one Mac through the native Qwen4 stack that also serves [Flash-Next](qwen4-next-support.md). These source defaults do not publish a model, approve a catalog entry or qualify a hardware tier.
+ 
+@@ -19,6 +19,10 @@
+ | Tools | Qwen's XML call format (`ToolCallFormat.qwen35`); required and named choices keep the trained template and frame the call in the sampler (`Qwen4NativeToolConstraint`) for a qualified ID with type `qwen4_moe`. By default every `auto` and forced call frame is held to its declaration (the argument grammar, `DARKBLOOM_TOOL_ARGUMENT_GRAMMAR`, on for `qwen4_moe` and `qwen4_moe_text` only): the function a declared tool, its parameters declared ones with the required ones present, each value one the parser reads as an argument of the widened declaration. Reasoning and text stay unmasked and draft (constraint spans); a call frame drafts too, and each verified position is sampled under the grammar (grammar-aware MTP, `SDKFeatureDefaults.qwen4GrammarMTPModelTypes`). It is on only while neither `DARKBLOOM_QWEN4_MTP_GRAMMAR` nor the shared `DARKBLOOM_CBV2_MTP_GRAMMAR` is `0`; either at `0` keeps call frames target-only, as before. While the argument grammar holds a call frame, returned logprobs (chosen and top) are the model's values before the grammar's mask, as vLLM reports them, so a token the grammar admits in place of the model's choice can show a very low logprob (a forced blank at about −15, for example). `DARKBLOOM_TOOL_ARGUMENT_GRAMMAR=0` restores calls as generated | `provider-swift/Sources/ProviderCore/Inference/Prompting/ToolChoicePromptPolicy.swift` (`prepareToolChoice`); `provider-swift/Sources/ProviderCore/Inference/Tools/ToolConstraintFactory.swift` |
+ | Structured outputs | JSON `response_format` answers (`json_object`, `json_schema`, tool-free) are sampled under the grammar on a single Mac (`JSONAnswerPolicy`, Qwen 3.5's contract): the thought runs free (and drafts) until `</think>`, then the answer is one JSON value from its first byte to `<|im_end|>`, which drafts too under grammar-aware MTP (`DARKBLOOM_QWEN4_MTP_GRAMMAR`), so a stream never carries a code fence and returns the same text as the plain response. A schema outside the constrained subset is widened and served best-effort, as on Qwen 3.5; `format` and `pattern` are checked after generation only. `DARKBLOOM_QWEN4_JSON_ANSWERS=0` restores prompt-only answers | `provider-swift/Sources/ProviderCore/Inference/Tools/JSONAnswerPolicy.swift`; `provider-swift/Sources/ProviderCore/Inference/JSONAnswerConstraint.swift` |
+ 
++### M5 Max `applegpu_g17s` QSA fast path (opt-in, off by default)
++
++`DARKBLOOM_QWEN4_QSA_G17S_FASTPATH=1` (also `true`, `yes` or `on`, trimmed and case-insensitive) lets a qualified `qwen4_moe` / `qwen4_moe_text` model on Apple M5 Max with Metal architecture `applegpu_g17s` take the QSA decode-selector V2 (`DARKBLOOM_QWEN4_QSA_SELECTOR_V2`), cache gather V2 (`DARKBLOOM_QWEN4_QSA_GATHER_V2`) and bounded mirror growth (`DARKBLOOM_QWEN4_MIRROR_BOUNDED`) that M5 Ultra runs by default. Index capacity V2 (`DARKBLOOM_QWEN4_INDEX_CAPACITY_V2`) stays M5 Ultra-only. With the key unset or off, every chip and model runs the parent path unchanged, and each arm's existing off word still restores its parent path. The key is read by `Qwen4ExpInexactOptIn.g17sQualified` and forwarded by `LaunchAgent.inferencePassthroughEnvKeys` at any non-empty value; setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_QWEN4_` override does). See [configuration](configuration.md) and the SDK's `libs/mlx-swift-lm/docs/qwen4-kill-switches.md`.
++
+ ## Reasoning efforts
+ 
+ The template takes `xhigh`, `high` (its default), `low` and `off`, and raises for anything else, for `off` with thinking on and for any other effort with thinking off. `ReasoningEffort.qwen4MoELevel` maps every client effort by model type (`ReasoningEffortPolicy.qwen4MoETemplateTypes`); `fixtures/prompt-contract/v1/reasoning_effort_vectors.json` holds the cases.
+--- a/docs/architecture/native-block-inference.md
++++ b/docs/architecture/native-block-inference.md
+@@ -1,6 +1,6 @@
+ # Native block-generation adapter
+ 
+-> Last updated: 2026-12-14
++> Last updated: 2026-12-18
+ 
+ This page explains the native block engine and its provider bridge boundary.
+ DiffusionGemma uses explicit native-container ownership through ordinary slot
+@@ -308,6 +308,8 @@
+ restore the 0.10.25 thresholds). It does not disable the native block planner or
+ limit how many native requests the bridge can admit.
+ 
++Qwen4's M5 Max (`applegpu_g17s`) QSA fast path is a separate default-OFF SDK opt-in (`DARKBLOOM_QWEN4_QSA_G17S_FASTPATH`): only when set to an on word does a qualified `qwen4_moe` / `qwen4_moe_text` model on Apple M5 Max with that Metal architecture take decode-selector V2, cache gather V2 and bounded mirror growth; index capacity V2 stays M5 Ultra-only and every other chip or model runs the parent path. The provider forwards the key at any non-empty value through `LaunchAgent.inferencePassthroughEnvKeys`; setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_QWEN4_` override does). It does not change native block planning, admission or the cohort threshold.
++
+ The AR first-token forecast, including the optional fixed-grid finishing
+ claim projection, does not estimate diffusion convergence.
+ `DiffusionGemmaProviderBridge.make` does not enable that forecast; existing
+--- a/changelog.d/qwen4-qsa-g17s-fastpath.md
++++ b/changelog.d/qwen4-qsa-g17s-fastpath.md
+@@ -0,0 +1,3 @@
++### Qwen4 M5 Max applegpu_g17s fast-path switch forwarding
++
++`DARKBLOOM_QWEN4_QSA_G17S_FASTPATH` is a default-OFF SDK opt-in for qualified `qwen4_moe` / `qwen4_moe_text` on Apple M5 Max with Metal architecture `applegpu_g17s` that extends QSA decode-selector V2, cache gather V2 and bounded mirror growth to that chip; index capacity V2 stays M5 Ultra-only. The LaunchAgent now forwards the key at any non-empty value (`LaunchAgent.inferencePassthroughEnvKeys`), while `SDKFeatureDefaults` injects nothing and the key is not a reviewed kill switch; foreground and installed-service behavior match, and setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_QWEN4_` override does). Unset or off keeps every chip and model on the parent path.

@@ -1,0 +1,2962 @@
+diff --git a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpGDNHalfOut.swift b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpGDNHalfOut.swift
+--- a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpGDNHalfOut.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpGDNHalfOut.swift
+@@ -15,6 +15,16 @@
+ /// 512-row result (`preCheck`).
+ enum Qwen4ExpGDNHalfOut {
+     nonisolated(unsafe) static var verified = false
++    /// Strict parser: off unless `1/true/on/yes/race/auto` (race) or `force`.
++    static func parseMode(_ raw: String?) -> String {
++        let r = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
++        if r == "force" { return "force" }
++        if ["1", "true", "on", "yes", "race", "auto"].contains(r) { return "race" }
++        return "off"
++    }
++    /// `DARKBLOOM_QWEN4_GDN_HALF_OUT_V2`: swizzled 16 KiB + `streamA` staged kernel; default off.
++    nonisolated(unsafe) static var useV2 = false
++    static let v2Mode = parseMode(Qwen4ExpEnvironment.snapshot["DARKBLOOM_QWEN4_GDN_HALF_OUT_V2"])
+ 
+     static func supports(_ linear: Linear) -> QuantizedLinear? {
+         guard let q = linear as? QuantizedLinear,
+@@ -31,19 +41,26 @@
+     static func launch(_ x: MLXArray, _ q: QuantizedLinear) -> MLXArray {
+         // Launch order (`Qwen4ExpPrefillDense`).
+         if Qwen4ExpPrefillDense.active, let y = Qwen4ExpPrefillDense.applyGDNOut(x, q) { return y }
++        return runKernel(x, q, v2: useV2)
++    }
++
++    private static func runKernel(_ x: MLXArray, _ q: QuantizedLinear, v2: Bool) -> MLXArray {
+         let n = q.weight.dim(0)
+         let k = q.weight.dim(1) * 4
+         let m = x.dim(0)
+-        return kernel(
++        let kObj = v2 ? kernelV2 : kernel
++        return kObj(
+             [x, q.weight, q.scales, q.biases!],
+             template: [("T", x.dtype), ("K", k), ("N", n)],
+             grid: (n / 64 * 128, (m + 63) / 64, 1), threadGroup: (128, 1, 1),
+             outputShapes: [[m, n]], outputDTypes: [x.dtype])[0]
+     }
+ 
+-    /// Both halves of a 512-row window against MLX's whole-window result.
+-    static func preCheck(_ linear: Linear?) {
++    /// Both halves of a 512-row window against MLX's whole-window result, plus
++    /// a bit-exact check and cold race of `v2` when its switch is on.
++    static func preCheck(_ linear: Linear?, allLayers: [Linear] = []) {
+         verified = false
++        if v2Mode != "off" { useV2 = false }
+         guard let linear, let q = supports(linear) else { return }
+         let start = DispatchTime.now().uptimeNanoseconds
+         let k = q.weight.dim(1) * 4
+@@ -54,7 +71,8 @@
+                 let want = Qwen4ExpAffineQMM.apply(linear, x).reshaped([512, -1])
+                 let flat = x.reshaped([512, k])
+                 let got = concatenated(
+-                    [launch(flat[..<256], q), launch(flat[256...], q)], axis: 0)
++                    [runKernel(flat[..<256], q, v2: false), runKernel(flat[256...], q, v2: false)],
++                    axis: 0)
+                 try error.check()
+                 try checkedEval(want, got)
+                 guard Qwen4ExpPrefillMoE.sameBits(want, got) else { return false }
+@@ -62,9 +80,68 @@
+             return true
+         }) ?? false
+         verified = ok
++        var v2Note = ""
++        if ok, v2Mode != "off" {
++            let v2Exact = (try? withError { error -> Bool in
++                for seed in 0 ..< 2 {
++                    let flat = (MLXRandom.normal([512, k], key: MLXRandom.key(UInt64(6320 + seed)))
++                        * Float(seed == 0 ? 1 : 24)).asType(.bfloat16)
++                    let want = concatenated(
++                        [runKernel(flat[..<256], q, v2: false), runKernel(flat[256...], q, v2: false)],
++                        axis: 0)
++                    let got = concatenated(
++                        [runKernel(flat[..<256], q, v2: true), runKernel(flat[256...], q, v2: true)],
++                        axis: 0)
++                    try error.check()
++                    guard try Qwen4ExpGDNPrefill.sameBits([got], [want]) else { return false }
++                }
++                return true
++            }) ?? false
++            if v2Exact && v2Mode == "force" {
++                useV2 = true
++                v2Note = ", v2=forced"
++            } else if v2Exact {
++                let src = allLayers.isEmpty ? [linear] : allLayers
++                let maxCold = 24
++                let step = max(1, src.count / maxCold)
++                var cold = [QuantizedLinear]()
++                var i = 0
++                while i < src.count && cold.count < maxCold {
++                    if let cq = supports(src[i]), cq.weight.dim(1) * 4 == k { cold.append(cq) }
++                    i += step
++                }
++                if !cold.isEmpty {
++                    let px = MLXRandom.normal([256, k], key: MLXRandom.key(6340)).asType(.bfloat16)
++                    let _ = try? checkedEval(px)
++                    let res = try? withError { err -> (won: Bool, ratio: Double) in
++                        let r = try Qwen4ExpHCPrefillNax.coldRace(pairs: 12, warmup: 2, cutoff: 0.985) {
++                            alt in
++                            var outs = [MLXArray]()
++                            outs.reserveCapacity(cold.count)
++                            for cq in cold { outs.append(runKernel(px, cq, v2: alt)) }
++                            try err.check()
++                            return outs
++                        }
++                        try err.check()
++                        return r
++                    }
++                    if let res {
++                        useV2 = res.won
++                        v2Note = String(
++                            format: ", v2=%@(%d cold, %.4f)", res.won ? "on" : "off", cold.count,
++                            res.ratio)
++                    }
++                }
++            } else {
++                v2Note = ", v2=DIFFERENT"
++            }
++        }
+         let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
+         FileHandle.standardError.write(
+-            Data(String(format: "[qwen4-gdn-half-out] load-time check against MLX's 512-row out-projection: %@, %.0f ms\n", ok ? "same" : "DIFFERENT, off", ms).utf8))
++            Data(String(
++                format:
++                    "[qwen4-gdn-half-out] load-time check against MLX's 512-row out-projection: %@%@, %.0f ms\n",
++                    ok ? "same" : "DIFFERENT, off", v2Note, ms).utf8))
+     }
+ 
+     private static let kernel = MLXFast.metalKernel(
+@@ -74,6 +151,20 @@
+         source: """
+             threadgroup T Ws[2 * 64 * (64 + 16 / sizeof(T))];
+             qmm_t_nax_staged_impl<T, 64, 8, T, 64, 64, 64, 16>(
++                w, scales, biases, x, y, Ws, K, N, int(x_shape[0]), K,
++                threadgroup_position_in_grid, simdgroup_index_in_threadgroup,
++                thread_index_in_simdgroup);
++            """,
++        header: MiMoV26NAXMetalSources.mlxHeader + "\nusing namespace metal;\nusing namespace mlx::steel;\n"
++            + staged + "\n",
++        ensureRowContiguous: true)
++    private static let kernelV2 = MLXFast.metalKernel(
++        name: "qwen4_gdn_half_out_staged_v2",
++        inputNames: ["x", "w", "scales", "biases"],
++        outputNames: ["y"],
++        source: """
++            threadgroup T Ws[2 * 64 * 64];
++            qmm_t_nax_staged_impl<T, 64, 8, T, 64, 64, 64, 16, true>(
+                 w, scales, biases, x, y, Ws, K, N, int(x_shape[0]), K,
+                 threadgroup_position_in_grid, simdgroup_index_in_threadgroup,
+                 thread_index_in_simdgroup);
+@@ -224,7 +315,8 @@
+             short dst_ld,
+             short tgp_size,
+             short group_size,
+-            short bits>
++            short bits,
++            bool SWIZ = false>
+         struct QuantizedBlockLoaderStaged {
+           MLX_MTL_CONST short pack_factor = get_affine_pack_factor<bits, 8>();
+           MLX_MTL_CONST short bytes_per_pack = get_bytes_per_pack<bits>();
+@@ -272,6 +364,9 @@
+             for (short i = 0; i < n_words; i++) {
+               raw[i] = p[i];
+             }
++            if constexpr (SWIZ && BCOLS == 64 && group_size == 128 && (bits == 4 || bits == 6 || bits == 8)) {
++              if ((k & 64) != 0) { return; }
++            }
+             const int g = (k + bj * pack_factor) / group_size;
+             scale = scales[g];
+             bias = biases[g];
+@@ -293,10 +388,19 @@
+               dequantize<T, pack_factor, bits>(
+                   b + i * bytes_per_pack, scale, bias, v + i * pack_factor);
+             }
+-            dst += bi * dst_ld + bj * pack_factor;
+-            STEEL_PRAGMA_UNROLL
+-            for (short i = 0; i < n_vals; i += 8) {
+-              *(threadgroup vec<T, 8>*)(dst + i) = *(thread vec<T, 8>*)(v + i);
++            if constexpr (SWIZ) {
++              const int rb = (bi / 4) * 64 + (bi % 4) * 8;
++              STEEL_PRAGMA_UNROLL
++              for (short i = 0; i < n_vals; i += 8) {
++                const int col = bj * pack_factor + i, pn = col / 16, pc = ((col / 8) & 1) ^ (pn >> 1);
++                *(threadgroup vec<T, 8>*)(dst + pn * 1024 + rb + pc * 32) = *(thread vec<T, 8>*)(v + i);
++              }
++            } else {
++              dst += bi * dst_ld + bj * pack_factor;
++              STEEL_PRAGMA_UNROLL
++              for (short i = 0; i < n_vals; i += 8) {
++                *(threadgroup vec<T, 8>*)(dst + i) = *(thread vec<T, 8>*)(v + i);
++              }
+             }
+           }
+         };
+@@ -311,7 +415,8 @@
+             int BM = 64,
+             int BK = 64,
+             int BN = 64,
+-            int SM = 16>
++            int SM = 16,
++            bool SWIZ = false>
+         METAL_FUNC void qmm_t_nax_staged_impl(
+             const device uint32_t* w,
+             const device T* scales,
+@@ -334,7 +439,7 @@
+           constexpr int pack_factor = get_affine_pack_factor<bits, 8>();
+           constexpr int bytes_per_pack = get_bytes_per_pack<bits>();
+           constexpr int BK_padded = (BK + 16 / sizeof(T));
+-          constexpr int tile_size = BN * BK_padded;
++          constexpr int tile_size = SWIZ ? BN * BK : BN * BK_padded;
+ 
+           using loader_w_t = QuantizedBlockLoaderStaged<
+               T,
+@@ -343,7 +448,8 @@
+               BK_padded,
+               (BM / SM) * SIMD_SIZE,
+               group_size,
+-              bits>;
++              bits,
++              SWIZ>;
+           using frag_t = typename BaseNAXFrag::template dtype_frag_t<T>;
+ 
+           const int K_w = K * bytes_per_pack / pack_factor;
+@@ -377,6 +483,53 @@
+ 
+           NAXTile<float, TM, BN / 16> Dtile;
+           Dtile.clear();
++          if constexpr (SWIZ) {
++            loader_w.fetch(0);
++            loader_w.store(Ws);
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++            for (int k = 0, it = 0; k < k_end; k += BK, it++) {
++              const bool more = k + BK < k_end;
++              if (more) loader_w.fetch(k + BK);
++              if (rows > 0) {
++                const threadgroup T* ws = Ws + (it & 1) * tile_size;
++                _Pragma("clang loop unroll_count(2)")
++                for (short s = 0; s < BK / 16; s++) {
++                  frag_t a_s[TM];
++                  STEEL_PRAGMA_UNROLL for (short m = 0; m < TM; m++) {
++                    const vec<T, 4> a0 = *(const device vec<T, 4>*)(x0[m] + k + s * 16);
++                    const vec<T, 4> a1 = *(const device vec<T, 4>*)(x1[m] + k + s * 16);
++                    STEEL_PRAGMA_UNROLL for (short c = 0; c < 4; c++) {
++                      a_s[m][c] = a0[c]; a_s[m][4 + c] = a1[c];
++                    }
++                  }
++                  const int lo = (int(simd_lid) * 4) ^ ((s >> 1) * 32);
++                  STEEL_PRAGMA_UNROLL for (short j = 0; j < BN / 16; j += 2) {
++                    const threadgroup T* p0 = ws + s * 1024 + j * 256 + lo, *p1 = p0 + 256;
++                    frag_t b0, b1;
++                    STEEL_PRAGMA_UNROLL for (short h = 0; h < 2; h++) {
++                      const vec<T, 4> u0 = *(const threadgroup vec<T, 4>*)(p0 + h * 128);
++                      const vec<T, 4> u1 = *(const threadgroup vec<T, 4>*)(p1 + h * 128);
++                      STEEL_PRAGMA_UNROLL for (short c = 0; c < 4; c++) {
++                        b0[h * 4 + c] = u0[c]; b1[h * 4 + c] = u1[c];
++                      }
++                    }
++                    STEEL_PRAGMA_UNROLL for (short m = 0; m < TM; m++) {
++                      BaseNAXFrag::mma(Dtile.frag_at(m, j), Dtile.frag_at(m, j + 1), a_s[m],
++                          metal::bool_constant<false>{}, b0, b1, metal::bool_constant<true>{});
++                    }
++                  }
++                }
++              }
++              if (more) {
++                loader_w.store(Ws + ((it + 1) & 1) * tile_size);
++                threadgroup_barrier(mem_flags::mem_threadgroup);
++              }
++            }
++            if (rows <= 0) return;
++            y += (y_row + sm) * static_cast<int64_t>(N) + y_col;
++            if (rows == SM) Dtile.store(y, N); else Dtile.store_safe(y, N, short2(BN, rows));
++            return;
++          }
+           vec<T, 4> a_cur[BK / 16][TM][2];
+           vec<T, 4> a_next[BK / 16][TM][2];
+ 
+@@ -477,3 +630,99 @@
+         }
+         """#
+ }
++
++extension Qwen4ExpGDNHalfOut {
++    /// Strict opt-in (`1/true/on/yes/force/race/auto`); default off.
++    static func parseOptIn(_ raw: String?) -> Bool {
++        let r = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
++        return ["1", "true", "on", "yes", "force", "race", "auto"].contains(r)
++    }
++    static let joinEnabled = parseOptIn(
++        Qwen4ExpEnvironment.snapshot["DARKBLOOM_QWEN4_GDN_HALF_OUT_JOIN"])
++
++    nonisolated(unsafe) static var joinVerified = false
++
++    static func launchJoined(first: MLXArray, _ x: MLXArray, _ q: QuantizedLinear) -> MLXArray? {
++        guard joinEnabled, joinVerified else { return nil }
++        if Qwen4ExpPrefillDense.active, let y = Qwen4ExpPrefillDense.applyGDNOut(x, q) {
++            return concatenated([first, y], axis: 0)
++        }
++        return runJoined(first: first, x, q)
++    }
++
++    private static func runJoined(first: MLXArray, _ x: MLXArray, _ q: QuantizedLinear)
++        -> MLXArray?
++    {
++        let n = q.weight.dim(0)
++        let k = q.weight.dim(1) * 4
++        guard x.ndim == 2, first.ndim == 2, x.dim(1) == k, x.dtype == .bfloat16,
++            first.dtype == x.dtype, first.dim(1) == n, n % 64 == 0
++        else { return nil }
++        let m = x.dim(0)
++        guard m > 0, first.dim(0) == m, let biases = q.biases else { return nil }
++        let out = joinKernel(
++            [x, q.weight, q.scales, biases, first],
++            template: [("T", x.dtype), ("K", k), ("N", n)],
++            grid: (n / 64 * 128, (m + 63) / 64, 1), threadGroup: (128, 1, 1),
++            outputShapes: [[2 * m, n]], outputDTypes: [x.dtype])
++        guard out.count == 1, out[0].shape == [2 * m, n] else { return nil }
++        return out[0]
++    }
++
++    static func preCheckJoin(_ linear: Linear?) {
++        joinVerified = false
++        guard joinEnabled, verified, let linear, let q = supports(linear) else { return }
++        let start = DispatchTime.now().uptimeNanoseconds
++        let k = q.weight.dim(1) * 4
++        let ok = (try? withError { error -> Bool in
++            for seed in 0 ..< 3 {
++                let half = seed == 2 ? 128 : 256
++                let x = (MLXRandom.normal([2 * half, k], key: MLXRandom.key(UInt64(6330 + seed)))
++                    * Float(seed == 1 ? 24 : 1)).asType(.bfloat16)
++                let a = x[..<half]
++                let b = x[half...]
++                let outA = launch(a, q)
++                let want = concatenated([outA, launch(b, q)], axis: 0)
++                guard let got = runJoined(first: outA, b, q) else { return false }
++                try error.check()
++                guard try Qwen4ExpGDNPrefill.sameBits([got], [want]) else { return false }
++            }
++            return true
++        }) ?? false
++        joinVerified = ok
++        let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
++        FileHandle.standardError.write(
++            Data(String(
++                format:
++                    "[qwen4-gdn-half-out-join] load-time check against the concatenated halves: %@, %.0f ms\\n",
++                    ok ? "same, on" : "DIFFERENT, off", ms).utf8))
++    }
++
++    private static let joinKernel = MLXFast.metalKernel(
++        name: "qwen4_gdn_half_out_staged_join",
++        inputNames: ["x", "w", "scales", "biases", "first"],
++        outputNames: ["y"],
++        source: """
++            threadgroup T Ws[2 * 64 * (64 + 16 / sizeof(T))];
++            {
++              const int rows_a = int(first_shape[0]);
++              const int r0 = int(threadgroup_position_in_grid.y) * 64;
++              const int c0 = int(threadgroup_position_in_grid.x) * 64;
++              const uint lid = simdgroup_index_in_threadgroup * 32u + thread_index_in_simdgroup;
++              for (uint i = lid; i < 512u; i += 128u) {
++                const int r = r0 + int(i >> 3);
++                if (r < rows_a) {
++                  const size_t o = size_t(r) * size_t(N) + size_t(c0) + size_t(i & 7u) * 8;
++                  *((device uint4*)(y + o)) = *((const device uint4*)(first + o));
++                }
++              }
++            }
++            qmm_t_nax_staged_impl<T, 64, 8, T, 64, 64, 64, 16>(
++                w, scales, biases, x, y + size_t(first_shape[0]) * size_t(N), Ws, K, N,
++                int(x_shape[0]), K, threadgroup_position_in_grid,
++                simdgroup_index_in_threadgroup, thread_index_in_simdgroup);
++            """,
++        header: MiMoV26NAXMetalSources.mlxHeader + "\nusing namespace metal;\nusing namespace mlx::steel;\n"
++            + staged + "\n",
++        ensureRowContiguous: true)
++}
+diff --git a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpGDNPrefill.swift b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpGDNPrefill.swift
+--- a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpGDNPrefill.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpGDNPrefill.swift
+@@ -285,8 +285,11 @@
+                 let normB = norm(depends(input: rB.0, dependencies: [outA]), b0.z)
+             else { return nil }
+             recB = rB
+-            let outB = Qwen4ExpGDNHalfOut.launch(normB.reshaped([h, -1]), half)
+-            output = concatenated([outA, outB], axis: 0).reshaped(1, S, -1)
++            let inputB = normB.reshaped([h, -1])
++            let joined =
++                Qwen4ExpGDNHalfOut.launchJoined(first: outA, inputB, half)
++                ?? concatenated([outA, Qwen4ExpGDNHalfOut.launch(inputB, half)], axis: 0)
++            output = joined.reshaped(1, S, -1)
+         } else {
+             guard let rB = recur((preB.q, preB.k, preB.v), a: b0.a, b: b0.b, state: recA.1),
+                 let normA = norm(recA.0, a0.z), let normB = norm(rB.0, b0.z)
+@@ -308,9 +311,20 @@
+     /// states, split against whole, bit for bit, cold and warm states.
+     static func preCheckSplit(_ gdn: Qwen35GatedDeltaNet?) {
+         guard let gdn else { return }
++        preCheckSplit([gdn])
++    }
++
++    static func preCheckSplit(_ layers: [Qwen35GatedDeltaNet]) {
++        guard let gdn = layers.first else { return }
+         PromptDelta.reset()
+         let start = DispatchTime.now().uptimeNanoseconds
+-        Qwen4ExpGDNHalfOut.preCheck(gdn.outProj)
++        let allLayers =
++            Qwen4ExpGDNHalfOut.v2Mode != "off" ? layers.map(\.outProj) : []
++        Qwen4ExpGDNHalfOut.preCheck(gdn.outProj, allLayers: allLayers)
++        if Qwen4ExpGDNHalfOut.v2Mode != "off", !Qwen4ExpGDNHalfOut.verified {
++            Qwen4ExpGDNHalfOut.useV2 = false
++        }
++        if Qwen4ExpGDNHalfOut.joinEnabled { Qwen4ExpGDNHalfOut.preCheckJoin(gdn.outProj) }
+         var lines = [String]()
+         let ok = (try? withError { error -> Bool in
+             for (i, warm) in [false, true].enumerated() {
+@@ -334,7 +348,21 @@
+                         let sc = split.states.first?.conv, let ss = split.states.first?.ssm
+                     else { lines.append("warm=\(warm) full=\(full): unavailable"); return false }
+                     try error.check()
+-                    let same = try sameBits([split.output, sc, ss], [whole.output, wc, ws])
++                    var same = try sameBits([split.output, sc, ss], [whole.output, wc, ws])
++                    if !same, full, Qwen4ExpGDNHalfOut.joinVerified {
++                        Qwen4ExpGDNHalfOut.joinVerified = false
++                        lines.append("warm=\(warm) full=true join: DIFFERENT, join off")
++                        if let again = $splitFullOverride.withValue(true, operation: {
++                            splitRecurrent(gdn, x, states: states, tieStates: false)
++                        }),
++                            let againConv = again.states.first?.conv,
++                            let againSsm = again.states.first?.ssm
++                        {
++                            try error.check()
++                            same = try sameBits(
++                                [again.output, againConv, againSsm], [whole.output, wc, ws])
++                        }
++                    }
+                     lines.append("warm=\(warm) full=\(full): " + (same ? "same" : "DIFFERENT"))
+                     if !same {
+                         if full { Qwen4ExpGDNHalfOut.verified = false; continue }
+@@ -345,11 +373,16 @@
+             return true
+         }) ?? false
+         splitVerified = ok
++        if !Qwen4ExpGDNHalfOut.verified {
++            if Qwen4ExpGDNHalfOut.v2Mode != "off" { Qwen4ExpGDNHalfOut.useV2 = false }
++            Qwen4ExpGDNHalfOut.joinVerified = false
++        }
+         let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
+         FileHandle.standardError.write(
+             Data(("[qwen4-gdn-split-rows] load-time check against the whole window: "
+                 + (ok ? "ok" : "failed, off") + "; " + lines.joined(separator: "; ")
+                 + "; full form \(Qwen4ExpGDNHalfOut.verified ? "on" : "off")"
++                + "; join \(Qwen4ExpGDNHalfOut.joinVerified ? "on" : "off")"
+                 + String(format: "; %.0f ms", ms)
+                 + "; switches \(splitRows ? "on" : "off")/\(splitFull ? "on" : "off")\n").utf8))
+         if ok { PromptDelta.prepare(gdn) }
+@@ -406,7 +439,7 @@
+         let keyHeads: Int
+         let valueHeads: Int
+         let channels: Int
+-        let sliding: Bool
++        let sliding: Int
+     }
+     private static let launchLock = NSLock()
+     nonisolated(unsafe) private static var launchCache:
+@@ -458,7 +491,11 @@
+             .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+         return !["0", "false", "off", "no"].contains(raw ?? "")
+     }()
++    /// Low-GPR row-streamed `slide4_vec`; strict default off: `race|1|true|on|yes|auto`, `force`.
++    private static let slideV2Mode = Qwen4ExpGDNHalfOut.parseMode(
++        Qwen4ExpEnvironment.snapshot["DARKBLOOM_QWEN4_GDN_PREFILL_SLIDE_V2"])
+     nonisolated(unsafe) private static var useSliding = false
++    nonisolated(unsafe) private static var useSlidingV2 = false
+ 
+     /// Check all four outputs, including raw conv history, on strided fused
+     /// projection views. The timing samples use distinct, evaluated inputs.
+@@ -483,8 +520,8 @@
+                 let args = [st, fused[0..., 0..., 0 ..< 8192], gdn.conv1d.weight, scale]
+                 try error.check()
+                 try checkedEval(args)
+-                let ref = csOutputs(args, keyHeads: 16, valueHeads: 32, probe: false)
+-                let got = csOutputs(args, keyHeads: 16, valueHeads: 32, probe: true)
++                let ref = csOutputs(args, keyHeads: 16, valueHeads: 32, probe: 0)
++                let got = csOutputs(args, keyHeads: 16, valueHeads: 32, probe: 1)
+                 try error.check()
+                 guard ref.count == 4, try Qwen4ExpGDNPrefill.sameBits(got, ref) else {
+                     return false
+@@ -495,32 +532,95 @@
+             let faster = try Qwen4ExpKernelChoice.preferAlternative(
+                 "GDN sliding prework", outputs: 4
+             ) { sliding, i in
+-                let result = csOutputs(inputs[i], keyHeads: 16, valueHeads: 32, probe: sliding)
++                let result = csOutputs(
++                    inputs[i], keyHeads: 16, valueHeads: 32, probe: sliding ? 1 : 0)
+                 try error.check()
+                 return result
+             }
+             try error.check()
+             return faster
+         }) ?? false
+-        launchLock.withLock { useSliding = passed }
++        var wonV2 = false
++        var v2Note = ""
++        if slideV2Mode != "off" {
++            let v2Exact = (try? withError { error -> Bool in
++                let sc = MLXArray(pow(Float(128), -0.5)).asType(.bfloat16).reshaped([1])
++                let ks = MLXRandom.split(key: MLXRandom.key(UInt64(9350)), into: 2)
++                let f = MLXRandom.normal([1, 512, 12_352], key: ks[0]).asType(.bfloat16)
++                let st = MLXArray.zeros([1, 3, 8192], dtype: .bfloat16)
++                _ = ks
++                let a = [st, f[0..., 0..., 0 ..< 8192], gdn.conv1d.weight, sc]
++                let r = csOutputs(a, keyHeads: 16, valueHeads: 32, probe: 0)
++                let g = csOutputs(a, keyHeads: 16, valueHeads: 32, probe: 2)
++                try error.check()
++                guard r.count == 4, try Qwen4ExpGDNPrefill.sameBits(g, r) else { return false }
++                return true
++            }) ?? false
++            if v2Exact && slideV2Mode == "force" {
++                wonV2 = true
++                v2Note = "forced"
++            } else if v2Exact {
++                let sc = MLXArray(pow(Float(128), -0.5)).asType(.bfloat16).reshaped([1])
++                var cold = [[MLXArray]]()
++                cold.reserveCapacity(8)
++                for li in 0 ..< 8 {
++                    let k = MLXRandom.split(key: MLXRandom.key(UInt64(9400 + li)), into: 2)
++                    let f = MLXRandom.normal([1, 512, 12_352], key: k[0]).asType(.bfloat16)
++                    let st = MLXRandom.normal([1, 3, 8192], key: k[1]).asType(.bfloat16)
++                    let a = [st, f[0..., 0..., 0 ..< 8192], gdn.conv1d.weight, sc]
++                    let _ = try? checkedEval(a)
++                    cold.append(a)
++                }
++                let bm = passed ? 1 : 0
++                if let res = try? withError({ err -> (won: Bool, ratio: Double) in
++                    let r = try Qwen4ExpHCPrefillNax.coldRace(pairs: 12, warmup: 2, cutoff: 0.985) {
++                        alt in
++                        var outs = [MLXArray]()
++                        outs.reserveCapacity(cold.count * 4)
++                        for a in cold {
++                            outs.append(
++                                contentsOf: csOutputs(
++                                    a, keyHeads: 16, valueHeads: 32, probe: alt ? 2 : bm))
++                        }
++                        try err.check()
++                        return outs
++                    }
++                    try err.check()
++                    return r
++                }) {
++                    wonV2 = res.won
++                    v2Note = String(format: "%@(8 cold, %.4f)", res.won ? "on" : "off", res.ratio)
++                }
++            } else {
++                v2Note = "DIFFERENT"
++            }
++        }
++        launchLock.withLock {
++            useSliding = passed || wonV2
++            useSlidingV2 = wonV2
++        }
++        if !v2Note.isEmpty {
++            FileHandle.standardError.write(Data("[qwen4-gdn-slide4-v2] \(v2Note)\n".utf8))
++        }
+     }
+ 
+     private static func csOutputs(
+-        _ args: [MLXArray], keyHeads: Int, valueHeads: Int, probe: Bool? = nil
++        _ args: [MLXArray], keyHeads: Int, valueHeads: Int, probe: Int? = nil
+     ) -> [MLXArray] {
+         let steps = args[1].dim(1)
+         let channels = args[1].dim(2)
+         let eligible = keyHeads == 16 && valueHeads == 32 && steps >= 64 && steps.isMultiple(of: 4)
+-        guard probe != true || eligible else { return [] }
+-        let (launch, sliding) = launchLock.withLock { () -> (MLXFast.MLXFastKernel.Launch, Bool) in
+-            let sliding = eligible && (probe ?? useSliding)
++        guard (probe ?? 0) == 0 || eligible else { return [] }
++        let (launch, mode) = launchLock.withLock { () -> (MLXFast.MLXFastKernel.Launch, Int) in
++            let mode = eligible ? (probe ?? (useSlidingV2 ? 2 : (useSliding ? 1 : 0))) : 0
+             let key = LaunchKey(
+                 steps: steps, keyHeads: keyHeads, valueHeads: valueHeads, channels: channels,
+-                sliding: sliding)
+-            if let cached = launchCache[key] { return (cached, sliding) }
+-            let built = (sliding ? slidingKernel : csKernel).prepare(
++                sliding: mode)
++            if let cached = launchCache[key] { return (cached, mode) }
++            let kObj = mode == 2 ? slidingVecLowGPRKernel : (mode == 1 ? slidingKernel : csKernel)
++            let built = kObj.prepare(
+                 template: [("T", DType.bfloat16), ("HK", keyHeads), ("HV", valueHeads)],
+-                grid: (32, sliding ? steps / 4 : steps, 2 * keyHeads + valueHeads),
++                grid: (32, mode > 0 ? steps / 4 : steps, 2 * keyHeads + valueHeads),
+                 threadGroup: (32, 1, 1),
+                 outputShapes: [
+                     [1, steps, keyHeads, 128], [1, steps, keyHeads, 128],
+@@ -528,15 +628,15 @@
+                 ],
+                 outputDTypes: [.bfloat16, .bfloat16, .bfloat16, .bfloat16])
+             if launchCache.count < 64 { launchCache[key] = built }
+-            return (built, sliding)
++            return (built, mode)
+         }
+         let outputs = launch(args)
+         guard outputs.count == 4, outputs.allSatisfy({ $0.dtype == .bfloat16 }),
+             outputs[0].shape == [1, steps, keyHeads, 128], outputs[1].shape == outputs[0].shape,
+             outputs[2].shape == [1, steps, valueHeads, 128], outputs[3].shape == [1, 3, channels]
+         else {
+-            guard probe == nil, sliding else { return [] }
+-            return csOutputs(args, keyHeads: keyHeads, valueHeads: valueHeads, probe: false)
++            guard probe == nil, mode > 0 else { return [] }
++            return csOutputs(args, keyHeads: keyHeads, valueHeads: valueHeads, probe: 0)
+         }
+         return outputs
+     }
+@@ -725,6 +825,59 @@
+             source: slidingSource.replacingOccurrences(of: loads, with: vecLoads),
+             header: csHeader, ensureRowContiguous: false)
+     }()
++
++    /// Low-GPR row-streamed `slide4_vec`; 0-ULP exact (checked at load).
++    private static let slidingVecLowGPRKernel = MLXFast.metalKernel(
++        name: "darkbloom_qwen4_gdn_prefill_slide4_vec_lg",
++        inputNames: ["st", "xin", "w", "qs"],
++        outputNames: ["qn", "kn", "vn", "cs"],
++        source: """
++            constexpr int D = 128;
++            const uint lane = thread_index_in_simdgroup, t0 = 4 * threadgroup_position_in_grid.y, head = threadgroup_position_in_grid.z;
++            const uint S = uint(xin_shape[1]), C = uint(2 * HK + HV) * D, c0 = head * D + lane * 4;
++            const bool fast = (t0 != 0 && xin_strides[2] == 1 && w_strides[1] == 1 && (xin_strides[1] & 3) == 0 && (w_strides[0] & 3) == 0);
++            const int64_t xs1 = xin_strides[1], ws0 = w_strides[0];
++            if (t0 + 4 == S) {
++              #pragma clang loop unroll(disable)
++              for (int j = 0; j < 3; ++j) {
++                if (fast) { *(device vec<T, 4>*)(cs + size_t(j) * C + c0) = *(const device vec<T, 4>*)(xin + (t0 + uint(j) + 1) * xs1 + c0); }
++                else for (int i = 0; i < 4; ++i) {
++                  const uint c = c0 + uint(i), r = t0 + uint(j) + 4;
++                  cs[size_t(j) * C + c] = r < 3 ? st[r * st_strides[1] + c * st_strides[2]] : xin[(r - 3) * xs1 + c * xin_strides[2]];
++                }
++              }
++            }
++            const T scale = qs[0];
++            #pragma clang loop unroll(disable)
++            for (int u = 0; u < 4; ++u) {
++              T x[4];
++              #pragma clang loop unroll(disable)
++              for (int i = 0; i < 4; ++i) {
++                const uint c = c0 + uint(i); float acc = 0.0f;
++                if (fast) {
++                  const vec<T, 4> tv = *(const device vec<T, 4>*)(w + c * ws0);
++                  const device T* xp = xin + (t0 + uint(u) - 3) * xs1 + c;
++                  acc += static_cast<float>(xp[0]) * tv[0]; acc += static_cast<float>(xp[xs1]) * tv[1];
++                  acc += static_cast<float>(xp[2 * xs1]) * tv[2]; acc += static_cast<float>(xp[3 * xs1]) * tv[3];
++                } else for (int j = 0; j < 4; ++j) {
++                  const uint r = t0 + uint(u + j);
++                  const T rv = r < 3 ? st[r * st_strides[1] + c * st_strides[2]] : xin[(r - 3) * xs1 + c * xin_strides[2]];
++                  acc += static_cast<float>(rv) * w[c * ws0 + j * w_strides[1]];
++                }
++                const T conv = static_cast<T>(acc); x[i] = conv * Qwen4PreworkSigmoid()(conv);
++              }
++              const size_t row = size_t(t0 + uint(u));
++              if (head >= uint(2 * HK)) { *(device vec<T, 4>*)(vn + (row * HV + (head - 2 * HK)) * D + lane * 4) = vec<T, 4>(x[0], x[1], x[2], x[3]); continue; }
++              T total = static_cast<T>(0);
++              for (int i = 0; i < 4; i++) { const T sq = x[i] * x[i]; total = sq + total; }
++              total = static_cast<T>(simd_sum(static_cast<float>(total))); total = static_cast<T>(0) + total;
++              const T inv = static_cast<T>(metal::precise::rsqrt(static_cast<float>(total + static_cast<T>(1e-6f))));
++              const bool is_q = head < uint(HK); vec<T, 4> out;
++              for (int i = 0; i < 4; i++) { T y = x[i] * inv; if (is_q) y = y * scale; out[i] = y; }
++              *(device vec<T, 4>*)((is_q ? qn : kn) + (row * HK + (is_q ? head : head - HK)) * D + lane * 4) = out;
++            }
++            """,
++        header: csHeader, ensureRowContiguous: false)
+ 
+     private static let csHeader = """
+         struct Qwen4PreworkSigmoid {
+diff --git a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpGDNPrefillSeq.swift b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpGDNPrefillSeq.swift
+--- a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpGDNPrefillSeq.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpGDNPrefillSeq.swift
+@@ -80,13 +80,14 @@
+ 
+     private static let lock = NSLock()
+     nonisolated(unsafe) private static var selected:
+-        [Geometry: (variant: Variant?, paired: Bool)] = [:]
++        [Geometry: (variant: Variant?, paired: Bool, pair2FGates: Bool)] = [:]
+     nonisolated(unsafe) private static var kernels: [Int: MLXFast.MLXFastKernel] = [:]
+     /// Launches bound once per shape (`MLXFastKernel.prepare`): the same
+     /// kernel, template, grid and outputs, so the same bits; only the
+     /// per-call config rebuild drops. Bounded.
+     nonisolated(unsafe) private static var preparedLaunches: [PreparedKey: PreparedLaunch] = [:]
+     nonisolated(unsafe) private static var pairLaunches: [Int: MLXFast.MLXFastKernel.Launch] = [:]
++    nonisolated(unsafe) private static var pair2FGLaunches: [Int: MLXFast.MLXFastKernel.Launch] = [:]
+     private static let preparedLaunchLimit = 64
+ 
+     private static func geometry(q: MLXArray, v: MLXArray) -> Geometry {
+@@ -215,11 +216,18 @@
+             let plan = lock.withLock({ selected[geometry(q: q, v: v)] }),
+             covers(q: q, v: v, valueBlock: plan.variant?.valueBlock ?? 32)
+         else { return nil }
++        let usePair2FG = plan.pair2FGates && q.dim(1).isMultiple(of: 2)
++            && Device.defaultDevice().deviceType == .gpu
+         let paired = plan.paired && q.dim(1).isMultiple(of: 4)
+             && Device.defaultDevice().deviceType == .gpu
+-        guard paired || plan.variant != nil else { return nil }
++        guard usePair2FG || paired || plan.variant != nil else { return nil }
++        let state = state.dtype == .float32 ? state : state.asType(.float32)
++        if usePair2FG {
++            let outputs = pair2FGates(
++                q: q, k: k, v: v, a: a, b: b, aLog: aLog, dtBias: dtBias, state: state)
++            if outputs.count == 2 { return (outputs[0], outputs[1]) }
++        }
+         let (g, beta) = Qwen4ExpFusions.gdnGates(a: a, b: b, aLog: aLog, dtBias: dtBias)
+-        let state = state.dtype == .float32 ? state : state.asType(.float32)
+         if paired {
+             let outputs = pair(Window(q: q, k: k, v: v, g: g, beta: beta, state: state))
+             if outputs.count == 2 { return (outputs[0], outputs[1]) }
+@@ -287,6 +295,162 @@
+             outputs[1].shape == w.state.shape, outputs[1].dtype == .float32
+         else { return [] }
+         return outputs
++    }
++
++    /// Strict parser for `DARKBLOOM_QWEN4_GDN_PREFILL_FGATES`:
++    /// unset/off -> off; pair2/force -> force; race/1/true/on/yes/auto -> race.
++    static func parseMode(_ raw: String?) -> String {
++        let r = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
++        if ["force", "pair2"].contains(r) { return "force" }
++        if ["1", "true", "on", "yes", "race", "auto"].contains(r) { return "race" }
++        return "off"
++    }
++    static let fgatesMode = parseMode(
++        Qwen4ExpEnvironment.snapshot["DARKBLOOM_QWEN4_GDN_PREFILL_FGATES"])
++
++    static let fgatesHeader = """
++        #include <metal_stdlib>
++        using namespace metal;
++        template <typename U>
++        inline U q4_gdn_sigmoid(U x) {
++          auto y = 1 / (1 + metal::precise::exp(metal::abs(x)));
++          return (x < 0) ? y : 1 - y;
++        }
++        template <typename U>
++        inline U q4_gdn_logaddexp(U x, U y) {
++          if (metal::isnan(x) || metal::isnan(y)) return metal::numeric_limits<U>::quiet_NaN();
++          constexpr U inf = metal::numeric_limits<U>::infinity();
++          U maxval = metal::max(x, y), minval = metal::min(x, y);
++          return (minval == -inf || maxval == inf) ? maxval : (maxval + log1p(metal::exp(minval - maxval)));
++        }
++
++        """
++
++    private static let pair2FGatesKernel = MLXFast.metalKernel(
++        name: "darkbloom_qwen4_gdn_prefill_pair2_fgates",
++        inputNames: ["q", "k", "v", "a", "b", "a_log", "dt_bias", "state_in"],
++        outputNames: ["y", "state_out"], source: gdnPrefillPair2FGatesSource,
++        header: fgatesHeader, ensureRowContiguous: false, mathMode: .safe)
++
++    static func pair2FGatesLaunch(tokens t: Int) -> MLXFast.MLXFastKernel.Launch {
++        if let existing = lock.withLock({ pair2FGLaunches[t] }) { return existing }
++        let template: [(String, any KernelTemplateArg)] = [
++            ("InT", DType.bfloat16), ("Dk", 128), ("Dv", 128), ("Hk", 16), ("Hv", 32),
++        ]
++        let launch: MLXFast.MLXFastKernel.Launch = pair2FGatesKernel.prepare(
++            template: template, grid: (32, 64, 32), threadGroup: (32, 4, 1),
++            outputShapes: [[1, t, 32, 128], [1, 32, 128, 128]],
++            outputDTypes: [.bfloat16, .float32])
++        lock.withLock {
++            if pair2FGLaunches.count >= preparedLaunchLimit {
++                pair2FGLaunches.removeAll(keepingCapacity: true)
++            }
++            pair2FGLaunches[t] = launch
++        }
++        return launch
++    }
++
++    static func pair2FGates(
++        q: MLXArray, k: MLXArray, v: MLXArray, a: MLXArray, b: MLXArray,
++        aLog: MLXArray, dtBias: MLXArray, state: MLXArray
++    ) -> [MLXArray] {
++        let t = q.dim(1)
++        guard t >= minT, t.isMultiple(of: 2), q.shape == [1, t, 16, 128], k.shape == q.shape,
++            v.shape == [1, t, 32, 128], q.dtype == .bfloat16, k.dtype == .bfloat16,
++            v.dtype == .bfloat16, a.shape == [1, t, 32], b.shape == a.shape,
++            a.dtype == .bfloat16, b.dtype == .bfloat16, aLog.shape == [32],
++            dtBias.shape == [32], aLog.dtype == .bfloat16, dtBias.dtype == .bfloat16,
++            state.shape == [1, 32, 128, 128], state.dtype == .float32
++        else { return [] }
++        let inputs: [MLXArray] = [
++            contiguous(q), contiguous(k), contiguous(v), a, b,
++            contiguous(aLog), contiguous(dtBias), contiguous(state),
++        ]
++        let launch: MLXFast.MLXFastKernel.Launch = pair2FGatesLaunch(tokens: t)
++        let outputs = launch(inputs)
++        guard outputs.count == 2, outputs[0].shape == v.shape, outputs[0].dtype == .bfloat16,
++            outputs[1].shape == state.shape, outputs[1].dtype == .float32
++        else { return [] }
++        return outputs
++    }
++
++    private static func choosePair2FGates(
++        _ first: Window, incumbent: (Window) -> (MLXArray, MLXArray)
++    ) -> Bool {
++        guard fgatesMode != "off", Qwen4ExpGDNPrefill.isEnabled,
++            first.q.dtype == .bfloat16, first.q.dim(2) == 16, first.v.dim(2) == 32,
++            first.v.dim(3) == 128, Device.defaultDevice().deviceType == .gpu
++        else { return false }
++        return (try? withError { error -> Bool in
++            CBv2DeferredHostFill.resolveBeforeEvaluation()
++            let length = first.q.dim(1)
++            let aLog = (MLXRandom.normal([32], key: MLXRandom.key(9301)) * 0.5).asType(.bfloat16)
++            let dtBias = (MLXRandom.normal([32], key: MLXRandom.key(9302)) * 0.5).asType(.bfloat16)
++            eval(aLog, dtBias)
++            var coldProbes = [(w: Window, a: MLXArray, b: MLXArray)]()
++            for (i, t) in [length, length, minT, 74].enumerated() {
++                let base = randomWindow(
++                    seed: UInt64(9310 + i), T: t, keyHeads: 16, valueHeads: 32, keyDim: 128,
++                    valueDim: 128, dtype: .bfloat16)
++                let ab = (MLXRandom.normal([1, t, 64], key: MLXRandom.key(UInt64(9320 + i))) * 0.7)
++                    .asType(.bfloat16)
++                let rawA = ab[0..., 0..., 0 ..< 32]
++                let rawB = ab[0..., 0..., 32 ..< 64]
++                let gates = Qwen4ExpFusions.gdnGates(a: rawA, b: rawB, aLog: aLog, dtBias: dtBias)
++                let st = i == 1 ? MLXArray.zeros(base.state.shape, dtype: .float32) : base.state
++                eval(ab, gates.g, gates.beta, st)
++                let w = Window(
++                    q: base.q, k: base.k, v: base.v, g: gates.g, beta: gates.beta, state: st)
++                let got = pair2FGates(
++                    q: w.q, k: w.k, v: w.v, a: rawA, b: rawB, aLog: aLog, dtBias: dtBias,
++                    state: w.state)
++                try error.check()
++                guard got.count == 2 else { return false }
++                let ref = run(
++                    q: w.q, k: w.k, v: w.v, g: w.g, beta: w.beta, state: w.state, valueBlock: 32,
++                    deferY: false)
++                try error.check()
++                guard try Qwen4ExpGDNPrefill.sameBits(got, [ref.0, ref.1]) else { return false }
++                if i < 2 { coldProbes.append((w, rawA, rawB)) }
++            }
++            if fgatesMode == "force" { return true }
++            for extra in 0 ..< 4 {
++                let base = randomWindow(
++                    seed: UInt64(9340 + extra), T: length, keyHeads: 16, valueHeads: 32,
++                    keyDim: 128, valueDim: 128, dtype: .bfloat16)
++                let ab =
++                    (MLXRandom.normal([1, length, 64], key: MLXRandom.key(UInt64(9350 + extra)))
++                        * 0.7).asType(.bfloat16)
++                eval(ab)
++                coldProbes.append((base, ab[0..., 0..., 0 ..< 32], ab[0..., 0..., 32 ..< 64]))
++            }
++            let race = try Qwen4ExpHCPrefillNax.coldRace(pairs: 10, warmup: 2, cutoff: 0.985) {
++                alt in
++                var outs = [MLXArray]()
++                outs.reserveCapacity(coldProbes.count * 2)
++                for p in coldProbes {
++                    if alt {
++                        let o = pair2FGates(
++                            q: p.w.q, k: p.w.k, v: p.w.v, a: p.a, b: p.b,
++                            aLog: aLog, dtBias: dtBias, state: p.w.state)
++                        outs.append(contentsOf: o)
++                    } else {
++                        let gates = Qwen4ExpFusions.gdnGates(
++                            a: p.a, b: p.b, aLog: aLog, dtBias: dtBias)
++                        let ww = Window(
++                            q: p.w.q, k: p.w.k, v: p.w.v, g: gates.g, beta: gates.beta,
++                            state: p.w.state)
++                        let r = incumbent(ww)
++                        outs.append(r.0)
++                        outs.append(r.1)
++                    }
++                }
++                try error.check()
++                return outs
++            }
++            try error.check()
++            return race.won
++        }) ?? false
+     }
+ 
+     /// Qualify the paired schedule separately. Misaligned tails and a lost
+@@ -441,10 +605,21 @@
+             dtype: String(describing: dtype), keyHeads: keyHeads, valueHeads: valueHeads,
+             valueHeadDim: valueDim)
+         let paired = choosePair(w, incumbent: candidates[winner].body)
+-        lock.withLock { selected[geometry] = (chosen, paired) }
++        let activeFallback: (Window) -> (MLXArray, MLXArray)
++        if paired {
++            activeFallback = { win in
++                let o = pair(win)
++                return o.count == 2 ? (o[0], o[1]) : candidates[winner].body(win)
++            }
++        } else {
++            activeFallback = candidates[winner].body
++        }
++        let pair2FG = choosePair2FGates(w, incumbent: activeFallback)
++        lock.withLock { selected[geometry] = (chosen, paired, pair2FG) }
+         // Bind the serving launches now: the split prompt's 256-token halves
+         // (`Qwen4ExpGDNPrefill`) and whole 512-token windows.
+         for t in [256, 512] {
++            if pair2FG { _ = pair2FGatesLaunch(tokens: t) }
+             if paired { _ = pairLaunch(tokens: t) }
+             if Qwen4ExpGDNPromptPlan.enabled, let chosen {
+                 _ = cachedPreparedLaunch(
+@@ -461,6 +636,7 @@
+             "[qwen4-gdn-prefill-seq] load-time self-check: \(passing.count)/"
+             + "\(variants.count) variants exact; T=512 \(timings); "
+             + "fallback=\(candidates[winner].name), paired tiles=\(paired), "
++            + "pair2_fgates=\(pair2FG), "
+             + "\(String(format: "%.0f", ms)) ms\n"
+         FileHandle.standardError.write(Data(message.utf8))
+     }
+@@ -470,14 +646,13 @@
+     /// `Qwen4ExpGDNPrefillSeq`'s load-time check and choice (one GDN layer's
+     /// geometry covers every GDN layer), so serving never syncs on it.
+     func prepareGDNPrefillSeqSelfCheck() {
+-        guard let gdn = model.layers.first(where: { $0.linearAttn != nil })?.linearAttn else {
+-            return
+-        }
++        let gdnLayers = model.layers.compactMap(\.linearAttn)
++        guard let gdn = gdnLayers.first else { return }
+         Qwen4ExpGDNPrefillSeq.prepare(
+             keyHeads: gdn.numKHeads, valueHeads: gdn.numVHeads, keyDim: gdn.headKDim,
+             valueDim: gdn.headVDim)
+         Qwen4ExpGDNPrefillPrework.prepareSliding(gdn)
+-        Qwen4ExpGDNPrefill.preCheckSplit(gdn)
++        Qwen4ExpGDNPrefill.preCheckSplit(gdnLayers)
+     }
+ }
+ 
+@@ -792,3 +967,76 @@
+         for (int i = 0; i < 4; ++i) state_out[base + j * Dk + i] = st[j][i];
+     }
+     """
++
++/// 50-GPR 2-step tile with inline exact `gdnGates` (strided `a`/`b`).
++private let gdnPrefillPair2FGatesSource = """
++    using Four = metal::vec<InT, 4>;
++    using Two = metal::vec<InT, 2>;
++    const int lane = thread_index_in_simdgroup;
++    const int dv = 2 * thread_position_in_grid.y;
++    const int hv = thread_position_in_grid.z;
++    const int hk = hv / (Hv / Hk);
++    const int T = q_shape[1];
++    const int d0 = lane * 4;
++    const size_t base = (size_t(hv) * Dv + dv) * Dk + d0;
++    const int64_t a_s1 = a_strides[1], b_s1 = b_strides[1];
++    const device InT* ap = a + int64_t(hv) * a_strides[2];
++    const device InT* bp = b + int64_t(hv) * b_strides[2];
++    const float decay = -metal::precise::exp(float(a_log[hv]));
++    const InT dtb_h = dt_bias[hv];
++    float st[2][4];
++    for (int j = 0; j < 2; ++j) {
++        for (int i = 0; i < 4; ++i) st[j][i] = state_in[base + j * Dk + i];
++    }
++    for (int t0 = 0; t0 < T; t0 += 2) {
++        float pending[2][2];
++        #pragma clang loop unroll(full)
++        for (int r = 0; r < 2; ++r) {
++            const size_t t = size_t(t0 + r);
++            const size_t off = (t * Hk + hk) * Dk + d0;
++            const size_t h = t * Hv + hv;
++            const InT sp = q4_gdn_logaddexp(ap[int64_t(t) * a_s1] + dtb_h, InT(0));
++            const float gt = metal::precise::exp(decay * float(sp));
++            const float bt = float(q4_gdn_sigmoid(bp[int64_t(t) * b_s1]));
++            const Four kt = as_type<Four>(ushort4(*(const device packed_ushort4*)(k + off)));
++            float kv[2];
++            for (int j = 0; j < 2; ++j) {
++                #pragma clang fp reassociate(off)
++                #pragma clang fp contract(off)
++                float sum = 0.0f, comp = 0.0f;
++                for (int i = 0; i < 4; ++i) {
++                    st[j][i] = st[j][i] * gt;
++                    const float prod = st[j][i] * float(kt[i]);
++                    const float corr = prod - comp;
++                    const float next = sum + corr;
++                    comp = (next - sum) - corr;
++                    sum = next;
++                }
++                kv[j] = sum;
++            }
++            const Four qt = as_type<Four>(ushort4(*(const device packed_ushort4*)(q + off)));
++            for (int j = 0; j < 2; ++j) {
++                const float mem = simd_sum(kv[j]);
++                const float delta = (float(v[h * Dv + dv + j]) - mem) * bt;
++                float out = 0.0f;
++                for (int i = 0; i < 4; ++i) {
++                    st[j][i] = st[j][i] + float(kt[i]) * delta;
++                    out += st[j][i] * float(qt[i]);
++                }
++                pending[r][j] = out;
++            }
++        }
++        #pragma clang loop unroll(full)
++        for (int r = 0; r < 2; ++r) {
++            Two pair;
++            for (int j = 0; j < 2; ++j) pair[j] = InT(simd_sum(pending[r][j]));
++            if (lane == 0) {
++                const size_t off = (size_t(t0 + r) * Hv + hv) * Dv + dv;
++                *(device Two*)(y + off) = pair;
++            }
++        }
++    }
++    for (int j = 0; j < 2; ++j) {
++        for (int i = 0; i < 4; ++i) state_out[base + j * Dk + i] = st[j][i];
++    }
++    """
+diff --git a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpPrefillDense.swift b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpPrefillDense.swift
+--- a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpPrefillDense.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpPrefillDense.swift
+@@ -17,11 +17,20 @@
+ ///   `gdn_in`, `gdn_out`, `qsa_q`, `qsa_o` (default: the two
+ ///   wide ones, `gdn_in,qsa_q`).
+ ///
++/// - `DARKBLOOM_QWEN4_PREFILL_DENSE_TALL=0|race|force` (default 0/off): the
++///   same kernel at BM = 128 (256 threads); bit-checked per bank, then raced.
++/// - `DARKBLOOM_QWEN4_PREFILL_DENSE_V2=0|race|force` (default 0/off): swizzled
++///   16 KiB threadgroup tiles + `streamA`; bit-checked per bank, then raced.
++/// - `DARKBLOOM_QWEN4_PREFILL_DENSE_GDN_IN_TILES=0|BMxSM` (default 0/off):
++///   alternate tile for the DeltaNet in-projection (e.g. `128x32`), bit-checked
++///   on every served bank and raced at 512 and 256 rows.
++///
+ /// The kernel is MLX's own text (`Qwen4ExpGDNHalfOut.staged`) with MLX's tile
+-/// sizes. Only the order of the threadgroups changes; each computes and writes
+-/// what it did. At load every bank is compared bit for bit with today's path,
+-/// over the whole 512-row window and over its two halves; a bank that differs,
+-/// or whose launch fails, keeps today's path. Nothing is timed at load.
++/// sizes. Only the order of the threadgroups (and the gated BM/SM/swizzle
++/// variants) changes; each computes and writes what it did. At load every bank
++/// is compared bit for bit with today's path, over the whole 512-row window and
++/// over its two halves; a bank that differs, or whose launch fails, keeps
++/// today's path. Only TALL, V2 and GDN_IN_TILES time at load when enabled.
+ enum Qwen4ExpPrefillDense {
+     static let band: Int = {
+         let raw = Qwen4ExpEnvironment.snapshot["DARKBLOOM_QWEN4_PREFILL_DENSE_BAND"]?
+@@ -31,6 +40,43 @@
+     /// False with `BAND=0`: the only cost of the hooks then.
+     static let active = band > 0
+ 
++    /// Strict mode parser: off unless race/1/true/on/yes/auto or force.
++    static func parseMode(_ raw: String?) -> String {
++        let r = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
++        if r == "force" { return "force" }
++        if ["1", "true", "on", "yes", "race", "auto"].contains(r) { return "race" }
++        return "off"
++    }
++    static let tallMode = parseMode(
++        Qwen4ExpEnvironment.snapshot["DARKBLOOM_QWEN4_PREFILL_DENSE_TALL"])
++    static let v2Mode = parseMode(
++        Qwen4ExpEnvironment.snapshot["DARKBLOOM_QWEN4_PREFILL_DENSE_V2"])
++
++    /// Tile shape of the DeltaNet in-projection (N 12352, K 2048).
++    struct Tile: Equatable {
++        let bm: Int
++        let sm: Int
++        var threads: Int { bm / sm * 32 }
++        var name: String { "\(bm)x\(sm)" }
++    }
++    static let incumbentTile = Tile(bm: 64, sm: 16)
++    private static let tileCandidates = [Tile(bm: 128, sm: 32), Tile(bm: 256, sm: 32)]
++    /// `DARKBLOOM_QWEN4_PREFILL_DENSE_GDN_IN_TILES`: unset/off -> off; race/1 ->
++    /// race both candidates; `BMxSM` forces that candidate.
++    static func parseTileSetting(_ raw: String?) -> String {
++        let r = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
++        if r == "race" || ["1", "true", "on", "yes", "auto"].contains(r) { return "race" }
++        if tileCandidates.contains(where: { $0.name == r }) { return r }
++        return "off"
++    }
++    static let tileSetting = parseTileSetting(
++        Qwen4ExpEnvironment.snapshot["DARKBLOOM_QWEN4_PREFILL_DENSE_GDN_IN_TILES"])
++    static let tileRace = tileSetting != "off"
++    nonisolated(unsafe) private static var gdnInTiles: [Int: Tile] = [:]
++
++    private static let explicitBanks =
++        Qwen4ExpEnvironment.snapshot["DARKBLOOM_QWEN4_PREFILL_DENSE_BANKS"] != nil
++
+     enum Kind: Int, CaseIterable {
+         case gdnIn, gdnOut, qsaQ, qsaO
+ 
+@@ -52,6 +98,8 @@
+     private static let lock = NSLock()
+     /// The bank object is kept with its entry, so its identity stays its own.
+     nonisolated(unsafe) private static var table: [ObjectIdentifier: (kind: Kind, bank: QuantizedLinear)] = [:]
++    nonisolated(unsafe) private static var tallKinds: Set<Kind> = []
++    nonisolated(unsafe) private static var v2Kinds: Set<Kind> = []
+     nonisolated(unsafe) private static var capturing = false
+     nonisolated(unsafe) private static var captured: [Linear] = []
+ 
+@@ -86,16 +134,52 @@
+         return run(e.kind, e.bank, x)
+     }
+ 
+-    /// `x` `[rows, K]` bf16 -> `[rows, N]`.
+-    private static func run(_ kind: Kind, _ bank: QuantizedLinear, _ x: MLXArray) -> MLXArray {
++    /// `x` `[rows, K]` bf16 -> `[rows, N]`. `tall`/`v2` nil: the kind's served form.
++    private static func run(
++        _ kind: Kind, _ bank: QuantizedLinear, _ x: MLXArray, tall: Bool? = nil,
++        v2: Bool? = nil
++    ) -> MLXArray {
+         let rows = x.dim(0)
+-        return kernel(
++        let useTall = tall ?? lock.withLock { tallKinds.contains(kind) }
++        let useV2 = v2 ?? lock.withLock { v2Kinds.contains(kind) }
++        if useTall && !useV2 {
++            return tallKernel(
++                [x, bank.weight, bank.scales, bank.biases!],
++                template: [
++                    ("T", x.dtype), ("K", kind.k), ("N", kind.n), ("BAND", band),
++                ],
++                grid: (kind.n / 64 * 256, (rows + 127) / 128, 1),
++                threadGroup: (256, 1, 1), outputShapes: [[rows, kind.n]],
++                outputDTypes: [x.dtype])[0]
++        }
++        if !useTall && !useV2, kind == .gdnIn,
++            let tile = lock.withLock({ gdnInTiles[rows] }), tile != incumbentTile
++        {
++            return run(kind, bank, x, tile: tile)
++        }
++        let kObj = useV2 ? kernelV2 : kernel
++        return kObj(
+             [x, bank.weight, bank.scales, bank.biases!],
+             template: [
+                 ("T", x.dtype), ("K", kind.k), ("N", kind.n), ("BAND", band),
+             ],
+             grid: (kind.n / 64 * 128, (rows + 63) / 64, 1),
+             threadGroup: (128, 1, 1), outputShapes: [[rows, kind.n]],
++            outputDTypes: [x.dtype])[0]
++    }
++
++    private static func run(_ kind: Kind, _ bank: QuantizedLinear, _ x: MLXArray, tile: Tile)
++        -> MLXArray
++    {
++        let rows = x.dim(0)
++        return tiledKernel(
++            [x, bank.weight, bank.scales, bank.biases!],
++            template: [
++                ("T", x.dtype), ("K", kind.k), ("N", kind.n), ("BAND", band),
++                ("TBM", tile.bm), ("TSM", tile.sm),
++            ],
++            grid: (kind.n / 64 * tile.threads, (rows + tile.bm - 1) / tile.bm, 1),
++            threadGroup: (tile.threads, 1, 1), outputShapes: [[rows, kind.n]],
+             outputDTypes: [x.dtype])[0]
+     }
+ 
+@@ -120,36 +204,296 @@
+         jobs += attention.map { (.qsaQ, $0.qProj) }
+         jobs += attention.map { (.qsaO, $0.oProj) }
+ 
++        lock.withLock {
++            tallKinds = []
++            v2Kinds = []
++            gdnInTiles = [:]
++        }
+         var next = [ObjectIdentifier: (kind: Kind, bank: QuantizedLinear)]()
++        var byKind = [Kind: [(Linear, QuantizedLinear)]]()
+         var same = [Kind: Int]()
+         var different = [Kind: Int]()
+-        for (kind, linear) in jobs where kinds.contains(kind.name) {
++        let raceQsaOV2 = !explicitBanks && v2Mode != "off"
++        for (kind, linear) in jobs
++        where kinds.contains(kind.name) || (raceQsaOV2 && kind == .qsaO) {
+             guard let q = Qwen4ExpGDNHalfOut.supports(linear), q.weight.dim(0) == kind.n,
+                 q.weight.dim(1) * 4 == kind.k
+             else { continue }
+-            if verify(kind, linear, q) {
+-                next[ObjectIdentifier(linear)] = (kind, q)
+-                same[kind, default: 0] += 1
++            if kinds.contains(kind.name) {
++                if verify(kind, linear, q, tall: false, v2: false) {
++                    next[ObjectIdentifier(linear)] = (kind, q)
++                    byKind[kind, default: []].append((linear, q))
++                    same[kind, default: 0] += 1
++                } else {
++                    different[kind, default: 0] += 1
++                }
+             } else {
+-                different[kind, default: 0] += 1
+-            }
+-        }
+-        lock.withLock { table = next }
++                byKind[kind, default: []].append((linear, q))
++            }
++        }
++        var wonV2 = Set<Kind>()
++        var v2Notes = [Kind: String]()
++        if v2Mode != "off" {
++            for kind in Kind.allCases {
++                guard let banks = byKind[kind], !banks.isEmpty else { continue }
++                let vsStock = kind == .qsaO && !kinds.contains(kind.name)
++                let exactFirst =
++                    verify(kind, banks[0].0, banks[0].1, tall: false, v2: true)
++                    && (banks.count == 1
++                        || verify(
++                            kind, banks[banks.count - 1].0, banks[banks.count - 1].1,
++                            tall: false, v2: true))
++                guard exactFirst else {
++                    v2Notes[kind] = "v2=DIFFERENT"
++                    continue
++                }
++                if v2Mode == "force" {
++                    wonV2.insert(kind)
++                    v2Notes[kind] = "v2=forced"
++                    if vsStock {
++                        for (lin, q) in banks { next[ObjectIdentifier(lin)] = (kind, q) }
++                        same[kind] = banks.count
++                    }
++                    continue
++                }
++                let maxCold = 12
++                let step = max(1, banks.count / maxCold)
++                var cold = [(Linear, QuantizedLinear)]()
++                var idx = 0
++                while idx < banks.count && cold.count < maxCold {
++                    cold.append(banks[idx])
++                    idx += step
++                }
++                let px = MLXRandom.normal(
++                    [512, kind.k], key: MLXRandom.key(UInt64(8340 + kind.rawValue))
++                ).asType(.bfloat16)
++                let px3 = px.reshaped([1, 512, kind.k])
++                let _ = try? checkedEval(px, px3)
++                let res = try? withError { err -> (won: Bool, ratio: Double) in
++                    let r = try Qwen4ExpHCPrefillNax.coldRace(pairs: 12, warmup: 2, cutoff: 0.985) {
++                        alt in
++                        var outs = [MLXArray]()
++                        outs.reserveCapacity(cold.count)
++                        for (lin, cq) in cold {
++                            if alt {
++                                outs.append(run(kind, cq, px, tall: false, v2: true))
++                            } else if vsStock {
++                                outs.append(
++                                    Qwen4ExpAffineQMM.apply(lin, px3).reshaped([512, kind.n]))
++                            } else {
++                                outs.append(run(kind, cq, px, tall: false, v2: false))
++                            }
++                        }
++                        try err.check()
++                        return outs
++                    }
++                    try err.check()
++                    return r
++                }
++                if let res {
++                    if res.won {
++                        wonV2.insert(kind)
++                        if vsStock {
++                            for (lin, q) in banks { next[ObjectIdentifier(lin)] = (kind, q) }
++                            same[kind] = banks.count
++                        }
++                    }
++                    v2Notes[kind] = String(
++                        format: "v2=%@(%d cold, %.4f)", res.won ? "on" : "off", cold.count,
++                        res.ratio)
++                }
++            }
++        }
++        let tallChoice = chooseTall(byKind, exclude: wonV2)
++        lock.withLock {
++            table = next
++            v2Kinds = wonV2
++            tallKinds = tallChoice.kinds
++        }
+         let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
+-        let list = Kind.allCases.map { kind -> String in
++        var list = [String]()
++        for kind in Kind.allCases {
+             let bad = different[kind] ?? 0
+-            return "\(kind.name) \(same[kind] ?? 0) of \(jobs.filter { $0.0 == kind }.count)"
+-                + (bad > 0 ? " (\(bad) DIFFERENT, stock)" : "")
+-        }
++            let total = jobs.filter { $0.0 == kind }.count
++            var entry = "\(kind.name) \(same[kind] ?? 0) of \(total)"
++            if bad > 0 { entry += " (\(bad) DIFFERENT, stock)" }
++            if let n = v2Notes[kind] { entry += " [\(n)]" }
++            if let n = tallChoice.notes[kind] { entry += " [\(n)]" }
++            list.append(entry)
++        }
++        let msg =
++            "[qwen4-prefill-dense] band \(band): bit-identical and served: "
++            + list.joined(separator: ", ") + String(format: "; %.0f ms\n", ms)
++        FileHandle.standardError.write(Data(msg.utf8))
++        if tileRace, !wonV2.contains(.gdnIn), !tallChoice.kinds.contains(.gdnIn) {
++            raceTiles(
++                .gdnIn,
++                banks: jobs.compactMap { job in
++                    job.0 == .gdnIn ? next[ObjectIdentifier(job.1)]?.bank : nil
++                })
++        }
++    }
++
++    private static func chooseTall(
++        _ served: [Kind: [(Linear, QuantizedLinear)]], exclude: Set<Kind>
++    ) -> (kinds: Set<Kind>, notes: [Kind: String]) {
++        var chosen = Set<Kind>()
++        var notes = [Kind: String]()
++        guard tallMode != "off" else { return (chosen, notes) }
++        for kind in Kind.allCases where !exclude.contains(kind) {
++            guard let banks = served[kind], !banks.isEmpty else { continue }
++            var exact = true
++            for (linear, q) in banks
++            where !verify(kind, linear, q, tall: true, v2: false) {
++                exact = false
++                break
++            }
++            guard exact else {
++                notes[kind] = "tall DIFFERENT, off"
++                continue
++            }
++            if tallMode == "force" {
++                chosen.insert(kind)
++                notes[kind] = "tall forced"
++                continue
++            }
++            let rows = kind == .gdnIn && Qwen4ExpGDNPrefill.splitRows ? 256 : 512
++            let maxCold = 12
++            let step = max(1, banks.count / maxCold)
++            var cold = [QuantizedLinear]()
++            var index = 0
++            while index < banks.count && cold.count < maxCold {
++                cold.append(banks[index].1)
++                index += step
++            }
++            let px = MLXRandom.normal(
++                [rows, kind.k], key: MLXRandom.key(UInt64(8360 + kind.rawValue))
++            ).asType(.bfloat16)
++            let result = try? withError { error -> (won: Bool, ratio: Double) in
++                try checkedEval(px)
++                let r = try Qwen4ExpPrefillMoEAhead.coldRace(pairs: 12, cutoff: 0.985) { alt in
++                    var outs = [MLXArray]()
++                    outs.reserveCapacity(cold.count)
++                    for q in cold {
++                        outs.append(run(kind, q, px, tall: alt, v2: false))
++                    }
++                    try error.check()
++                    return outs
++                }
++                try error.check()
++                return r
++            }
++            if let result {
++                if result.won { chosen.insert(kind) }
++                notes[kind] = String(
++                    format: "tall %@ (%ld cold, %ld rows, %.4f)", result.won ? "on" : "off",
++                    cold.count, rows, result.ratio)
++            } else {
++                notes[kind] = "tall race failed, off"
++            }
++        }
++        return (chosen, notes)
++    }
++
++    private static func raceTiles(_ kind: Kind, banks: [QuantizedLinear]) {
++        guard !banks.isEmpty else { return }
++        let start = DispatchTime.now().uptimeNanoseconds
++        let forced = tileCandidates.first { $0.name == tileSetting }
++        let wanted = forced.map { [$0] } ?? tileCandidates
++        var passed = [Tile]()
++        var notes = [String]()
++        for tile in wanted {
++            var ok = true
++            for bank in banks where ok {
++                ok = verify(kind, bank, tile: tile)
++            }
++            notes.append("\(tile.name) " + (ok ? "same" : "DIFFERENT or failed"))
++            if ok { passed.append(tile) }
++        }
++        var chosen = [Int: Tile]()
++        var input: MLXArray?
++        if !passed.isEmpty {
++            let flat = (MLXRandom.normal([512, kind.k], key: MLXRandom.key(8400)) * 4)
++                .asType(.bfloat16)
++            if (try? checkedEval([flat])) != nil { input = flat }
++        }
++        for rows in parts {
++            guard let x = input else { break }
++            var best = incumbentTile
++            for tile in passed {
++                if let forced, tile == forced {
++                    best = tile
++                    continue
++                }
++                let challenger = tile
++                let incumbent = best
++                let wins = (try? Qwen4ExpKernelChoice.preferAlternative(
++                    "prefill dense \(kind.name) rows=\(rows) tile \(challenger.name) vs \(incumbent.name)",
++                    outputs: 512 / rows, timeGraphConstruction: false, trials: 16
++                ) { alternative, i in
++                    let bank = banks[(i * 10 + 3) % banks.count]
++                    let tile = alternative ? challenger : incumbent
++                    return stride(from: 0, to: 512, by: rows).map { at in
++                        let part = rows == 512 ? x : x[at ..< at + rows]
++                        return tile == incumbentTile
++                            ? runIncumbent(kind, bank, part)
++                            : run(kind, bank, part, tile: tile)
++                    }
++                }) ?? false
++                if wins { best = challenger }
++            }
++            chosen[rows] = best
++        }
++        lock.withLock { gdnInTiles = chosen }
++        let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
++        let picks = parts.map { "rows=\($0) -> \((chosen[$0] ?? incumbentTile).name)" }
+         FileHandle.standardError.write(
+             Data(
+-                ("[qwen4-prefill-dense] band \(band): "
+-                    + "bit-identical and served: " + list.joined(separator: ", ")
++                ("[qwen4-prefill-dense] \(kind.name) tiles: checked "
++                    + notes.joined(separator: ", ") + "; " + picks.joined(separator: ", ")
+                     + String(format: "; %.0f ms\n", ms)).utf8))
+     }
+ 
++    private static func runIncumbent(_ kind: Kind, _ bank: QuantizedLinear, _ x: MLXArray)
++        -> MLXArray
++    {
++        let rows = x.dim(0)
++        return kernel(
++            [x, bank.weight, bank.scales, bank.biases!],
++            template: [
++                ("T", x.dtype), ("K", kind.k), ("N", kind.n), ("BAND", band),
++            ],
++            grid: (kind.n / 64 * 128, (rows + 63) / 64, 1),
++            threadGroup: (128, 1, 1), outputShapes: [[rows, kind.n]],
++            outputDTypes: [x.dtype])[0]
++    }
++
++    private static func verify(_ kind: Kind, _ q: QuantizedLinear, tile: Tile) -> Bool {
++        (try? withError { error -> Bool in
++            var want = [MLXArray]()
++            var got = [MLXArray]()
++            let h = 256
++            for seed in 0 ..< 2 {
++                let flat = (MLXRandom.normal([512, kind.k], key: MLXRandom.key(UInt64(8300 + seed)))
++                    * Float(seed == 0 ? 1 : 24)).asType(.bfloat16)
++                let stock = runIncumbent(kind, q, flat)
++                want += [stock, stock]
++                got += [
++                    run(kind, q, flat, tile: tile),
++                    concatenated(
++                        [run(kind, q, flat[..<h], tile: tile), run(kind, q, flat[h...], tile: tile)],
++                        axis: 0),
++                ]
++            }
++            try error.check()
++            return try Qwen4ExpGDNPrefill.sameBits(got, want)
++        }) ?? false
++    }
++
+     /// Today's path against this kernel, whole window and both parts.
+-    private static func verify(_ kind: Kind, _ linear: Linear, _ q: QuantizedLinear) -> Bool {
++    private static func verify(
++        _ kind: Kind, _ linear: Linear, _ q: QuantizedLinear, tall: Bool, v2: Bool
++    ) -> Bool {
+         (try? withError { error -> Bool in
+             var want = [MLXArray]()
+             var got = [MLXArray]()
+@@ -161,40 +505,88 @@
+                     .reshaped([512, kind.n])
+                 want += [stock, stock]
+                 got += [
+-                    run(kind, q, flat),
+-                    concatenated([run(kind, q, flat[..<h]), run(kind, q, flat[h...])], axis: 0),
++                    run(kind, q, flat, tall: tall, v2: v2),
++                    concatenated(
++                        [
++                            run(kind, q, flat[..<h], tall: tall, v2: v2),
++                            run(kind, q, flat[h...], tall: tall, v2: v2),
++                        ], axis: 0),
+                 ]
+             }
+             try error.check()
+             return try Qwen4ExpGDNPrefill.sameBits(got, want)
+         }) ?? false
+     }
++
++    private static let bandIndexSource = """
++        uint3 tid = threadgroup_position_in_grid;
++        // Cell i of the grid, counted along x: bands of `width` columns,
++        // row-major inside a band. The last band may be narrower.
++        const uint gx = threadgroups_per_grid.x;
++        const uint gy = threadgroups_per_grid.y;
++        const uint i = tid.y * gx + tid.x;
++        const uint first = i / (uint(BAND) * gy) * uint(BAND);
++        const uint width = min(uint(BAND), gx - first);
++        const uint j = i - first * gy;
++        tid.x = first + j % width;
++        tid.y = j / width;
++        """
++
++    private static let denseHeader = MiMoV26NAXMetalSources.mlxHeader
++        + "\nusing namespace metal;\nusing namespace mlx::steel;\n"
++        + Qwen4ExpGDNHalfOut.staged + "\n"
+ 
+     private static let kernel = MLXFast.metalKernel(
+         name: "qwen4_prefill_dense",
+         inputNames: ["x", "w", "scales", "biases"],
+         outputNames: ["y"],
++        source: "threadgroup T Ws[2 * 64 * (64 + 16 / sizeof(T))];\n" + bandIndexSource
++            + """
++                qmm_t_nax_staged_impl<T, 64, 8, T, 64, 64, 64, 16>(
++                    w, scales, biases, x, y, Ws, K, N, int(x_shape[0]), K,
++                    tid, simdgroup_index_in_threadgroup, thread_index_in_simdgroup);
++                """,
++        header: denseHeader, ensureRowContiguous: true)
++
++    /// BM = 128: 256 threads, the same 18 KiB weight tiles, the same band order.
++    private static let tallKernel = MLXFast.metalKernel(
++        name: "qwen4_prefill_dense_tall",
++        inputNames: ["x", "w", "scales", "biases"],
++        outputNames: ["y"],
++        source: "threadgroup T Ws[2 * 64 * (64 + 16 / sizeof(T))];\n" + bandIndexSource
++            + """
++                qmm_t_nax_staged_impl<T, 64, 8, T, 128, 64, 64, 16>(
++                    w, scales, biases, x, y, Ws, K, N, int(x_shape[0]), K,
++                    tid, simdgroup_index_in_threadgroup, thread_index_in_simdgroup);
++                """,
++        header: denseHeader, ensureRowContiguous: true)
++
++    /// Swizzled 16 KiB tiles + `streamA` (`SWIZ = true`).
++    private static let kernelV2 = MLXFast.metalKernel(
++        name: "qwen4_prefill_dense_v2",
++        inputNames: ["x", "w", "scales", "biases"],
++        outputNames: ["y"],
++        source: "threadgroup T Ws[2 * 64 * 64];\n" + bandIndexSource
++            + """
++                qmm_t_nax_staged_impl<T, 64, 8, T, 64, 64, 64, 16, true>(
++                    w, scales, biases, x, y, Ws, K, N, int(x_shape[0]), K,
++                    tid, simdgroup_index_in_threadgroup, thread_index_in_simdgroup);
++                """,
++        header: denseHeader, ensureRowContiguous: true)
++
++    /// `kernel` with the tile rows as template values (`Tile`).
++    private static let tiledKernel = MLXFast.metalKernel(
++        name: "qwen4_prefill_dense_tiled",
++        inputNames: ["x", "w", "scales", "biases"],
++        outputNames: ["y"],
+         source: """
+             threadgroup T Ws[2 * 64 * (64 + 16 / sizeof(T))];
+-            uint3 tid = threadgroup_position_in_grid;
+-            // Cell i of the grid, counted along x: bands of `width` columns,
+-            // row-major inside a band. The last band may be narrower.
+-            const uint gx = threadgroups_per_grid.x;
+-            const uint gy = threadgroups_per_grid.y;
+-            const uint i = tid.y * gx + tid.x;
+-            const uint first = i / (uint(BAND) * gy) * uint(BAND);
+-            const uint width = min(uint(BAND), gx - first);
+-            const uint j = i - first * gy;
+-            tid.x = first + j % width;
+-            tid.y = j / width;
+-            qmm_t_nax_staged_impl<T, 64, 8, T, 64, 64, 64, 16>(
+-                w, scales, biases, x, y, Ws, K, N, int(x_shape[0]), K,
+-                tid, simdgroup_index_in_threadgroup, thread_index_in_simdgroup);
+-            """,
+-        header: MiMoV26NAXMetalSources.mlxHeader
+-            + "\nusing namespace metal;\nusing namespace mlx::steel;\n"
+-            + Qwen4ExpGDNHalfOut.staged + "\n",
+-        ensureRowContiguous: true)
++            """ + bandIndexSource + """
++                qmm_t_nax_staged_impl<T, 64, 8, T, TBM, 64, 64, TSM>(
++                    w, scales, biases, x, y, Ws, K, N, int(x_shape[0]), K,
++                    tid, simdgroup_index_in_threadgroup, thread_index_in_simdgroup);
++                """,
++        header: denseHeader, ensureRowContiguous: true)
+ }
+ 
+ extension Qwen4ExpTextModel {
+diff --git a/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2Qwen4CausalSoftmax.swift b/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2Qwen4CausalSoftmax.swift
+--- a/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2Qwen4CausalSoftmax.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2Qwen4CausalSoftmax.swift
+@@ -40,6 +40,28 @@
+     /// Set by `preCheck` when every probe matched MLX's call bit for bit.
+     nonisolated(unsafe) private static var verified = false
+     public static var isVerified: Bool { enabled && lock.withLock { verified } }
++    nonisolated(unsafe) private static var fusedGatedVerified = false
++    public static var isFusedGatedVerified: Bool {
++        enabled && fusedGatedMode != "off" && lock.withLock { fusedGatedVerified }
++    }
++    /// Strict parser: off unless race/1/true/on/yes/auto or force.
++    public static func parseFusedGatedMode(_ raw: String?) -> String {
++        let r = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
++        if r == "force" { return "force" }
++        if ["1", "true", "on", "yes", "race", "auto"].contains(r) { return "race" }
++        return "off"
++    }
++    /// `DARKBLOOM_QWEN4_QSA_FUSED_GATED=0|race|force` (default 0/off).
++    static let fusedGatedMode = parseFusedGatedMode(
++        Qwen4ExpEnvironment.snapshot["DARKBLOOM_QWEN4_QSA_FUSED_GATED"])
++    public static let fusedGatedEnabled = fusedGatedMode != "off"
++    private static let naxAvailable: Bool = {
++        #if os(macOS) || os(iOS) || os(tvOS) || os(visionOS)
++        return GPU.gemma4ExpertQMMDiagnostics().naxAvailable
++        #else
++        return false
++        #endif
++    }()
+ 
+     public static let headDim = 256
+     public static let maxKeys = 4096
+@@ -73,6 +95,49 @@
+         else { return nil }
+         return composed(
+             queries: queries, keys: keys, values: values, scale: scale, prescaled: prescaled)
++    }
++
++    public static func canAttendPrefillGated(
++        queries: MLXArray, keys: MLXArray, values: MLXArray, gate: MLXArray,
++        historyCount: Int, blockSize: Int
++    ) -> Bool {
++        guard enabled, fusedGatedMode != "off", lock.withLock({ fusedGatedVerified }),
++            blockSize == 128, queries.ndim == 4, keys.ndim == 4, values.ndim == 4,
++            gate.ndim == 4, queries.dtype == .bfloat16, keys.dtype == .bfloat16,
++            values.dtype == .bfloat16, gate.dtype == .bfloat16, queries.dim(0) == 1,
++            keys.dim(0) == 1, values.dim(0) == 1, gate.dim(0) == 1, queries.dim(1) == 16,
++            keys.dim(1) == 2, values.dim(1) == 2, gate.dim(2) == 16,
++            queries.dim(3) == headDim, keys.dim(3) == headDim, values.dim(3) == headDim,
++            gate.dim(3) == headDim
++        else { return false }
++        let qL = queries.dim(2), kL = historyCount + keys.dim(2)
++        return qL > 0 && qL <= 512 && qL % blockSize == 0 && kL >= qL && kL <= 512
++            && kL % blockSize == 0 && values.dim(2) == keys.dim(2) && gate.dim(1) == qL
++    }
++
++    public static func attendPrefillGated(
++        queries: MLXArray, keys: MLXArray, values: MLXArray, gate: MLXArray, scale: Float,
++        blockSize: Int
++    ) -> MLXArray? {
++        guard canAttendPrefillGated(
++            queries: queries, keys: keys, values: values, gate: gate, historyCount: 0,
++            blockSize: blockSize)
++        else { return nil }
++        return runFusedGated(
++            queries: queries, keys: keys, values: values, gate: gate, scale: scale,
++            blockSize: blockSize)
++    }
++
++    private static func runFusedGated(
++        queries: MLXArray, keys: MLXArray, values: MLXArray, gate: MLXArray, scale: Float,
++        blockSize: Int
++    ) -> MLXArray? {
++        let qL = queries.dim(2)
++        return fusedGatedKernel(
++            [contiguous(queries), contiguous(keys), contiguous(values), gate, MLXArray([scale])],
++            template: [("T", DType.bfloat16), ("H", 16), ("REPEATS", 8), ("BLOCK", blockSize)],
++            grid: (16 * 128, qL / 16, 1), threadGroup: (128, 1, 1),
++            outputShapes: [[1, qL, 16 * headDim]], outputDTypes: [.bfloat16]).first
+     }
+ 
+     /// The fallback's ops (mlx/fast.cpp) with the mask and softmax fused.
+@@ -153,6 +218,7 @@
+         let passed = ok == true
+         lock.withLock { verified = passed }
+         let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
++        let fgNote = passed && fusedGatedEnabled ? preCheckFusedGated(heads: heads, kvHeads: kvHeads) : ""
+         FileHandle.standardError.write(
+             Data(
+                 ("[qwen4-qsa-masked-softmax] load-time check: "
+@@ -160,9 +226,228 @@
+                         ? "\(shapes.count * 2) probes matched"
+                         : (ok == nil ? "launch error" : "\(failed) probes mismatched")
+                             + ", MLX's call kept")
++                    + fgNote
+                     + String(format: ", %.0f ms\n", ms)).utf8))
+         return passed
+     }
++
++    private static func preCheckFusedGated(heads: Int, kvHeads: Int) -> String {
++        lock.withLock { fusedGatedVerified = false }
++        guard naxAvailable, fusedGatedMode != "off", heads == 16, kvHeads == 2 else { return "" }
++        let sc = 1 / Float(headDim).squareRoot()
++        func ref(_ q: MLXArray, _ k: MLXArray, _ v: MLXArray, _ g: MLXArray) -> MLXArray {
++            let qL = q.dim(2), h = k.dim(2) - qL
++            let outs = stride(from: 0, to: qL, by: 128).map { o in
++                composed(
++                    queries: q[0..., 0..., o ..< (o + 128), 0...],
++                    keys: k[0..., 0..., 0 ..< (h + o + 128), 0...],
++                    values: v[0..., 0..., 0 ..< (h + o + 128), 0...], scale: sc)
++            }
++            let att = outs.count == 1 ? outs[0] : concatenated(outs, axis: 2)
++            return (att.transposed(0, 2, 1, 3) * sigmoid(g)).reshaped(1, qL, 16 * headDim)
++        }
++        let ok = (try? withError { e -> Bool in
++            for (i, (qL, kL)) in [(512, 512), (256, 256), (128, 128), (128, 512)].enumerated() {
++                for (tr, m) in [Float(1), 6].enumerated() {
++                    let ks = MLXRandom.split(
++                        key: MLXRandom.key(UInt64(0x52A0_0000 + i * 16 + tr)), into: 4)
++                    let q = (MLXRandom.normal([1, 16, qL, headDim], key: ks[0]) * m)
++                        .asType(.bfloat16)
++                    let k = (MLXRandom.normal([1, 2, kL, headDim], key: ks[1]) * m)
++                        .asType(.bfloat16)
++                    let v = MLXRandom.normal([1, 2, kL, headDim], key: ks[2]).asType(.bfloat16)
++                    let g =
++                        (MLXRandom.normal([1, qL, 16, 2 * headDim], key: ks[3]) * m)
++                        .asType(.bfloat16).split(parts: 2, axis: -1)[1]
++                    guard
++                        let got = runFusedGated(
++                            queries: q, keys: k, values: v, gate: g, scale: sc, blockSize: 128)
++                    else { return false }
++                    let want = ref(q, k, v, g)
++                    try e.check()
++                    let same =
++                        got.shape == want.shape && got.dtype == want.dtype
++                        ? all(got.view(dtype: .uint16) .== want.view(dtype: .uint16))
++                        : MLXArray(false)
++                    CBv2DeferredHostFill.resolveBeforeEvaluation()
++                    try checkedEval(same)
++                    guard same.item(Bool.self) else { return false }
++                }
++            }
++            return true
++        }) ?? false
++        guard ok else { return "; fused-gated=DIFFERENT" }
++        if fusedGatedMode == "force" {
++            lock.withLock { fusedGatedVerified = true }
++            return "; fused-gated=forced"
++        }
++        let res = try? withError { e -> (Bool, Double) in
++            let probes = try (0 ..< 10).map { idx -> (MLXArray, MLXArray, MLXArray, MLXArray) in
++                let ks = MLXRandom.split(key: MLXRandom.key(UInt64(0x52B0_0000 + idx)), into: 4)
++                let q = MLXRandom.normal([1, 16, 512, headDim], key: ks[0]).asType(.bfloat16)
++                let k = MLXRandom.normal([1, 2, 512, headDim], key: ks[1]).asType(.bfloat16)
++                let v = MLXRandom.normal([1, 2, 512, headDim], key: ks[2]).asType(.bfloat16)
++                let qg = MLXRandom.normal([1, 512, 16, 2 * headDim], key: ks[3]).asType(.bfloat16)
++                try checkedEval(q, k, v, qg)
++                return (q, k, v, qg.split(parts: 2, axis: -1)[1])
++            }
++            func run(_ alt: Bool) throws -> [MLXArray] {
++                let o = probes.map {
++                    alt
++                        ? runFusedGated(
++                            queries: $0.0, keys: $0.1, values: $0.2, gate: $0.3, scale: sc,
++                            blockSize: 128)!
++                        : ref($0.0, $0.1, $0.2, $0.3)
++                }
++                try e.check()
++                return o
++            }
++            for _ in 0 ..< 2 {
++                try checkedEval(try run(false))
++                try checkedEval(try run(true))
++            }
++            var rn = [UInt64](), an = [UInt64]()
++            for p in 0 ..< 10 {
++                for alt in ((p & 1) == 0 ? [false, true] : [true, false]) {
++                    let t0 = DispatchTime.now().uptimeNanoseconds
++                    try checkedEval(try run(alt))
++                    let dt = DispatchTime.now().uptimeNanoseconds &- t0
++                    if alt { an.append(dt) } else { rn.append(dt) }
++                }
++            }
++            rn.sort()
++            an.sort()
++            let r = rn[5] > 0 ? Double(an[5]) / Double(rn[5]) : 1.0
++            try e.check()
++            return (r <= 0.985, r)
++        }
++        let won = res?.0 ?? false
++        lock.withLock { fusedGatedVerified = won }
++        return res.map {
++            String(format: "; fused-gated=%@(10 cold, %.4f)", won ? "on" : "off", $0.1)
++        } ?? "; fused-gated=off"
++    }
++
++    private static let fusedGatedKernel = MLXFast.metalKernel(
++        name: "cbv2_qwen4_qsa_prefill_gated_nax",
++        inputNames: ["q", "k", "v", "gate", "scale_buf"], outputNames: ["out"],
++        source: """
++constexpr int D = 256, SK = 512, BM = 16;
++threadgroup T S[BM * SK];
++const int q_head = int(threadgroup_position_in_grid.x), q_row0 = int(threadgroup_position_in_grid.y) * BM;
++const int kv_head = q_head / REPEATS;
++const uint sg = simdgroup_index_in_threadgroup, lane = thread_index_in_simdgroup;
++const short2 sc = BaseNAXFrag::get_coord();
++const int q_total = int(q_shape[2]), k_total = int(k_shape[2]), history = k_total - q_total;
++const int kL = history + min(q_total, ((q_row0 / BLOCK) + 1) * BLOCK);
++const int simds_ref = ((kL + 3) / 4 + 31) / 32;
++const T scale_t = T(scale_buf[0]), masked_t = as_type<T>(ushort(0xFF7F));
++using frag_t = typename BaseNAXFrag::template dtype_frag_t<T>;
++const device T* qb = q + (size_t(q_head) * size_t(q_total) + q_row0) * D;
++const device T* kb = k + (size_t(kv_head) * size_t(k_total)) * D;
++const int r0 = int(sc.y), r1 = r0 + 8, qp0 = history + q_row0 + r0, qp1 = history + q_row0 + r1;
++_Pragma("clang loop unroll(disable)")
++for (int kc = int(sg) * 32; kc < kL; kc += 128) {
++  typename BaseNAXFrag::template dtype_frag_t<float> d0(0.0f), d1(0.0f);
++  const device T* kp = kb + size_t(kc + r0) * D + sc.x;
++  _Pragma("clang loop unroll(disable)")
++  for (int kk = 0; kk < D; kk += 16) {
++    frag_t a, b0, b1;
++    const vec<T, 4> u0 = *(const device vec<T, 4>*)(qb + r0 * D + kk + sc.x), u1 = *(const device vec<T, 4>*)(qb + r1 * D + kk + sc.x);
++    const vec<T, 4> v0 = *(const device vec<T, 4>*)(kp + kk), v1 = *(const device vec<T, 4>*)(kp + 8 * D + kk);
++    const vec<T, 4> v2 = *(const device vec<T, 4>*)(kp + 16 * D + kk), v3 = *(const device vec<T, 4>*)(kp + 24 * D + kk);
++    _Pragma("clang loop unroll(full)")
++    for (short c = 0; c < 4; c++) { a[c] = scale_t * u0[c]; a[4 + c] = scale_t * u1[c]; b0[c] = v0[c]; b0[4 + c] = v1[c]; b1[c] = v2[c]; b1[4 + c] = v3[c]; }
++    BaseNAXFrag::mma(d0, d1, a, metal::bool_constant<false>{}, b0, b1, metal::bool_constant<true>{});
++  }
++  _Pragma("clang loop unroll(full)")
++  for (short j = 0; j < 2; j++) {
++    const int col0 = kc + j * 16 + int(sc.x);
++    const thread auto& f = (j == 0) ? d0 : d1;
++    vec<T, 4> o0, o1;
++    _Pragma("clang loop unroll(full)")
++    for (short c = 0; c < 4; c++) { o0[c] = (qp0 >= col0 + c) ? static_cast<T>(f[c]) : masked_t; o1[c] = (qp1 >= col0 + c) ? static_cast<T>(f[4 + c]) : masked_t; }
++    *(threadgroup vec<T, 4>*)(S + r0 * SK + col0) = o0;
++    *(threadgroup vec<T, 4>*)(S + r1 * SK + col0) = o1;
++  }
++}
++threadgroup_barrier(mem_flags::mem_threadgroup);
++_Pragma("clang loop unroll(disable)")
++for (int rr = 0; rr < 4; rr++) {
++  threadgroup T* sr = S + (int(sg) * 4 + rr) * SK;
++  float maxval = Limits<float>::finite_min;
++  for (int s = 0; s < simds_ref; s++) {
++    const int j0 = (s * 32 + int(lane)) * 4;
++    if (j0 < kL) {
++      const vec<T, 4> sv = *(const threadgroup vec<T, 4>*)(sr + j0);
++      float mx = Limits<float>::finite_min;
++      _Pragma("clang loop unroll(full)") for (short i = 0; i < 4; i++) { float x = float(sv[i]); mx = (mx < x) ? x : mx; }
++      mx = simd_max(mx); maxval = (maxval < mx) ? mx : maxval;
++    }
++  }
++  float norm_lanes = 0.0f;
++  for (int s = 0; s < simds_ref; s++) {
++    const int j0 = (s * 32 + int(lane)) * 4; float sm = 0.0f;
++    if (j0 < kL) {
++      const vec<T, 4> sv = *(const threadgroup vec<T, 4>*)(sr + j0);
++      _Pragma("clang loop unroll(full)") for (short i = 0; i < 4; i++) sm += fast::exp(float(sv[i]) - maxval);
++    }
++    sm = simd_sum(sm); if (int(lane) == s) norm_lanes = sm;
++  }
++  const float inv_norm = 1.0f / simd_sum(norm_lanes);
++  for (int s = 0; s < simds_ref; s++) {
++    const int j0 = (s * 32 + int(lane)) * 4;
++    if (j0 < kL) {
++      const vec<T, 4> sv = *(const threadgroup vec<T, 4>*)(sr + j0); vec<T, 4> pv;
++      _Pragma("clang loop unroll(full)") for (short i = 0; i < 4; i++) pv[i] = static_cast<T>(fast::exp(float(sv[i]) - maxval) * inv_norm);
++      *(threadgroup vec<T, 4>*)(sr + j0) = pv;
++    }
++  }
++}
++threadgroup_barrier(mem_flags::mem_threadgroup);
++const int col0 = int(sg) * 64;
++NAXTile<float, 1, 4> Dt; Dt.clear();
++const device T* vb = v + (size_t(kv_head) * size_t(k_total)) * D + col0;
++_Pragma("clang loop unroll(disable)")
++for (int kk = 0; kk < kL; kk += 16) {
++  frag_t a;
++  const vec<T, 4> p0 = *(const threadgroup vec<T, 4>*)(S + r0 * SK + kk + sc.x), p1 = *(const threadgroup vec<T, 4>*)(S + r1 * SK + kk + sc.x);
++  _Pragma("clang loop unroll(full)") for (short c = 0; c < 4; c++) { a[c] = p0[c]; a[4 + c] = p1[c]; }
++  NAXTile<T, 1, 4> Bt; Bt.load(vb + size_t(kk) * D, D);
++  BaseNAXFrag::mma(Dt.frag_at(0, 0), Dt.frag_at(0, 1), a, metal::bool_constant<false>{}, Bt.frag_at(0, 0), Bt.frag_at(0, 1), metal::bool_constant<false>{});
++  BaseNAXFrag::mma(Dt.frag_at(0, 2), Dt.frag_at(0, 3), a, metal::bool_constant<false>{}, Bt.frag_at(0, 2), Bt.frag_at(0, 3), metal::bool_constant<false>{});
++}
++const int rr0 = q_row0 + r0, rr1 = q_row0 + r1;
++const int64_t gs1 = gate_strides[1], gs2 = gate_strides[2], gs3 = gate_strides[3];
++const device T* gb = gate + int64_t(q_head) * gs2 + int64_t(col0 + sc.x) * gs3;
++const bool gvec = (gs3 == 1 && ((gs1 | gs2) & 3) == 0 && ((reinterpret_cast<ulong>(gb) & 7ul) == 0));
++device T* ob = out + size_t(q_head) * D + col0 + sc.x;
++_Pragma("clang loop unroll(full)")
++for (short j = 0; j < 4; j++) {
++  const thread auto& f = Dt.frag_at(0, j);
++  vec<T, 4> gv0, gv1, y0, y1;
++  if (gvec) {
++    gv0 = *(const device vec<T, 4>*)(gb + int64_t(rr0) * gs1 + j * 16);
++    gv1 = *(const device vec<T, 4>*)(gb + int64_t(rr1) * gs1 + j * 16);
++  } else {
++    _Pragma("clang loop unroll(full)")
++    for (short c = 0; c < 4; c++) {
++      gv0[c] = gb[int64_t(rr0) * gs1 + int64_t(j * 16 + c) * gs3];
++      gv1[c] = gb[int64_t(rr1) * gs1 + int64_t(j * 16 + c) * gs3];
++    }
++  }
++  _Pragma("clang loop unroll(full)")
++  for (short c = 0; c < 4; c++) {
++    T g0 = gv0[c], g1 = gv1[c];
++    auto e0 = 1 / (1 + metal::precise::exp(metal::abs(g0))); y0[c] = static_cast<T>(f[c]) * ((g0 < 0) ? e0 : 1 - e0);
++    auto e1 = 1 / (1 + metal::precise::exp(metal::abs(g1))); y1[c] = static_cast<T>(f[4 + c]) * ((g1 < 0) ? e1 : 1 - e1);
++  }
++  *(device vec<T, 4>*)(ob + size_t(rr0) * (H * D) + j * 16) = y0;
++  *(device vec<T, 4>*)(ob + size_t(rr1) * (H * D) + j * 16) = y1;
++}
++""",
++        header: MiMoV26NAXMetalSources.mlxHeader + "\nusing namespace metal;\nusing namespace mlx::steel;\n",
++        ensureRowContiguous: false)
+ 
+     // `softmax_single_row<T, float, 4>` with each score read through the
+     // causal mask: key j of query row r (r = gid % QL) is visible when
+diff --git a/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/Paged/PagedLayerCache.swift b/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/Paged/PagedLayerCache.swift
+--- a/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/Paged/PagedLayerCache.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/Paged/PagedLayerCache.swift
+@@ -969,6 +969,52 @@
+         return finishAttentionCall(output)
+     }
+ 
++    /// Commit a B1 full-attention prompt chunk (`history + L <= 512`) and run
++    /// fused NAX attention + gate (`[1, L, 4096]`). Returns nil before any state
++    /// change when ineligible; caller then keeps the parent path.
++    public func qwen4AttendDensePrefillGated(
++        queries: MLXArray, keys: MLXArray, values: MLXArray, gate: MLXArray, scale: Float
++    ) -> MLXArray? {
++        guard pagedRows.count == 1, kind.qwen4IndexerCompressRatio != nil,
++            kind.attention == .full, !kind.isBidirectional, kind.headDim == 256,
++            kind.valueHeadDim == 256, kind.sharesKVWithLayer == nil,
++            attentionSoftcap == nil, boundSpanContext == nil, attentionMetadata == nil,
++            attentionPacket == nil, !pool.usesStepOwnedAttention,
++            !pool.writeValidation.isFaulted,
++            pool.groupKey(forLayer: layerIndex).quantization == nil,
++            queries.dim(2) >= 128, queries.dim(2) == keys.dim(2),
++            !pagedRows[0].isReleased, pagedRows[0].windowSize == nil,
++            pagedRows[0].frozenHighWater <= pagedRows[0].absoluteOffset,
++            CBv2Qwen4CausalSoftmax.canAttendPrefillGated(
++                queries: queries, keys: keys, values: values, gate: gate,
++                historyCount: pagedRows[0].absoluteOffset - pagedRows[0].baseOffset,
++                blockSize: CBv2AttentionV1.queryBlockSize),
++            pool.writeValidation.validate(
++                keys: keys, values: values, expected: pool.layerDTypes[layerIndex],
++                layerIndex: layerIndex)
++        else { return nil }
++        CBv2LayerSubmission.layerBoundary(layer: layerIndex, [queries, keys, values])
++        guard
++            pool.writeValidation.validateShape(
++                keys: keys, values: values, group: pool.groupKey(forLayer: layerIndex),
++                rank: 4, batch: 1, tokens: queries.dim(2), layerIndex: layerIndex),
++            validateGatheredCall(queries: queries, rows: pagedRows, writing: true, sinks: nil),
++            beginAttentionWork(queries: queries, rows: pagedRows)
++        else { return nil }
++        let kv = prefillKVWritingChunk(
++            row: pagedRows[0], chunkKeys: keys, chunkValues: values, dtype: queries.dtype)
++        let fused =
++            CBv2Qwen4CausalSoftmax.attendPrefillGated(
++                queries: queries, keys: cast(kv.keys, to: queries.dtype),
++                values: cast(kv.values, to: queries.dtype), gate: gate, scale: scale,
++                blockSize: CBv2AttentionV1.queryBlockSize)
++            ?? (prefillAttend(queries: queries, kv: kv, scale: scale, sinks: nil)
++                .transposed(0, 2, 1, 3) * sigmoid(gate)).reshaped(1, queries.dim(2), -1)
++        retainedPrefillKV = []
++        advancePositionOffsets(by: queries.dim(2))
++        return finishAttentionCall(fused)
++    }
++
+     /// Write K/V without leftover dense SDPA so gathered QSA can attend the
+     /// selected blocks only. B1 full-attention rows only.
+     public func updateKVAndAdvanceOffsets(
+diff --git a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpPrefillFusions.swift b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpPrefillFusions.swift
+--- a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpPrefillFusions.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpPrefillFusions.swift
+@@ -34,6 +34,17 @@
+ 
+     private static let lock = NSLock()
+     nonisolated(unsafe) private static var verifiedFlag = false
++    nonisolated(unsafe) private static var useVec8 = false
++    /// Strict parser: off unless race/1/true/on/yes/auto or force.
++    static func parseMode(_ raw: String?) -> String {
++        let r = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
++        if r == "force" { return "force" }
++        if ["1", "true", "on", "yes", "race", "auto"].contains(r) { return "race" }
++        return "off"
++    }
++    /// `DARKBLOOM_QWEN4_MOE_COMBINE_VEC8=0|race|force` (default 0/off).
++    static let vec8Mode = parseMode(
++        Qwen4ExpEnvironment.snapshot["DARKBLOOM_QWEN4_MOE_COMBINE_VEC8"])
+     /// Set by `preCheck` only.
+     static var verified: Bool { lock.withLock { verifiedFlag } }
+ 
+@@ -75,17 +86,20 @@
+ 
+     private static func launch(
+         sortedOutputs: MLXArray, inverseOrder: MLXArray, weights: MLXArray,
+-        sharedGate: MLXArray, sharedY: MLXArray
++        sharedGate: MLXArray, sharedY: MLXArray, vec8: Bool? = nil
+     ) -> MLXArray {
+         let hidden = sortedOutputs.dim(1)
+         let tokens = weights.dim(0)
+-        return kernel(
++        let topK = weights.dim(1)
++        let v8 = (vec8 ?? lock.withLock { useVec8 }) && topK == 8
++        let kObj = v8 ? kernelVec8 : kernel
++        return kObj(
+             [
+                 sortedOutputs, inverseOrder, weights, sharedGate.reshaped([tokens]),
+                 sharedY.reshaped([tokens, hidden]),
+             ],
+-            template: [("T", sortedOutputs.dtype), ("K", weights.dim(1))],
+-            grid: (hidden, tokens, 1), threadGroup: (64, 4, 1),
++            template: [("T", sortedOutputs.dtype), ("K", topK)],
++            grid: (v8 ? hidden / 8 : hidden, tokens, 1), threadGroup: (64, 4, 1),
+             outputShapes: [[tokens, hidden]], outputDTypes: [.bfloat16])[0]
+     }
+ 
+@@ -98,14 +112,15 @@
+         else { return (0, 0) }
+         var checked = 0
+         var failed = 0
++        var vec8Failed = 0
+         for (index, tokens) in [17, 128, 512].enumerated() {
+             for (m, magnitude) in [Float(0.05), 1, 30].enumerated() {
+                 let seed = UInt64(12_000 + index * 10 + m)
+                 let assignments = tokens * topK
+                 let sorted = qwen4Shot4Noise([assignments, hidden], seed: seed, scale: magnitude)
+-                // A real permutation: the order of random keys.
+-                let inverse = argSort(MLXRandom.normal([assignments], key: MLXRandom.key(seed + 1)))
+-                    .asType(.uint32)
++                let inverse = argSort(
++                    MLXRandom.normal([assignments], key: MLXRandom.key(seed + 1))
++                ).asType(.uint32)
+                 let weights = MLX.softmax(
+                     MLXRandom.normal([tokens, topK], key: MLXRandom.key(seed + 2)), axis: -1
+                 ).asType(.bfloat16)
+@@ -118,22 +133,82 @@
+                 else { return (checked, checked) }
+                 let got = launch(
+                     sortedOutputs: sorted, inverseOrder: inverse, weights: weights,
+-                    sharedGate: gate, sharedY: shared
++                    sharedGate: gate, sharedY: shared, vec8: false
+                 ).reshaped([1, tokens, hidden])
+                 let want = Qwen4ExpFusions.sharedExpertCombine(
+                     weightedExpertUnsort(
+                         sortedOutputs: sorted, inverseOrder: inverse, weights: weights
+                     ).reshaped([1, tokens, hidden]), gate, shared)
+                 CBv2DeferredHostFill.resolveBeforeEvaluation()
+-                eval(got, want)
++                if topK == 8 && vec8Mode != "off" {
++                    let gotV8 = launch(
++                        sortedOutputs: sorted, inverseOrder: inverse, weights: weights,
++                        sharedGate: gate, sharedY: shared, vec8: true
++                    ).reshaped([1, tokens, hidden])
++                    eval(got, gotV8, want)
++                    if qwen4Shot4Mismatches(gotV8, want) != 0 { vec8Failed += 1 }
++                } else {
++                    eval(got, want)
++                }
+                 checked += 1
+                 if qwen4Shot4Mismatches(got, want) != 0 { failed += 1 }
+             }
+         }
+-        lock.withLock { verifiedFlag = checked > 0 && failed == 0 }
++        var wonVec8 = false
++        var v8Note = ""
++        if checked > 0 && failed == 0 && topK == 8 && vec8Mode != "off" {
++            if vec8Failed != 0 {
++                v8Note = ", vec8=DIFFERENT(\(vec8Failed))"
++            } else if vec8Mode == "force" {
++                wonVec8 = true
++                v8Note = ", vec8=forced"
++            } else {
++                let tokens = 512, n = tokens * topK
++                var ps = [(so: MLXArray, inv: MLXArray, w: MLXArray, g: MLXArray, sh: MLXArray)]()
++                ps.reserveCapacity(8)
++                for li in 0 ..< 8 {
++                    let s = UInt64(12_500 + li * 10)
++                    let so = qwen4Shot4Noise([n, hidden], seed: s, scale: 1)
++                    let inv = argSort(MLXRandom.normal([n], key: MLXRandom.key(s + 1)))
++                        .asType(.uint32)
++                    let w = MLX.softmax(
++                        MLXRandom.normal([tokens, topK], key: MLXRandom.key(s + 2)), axis: -1
++                    ).asType(.bfloat16)
++                    let g = qwen4Shot4Noise([1, tokens, 1], seed: s + 3, scale: 4)
++                    let sh = qwen4Shot4Noise([1, tokens, hidden], seed: s + 4, scale: 1)
++                    ps.append((so, inv, w, g, sh))
++                    let _ = try? checkedEval(so, inv, w, g, sh)
++                }
++                if let res = try? withError({ err -> (won: Bool, ratio: Double) in
++                    let r = try Qwen4ExpHCPrefillNax.coldRace(pairs: 12, warmup: 2, cutoff: 0.985) {
++                        alt in
++                        var outs = [MLXArray]()
++                        outs.reserveCapacity(ps.count)
++                        for p in ps {
++                            outs.append(
++                                launch(
++                                    sortedOutputs: p.so, inverseOrder: p.inv, weights: p.w,
++                                    sharedGate: p.g, sharedY: p.sh, vec8: alt))
++                        }
++                        try err.check()
++                        return outs
++                    }
++                    try err.check()
++                    return r
++                }) {
++                    wonVec8 = res.won
++                    v8Note = String(
++                        format: ", vec8=%@(8 cold, %.4f)", res.won ? "on" : "off", res.ratio)
++                }
++            }
++        }
++        lock.withLock {
++            verifiedFlag = checked > 0 && failed == 0
++            useVec8 = wonVec8
++        }
+         qwen4Shot4Log(
+             "moe-prefill-combine self-check: \(checked) probes, \(failed) mismatched"
+-                + (failed == 0 ? "" : " (keeps the two-launch path)"))
++                + (failed == 0 ? "" : " (keeps the two-launch path)") + v8Note)
+         return (checked, failed)
+     }
+ 
+@@ -162,14 +237,46 @@
+             const T weighted_shared = s * shared[token * threads_per_grid.x + feature];
+             output[token * threads_per_grid.x + feature] = accumulator + weighted_shared;
+             """,
+-        header: """
+-            struct Qwen4PrefillCombineSigmoid {
+-              template <typename U>
+-              U operator()(U x) thread {
+-                auto y = 1 / (1 + metal::precise::exp(metal::abs(x)));
+-                return (x < 0) ? y : 1 - y;
+-              }
+-            };
++        header: combineSigmoidHeader,
++        ensureRowContiguous: true)
++
++    /// `uint4` 8x BF16/thread, 8x MLP gather issue, 0-ULP split FMA.
++    private static let kernelVec8 = MLXFast.metalKernel(
++        name: "qwen4_moe_prefill_unsort_combine_shared_vec8",
++        inputNames: ["sorted_outputs", "inverse_order", "weights", "gate", "shared"],
++        outputNames: ["output"],
++        source: """
++            const uint vi = thread_position_in_grid.x, tok = thread_position_in_grid.y, H8 = threads_per_grid.x, ab = tok * (uint)K;
++            const device uint4* so4 = (const device uint4*)sorted_outputs;
++            uint sr[K]; float w[K]; uint4 raw[K];
++            #pragma clang loop unroll(full)
++            for (uint s = 0; s < (uint)K; ++s) { sr[s] = (uint)inverse_order[ab + s]; w[s] = (float)weights[ab + s]; }
++            #pragma clang loop unroll(full)
++            for (uint s = 0; s < (uint)K; ++s) raw[s] = so4[size_t(sr[s]) * H8 + vi];
++            vec<T, 8> acc = vec<T, 8>((T)0);
++            #pragma clang loop unroll(full)
++            for (uint s = 0; s < (uint)K; ++s) {
++              const vec<T, 8> v = as_type<vec<T, 8>>(raw[s]); const float ws = w[s];
++              #pragma clang loop unroll(full)
++              for (uint i = 0; i < 8u; ++i) { const T wt = (T)((float)v[i] * ws); acc[i] = acc[i] + wt; }
++            }
++            const T g = Qwen4PrefillCombineSigmoid()(gate[tok]);
++            const vec<T, 8> sh = as_type<vec<T, 8>>(((const device uint4*)shared)[size_t(tok) * H8 + vi]);
++            vec<T, 8> out;
++            #pragma clang loop unroll(full)
++            for (uint i = 0; i < 8u; ++i) { const T wg = g * sh[i]; out[i] = acc[i] + wg; }
++            ((device uint4*)output)[size_t(tok) * H8 + vi] = as_type<uint4>(out);
+             """,
++        header: combineSigmoidHeader,
+         ensureRowContiguous: true)
+-}
++
++    private static let combineSigmoidHeader = """
++        struct Qwen4PrefillCombineSigmoid {
++          template <typename U>
++          U operator()(U x) thread {
++            auto y = 1 / (1 + metal::precise::exp(metal::abs(x)));
++            return (x < 0) ? y : 1 - y;
++          }
++        };
++        """
++}
+diff --git a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4Exp.swift b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4Exp.swift
+--- a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4Exp.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4Exp.swift
+@@ -2259,6 +2259,14 @@
+             let result = Qwen4ExpDecodeProfile.substage(
+                 "qsa.dense",
+                 { () -> (output: MLXArray, gated: Bool) in
++                    if L >= 128, CBv2Qwen4CausalSoftmax.fusedGatedEnabled,
++                        queries.dtype == x.dtype, fusedGate.dtype == x.dtype,
++                        let fg = paged.qwen4AttendDensePrefillGated(
++                            queries: queries, keys: keys, values: values, gate: fusedGate,
++                            scale: scale)
++                    {
++                        return (fg, true)
++                    }
+                     if let res = paged.qwen4AttendDenseGated(
+                         queries: queries, keys: keys, values: values, gate: fusedGate, scale: scale,
+                         prework: roped && positionIds == nil ? prework : nil)
+@@ -5645,6 +5653,11 @@
+         }
+         Qwen4ExpPromptTailHead.prepare(lmHead)
+         let firstAttention = model.layers.lazy.compactMap { $0.selfAttn }.first
++        if CBv2Qwen4CausalSoftmax.fusedGatedEnabled {
++            _ = CBv2Qwen4CausalSoftmax.preCheck(
++                heads: firstAttention?.attentionHeads ?? 16,
++                kvHeads: firstAttention?.kvHeads ?? 2)
++        }
+         Qwen4ExpQSAQKLanes.preCheck(firstAttention)
+         Qwen4ExpQSAQKKernel.preCheckPair(firstAttention)
+         if configuration.modelType.hasPrefix("qwen4_moe"), Qwen4ExpIndexCapacity.inPlaceEnabled {
+diff --git a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpPrefillMoEAhead.swift b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpPrefillMoEAhead.swift
+--- a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpPrefillMoEAhead.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpPrefillMoEAhead.swift
+@@ -323,14 +323,21 @@
+ 
+ template <typename T> struct WeightSlot { uint4 r0, r1; uint sb; };
+ 
+-template <typename T, bool EPI, int N_C, int K_C, int BN>
++template <typename T, bool EPI, int N_C, int K_C, int BN, bool PANEL = false>
+ struct AheadLoader {
+   const device uint32_t* src;
++  uint threadLane;
+   const device T* scales;
+   const device T* biases;
+   METAL_FUNC AheadLoader(
+       const device uint32_t* w, const device T* sc, const device T* bi,
+-      const uint expert, const int col_block, const uint lid) thread {
++      const uint expert, const int col_block, const uint lid, const uint lane) thread {
++    if constexpr (PANEL) {
++      const uint group = (expert * N_C + col_block * BN + (lid & ~31u)) / 32u;
++      threadLane = lane;
++      src = w + group * (K_C / kGS) * 288u;
++      return;
++    }
+     const int row = int(lid);
+     const int r = EPI
+         ? ((row / 16) & 1) * (N_C / 2) + col_block * (BN / 2) + ((row / 16) >> 1) * 16 + (row & 15)
+@@ -341,25 +348,43 @@
+     biases = bi + wr * size_t(K_C / kGS);
+   }
+   METAL_FUNC void fetch(thread WeightSlot<T>& dst, const int kb) const thread {
++    if constexpr (PANEL) {
++      const device uint* panel = src + kb * 288;
++      dst.sb = panel[threadLane];
++      dst.r0 = uint4(*(const device packed_uint4*)(panel + 32 + 4 * threadLane));
++      dst.r1 = uint4(*(const device packed_uint4*)(panel + 160 + 4 * threadLane));
++      return;
++    }
+     const device packed_uint4* p = (const device packed_uint4*)(src + kb * 8);
+     dst.r0 = uint4(p[0]); dst.r1 = uint4(p[1]);
+     dst.sb = as_type<uint>(ushort2(as_type<ushort>(scales[kb]), as_type<ushort>(biases[kb])));
+   }
+   METAL_FUNC void fetch_lo(thread WeightSlot<T>& dst, const int kb) const thread {
++    if constexpr (PANEL) {
++      const device uint* panel = src + kb * 288;
++      dst.sb = panel[threadLane];
++      dst.r0 = uint4(*(const device packed_uint4*)(panel + 32 + 4 * threadLane));
++      return;
++    }
+     const device packed_uint4* p = (const device packed_uint4*)(src + kb * 8);
+     dst.r0 = uint4(p[0]);
+     dst.sb = as_type<uint>(ushort2(as_type<ushort>(scales[kb]), as_type<ushort>(biases[kb])));
+   }
+   METAL_FUNC void fetch_hi(thread WeightSlot<T>& dst, const int kb) const thread {
++    if constexpr (PANEL) {
++      const device uint* panel = src + kb * 288;
++      dst.r1 = uint4(*(const device packed_uint4*)(panel + 160 + 4 * threadLane));
++      return;
++    }
+     const device packed_uint4* p = (const device packed_uint4*)(src + kb * 8);
+     dst.r1 = uint4(p[1]);
+   }
+ };
+ 
+-template <typename T, bool EPI, int N_C, int K_C, int BN, int AHEAD, bool EARLY, short kF>
++template <typename T, bool EPI, int N_C, int K_C, int BN, int AHEAD, bool EARLY, short kF, bool BYTES = false, bool PANEL = false>
+ METAL_FUNC void ahead_loop(
+     const device T* x, const thread uint (*x_off)[2],
+-    const thread AheadLoader<T, EPI, N_C, K_C, BN>& loader,
++    const thread AheadLoader<T, EPI, N_C, K_C, BN, PANEL>& loader,
+     device T* y, const int row_start, const int rows, const int col_block,
+     const uint sgid, const uint lane) {
+   constexpr int K_it = K_C / kBK;
+@@ -408,13 +433,22 @@
+             a11 = *(const device vec<T, 4>*)(x + x_off[1][1] + k);
+           }
+         }
+-        const ushort4 packs = transpose_packs(sub == 0 ? uint2(w4.x, w4.y) : uint2(w4.z, w4.w), lane);
++        const uint2 words = sub == 0 ? uint2(w4.x, w4.y) : uint2(w4.z, w4.w);
++        const ushort4 packs = PANEL ? as_type<ushort4>(words) : transpose_packs(words, lane);
+         STEEL_PRAGMA_UNROLL for (short r = 0; r < 4; r++) {
+           const ushort2 u = as_type<ushort2>(sh_sb[r]);
+           const float sr = float(as_type<T>(u.x)), br = float(as_type<T>(u.y));
+-          STEEL_PRAGMA_UNROLL for (short j = 0; j < 4; j++) {
+-            const uint qv = (uint(packs[r]) >> (4 * j)) & 0xfu;
+-            ct_b[(r / 2) * 8 + (r & 1) * 4 + j] = static_cast<T>(sr * float(qv) + br);
++          if constexpr (BYTES) {
++            const uint code = (w4[r] >> (4 * sub)) & 0x0f0f0f0fu;
++            const half4 qv = half4(as_type<uchar4>(code));
++            STEEL_PRAGMA_UNROLL for (short j = 0; j < 4; j++) {
++              ct_b[(r / 2) * 8 + (r & 1) * 4 + j] = static_cast<T>(sr * float(qv[j]) + br);
++            }
++          } else {
++            STEEL_PRAGMA_UNROLL for (short j = 0; j < 4; j++) {
++              const uint qv = (uint(packs[r]) >> (4 * j)) & 0xfu;
++              ct_b[(r / 2) * 8 + (r & 1) * 4 + j] = static_cast<T>(sr * float(qv) + br);
++            }
+           }
+         }
+         if constexpr (!EARLY) {
+@@ -469,7 +503,7 @@
+   }
+ }
+ 
+-template <typename T, bool ROW_MAP, bool EPI, int N_C, int K_C, int BN, int AHEAD, bool EARLY, int GX>
++template <typename T, bool ROW_MAP, bool EPI, int N_C, int K_C, int BN, int AHEAD, bool EARLY, int GX, bool PANEL = false, bool BYTES = false>
+ METAL_FUNC void run_tile(
+     const device T* x, const device uint32_t* w, const device T* scales,
+     const device T* biases, const device uint32_t* tiles, const uint32_t tc,
+@@ -483,7 +517,7 @@
+   if (rows <= 0) return;
+   const short m_frags = short((rows + 15) / 16);
+   const short2 sc = BaseNAXFrag::get_coord();
+-  AheadLoader<T, EPI, N_C, K_C, BN> loader(w, scales, biases, desc.y, col_block, sgid * 32 + uint(sc.y + 2 * sc.x));
++  AheadLoader<T, EPI, N_C, K_C, BN, PANEL> loader(w, scales, biases, desc.y, col_block, sgid * 32 + uint(sc.y + 2 * sc.x), lane);
+   uint x_off[kTM][2];
+   STEEL_PRAGMA_UNROLL for (short i = 0; i < kTM; i++) {
+     STEEL_PRAGMA_UNROLL for (short h = 0; h < 2; h++) {
+@@ -496,9 +530,9 @@
+     }
+   }
+   if (m_frags <= 1) {
+-    ahead_loop<T, EPI, N_C, K_C, BN, AHEAD, EARLY, 1>(x, x_off, loader, y, row_start, rows, col_block, sgid, lane);
++    ahead_loop<T, EPI, N_C, K_C, BN, AHEAD, EARLY, 1, BYTES, PANEL>(x, x_off, loader, y, row_start, rows, col_block, sgid, lane);
+   } else {
+-    ahead_loop<T, EPI, N_C, K_C, BN, AHEAD, EARLY, 2>(x, x_off, loader, y, row_start, rows, col_block, sgid, lane);
++    ahead_loop<T, EPI, N_C, K_C, BN, AHEAD, EARLY, 2, BYTES, PANEL>(x, x_off, loader, y, row_start, rows, col_block, sgid, lane);
+   }
+ }
+ }
+@@ -701,3 +735,262 @@
+ 
+ """#
+ }
++
++// Keep a second, lossless layout only for prompt projections that win on this GPU.
++extension Qwen4ExpPrefillMoEAhead {
++    private static let packKernel = MLXFast.metalKernel(
++        name: "qwen4_pack_prompt_panels",
++        inputNames: ["w", "scales", "biases"], outputNames: ["panels"],
++        source: """
++            const uint lane = thread_index_in_simdgroup;
++            const uint g = threadgroup_position_in_grid.y;
++            const uint e = threadgroup_position_in_grid.z;
++            const uint stripe = g / (K_C / 64);
++            const short2 sc = mlx::steel::BaseNAXFrag::get_coord();
++            qwen4_ahead::AheadLoader<T, EPI, N_C, K_C, 64> loader(
++                w, scales, biases, e, stripe / 2, (stripe & 1) * 32 + uint(sc.y + 2 * sc.x), lane);
++            qwen4_ahead::WeightSlot<T> slot;
++            loader.fetch(slot, g % (K_C / 64));
++            device uint* dst = panels + (e * (N_C / 32) * (K_C / 64) + g) * 288u;
++            dst[lane] = slot.sb;
++            _Pragma("clang loop unroll(full)")
++            for (int h = 0; h < 2; ++h) {
++                const uint4 v = h == 0 ? slot.r0 : slot.r1;
++                const ushort4 lo = qwen4_ahead::transpose_packs(v.xy, lane);
++                const ushort4 hi = qwen4_ahead::transpose_packs(v.zw, lane);
++                uint4 out = uint4(as_type<uint2>(lo), as_type<uint2>(hi));
++                if constexpr (BYTES) {
++                    out = uint4(0);
++                    for (uint j = 0; j < 4; ++j) {
++                        out |= (((uint4(lo) >> (4u * j)) & 15u)
++                             | (((uint4(hi) >> (4u * j)) & 15u) << 4u)) << (8u * j);
++                    }
++                }
++                *(device packed_uint4*)(dst + 32 + h * 128 + lane * 4) = packed_uint4(out);
++            }
++            """,
++        header: MiMoV26NAXMetalSources.mlxHeader + "\n" + header,
++        ensureRowContiguous: true, mathMode: .safe)
++
++    // Independent scalar address calculation. Check every group of every
++    // expert, including those never selected by the load-time probe routes.
++    private static let checkKernel = MLXFast.metalKernel(
++        name: "qwen4_check_prompt_panels",
++        inputNames: ["w", "scales", "biases", "panels"], outputNames: ["bad"],
++        source: """
++            const uint l = thread_index_in_simdgroup;
++            const uint g = threadgroup_position_in_grid.y;
++            const uint e = threadgroup_position_in_grid.z;
++            const uint stripe = g / (K_C / 64);
++            const uint kb = g % (K_C / 64);
++            const uint index = e * (N_C / 32) * (K_C / 64) + g;
++            const device uint* p = panels + index * 288u;
++            const uint col = (l & 1u) + ((l >> 2) & 2u);
++            const uint base = e * N_C + stripe * (EPI ? 16u : 32u)
++                              + ((l >> 1) & 3u) + ((l >> 2) & 4u);
++            bool mismatch = false;
++            for (uint r = 0; r < 4; ++r) {
++                const uint row = base + (r & 1u) * 8u + (r >> 1) * (EPI ? N_C / 2 : 16);
++                const uint group = row * (K_C / 64) + kb;
++                const uint owner = (l & ~9u) + (r & 1u) + (r >> 1) * 8u;
++                if (col == 0) {
++                    const uint sb = uint(as_type<ushort>(scales[group]))
++                                  | (uint(as_type<ushort>(biases[group])) << 16);
++                    mismatch |= p[owner] != sb;
++                }
++                for (uint i = 0; i < 4; ++i) {
++                    const uint word = w[group * 8u + 2u * i + col / 2u];
++                    const uint start = 32u + (i / 2u) * 128u + 4u * l;
++                    const ushort want = ushort(word >> (16u * (col & 1u)));
++                    if constexpr (BYTES) {
++                        const uint got = p[start + r] >> (4u * (i & 1u));
++                        for (uint j = 0; j < 4; ++j) {
++                            mismatch |= ((got >> (8u * j)) & 15u) != ((uint(want) >> (4u * j)) & 15u);
++                        }
++                    } else {
++                        const uint got = p[start + 2u * (i & 1u) + r / 2u];
++                        mismatch |= want != ushort(got >> (16u * (r & 1u)));
++                    }
++                }
++            }
++            const bool anyBad = simd_any(mismatch);
++            if (l == 0u) bad[index] = uint(anyBad);
++            """, ensureRowContiguous: true)
++
++    private static let panelKernel = MLXFast.metalKernel(
++        name: "qwen4_pfmoe_panels_nax",
++        inputNames: ["x", "panels", "tiles", "tile_count", "row_map"], outputNames: ["y"],
++        source: """
++            qwen4_ahead::run_tile<T, ROW_MAP, EPI, N_C, K_C, 64, AHEAD, true, GX, true, BYTES>(
++                x, panels, nullptr, nullptr, tiles, tile_count[0], row_map, y,
++                threadgroup_position_in_grid, simdgroup_index_in_threadgroup, thread_index_in_simdgroup);
++            """,
++        header: MiMoV26NAXMetalSources.mlxHeader + "\n" + header,
++        ensureRowContiguous: true, mathMode: .safe)
++
++    typealias Bank = Qwen4ExpSparseMoePrefill.Bank
++
++    struct Panel {
++        let bank: Bank
++        let data: MLXArray
++        let gateUp: Bool
++        let ahead: Int
++        let bytePairs: Bool
++
++        func project(_ x: MLXArray, _ sorted: Qwen4ExpPrefillMoE.Sorted, _ rowMap: MLXArray?)
++            -> MLXArray
++        {
++            let n = bank.weight.dim(1), k = bank.weight.dim(2) * 8
++            let gx = 32
++            let groups = (sorted.maxTiles + gx - 1) / gx * (n / 64)
++            return panelKernel(
++                [x.reshaped([-1, k]), data, sorted.tiles, sorted.tileCount, rowMap ?? sorted.ids],
++                template: [
++                    ("T", DType.bfloat16), ("ROW_MAP", rowMap != nil), ("EPI", gateUp),
++                    ("N_C", n), ("K_C", k), ("AHEAD", ahead), ("GX", gx),
++                    ("BYTES", bytePairs),
++                ],
++                grid: (gx * 32, groups * 2, 1), threadGroup: (32, 2, 1),
++                outputShapes: [[sorted.ids.size, 1, gateUp ? n / 2 : n]],
++                outputDTypes: [.bfloat16])[0]
++        }
++
++        func matches(_ other: Bank) -> Bool {
++            bank.weight === other.weight && bank.scales === other.scales
++                && bank.biases === other.biases
++        }
++    }
++
++    // Owned by the decoder layer. No process-wide table retaining model weights.
++    final class Panels {
++        var up: Panel?
++        var down: Panel?
++    }
++
++    private static func pack(_ bank: Bank, gateUp: Bool, bytePairs: Bool) throws -> MLXArray? {
++        let n = gateUp ? 1024 : 2048, k = gateUp ? 2048 : 512
++        guard bank.bits == 4, bank.groupSize == 64, bank.weight.dtype == .uint32,
++            bank.weight.shape == [256, n, k / 8], bank.scales.dtype == .bfloat16,
++            bank.biases.dtype == .bfloat16, bank.scales.shape == [256, n, k / 64],
++            bank.biases.shape == bank.scales.shape
++        else { return nil }
++        let groups = n / 32 * (k / 64)
++        let template: [(String, any KernelTemplateArg)] = [
++            ("EPI", gateUp), ("N_C", n), ("K_C", k), ("BYTES", bytePairs),
++        ]
++        let src = [bank.weight, bank.scales, bank.biases]
++        let packed = packKernel(
++            src, template: template + [("T", DType.bfloat16)],
++            grid: (32, groups, 256), threadGroup: (32, 1, 1),
++            outputShapes: [[256, groups, 288]], outputDTypes: [.uint32])
++        guard packed.count == 1 else { return nil }
++        let check = checkKernel(
++            src + packed, template: template,
++            grid: (32, groups, 256), threadGroup: (32, 1, 1),
++            outputShapes: [[256, groups]], outputDTypes: [.uint32])
++        guard check.count == 1 else { return nil }
++        let errors = check[0].sum()
++        try checkedEval(errors)
++        return errors.item(UInt32.self) == 0 ? packed[0] : nil
++    }
++
++    private static func choosePanel(_ probes: [RaceProbe], gateUp: Bool) throws -> Panel? {
++        guard probes.count == 3, let bank = probes.first?.bank else { return nil }
++        func original(_ p: RaceProbe) -> MLXArray {
++            Qwen4ExpPrefillMoERegFast.launch(
++                x: p.x, sorted: p.sorted, rowMap: p.rowMap, weight: p.bank.weight,
++                scales: p.bank.scales, biases: p.bank.biases, swiGLU: gateUp)
++        }
++        let reference = probes.map(original)
++        try checkedEval(reference)
++        let timed = probes.filter { $0.sorted.ids.size == 512 * 8 }
++        guard timed.count == 2 else { return nil }
++        var best: Panel?
++        for bytePairs in [false, true] {
++            guard let data = try pack(bank, gateUp: gateUp, bytePairs: bytePairs) else { continue }
++            for ahead in [1, 2, 3] {
++                let candidate = Panel(
++                    bank: bank, data: data, gateUp: gateUp, ahead: ahead, bytePairs: bytePairs)
++                var exact = true
++                for (p, want) in zip(probes, reference) {
++                    let got = candidate.project(p.x, p.sorted, p.rowMap)
++                    try checkedEval(got)
++                    if !Qwen4ExpPrefillMoE.sameBits(want, got) {
++                        exact = false
++                        break
++                    }
++                }
++                guard exact else {
++                    log("panels bytes=\(bytePairs) gateUp=\(gateUp) ahead=\(ahead) mismatch")
++                    continue
++                }
++                let result = try coldRace(cutoff: best == nil ? 0.97 : 0.985) { alt in
++                    timed.map { p in
++                        if let panel = alt ? candidate : best {
++                            return panel.project(p.x, p.sorted, p.rowMap)
++                        }
++                        return original(p)
++                    }
++                }
++                log(
++                    "panels bytes=\(bytePairs) gateUp=\(gateUp) ahead=\(ahead) vs \(best?.ahead ?? 0) ratio=\(result.ratio)"
++                )
++                if result.won { best = candidate }
++            }
++        }
++        return best
++    }
++
++    /// Strict default-OFF opt-in (`DARKBLOOM_QWEN4_PFMOE_PANELS` + `PFMOE_AHEAD`).
++    static let panelsEnabled = Qwen4ExpWave6Gates.optIn("DARKBLOOM_QWEN4_PFMOE_PANELS")
++
++    static func preparePanels(_ layers: [Qwen4ExpDecoderLayer], probes: [RaceProbe]) {
++        guard master, panelsEnabled,
++            Qwen4ExpPrefillMoERegFast.enabled, !Qwen4ExpPackedScales.promptEnabled,
++            !layers.isEmpty, Device.defaultDevice().deviceType == .gpu
++        else { return }
++        for layer in layers {
++            layer.promptPanels?.up = nil
++            layer.promptPanels?.down = nil
++        }
++        // At most one fifth of physical RAM for the layout. Leave another
++        // 16 GiB free for other kernels, KV, temporary buffers and the system.
++        let bytes = layers.count * 256 * 3 * 2048 * 512 / 64 * 36
++        let ram = Int(ProcessInfo.processInfo.physicalMemory)
++        guard bytes <= ram / 5,
++            Memory.activeMemory + bytes + (16 << 30) <= min(ram, Memory.memoryLimit)
++        else { return }
++        for gateUp in [true, false] {
++            guard
++                let winner = try? withError({
++                    try choosePanel(probes.filter { $0.gateUp == gateUp }, gateUp: gateUp)
++                })
++            else { continue }
++            var installed = 0
++            for layer in layers {
++                guard let banks = Qwen4ExpSparseMoePrefill.expertBanks(layer.mlp.switchMLP)
++                else { continue }
++                let bank = gateUp ? banks.gateUp : banks.down
++                let panel: Panel
++                if winner.matches(bank) {
++                    panel = winner
++                } else {
++                    guard
++                        let data = try? withError({
++                            try pack(bank, gateUp: gateUp, bytePairs: winner.bytePairs)
++                        })
++                    else { break }
++                    panel = Panel(
++                        bank: bank, data: data, gateUp: gateUp, ahead: winner.ahead,
++                        bytePairs: winner.bytePairs)
++                }
++                if layer.promptPanels == nil { layer.promptPanels = Panels() }
++                if gateUp { layer.promptPanels?.up = panel } else { layer.promptPanels?.down = panel }
++                installed += 1
++            }
++            log(
++                "panels bytes=\(winner.bytePairs) gateUp=\(gateUp) ahead=\(winner.ahead) installed=\(installed)"
++            )
++        }
++    }
++}
+diff --git a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpPrefillMoERegFast.swift b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpPrefillMoERegFast.swift
+--- a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpPrefillMoERegFast.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpPrefillMoERegFast.swift
+@@ -583,7 +583,7 @@
+     static func project(
+         _ kind: String, _ input: MLXArray, owned: Qwen4ExpPrefillMoE.Sorted?,
+         rowMap: MLXArray?, bank: Qwen4ExpSparseMoePrefill.Bank, swiGLU: Bool, experts: Int,
+-        fallback: () -> MLXArray
++        panel: Qwen4ExpPrefillMoEAhead.Panel? = nil, fallback: () -> MLXArray
+     ) -> MLXArray {
+         guard let owned,
+             supports(
+@@ -593,7 +593,12 @@
+         return Qwen4ExpNAXGateUp.checked(
+             "pfmoe-regfast \(kind) bm32", rows: owned.ids.size, experts: experts,
+             kernel: {
+-                launch(
++                if let panel, panel.gateUp == swiGLU, panel.matches(bank),
++                    input.dtype == .bfloat16, (rowMap != nil) == swiGLU
++                {
++                    return panel.project(input, owned, rowMap)
++                }
++                return launch(
+                     x: input, sorted: owned, rowMap: rowMap, weight: bank.weight,
+                     scales: bank.scales, biases: bank.biases, swiGLU: swiGLU)
+             },
+@@ -602,7 +607,7 @@
+ 
+     /// The load-time bit check against the record's register kernel; true when
+     /// the fast kernel may serve.
+-    static func prepare(block: Qwen35SparseMoeBlock) -> Bool {
++    static func prepare(block: Qwen35SparseMoeBlock, layers: [Qwen4ExpDecoderLayer] = []) -> Bool {
+         verified = false
+         splitEarlyServed = (false, false)
+         guard kernel != nil, Qwen4ExpPrefillMoENax.gemmEnabled,
+@@ -672,6 +677,8 @@
+         Qwen4ExpPromptExpertForms.begin()
+         Qwen4ExpPrefillMoEAhead.begin()
+         var aheadProbes = [Qwen4ExpPrefillMoEAhead.RaceProbe]()
++        var panelProbes = [Qwen4ExpPrefillMoEAhead.RaceProbe]()
++        let collectPanels = Qwen4ExpPrefillMoEAhead.panelsEnabled
+         let ok: Bool =
+             (try? withError { error -> Bool in
+                 for (name, tokens, ids) in routes {
+@@ -768,7 +775,12 @@
+                         Qwen4ExpPrefillMoEAhead.compare(
+                             want, x: x, sorted: s32, rowMap: gateUp ? s32.rowMap : nil, bank: bank,
+                             gateUp: gateUp)
+-                        if name == "random" || name == "skewed" {
++                        if collectPanels {
++                            panelProbes.append(
++                                .init(
++                                    gateUp: gateUp, x: x, sorted: s32,
++                                    rowMap: gateUp ? s32.rowMap : nil, bank: bank))
++                        } else if name == "random" || name == "skewed" {
+                             aheadProbes.append(
+                                 .init(
+                                     gateUp: gateUp, x: x, sorted: s32,
+@@ -781,6 +793,9 @@
+         let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
+         verified = ok
+         Qwen4ExpPromptExpertForms.finish(ok)
++        if collectPanels {
++            aheadProbes = panelProbes.filter { $0.sorted.ids.size == 512 * 8 }
++        }
+         var seNotes = [String]()
+         if ok, splitEarlyMode != .off {
+             for gateUp in [true, false] {
+@@ -824,6 +839,9 @@
+         if splitEarlyMode != .force {
+             Qwen4ExpPrefillMoEAhead.finish(ok, probes: aheadProbes)
+         }
++        if ok, splitEarlyMode != .force, collectPanels {
++            Qwen4ExpPrefillMoEAhead.preparePanels(layers, probes: panelProbes)
++        }
+         packedVerified = ok && packedOK && Qwen4ExpPackedScales.promptEnabled
+         tileMajorVerified = ok && tileMajorOK
+         log(
+diff --git a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpSparseMoePrefill.swift b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpSparseMoePrefill.swift
+--- a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpSparseMoePrefill.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpSparseMoePrefill.swift
+@@ -123,7 +123,7 @@
+     /// (`Qwen4ExpLastLayerTail.preCheckOneRowMoE`).
+     static func apply(
+         _ block: Qwen35SparseMoeBlock, _ x: MLXArray, tailRows: Int = 0,
+-        replicateLastRow: Bool = false
++        replicateLastRow: Bool = false, panels: Qwen4ExpPrefillMoEAhead.Panels? = nil
+     ) -> MLXArray? {
+         let env = Qwen4ExpEnvironment.snapshot
+         let length = x.ndim == 3 ? x.dim(1) : 0
+@@ -337,7 +337,8 @@
+             if regFast {
+                 return Qwen4ExpPrefillMoERegFast.project(
+                     kind, input, owned: owned, rowMap: rowMap, bank: bank, swiGLU: swiGLU,
+-                    experts: block.numExperts, fallback: fallback)
++                    experts: block.numExperts, panel: swiGLU ? panels?.up : panels?.down,
++                    fallback: fallback)
+             }
+             guard let owned,
+                 Qwen4ExpPrefillMoENax.supports(
+diff --git a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4Exp.swift b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4Exp.swift
+--- a/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4Exp.swift
++++ b/libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4Exp.swift
+@@ -2829,6 +2829,7 @@
+     let tiesPrefillStates: Bool
+     /// The sparse block over two verify windows (`Qwen4ExpPairExperts`).
+     let pairedExperts = Qwen4ExpPairedBlock()
++    var promptPanels: Qwen4ExpPrefillMoEAhead.Panels?
+ 
+     @ModuleInfo(key: "linear_attn") var linearAttn: Qwen35GatedDeltaNet?
+     @ModuleInfo(key: "self_attn") var selfAttn: Qwen4ExpAttention?
+@@ -3483,7 +3484,8 @@
+             // Prompt windows (`[1, T, H]`, T > 16): the Qwen4 MoE prefill
+             // dispatch (`Qwen4ExpSparseMoePrefill`), else the shared block.
+             if let fast = Qwen4ExpSparseMoePrefill.apply(
+-                mlp, x, tailRows: tailRows, replicateLastRow: replicateLastRow)
++                mlp, x, tailRows: tailRows, replicateLastRow: replicateLastRow,
++                panels: promptPanels)
+             {
+                 return fast
+             }
+@@ -7961,7 +7963,8 @@
+                         }
+                         let x = MLXArray(values).reshaped(1, tokens, 2048).asType(.bfloat16)
+                         let result = Qwen4ExpPrefillMoENax.$preparing.withValue(true) {
+-                            Qwen4ExpSparseMoePrefill.apply(block, x)
++                            Qwen4ExpSparseMoePrefill.apply(
++                                block, x, panels: model.layers.first?.promptPanels)
+                         }
+                         guard let y = result else { continue }
+                         try checkedEval(y)
+@@ -7972,7 +7975,7 @@
+         }
+         var ok = run(fast: false)
+         // REG_FAST checks and settles its first-use checks whatever its switch says.
+-        if ok, Qwen4ExpPrefillMoERegFast.prepare(block: block), !run(fast: true) {
++        if ok, Qwen4ExpPrefillMoERegFast.prepare(block: block, layers: model.layers), !run(fast: true) {
+             Qwen4ExpPrefillMoERegFast.disable("the load-time prompt MoE run failed")
+             ok = run(fast: false)
+         }
+diff --git a/libs/mlx-swift-lm/docs/qwen4-kill-switches.md b/libs/mlx-swift-lm/docs/qwen4-kill-switches.md
+--- a/libs/mlx-swift-lm/docs/qwen4-kill-switches.md
++++ b/libs/mlx-swift-lm/docs/qwen4-kill-switches.md
+@@ -429,3 +429,27 @@
+ | `DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR_RESOURCE_HIGH_PERCENT` | 80 | plain decimal 1...100; any other value keeps the default 80 | Under `DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR`, the Metal resource-count high-water as a percentage of `Memory.resourceLimit`: clear when `Memory.numResources >= floor(limit * value / 100)` (at least 1). Limit 0 (non-Metal) disables the count rule |
+ | `DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR_COOLDOWN_MS` | 1000 | plain decimal 0...600000; any other value keeps the default 1000 | Under `DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR`, the minimum interval between pressure reclaim decisions; 0 permits a decision at every finalized step. The one-time follow-up sweep after a requested retained-KV release drops bypasses the cooldown |
+ | `DARKBLOOM_CBV2_MULTI_DECODE_HOLD_CAP` | off | unset, negative or malformed | Off restores the historical interleave (`decodeStepsBetweenPrefillChunks`) and executes no hold-cap computation. On, a trimmed non-negative integer (0...1,000,000, read once per process) caps the decode-only hold burst to `min(configured holds, cap)` after a step assigning prompt work beside two or more schedulable decode-ready running rows; 0 or 1 decoders, paused/cancelled rows and layer-sliced prefill keep their existing holds. Chunk geometry and tokens are unchanged; the first-token projection still charges the configured holds. Forwarded to the launchd provider job (any non-empty value); setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_CBV2_` override does) |
++
++## Added with lane merges (W13G P0 prefill levers)
++
++All rows below are strict default-OFF numeric-class prefill opt-ins. With a
++key unset or off, none of its kernels, load-time bit checks, cold races or
++warm-ups run and the parent path executes unchanged. Unset/off-like values are
++`0`, `false`, `no` or `off`; on words are `1`, `true`, `on`, `yes`, `auto` or
++`race`, and `force` skips only the timing race after the bit-exact load check.
++Every enabled path keeps a per-bank 0-ULP load check against the parent kernel
++and falls back on any mismatch or launch error.
++
++| switch | default | flipping it | accepts | reach |
++|---|---|---|---|---|
++| `DARKBLOOM_QWEN4_GDN_HALF_OUT_V2` | off | `race`/on word: swizzled 16 KiB threadgroup layout + `streamA` for the split GDN out-projection half kernel after a bit-exact check and cold race; `force`: skip the race | `off`, `race`, `force` | Qwen4 GDN split prompt windows (`full form`) |
++| `DARKBLOOM_QWEN4_GDN_HALF_OUT_JOIN` | off | on word: the second out-projection half writes both halves in one launch (bitwise copy of the first half + GEMM) instead of concatenating two launches, after an exact check; falls back if `Qwen4ExpPrefillDense` serves the bank | on word | Qwen4 GDN split prompt windows (`full form`) |
++| `DARKBLOOM_QWEN4_GDN_PREFILL_FGATES` | off | `race`/on word: a 2-step GDN prompt tile computes exact gates inline and is cold-raced against the incumbent (and against the paired schedule); `pair2`/`force`: force it after the bit check | `off`, `race`, `pair2`, `force` | Qwen4 GDN prompt halves (`Qwen4ExpGDNPrefillSeq`, 16 key heads / 32 value heads / 128 dims) |
++| `DARKBLOOM_QWEN4_GDN_PREFILL_SLIDE_V2` | off | `race`/on word: low-GPR row-streamed sliding prework kernel after a bit-exact check and 8-layer cold race; `force`: skip the race | `off`, `race`, `force` | Qwen4 GDN prompt prework (`qwen4L2`, 16/32 heads, 128 dims) |
++| `DARKBLOOM_QWEN4_PREFILL_DENSE_TALL` | off | `race`/on word: BM = 128 (256-thread) dense 8-bit prompt projection per kind after a bit-exact check on served banks and cold race; `force`: skip the race | `off`, `race`, `force` | Qwen4 prompt banks (`gdn_in`, `gdn_out`, `qsa_q`, `qsa_o`) |
++| `DARKBLOOM_QWEN4_PREFILL_DENSE_V2` | off | `race`/on word: swizzled 16 KiB + `streamA` dense 8-bit prompt projection (and `qsa_o` raced against stock when banks are not explicit) after bit checks and cold race; `force`: skip the race | `off`, `race`, `force` | Qwen4 prompt banks (`gdn_in`, `gdn_out`, `qsa_q`, `qsa_o`) |
++| `DARKBLOOM_QWEN4_PREFILL_DENSE_GDN_IN_TILES` | off | `race`/on word: bit-check `128x32` and `256x32` DeltaNet in-projection tiles on every served bank and race at 512 and 256 rows; `BMxSM`: force that checked tile | `off`, `race`, `128x32`, `256x32` | Qwen4 DeltaNet in-projection (`gdn_in`, 512/256-row prompt parts) |
++| `DARKBLOOM_QWEN4_QSA_FUSED_GATED` | off | `race`/on word: fused NAX `Q@K^T -> causal softmax -> P@V -> sigmoidGate` prompt attention for B1 full-attention chunks with `history + L <= 512`, `L % 128 == 0`, 16 query / 2 KV heads; bit-checked on 10 probes and cold-raced; `force`: skip the race | `off`, `race`, `force` | Qwen4 QSA prompt chunks (`<=512` total keys) |
++| `DARKBLOOM_QWEN4_MOE_COMBINE_VEC8` | off | `race`/on word: `uint4` 8x BF16/thread reverse-permutation weighted sum + shared gate combine (`K = 8`) after bit checks and 8-layer cold race; `force`: skip the race | `off`, `race`, `force` | Qwen4 MoE prompt combine (`topK = 8`, `H = 2048`) |
++| `DARKBLOOM_QWEN4_PFMOE_AHEAD` | off | existing prerequisite for the row below: `Qwen4ExpWave6Gates.optIn` enable word turns on the prompt MoE look-ahead loader and candidate race; `off`/unset leaves the parent prompt MoE kernel | on word | Qwen4 MoE prompt projections (`PFMOE_REG_FAST` path) |
++| `DARKBLOOM_QWEN4_PFMOE_PANELS` | off | on word (requires `DARKBLOOM_QWEN4_PFMOE_AHEAD` and `Qwen4ExpPrefillMoERegFast`, and `PackedScales.promptEnabled` off): packs a second lossless 4-bit panel layout per expert (up + down), verifies every group of every expert bit for bit, cold-races layouts/AHEAD depths, and guards memory at `<= 1/5` physical RAM and `active + bytes + 16 GiB <= min(ram, limit)`; `off`/failed guard allocates nothing | on word | Qwen4 MoE prompt expert projections (`256` experts, 4-bit g64, up/down) |
+diff --git a/libs/mlx-swift-lm/changelog.d/w13g-prefill-p0-levers.md b/libs/mlx-swift-lm/changelog.d/w13g-prefill-p0-levers.md
+--- a/libs/mlx-swift-lm/changelog.d/w13g-prefill-p0-levers.md
++++ b/libs/mlx-swift-lm/changelog.d/w13g-prefill-p0-levers.md
+@@ -0,0 +1,18 @@
++## W13G P0 prefill branch levers (default OFF)
++
++Adds strict default-OFF opt-ins ported from unmerged Qwen4 prefill branches,
++each with a load-time bit-exact check against its parent kernel, parent
++fallback on any mismatch/launch failure, and no new code or load-time work when
++off:
++
++- GDN prompt stack: `DARKBLOOM_QWEN4_GDN_HALF_OUT_V2`, `_GDN_HALF_OUT_JOIN`,
++  `_GDN_PREFILL_FGATES`, `_GDN_PREFILL_SLIDE_V2`.
++- Dense 8-bit prompt projections: `DARKBLOOM_QWEN4_PREFILL_DENSE_TALL`,
++  `_PREFILL_DENSE_V2`, `_PREFILL_DENSE_GDN_IN_TILES`.
++- Attention/MoE fusions: `DARKBLOOM_QWEN4_QSA_FUSED_GATED`,
++  `_MOE_COMBINE_VEC8`.
++- Prompt MoE panels: `DARKBLOOM_QWEN4_PFMOE_PANELS` (requires
++  `DARKBLOOM_QWEN4_PFMOE_AHEAD`; memory-guarded).
++
++All new keys are documented in `docs/qwen4-kill-switches.md` and
++`docs/reference/configuration.md`, and forwarded by the provider LaunchAgent.
+diff --git a/libs/mlx-swift-lm/Tests/MLXLMTests/Unit/Qwen4PrefillGateParserTests.swift b/libs/mlx-swift-lm/Tests/MLXLMTests/Unit/Qwen4PrefillGateParserTests.swift
+--- a/libs/mlx-swift-lm/Tests/MLXLMTests/Unit/Qwen4PrefillGateParserTests.swift
++++ b/libs/mlx-swift-lm/Tests/MLXLMTests/Unit/Qwen4PrefillGateParserTests.swift
+@@ -0,0 +1,102 @@
++import Foundation
++import XCTest
++
++@testable import MLXLLM
++@testable import MLXLMCommon
++
++final class Qwen4PrefillGateParserTests: XCTestCase {
++    func testHalfOutModeIsStrictOffByDefault() {
++        let off: [String?] = [nil, "", " ", "0", "off", "false", "no", "OFF", "bogus"]
++        for raw in off {
++            XCTAssertEqual(Qwen4ExpGDNHalfOut.parseMode(raw), "off", "raw=\(raw ?? "nil")")
++        }
++        for raw in ["1", "true", "on", "yes", "race", "auto", "TRUE", " Race "] {
++            XCTAssertEqual(Qwen4ExpGDNHalfOut.parseMode(raw), "race", "raw=\(raw)")
++        }
++        for raw in ["force", "FORCE", " force "] {
++            XCTAssertEqual(Qwen4ExpGDNHalfOut.parseMode(raw), "force", "raw=\(raw)")
++        }
++        let optOut: [String?] = [nil, "", "0", "off", "false", "no", "bogus"]
++        for raw in optOut {
++            XCTAssertFalse(Qwen4ExpGDNHalfOut.parseOptIn(raw), "raw=\(raw ?? "nil")")
++        }
++        for raw in ["1", "true", "on", "yes", "force", "race", "auto"] {
++            XCTAssertTrue(Qwen4ExpGDNHalfOut.parseOptIn(raw), "raw=\(raw)")
++        }
++    }
++
++    func testGDNPrefillFGatesMode() {
++        for raw: String? in [nil, "", "0", "off", "false", "no", "xor8", "xor16", "bogus"] {
++            XCTAssertEqual(
++                Qwen4ExpGDNPrefillSeq.parseMode(raw), "off", "raw=\(raw ?? "nil")")
++        }
++        for raw in ["1", "true", "on", "yes", "race", "auto"] {
++            XCTAssertEqual(Qwen4ExpGDNPrefillSeq.parseMode(raw), "race", "raw=\(raw)")
++        }
++        for raw in ["force", "pair2", "PAIR2"] {
++            XCTAssertEqual(Qwen4ExpGDNPrefillSeq.parseMode(raw), "force", "raw=\(raw)")
++        }
++    }
++
++    func testPrefillDenseModesAndTiles() {
++        for raw: String? in [nil, "", "0", "off", "false", "no", "bogus"] {
++            XCTAssertEqual(Qwen4ExpPrefillDense.parseMode(raw), "off", "raw=\(raw ?? "nil")")
++            XCTAssertEqual(
++                Qwen4ExpPrefillDense.parseTileSetting(raw), "off", "raw=\(raw ?? "nil")")
++        }
++        for raw in ["1", "true", "on", "yes", "race", "auto"] {
++            XCTAssertEqual(Qwen4ExpPrefillDense.parseMode(raw), "race", "raw=\(raw)")
++            XCTAssertEqual(Qwen4ExpPrefillDense.parseTileSetting(raw), "race", "raw=\(raw)")
++        }
++        XCTAssertEqual(Qwen4ExpPrefillDense.parseMode("force"), "force")
++        XCTAssertEqual(Qwen4ExpPrefillDense.parseTileSetting("128x32"), "128x32")
++        XCTAssertEqual(Qwen4ExpPrefillDense.parseTileSetting("256x32"), "256x32")
++        XCTAssertEqual(Qwen4ExpPrefillDense.parseTileSetting("64x16"), "off")
++        XCTAssertEqual(Qwen4ExpPrefillDense.incumbentTile.bm, 64)
++        XCTAssertEqual(Qwen4ExpPrefillDense.incumbentTile.sm, 16)
++    }
++
++    func testFusionModesAreStrictOffByDefault() {
++        for raw: String? in [nil, "", "0", "off", "false", "no", "bogus"] {
++            XCTAssertEqual(
++                CBv2Qwen4CausalSoftmax.parseFusedGatedMode(raw), "off",
++                "raw=\(raw ?? "nil")")
++            XCTAssertEqual(
++                Qwen4ExpMoEPrefillCombine.parseMode(raw), "off", "raw=\(raw ?? "nil")")
++        }
++        for raw in ["1", "true", "on", "yes", "race", "auto"] {
++            XCTAssertEqual(CBv2Qwen4CausalSoftmax.parseFusedGatedMode(raw), "race", "raw=\(raw)")
++            XCTAssertEqual(Qwen4ExpMoEPrefillCombine.parseMode(raw), "race", "raw=\(raw)")
++        }
++        XCTAssertEqual(CBv2Qwen4CausalSoftmax.parseFusedGatedMode("force"), "force")
++        XCTAssertEqual(Qwen4ExpMoEPrefillCombine.parseMode("force"), "force")
++    }
++
++    /// Default-OFF purity: with every new prefill key unset the process-level
++    /// switches resolve off (no prechecks, warm-ups, or self-checks).
++    func testProcessDefaultsAreOffWhenKeysUnset() throws {
++        let keys = [
++            "DARKBLOOM_QWEN4_GDN_HALF_OUT_V2", "DARKBLOOM_QWEN4_GDN_HALF_OUT_JOIN",
++            "DARKBLOOM_QWEN4_GDN_PREFILL_FGATES", "DARKBLOOM_QWEN4_GDN_PREFILL_SLIDE_V2",
++            "DARKBLOOM_QWEN4_PREFILL_DENSE_TALL", "DARKBLOOM_QWEN4_PREFILL_DENSE_V2",
++            "DARKBLOOM_QWEN4_PREFILL_DENSE_GDN_IN_TILES", "DARKBLOOM_QWEN4_QSA_FUSED_GATED",
++            "DARKBLOOM_QWEN4_MOE_COMBINE_VEC8", "DARKBLOOM_QWEN4_PFMOE_PANELS",
++        ]
++        for key in keys {
++            let raw = ProcessInfo.processInfo.environment[key]?
++                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
++            if !raw.isEmpty && !["0", "false", "off", "no"].contains(raw) {
++                throw XCTSkip("\(key)=\(raw) is set; default-OFF purity test requires opt-ins unset")
++            }
++        }
++        XCTAssertEqual(Qwen4ExpGDNHalfOut.v2Mode, "off")
++        XCTAssertFalse(Qwen4ExpGDNHalfOut.joinEnabled)
++        XCTAssertEqual(Qwen4ExpGDNPrefillSeq.fgatesMode, "off")
++        XCTAssertEqual(Qwen4ExpPrefillDense.tallMode, "off")
++        XCTAssertEqual(Qwen4ExpPrefillDense.v2Mode, "off")
++        XCTAssertFalse(Qwen4ExpPrefillDense.tileRace)
++        XCTAssertEqual(CBv2Qwen4CausalSoftmax.fusedGatedMode, "off")
++        XCTAssertEqual(Qwen4ExpMoEPrefillCombine.vec8Mode, "off")
++        XCTAssertFalse(Qwen4ExpPrefillMoEAhead.panelsEnabled)
++    }
++}
+diff --git a/provider-swift/Sources/ProviderCore/Service/LaunchAgent.swift b/provider-swift/Sources/ProviderCore/Service/LaunchAgent.swift
+--- a/provider-swift/Sources/ProviderCore/Service/LaunchAgent.swift
++++ b/provider-swift/Sources/ProviderCore/Service/LaunchAgent.swift
+@@ -1111,6 +1111,27 @@
+         Qwen4ImageReservation.environmentKey,
+         MediaIngest.qwen4ImageMaxTokensKey,
+         "DARKBLOOM_QWEN4_DECODE_TEXT_POSITIONS",
++        // W13G P0 prefill branch levers (strict default-OFF; any non-empty value
++        // reaches the service, unset/off leaves the parent path untouched).
++        // GDN split prompt kernels (`Qwen4ExpGDNHalfOut`, `Qwen4ExpGDNPrefillSeq`,
++        // `Qwen4ExpGDNPrefillPrework`): `off`, `race`, `force`/`pair2`.
++        "DARKBLOOM_QWEN4_GDN_HALF_OUT_V2",
++        "DARKBLOOM_QWEN4_GDN_HALF_OUT_JOIN",
++        "DARKBLOOM_QWEN4_GDN_PREFILL_FGATES",
++        "DARKBLOOM_QWEN4_GDN_PREFILL_SLIDE_V2",
++        // Dense 8-bit prompt projections (`Qwen4ExpPrefillDense`): TALL, V2 and
++        // `gdn_in` tile overrides (`off`, `race`, `force`, `128x32`, `256x32`).
++        "DARKBLOOM_QWEN4_PREFILL_DENSE_TALL",
++        "DARKBLOOM_QWEN4_PREFILL_DENSE_V2",
++        "DARKBLOOM_QWEN4_PREFILL_DENSE_GDN_IN_TILES",
++        // Fused QSA prefill attention + gate (`CBv2Qwen4CausalSoftmax`,
++        // `PagedLayerCache`) and vec8 MoE prompt combine (`Qwen4ExpPrefillFusions`).
++        "DARKBLOOM_QWEN4_QSA_FUSED_GATED",
++        "DARKBLOOM_QWEN4_MOE_COMBINE_VEC8",
++        // Lossless panel layout for prompt MoE experts (`Qwen4ExpPrefillMoEAhead`;
++        // requires the prompt look-ahead master switch below; memory guarded).
++        "DARKBLOOM_QWEN4_PFMOE_AHEAD",
++        "DARKBLOOM_QWEN4_PFMOE_PANELS",
+         OwnerMemoryWait.environmentName,
+         OwnerMemoryWait.firstTokenWaitEnvironmentName,
+         OwnerMemoryWait.sharedGrantWaitEnvironmentName,
+diff --git a/provider-swift/Tests/ProviderCoreTests/Config/KillSwitchForwardingTests.swift b/provider-swift/Tests/ProviderCoreTests/Config/KillSwitchForwardingTests.swift
+--- a/provider-swift/Tests/ProviderCoreTests/Config/KillSwitchForwardingTests.swift
++++ b/provider-swift/Tests/ProviderCoreTests/Config/KillSwitchForwardingTests.swift
+@@ -203,6 +203,39 @@
+         }
+     }
+ 
++
++    /// W13G P0 prefill opt-ins are strict default-OFF and reach the installed
++    /// service at any non-empty value (including the parser's race/force words).
++    @Test func eachQwen4PrefillOptInIsForwardedExactly() {
++        let keys = [
++            "DARKBLOOM_QWEN4_GDN_HALF_OUT_V2",
++            "DARKBLOOM_QWEN4_GDN_HALF_OUT_JOIN",
++            "DARKBLOOM_QWEN4_GDN_PREFILL_FGATES",
++            "DARKBLOOM_QWEN4_GDN_PREFILL_SLIDE_V2",
++            "DARKBLOOM_QWEN4_PREFILL_DENSE_TALL",
++            "DARKBLOOM_QWEN4_PREFILL_DENSE_V2",
++            "DARKBLOOM_QWEN4_PREFILL_DENSE_GDN_IN_TILES",
++            "DARKBLOOM_QWEN4_QSA_FUSED_GATED",
++            "DARKBLOOM_QWEN4_MOE_COMBINE_VEC8",
++            "DARKBLOOM_QWEN4_PFMOE_PANELS",
++            "DARKBLOOM_QWEN4_PFMOE_AHEAD",
++        ]
++        for key in keys {
++            #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key), "\(key)")
++            for value in ["1", "race", "force", "pair2", "128x32", "256x32", "off", "0"] {
++                #expect(Self.forwarded(key, value) == value, "\(key)=\(value)")
++            }
++            #expect(Self.forwarded(key, "") == nil, "\(key) empty")
++        }
++        for unlisted in [
++            "DARKBLOOM_QWEN4_PREFILL_DENSE", "DARKBLOOM_QWEN4_GDN_HALF_OUT",
++            "DARKBLOOM_QWEN4_QSA_FUSED_GATED2", "DARKBLOOM_QWEN4_PFMOE_PANELS_MIN",
++        ] {
++            #expect(!LaunchAgent.inferencePassthroughEnvKeys.contains(unlisted), "\(unlisted)")
++            #expect(Self.forwarded(unlisted, "1") == nil, "\(unlisted)")
++        }
++    }
++
+     @Test func eachQwen4KillOf20261207IsForwardedAtItsRestoringValueOnly() {
+         #expect(Self.qwen4KillsOf20261207.count == 89)
+         for (key, value) in Self.qwen4KillsOf20261207 {
+diff --git a/docs/reference/configuration.md b/docs/reference/configuration.md
+--- a/docs/reference/configuration.md
++++ b/docs/reference/configuration.md
+@@ -690,6 +690,17 @@
+ | `DARKBLOOM_CBV2_FINISHING_PROMPT_LANE` | trimmed, case-insensitive `1`, `true`, `yes`, `on` enable; any other set value disables | **on** (provider default since 0.10.20, `SDKFeatureDefaults`, process-wide); `0` restores serialized admission | `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2Contracts.swift` (`CBv2SchedulerConfig.finishingPromptsPassPartialCap`); `SchedulerV2.swift` (`plan`); `FirstTokenDeadlineAdmissionV2.swift` | While `DARKBLOOM_CBV2_MAX_PARTIAL_PREFILLS` prompts are mid-prefill (`1` by default), a waiting text prompt whose whole remainder fits the step's chunk is admitted beside them instead of waiting for all of their chunks, so a short request that arrives during a long prompt's prefill gets its first token in the next step. A waiter that would stay mid-prompt still waits, and the long prompt's first token comes later by the short prompts' share of each step. Media requests and engines on a fixed prefill chunk grid keep serialized admission; the first-token deadline projection follows the same rule. Measured on Gemma 4 (M5 Ultra): a ~1.6K-token prompt sent 2 s into a ~35K-token prefill got its first token at 0.80 s instead of 4.26 s, and the long prompt's came 1.6 % later. Greedy output can differ at near-ties when the two prompts share a step (2 of 17 greedy outputs in that bench), the same class as today's variation with arrival timing. Read once per process by the SDK. Forwarded to the LaunchAgent. |
+ | `DARKBLOOM_CBV2_FINISHING_PROMPT_LANE_ON_GRID` | trimmed, case-insensitive `1`, `true`, `yes`, `on` enable; any other set value disables | off | `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2Contracts.swift` (`finishingPromptsClaimUnderFixedGrid`), `SchedulerV2.swift` (`admitFixedGridFinishingClaim`) | The finishing lane's counterpart under a fixed prefill chunk grid (Qwen4-35B-A3B), where the lane above does not apply. A waiting text prompt at the head of the queue whose whole remainder fits one grid cell, behind a prompt that is mid-prefill, takes the next step's cell, finishes its prompt there and gets its first token, instead of waiting for the long prompt's whole remainder. The long prompt's next cell waits one step; each long prompt is passed at most twice, one claim at a time. The short prompt is computed alone in its own cell and every prompt keeps the grid cuts it has without the claim, so it is designed to leave tokens unchanged (SDK test `CBv2FixedGridFinishingClaimTests.testTheClaimLeavesEveryPromptsCutsAsWithoutIt`). Read once per process by the SDK; forwarded to the launchd provider job. Setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_CBV2_` override does). |
+ | `DARKBLOOM_CBV2_MULTI_DECODE_HOLD_CAP` | trimmed non-negative decimal integer 0...1,000,000; unset, negative, >1,000,000 or malformed leaves it off | off | `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2Contracts.swift` (`CBv2SchedulerConfig.multiDecodeHoldCap`), `SchedulerV2.swift` (`plan`), `EngineV2.swift` (startup log) | Process-wide opt-in scheduler lever: when a plan assigns prompt work beside two or more schedulable decode-ready RUNNING rows, the decode-only hold burst owed after that step is capped at `min(decodeStepsBetweenPrefillChunks, cap)` instead of the full configured hold. 0 or 1 decoders, paused/cancelled rows and `layerSlicedPrefillEnabled` keep the existing holds; chunk geometry is unchanged and the first-token projection still charges the full configured holds. Read once per process at first config use; default OFF executes no new hold-cap computation and leaves the historical interleave bit-identical. Forwarded to the launchd provider job at any non-empty value. Setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_CBV2_` override does). |
++| `DARKBLOOM_QWEN4_GDN_HALF_OUT_V2` | `0`, `false`, `no` or `off` disable; `race`/on word enables the race; `force` skips it | off | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpGDNHalfOut.swift` (`parseMode`, `v2Mode`, `preCheck`) | Default-OFF numeric-class prefill opt-in: swizzled 16 KiB threadgroup layout + `streamA` for the split GDN out-projection half kernel. Bit-exact against the parent half kernel on every served bank at load, then cold-raced; any mismatch or launch error keeps the parent path. With the switch off no new kernel, precheck or race runs. Read once per process; forwarded to the launchd provider job at any non-empty value. |
++| `DARKBLOOM_QWEN4_GDN_HALF_OUT_JOIN` | on word (`1`, `true`, `on`, `yes`, `race`, `auto`, `force`) enables; unset/off-like disables | off | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpGDNHalfOut.swift` (`joinEnabled`, `preCheckJoin`, `launchJoined`), `Qwen4ExpGDNPrefill.swift` (`splitRecurrent`) | Default-OFF prefill opt-in: JOIN writes both halves of the split GDN out-projection in one launch (bitwise copy of the first half's rows + the unchanged half GEMM) instead of `concatenated([outA, outB])`. Bit-exact at load against the concatenated halves; a full-form mismatch turns JOIN off and rechecks. Falls back to today's form where `Qwen4ExpPrefillDense` serves the bank. Read once per process; forwarded. |
++| `DARKBLOOM_QWEN4_GDN_PREFILL_FGATES` | `0`, `false`, `no` or `off` disable; `race`/on word races pair2 inline-gates; `pair2`/`force` forces after the bit check | off | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpGDNPrefillSeq.swift` (`parseMode`, `fgatesMode`, `pair2FGates`, `choosePair2FGates`) | Default-OFF numeric-class prefill opt-in: a 50-GPR 2-step prompt recurrence tile computes exact gates inline instead of materializing gates before the recurrence. Bit-exact against the incumbent prompt schedule at load, then cold-raced over 6 windows; mismatch/launch failure keeps the parent path. Read once per process; forwarded. |
++| `DARKBLOOM_QWEN4_GDN_PREFILL_SLIDE_V2` | `0`, `false`, `no` or `off` disable; `race`/on word enables the race; `force` skips it | off | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpGDNPrefill.swift` (`Qwen4ExpGDNPrefillPrework.prepareSliding`, `csOutputs`, `slidingVecLowGPRKernel`) | Default-OFF numeric-class prefill opt-in: row-streamed low-GPR sliding prework kernel for GDN prompt chunks. Bit-exact against the parent prework at load, then cold-raced across 8 evaluated layers; mismatch/launch failure keeps the parent path. Read once per process; forwarded. |
++| `DARKBLOOM_QWEN4_PREFILL_DENSE_TALL` | `0`, `false`, `no` or `off` disable; `race`/on word enables the race; `force` skips it | off | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpPrefillDense.swift` (`tallMode`, `chooseTall`, `tallKernel`) | Default-OFF numeric-class prefill opt-in: BM=128, 256-thread instantiation of the staged 8-bit dense prompt projection, per bank kind, bit-exact against stock on every served bank (whole window and halves) then cold-raced; mismatch/launch failure keeps stock. Read once per process; forwarded. |
++| `DARKBLOOM_QWEN4_PREFILL_DENSE_V2` | `0`, `false`, `no` or `off` disable; `race`/on word enables the race; `force` skips it | off | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpPrefillDense.swift` (`v2Mode`, `kernelV2`, `prepare`), `Qwen4ExpGDNHalfOut.swift` (`staged` SWIZ template) | Default-OFF numeric-class prefill opt-in: swizzled 16 KiB + `streamA` dense 8-bit prompt projection (and `qsa_o` raced against stock when banks are not explicit), bit-exact per served bank then cold-raced; mismatch/launch failure keeps stock. Read once per process; forwarded. |
++| `DARKBLOOM_QWEN4_PREFILL_DENSE_GDN_IN_TILES` | `0`, `false`, `no` or `off` disable; `race`/on word races both checked tiles; `128x32` or `256x32` forces that checked tile | off | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpPrefillDense.swift` (`parseTileSetting`, `raceTiles`, `tiledKernel`) | Default-OFF numeric-class prefill opt-in: alternate BM/SM tile for the DeltaNet in-projection (`gdn_in`, N 12352, K 2048). Every candidate is bit-checked against stock on every served bank on the whole window and halves, then raced at 512 and 256 rows; mismatch/failure keeps the incumbent tile. Read once per process; forwarded. |
++| `DARKBLOOM_QWEN4_QSA_FUSED_GATED` | `0`, `false`, `no` or `off` disable; `race`/on word enables the race; `force` skips it | off | `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2Qwen4CausalSoftmax.swift` (`parseFusedGatedMode`, `preCheckFusedGated`, `fusedGatedKernel`), `Paged/PagedLayerCache.swift` (`qwen4AttendDensePrefillGated`) | Default-OFF numeric-class prefill opt-in: fused NAX `Q@K^T -> causal softmax -> P@V -> sigmoidGate` for B1 full-attention prompt chunks with `history + L <= 512`, `L % 128 == 0` and 16 query / 2 KV heads. Bit-checked on 10 probes then cold-raced; mismatch/launch failure keeps the parent attention path. Read once per process; forwarded. |
++| `DARKBLOOM_QWEN4_MOE_COMBINE_VEC8` | `0`, `false`, `no` or `off` disable; `race`/on word enables the race; `force` skips it | off | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpPrefillFusions.swift` (`parseMode`, `vec8Mode`, `kernelVec8`, `preCheck`) | Default-OFF numeric-class prefill opt-in: `uint4` 8x BF16/thread reverse-permutation weighted sum + shared-gate combine for `K = 8`. Bit-checked on 9 probes then cold-raced across 8 layers; mismatch/launch failure keeps the parent combine. Read once per process; forwarded. |
++| `DARKBLOOM_QWEN4_PFMOE_AHEAD` | on word (`1`, `true`, `on`, `yes`) enables; unset/off-like disables | off | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpPrefillMoEAhead.swift` (`master`, `candidates`, `finish`), `Qwen4ExpPrefillMoERegFast.swift` (`prepare`) | Existing default-OFF opt-in (prerequisite for `DARKBLOOM_QWEN4_PFMOE_PANELS`): the prompt MoE look-ahead loader and candidate cold race (`PFMOE_AHEAD_UP`/`_DOWN` tune the spec). Off/unset leaves the parent prompt MoE projection kernel; forwarded so panels can be enabled on an installed service. |
++| `DARKBLOOM_QWEN4_PFMOE_PANELS` | on word requires `DARKBLOOM_QWEN4_PFMOE_AHEAD`; unset/off-like disables | off | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpPrefillMoEAhead.swift` (`panelsEnabled`, `preparePanels`, `pack`, `Panel`), `Qwen4ExpPrefillMoERegFast.swift` (`project`, `prepare`), `Qwen4ExpSparseMoePrefill.swift` (`apply`), `Qwen4Exp.swift` (`promptPanels`) | Default-OFF numeric-class prefill opt-in: packs a second lossless panel layout for prompt MoE expert up/down banks (256 experts, 4-bit g64), verifies every group of every expert bit for bit, cold-races byte-pair/ahead variants against the parent kernel, and installs only within the memory guard (`<= 1/5` physical RAM and `activeMemory + bytes + 16 GiB <= min(ram, memoryLimit)`); all failures/off allocate and run nothing. Read once per process; forwarded. |
+ | `DARKBLOOM_QWEN4_MTP_COHORT_ROW_BUDGET` | trimmed positive decimal integer (surrounding whitespace ignored); unset, 0, negative, non-numeric or empty leaves it off | off | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpMTP.swift` (`cohortRowBudget`, `cohortMaximumDraftDepth`) | Process-wide opt-in Qwen4 cohort verify-row budget: for exact multirow plans of three or more decode rows, the drafter's shared depth cap is additionally limited so every cohort verify round fits at most N token rows, `decodeRows * (1 + depth) <= N` with depth `max(0, N / decodeRows - 1)`; it combines with `DARKBLOOM_QWEN4_MTP_COHORT_MAX_DEPTH` by the tighter cap and reaches the depth controller's fixed-depth hold, adaptive ceiling and the scheduler's speculation ceiling through `cohortMaximumDraftDepth(decodeRows:)`. One and two decode rows are untouched. Policy only: every token remains the target's own greedy token at any depth; default OFF returns nil and executes no new cap computation. Read once per process by the SDK; forwarded to the launchd provider job at any non-empty value. Setting it drops that Mac's reviewed serving profile (any `DARKBLOOM_QWEN4_` override does). |
+ | `DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS` | case-insensitive `1`, `true`, `yes`, `on` enable (not trimmed); any other set value disables | off on every chip (not in `SDKFeatureDefaults.m5UltraOnly`); `1` turns it on | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Inkling2/Inkling2DSparkDrafter.swift` (`rowBlocksFromEnvironment`) | Inkling 2 Mini only: a DSpark drafting round of several rows runs each row's draft block over its own context instead of padding every row's context to the longest. Drafts can differ across bf16 near-ties; under exact acceptance tokens cannot. Read once per process by the SDK. Forwarded to the LaunchAgent. |
+ | `DARKBLOOM_INKLING_MTP_MAX_DRAFT` | a whole number, clamped to 1 to 7 (surrounding whitespace ignored); other values keep the default and log a warning | `7` | `provider-swift/Sources/ProviderCore/Inference/MTP/Inkling2MTPProfilePolicy.swift` (`maxDraftTokens`) | Inkling 2 Mini only: the most drafts one DSpark round may propose. The adaptive depth policy still picks each round's depth at or below it, down to plain decode, and the verify envelope follows the cap (8 rows × (cap + 1)). Every draft is verified exactly, so tokens are unchanged; only how much a round tries changes. The load warm-up still runs depths 0 to 7. Read when the model loads. Forwarded to the LaunchAgent. |
